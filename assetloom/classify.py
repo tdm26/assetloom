@@ -1,0 +1,242 @@
+"""File classification: texture map detection, model/HDRI/DAZ recognition.
+
+Everything here is pure Python with no Qt dependency so it can be unit tested.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import re
+
+MODEL_EXTS = {
+    ".fbx", ".obj", ".gltf", ".glb", ".blend", ".usd", ".usda", ".usdc", ".usdz",
+    ".abc", ".stl", ".ply", ".dae", ".3ds", ".x3d",
+}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".tga", ".bmp", ".webp", ".exr"}
+HDRI_EXTS = {".hdr", ".exr"}
+DAZ_USER_EXTS = {".duf"}           # user facing DAZ files
+DAZ_SUPPORT_EXTS = {".dsf"}        # support files under data/, hidden by default
+POSER_EXTS = {".pz2", ".cr2", ".pp2", ".hr2", ".fc2", ".lt2", ".cm2", ".mc6", ".hd2", ".pz3"}
+
+# canonical map name -> tokens that identify it in a filename
+MAP_TOKENS: dict[str, tuple[str, ...]] = {
+    "basecolor": ("basecolor", "base_color", "albedo", "diffuse", "diff", "col", "color",
+                  "colour", "basecolour", "alb", "bc", "d"),
+    "normal": ("normal", "normalgl", "normaldx", "nrm", "nor", "norm", "nml", "n",
+               "nor_gl", "nor_dx"),
+    "roughness": ("roughness", "rough", "rgh", "r"),
+    "gloss": ("gloss", "glossiness", "smoothness"),
+    "metallic": ("metallic", "metalness", "metal", "mtl", "met", "m"),
+    "specular": ("specular", "spec", "s", "refl", "reflection"),
+    "ao": ("ao", "ambientocclusion", "ambient_occlusion", "occlusion", "occ"),
+    "height": ("height", "displacement", "disp", "displace", "bump", "h", "dsp"),
+    "opacity": ("opacity", "alpha", "mask", "transparency", "cutout"),
+    "emission": ("emission", "emissive", "emit", "glow", "illumination", "e"),
+    "translucency": ("translucency", "transmission", "sss", "subsurface"),
+    "arm": ("arm", "orm", "rma", "mrao"),  # packed AO/Rough/Metal
+}
+# single-letter tokens are only trusted when they are the last token
+_WEAK = {t for toks in MAP_TOKENS.values() for t in toks if len(t) <= 2}
+_TOKEN_TO_MAP: dict[str, str] = {}
+for _m, _toks in MAP_TOKENS.items():
+    for _t in _toks:
+        _TOKEN_TO_MAP.setdefault(_t.replace("_", ""), _m)
+
+PREVIEW_WORDS = ("preview", "thumb", "thumbnail", "render", "sphere", "cube", "flat",
+                 "cover", "promo", "icon", "sample")
+RES_RE = re.compile(r"^(\d{1,2}k|\d{3,5}(px)?|\d{3,5}x\d{3,5})$", re.I)
+VARIANT_WORDS = {"gl", "dx", "opengl", "directx", "16bit", "8bit", "lod0", "lod1", "lod2",
+                 "metalness", "specular"}  # stripped from material keys
+WORKFLOW_WORDS = {"metalness", "specular"}
+VAR_RE = re.compile(r"^var\d+$")
+_SPLIT_RE = re.compile(r"[\s_\-.]+")
+_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
+_COMPOUNDS = {("base", "color"): "basecolor", ("base", "colour"): "basecolor",
+              ("ambient", "occlusion"): "ambientocclusion", ("sub", "surface"): "subsurface"}
+
+
+def tokens(stem: str) -> list[str]:
+    stem = _CAMEL_RE.sub("_", stem)
+    raw = [t for t in _SPLIT_RE.split(stem.lower()) if t]
+    out: list[str] = []
+    for t in raw:
+        if out and (out[-1], t) in _COMPOUNDS:
+            out[-1] = _COMPOUNDS[(out[-1], t)]
+        else:
+            out.append(t)
+    return out
+
+
+def detect_map(stem: str) -> tuple[str | None, str]:
+    """Return (map_type, material_key) for an image file stem.
+
+    material_key is the stem with map/resolution/variant tokens removed, so that
+    ``Wood_Oak_2K_Albedo`` and ``Wood_Oak_2K_Normal`` share the key ``wood oak``.
+    """
+    toks = tokens(stem)
+    if not toks:
+        return None, stem.lower()
+    map_type = None
+    map_idx = None
+    # search from the end; strong tokens anywhere, weak tokens only as last
+    # non-resolution token
+    trailing = [i for i, t in enumerate(toks) if not RES_RE.match(t)]
+    last_real = trailing[-1] if trailing else None
+    cands = []
+    for i in range(len(toks) - 1, -1, -1):
+        t = toks[i]
+        m = _TOKEN_TO_MAP.get(t)
+        if not m:
+            continue
+        if t in _WEAK and i != last_real:
+            continue
+        cands.append((i, m, t))
+    # Poliigon-style "<name>_COL_4K_METALNESS": a trailing workflow word is not
+    # the map when another map token exists.
+    if (len(cands) > 1 and cands[0][2] in WORKFLOW_WORDS
+            and cands[1][1] not in ("metallic", "specular")):
+        cands = cands[1:]
+    if cands:
+        map_idx, map_type, _ = cands[0]
+    # special case: "metalness"/"specular" as workflow folders vs maps -> handled by map
+    key_toks = [t for i, t in enumerate(toks)
+                if i != map_idx and not RES_RE.match(t) and t not in VARIANT_WORDS
+                and not VAR_RE.match(t)]
+    return map_type, " ".join(key_toks)
+
+
+def is_preview_name(stem: str) -> bool:
+    return any(t.rstrip("0123456789") in PREVIEW_WORDS for t in tokens(stem))
+
+
+def size_tag(stem: str) -> str | None:
+    for t in tokens(stem):
+        if re.fullmatch(r"\d{1,2}k", t):
+            return t.upper()
+    return None
+
+
+# ---------------------------------------------------------------- DAZ
+
+DAZ_TYPE_MAP = {
+    "figure": "Figure",
+    "wearable": "Wardrobe",
+    "prop": "Prop",
+    "scene": "Scene",
+    "scene_subset": "Scene Subset",
+    "character": "Character",
+    "hierarchical_material": "Material Preset",
+    "preset_material": "Material Preset",
+    "preset_pose": "Pose",
+    "preset_hierarchical_pose": "Pose",
+    "preset_shader": "Shader Preset",
+    "preset_shape": "Shape Preset",
+    "preset_character": "Character",
+    "preset_figure": "Character",
+    "preset_light": "Light",
+    "preset_camera": "Camera",
+    "preset_render_settings": "Render Settings",
+    "preset_environment": "Environment",
+    "preset_layered_image": "Layered Image",
+    "preset_dforce": "dForce",
+    "preset_simulation_settings": "Simulation",
+    "preset_puppeteer": "Pose",
+    "preset_dform": "Morph",
+    "preset_properties": "Properties Preset",
+    "preset_visibility": "Visibility Preset",
+    "modifier": "Morph",
+    "uv_set": "UV Set",
+}
+DAZ_FOLDER_HINTS = [
+    ("pose", "Pose"), ("expression", "Expression"), ("hair", "Hair"),
+    ("wardrobe", "Wardrobe"), ("clothing", "Wardrobe"), ("shoes", "Wardrobe"),
+    ("material", "Material Preset"), ("mat ", "Material Preset"), ("shader", "Shader Preset"),
+    ("light", "Light"), ("camera", "Camera"), ("environment", "Environment"),
+    ("props", "Prop"), ("characters", "Character"), ("figures", "Figure"),
+    ("morph", "Morph"), ("anatomy", "Anatomy"), ("scene", "Scene"), ("render", "Render Settings"),
+]
+
+
+def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
+    """Read lightweight metadata from a .duf file (plain or gzipped JSON).
+
+    Only the start of the file is read; .duf files keep ``asset_info`` at the top.
+    Returns {} on any failure.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(2)
+            fh.seek(0)
+            if head == b"\x1f\x8b":
+                with gzip.open(fh) as gz:
+                    raw = gz.read(max_bytes)
+            else:
+                raw = fh.read(max_bytes)
+    except OSError:
+        return {}
+    text = raw.decode("utf-8", errors="ignore")
+    info: dict = {}
+    try:
+        data = json.loads(text)
+        ai = data.get("asset_info", {}) or {}
+        info = {
+            "type": ai.get("type"),
+            "author": (ai.get("contributor") or {}).get("author"),
+            "revision": ai.get("revision"),
+            "modified": ai.get("modified"),
+            "id": ai.get("id"),
+        }
+    except (json.JSONDecodeError, AttributeError):
+        # truncated file: pull fields with regexes
+        m = re.search(r'"asset_info"\s*:\s*\{(.*?)\}\s*,', text, re.S)
+        block = m.group(1) if m else text[:4096]
+        for field in ("type", "revision", "modified", "id"):
+            fm = re.search(r'"%s"\s*:\s*"([^"]*)"' % field, block)
+            if fm:
+                info[field] = fm.group(1)
+        am = re.search(r'"author"\s*:\s*"([^"]*)"', block)
+        if am:
+            info["author"] = am.group(1)
+    return {k: v for k, v in info.items() if v}
+
+
+def daz_category(path: str, duf_type: str | None) -> str:
+    if duf_type and duf_type in DAZ_TYPE_MAP:
+        return DAZ_TYPE_MAP[duf_type]
+    low = path.replace("\\", "/").lower()
+    for hint, cat in DAZ_FOLDER_HINTS:
+        if "/" + hint in low or hint in os.path.basename(os.path.dirname(low)):
+            return cat
+    if duf_type and duf_type.startswith("preset_"):
+        return duf_type[7:].replace("_", " ").title() + " Preset"
+    return "DAZ Asset"
+
+
+def daz_thumbnail(path: str) -> str | None:
+    """DAZ thumbnails live next to the file: ``name.duf.png`` or ``name.png``;
+    ``name.tip.png`` is the larger tooltip image."""
+    base, _ = os.path.splitext(path)
+    for cand in (base + ".tip.png", path + ".png", base + ".png", base + ".jpg"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def daz_library_root(path: str) -> str | None:
+    """Walk up from a file to the folder that holds ``data`` or ``Runtime``."""
+    d = os.path.dirname(path)
+    for _ in range(12):
+        try:
+            names = {n.lower() for n in os.listdir(d)}
+        except OSError:
+            return None
+        if "data" in names or "runtime" in names:
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+    return None

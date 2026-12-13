@@ -1,0 +1,181 @@
+"""Thumbnail generation with Pillow (and numpy for HDR/EXR tonemapping)."""
+from __future__ import annotations
+
+import os
+import re
+
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import numpy as np
+except ImportError:  # numpy is optional; HDRIs then get a placeholder
+    np = None
+
+TYPE_COLORS = {
+    "material": (70, 130, 180), "model": (120, 90, 170), "hdri": (210, 150, 50),
+    "daz": (60, 150, 110), "poser": (160, 80, 80),
+}
+
+
+def thumb_path(thumb_dir: str, asset_id: str, size: int) -> str:
+    return os.path.join(thumb_dir, "%s_%d.jpg" % (asset_id, size))
+
+
+def read_radiance_hdr(path: str, max_width: int = 1024):
+    """Minimal Radiance RGBE (.hdr) reader -> float32 HxWx3 numpy array."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    pos = 0
+    # header ends with an empty line
+    while True:
+        nl = data.index(b"\n", pos)
+        line = data[pos:nl]
+        pos = nl + 1
+        if line.strip() == b"":
+            break
+    nl = data.index(b"\n", pos)
+    res = data[pos:nl].decode("ascii")
+    pos = nl + 1
+    m = re.match(r"([+-])Y\s+(\d+)\s+([+-])X\s+(\d+)", res.strip())
+    if not m:
+        raise ValueError("unsupported HDR orientation")
+    h, w = int(m.group(2)), int(m.group(4))
+    buf = np.frombuffer(data, dtype=np.uint8, offset=pos)
+    img = np.zeros((h, w, 4), dtype=np.uint8)
+    i = 0
+    for y in range(h):
+        if w < 8 or w > 0x7FFF or buf[i] != 2 or buf[i + 1] != 2 or buf[i + 2] & 0x80:
+            # flat (non-RLE) file
+            flat = buf[i:i + w * h * 4]
+            img = flat.reshape(h, w, 4).copy()
+            break
+        i += 4
+        for c in range(4):
+            x = 0
+            row = img[y, :, c]
+            while x < w:
+                count = int(buf[i])
+                i += 1
+                if count > 128:
+                    count -= 128
+                    row[x:x + count] = buf[i]
+                    i += 1
+                else:
+                    row[x:x + count] = buf[i:i + count]
+                    i += count
+                x += count
+    e = img[..., 3].astype(np.int32)
+    scale = np.where(e > 0, np.ldexp(1.0, e - 136), 0.0).astype(np.float32)
+    rgb = img[..., :3].astype(np.float32) * scale[..., None]
+    step = max(1, w // max_width)
+    return rgb[::step, ::step]
+
+
+def tonemap(rgb) -> Image.Image:
+    # simple Reinhard + gamma, exposure from the median luminance
+    lum = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    key = float(np.median(lum)) or 1.0
+    x = rgb * (0.25 / key)
+    x = x / (1.0 + x)
+    x = np.clip(x, 0, 1) ** (1 / 2.2)
+    return Image.fromarray((x * 255).astype(np.uint8), "RGB")
+
+
+def _open_any(path: str) -> Image.Image | None:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".hdr":
+        if np is None:
+            return None
+        return tonemap(read_radiance_hdr(path))
+    if ext == ".exr":
+        try:
+            import OpenEXR  # optional
+            import Imath
+            f = OpenEXR.InputFile(path)
+            dw = f.header()["dataWindow"]
+            w, h = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1
+            pt = Imath.PixelType(Imath.PixelType.FLOAT)
+            chans = [np.frombuffer(f.channel(c, pt), dtype=np.float32).reshape(h, w)
+                     for c in "RGB"]
+            return tonemap(np.stack(chans, -1))
+        except Exception:
+            return None
+    try:
+        img = Image.open(path)
+        img.draft("RGB", (512, 512))  # fast JPEG downscale
+        if img.mode in ("I;16", "I;16B", "I"):
+            img = img.point(lambda v: v * (1 / 256)).convert("L")
+        if img.mode not in ("RGB", "RGBA", "L"):
+            img = img.convert("RGBA")
+        return img
+    except Exception:
+        return None
+
+
+def placeholder(asset_type: str, label: str, size: int) -> Image.Image:
+    col = TYPE_COLORS.get(asset_type, (110, 110, 110))
+    img = Image.new("RGB", (size, size), tuple(int(c * 0.35) for c in col))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([size * .2, size * .2, size * .8, size * .8], radius=size // 10,
+                        outline=col, width=max(2, size // 40))
+    text = label.upper()
+    fsize = max(9, int(size * 0.5 / max(4, len(text))))
+    try:
+        font = ImageFont.load_default(size=fsize)
+    except TypeError:
+        font = ImageFont.load_default()
+    d.text((size / 2, size / 2), text, fill=col, font=font, anchor="mm")
+    return img
+
+
+def material_swatch(maps: dict, size: int) -> Image.Image | None:
+    """Fake-lit sphere from basecolor + normal, so materials look like materials."""
+    src = maps.get("basecolor") or maps.get("normal")
+    if not src:
+        return None
+    base = _open_any(src)
+    if base is None:
+        return None
+    base = base.convert("RGB").resize((size, size))
+    if np is None:
+        return base
+    tex = np.asarray(base, dtype=np.float32) / 255.0
+    yy, xx = np.mgrid[-1:1:complex(size), -1:1:complex(size)]
+    r2 = xx ** 2 + yy ** 2
+    mask = r2 <= 0.92 ** 2
+    z = np.sqrt(np.clip(0.92 ** 2 - r2, 0, None)) / 0.92
+    light = np.clip(0.25 + 0.85 * (-0.45 * xx / 0.92 - 0.55 * yy / 0.92 + 0.7 * z), 0, 1.15)
+    shaded = np.clip(tex * light[..., None], 0, 1)
+    bg = np.full_like(tex, 0.16)
+    out = np.where(mask[..., None], shaded, bg)
+    return Image.fromarray((out * 255).astype(np.uint8), "RGB")
+
+
+def make_thumbnail(row, thumb_dir: str, size: int = 256) -> str:
+    """Create (or reuse) the cached thumbnail for an index row; returns its path."""
+    out = thumb_path(thumb_dir, row.id, size)
+    src_mtime = row.mtime or 0
+    if os.path.exists(out) and os.path.getmtime(out) >= src_mtime:
+        return out
+    img = None
+    if row.preview:
+        img = _open_any(row.preview)
+    if img is None and row.type == "material":
+        img = material_swatch(row.maps, size)
+    if img is None and row.type == "hdri":
+        img = _open_any(row.primary_path)
+    if img is None and row.type == "model" and row.maps:
+        img = material_swatch(row.maps, size)
+    if img is None:
+        label = row.subtype if row.type in ("daz", "poser") and row.subtype else \
+            (row.formats[0][1:] if row.formats else row.type)
+        img = placeholder(row.type, label, size)
+    img = img.convert("RGBA") if img.mode != "RGBA" else img
+    canvas = Image.new("RGB", (size, size), (40, 40, 40))
+    img.thumbnail((size, size), Image.LANCZOS)
+    canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2), img)
+    os.makedirs(thumb_dir, exist_ok=True)
+    tmp = out + ".tmp.jpg"
+    canvas.save(tmp, "JPEG", quality=88)
+    os.replace(tmp, out)
+    return out

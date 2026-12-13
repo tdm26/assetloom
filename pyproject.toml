@@ -1,0 +1,15 @@
+[project]
+name = "assetloom"
+version = "0.1.0"
+description = "Local 3D asset library for Blender and DAZ Studio"
+requires-python = ">=3.10"
+dependencies = ["PySide6>=6.6", "Pillow>=10.1", "numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.gui-scripts]
+assetloom = "assetloom.__main__:main"
+
+[tool.setuptools]
+packages = ["assetloom", "assetloom.ui"]

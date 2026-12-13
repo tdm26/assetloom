@@ -1,0 +1,173 @@
+// DAZ Script
+// AssetLoom Listener: run once per DAZ Studio session. While DAZ Studio is open,
+// anything you send from AssetLoom (Send to DAZ) is loaded automatically.
+
+// ---- AssetLoom DAZ bridge core (shared by both scripts) ----
+var ASSETLOOM_QUEUE = "%%ASSETLOOM_QUEUE%%";
+
+function alQueueDir() {
+	if (ASSETLOOM_QUEUE.indexOf("%%") != 0) {
+		return ASSETLOOM_QUEUE;
+	}
+	// not filled in by the app's "Save DAZ Studio scripts": fall back to ~/.assetloom
+	var home = "";
+	try { home = DzDir.homePath(); } catch (e) { home = ""; }
+	if (!home) {
+		try { home = App.getDocumentsPath() + "/.."; } catch (e2) { home = ""; }
+	}
+	return home + "/.assetloom/queue/daz";
+}
+
+function alExt(path) {
+	var i = path.lastIndexOf(".");
+	return i < 0 ? "" : path.substring(i).toLowerCase();
+}
+
+function alReadJob(path) {
+	var f = new DzFile(path);
+	if (!f.open(DzFile.ReadOnly)) {
+		return null;
+	}
+	var txt = f.read();
+	f.close();
+	return JSON.parse(txt);
+}
+
+// Map an AssetLoom PBR map type to Iray Uber / PBRSkin property names
+var AL_IRAY_PROPS = {
+	"basecolor": ["Base Color", "Diffuse Color"],
+	"normal": ["Normal Map"],
+	"roughness": ["Glossy Roughness", "Specular Lobe 1 Roughness"],
+	"metallic": ["Metallic Weight"],
+	"opacity": ["Cutout Opacity", "Opacity Strength"],
+	"emission": ["Emission Color"],
+	"height": ["Displacement Strength"],
+	"ao": [],
+	"specular": ["Glossy Reflectivity", "Dual Lobe Specular Reflectivity"],
+	"translucency": ["Translucency Weight"]
+};
+
+function alApplyMaps(maps) {
+	var node = Scene.getPrimarySelection();
+	if (!node) {
+		return "Select a figure or prop first, then send the material again.";
+	}
+	var obj = node.getObject();
+	if (!obj) {
+		return "The selected node has no geometry.";
+	}
+	var shape = obj.getCurrentShape();
+	var mats = [];
+	var i, n = shape.getNumMaterials();
+	for (i = 0; i < n; i++) {
+		var m = shape.getMaterial(i);
+		if (m.isSelected()) { mats.push(m); }
+	}
+	if (mats.length == 0) {
+		for (i = 0; i < n; i++) { mats.push(shape.getMaterial(i)); }
+	}
+	var imgMgr = App.getImageMgr();
+	var applied = 0;
+	for (var mi = 0; mi < mats.length; mi++) {
+		var mat = mats[mi];
+		for (var kind in maps) {
+			var names = AL_IRAY_PROPS[kind];
+			if (!names) { continue; }
+			for (var pi = 0; pi < names.length; pi++) {
+				var prop = mat.findProperty(names[pi]);
+				if (!prop) { continue; }
+				try {
+					var tex = imgMgr.getImage(maps[kind]);
+					prop.setMap(tex);
+					if (kind == "basecolor" && prop.setColorValue) {
+						prop.setColorValue(new Color(255, 255, 255));
+					}
+					if (kind == "height") { prop.setValue(0.5); }
+					applied++;
+				} catch (e) {
+					print("AssetLoom: could not set " + names[pi] + ": " + e);
+				}
+				break;
+			}
+		}
+	}
+	// glossy layer must be on for roughness maps to show in Iray
+	return "Applied " + applied + " map(s) to " + mats.length + " surface(s) on " + node.getLabel();
+}
+
+function alRunJob(job) {
+	var a = job.asset;
+	var mgr = App.getContentMgr();
+	var ext = alExt(a.primary);
+	if (a.type == "daz" || a.type == "poser") {
+		// merge=true adds to the scene; presets apply to the current selection
+		var ok = mgr.openFile(a.primary, true);
+		return (ok ? "Loaded " : "Could not load ") + a.name;
+	}
+	if (a.type == "model") {
+		var pick = a.primary;
+		for (var i = 0; i < a.files.length; i++) {
+			var e = alExt(a.files[i]);
+			if (e == ".fbx" || e == ".obj" || e == ".dae" || e == ".abc") { pick = a.files[i]; break; }
+		}
+		var ok2 = mgr.importFile(pick);
+		return (ok2 ? "Imported " : "Could not import ") + pick;
+	}
+	if (a.type == "material") {
+		return alApplyMaps(a.maps);
+	}
+	return "AssetLoom: DAZ Studio can't use " + a.type + " assets";
+}
+
+function alProcessQueue() {
+	var qdir = alQueueDir();
+	var dir = new DzDir(qdir);
+	if (!dir.exists()) {
+		return 0;
+	}
+	var files = dir.entryList(["*.json"], DzDir.Files, DzDir.Name);
+	var done = 0;
+	for (var i = 0; i < files.length; i++) {
+		var path = qdir + "/" + files[i];
+		var msg = "";
+		var failed = false;
+		try {
+			var job = alReadJob(path);
+			if (!job) { continue; }
+			msg = alRunJob(job);
+		} catch (e) {
+			msg = "Failed " + files[i] + ": " + e;
+			failed = true;
+		}
+		print("AssetLoom: " + msg);
+		if (failed) {
+			dir.mkdir("failed");
+			dir.rename(files[i], "failed/" + files[i]);
+		} else {
+			dir.remove(files[i]);
+			done++;
+		}
+	}
+	return done;
+}
+// ---- end core ----
+
+(function () {
+	// The timer is parented to the main window so it outlives this script run.
+	var timer = new DzTimer(MainWindow);
+	timer.objectName = "AssetLoomListenerTimer";
+	timer.interval = 1500;
+	timer.singleShot = false;
+	var busy = false;
+	connect(timer, "timeout()", function () {
+		if (busy) { return; }
+		busy = true;
+		try { alProcessQueue(); } catch (e) { print("AssetLoom: " + e); }
+		busy = false;
+	});
+	timer.start();
+	alProcessQueue();
+	print("AssetLoom listener started, watching " + alQueueDir());
+	MessageBox.information("AssetLoom is now listening.\nAssets you send with 'Send to DAZ' "
+		+ "will load into this scene.\n\nQueue: " + alQueueDir(), "AssetLoom", "&OK");
+})();

@@ -1,0 +1,325 @@
+"""Walk library folders and group loose files into assets.
+
+An *asset* is what the user sees as one tile: a PBR material (several maps),
+a model (one or more formats of the same mesh plus its textures), an HDRI, or a
+DAZ Studio content file (.duf) with its thumbnail.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Callable, Iterable
+
+from . import classify as C
+
+SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", "$recycle.bin", ".trash",
+             "system volume information", ".assetloom"}
+TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", "sourceimages"}
+
+
+@dataclass
+class Asset:
+    type: str                      # material | model | hdri | daz | poser
+    name: str
+    root: str                      # library root this was found under
+    dir: str
+    primary: str                   # main file (model file, .duf, .hdr, basecolor map...)
+    files: list[str] = field(default_factory=list)
+    maps: dict[str, str] = field(default_factory=dict)
+    formats: list[str] = field(default_factory=list)
+    preview: str | None = None
+    subtype: str = ""
+    resolution: str = ""
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return hashlib.sha1(os.path.normcase(self.primary).encode("utf-8")).hexdigest()[:16]
+
+    @property
+    def size(self) -> int:
+        total = 0
+        for f in self.files:
+            try:
+                total += os.path.getsize(f)
+            except OSError:
+                pass
+        return total
+
+    @property
+    def mtime(self) -> float:
+        best = 0.0
+        for f in self.files:
+            try:
+                best = max(best, os.path.getmtime(f))
+            except OSError:
+                pass
+        return best
+
+    @property
+    def exts(self) -> list[str]:
+        return sorted({os.path.splitext(f)[1].lower() for f in self.files})
+
+
+def _pretty(name: str) -> str:
+    name = name.replace("_", " ").replace("-", " ").strip()
+    return " ".join(w if w.isupper() and len(w) > 1 else w[:1].upper() + w[1:]
+                    for w in name.split()) or "Untitled"
+
+
+def walk(root: str, include_dsf: bool = False,
+         progress: Callable[[str], None] | None = None,
+         cancelled: Callable[[], bool] | None = None) -> Iterable[tuple[str, list[str]]]:
+    """Yield (directory, [file names]) pairs below root, skipping junk and DAZ data/."""
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        if cancelled and cancelled():
+            return
+        if progress:
+            progress(d)
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        files, subdirs = [], []
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    low = e.name.lower()
+                    if low in SKIP_DIRS or low.startswith("."):
+                        continue
+                    # DAZ "data" folders hold .dsf support files only
+                    if low == "data" and not include_dsf and _looks_like_daz_root(d):
+                        continue
+                    subdirs.append(e.path)
+                elif e.is_file():
+                    files.append(e.name)
+            except OSError:
+                continue
+        yield d, files
+        stack.extend(sorted(subdirs, reverse=True))
+
+
+def _looks_like_daz_root(d: str) -> bool:
+    try:
+        names = {n.lower() for n in os.listdir(d)}
+    except OSError:
+        return False
+    return bool(names & {"runtime", "people", "props", "environments", "light presets",
+                         "render presets", "scenes", "camera presets", "shader presets"})
+
+
+def group_directory(d: str, names: list[str], root: str,
+                    duf_reader: Callable[[str], dict] = C.read_duf_info,
+                    include_dsf: bool = False) -> list[Asset]:
+    """Group the files of a single directory into assets."""
+    assets: list[Asset] = []
+    used: set[str] = set()
+    by_ext: dict[str, list[str]] = defaultdict(list)
+    for n in names:
+        by_ext[os.path.splitext(n)[1].lower()].append(n)
+    lower_names = {n.lower(): n for n in names}
+
+    # ---- DAZ .duf: one asset each, thumbnail next to it
+    for n in sorted(by_ext.get(".duf", [])):
+        p = os.path.join(d, n)
+        stem = n[:-4]
+        thumb = None
+        for cand in (stem + ".tip.png", n + ".png", stem + ".png", stem + ".jpg"):
+            real = lower_names.get(cand.lower())
+            if real:
+                thumb = os.path.join(d, real)
+                used.add(real)
+                break
+        info = duf_reader(p)
+        a = Asset(type="daz", name=_pretty(stem), root=root, dir=d, primary=p,
+                  files=[p] + ([thumb] if thumb else []), preview=thumb,
+                  subtype=C.daz_category(p, info.get("type")), meta=info)
+        a.formats = [".duf"]
+        assets.append(a)
+        used.add(n)
+    for n in sorted(by_ext.get(".dsf", []) if include_dsf else []):
+        p = os.path.join(d, n)
+        assets.append(Asset(type="daz", name=_pretty(n[:-4]), root=root, dir=d, primary=p,
+                            files=[p], subtype="Support File", formats=[".dsf"]))
+        used.add(n)
+
+    # ---- Poser content
+    for ext in C.POSER_EXTS:
+        for n in by_ext.get(ext, []):
+            p = os.path.join(d, n)
+            stem = n[: -len(ext)]
+            thumb = None
+            for cand in (stem + ".png", stem + ".jpg"):
+                real = lower_names.get(cand.lower())
+                if real:
+                    thumb = os.path.join(d, real)
+                    used.add(real)
+            assets.append(Asset(type="poser", name=_pretty(stem), root=root, dir=d, primary=p,
+                                files=[p] + ([thumb] if thumb else []), preview=thumb,
+                                subtype=ext[1:].upper(), formats=[ext]))
+            used.add(n)
+
+    # ---- Models: same stem in several formats = one asset
+    model_groups: dict[str, list[str]] = defaultdict(list)
+    for ext in C.MODEL_EXTS:
+        for n in by_ext.get(ext, []):
+            stem = os.path.splitext(n)[0]
+            key = " ".join(t for t in C.tokens(stem) if not C.RES_RE.match(t)
+                           and not t.startswith("lod"))
+            model_groups[key or stem.lower()].append(n)
+    format_rank = [".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usdz", ".usda",
+                   ".obj", ".abc", ".dae", ".ply", ".stl", ".3ds", ".x3d"]
+    model_assets: list[Asset] = []
+    for key, members in model_groups.items():
+        members.sort(key=lambda n: format_rank.index(os.path.splitext(n)[1].lower())
+                     if os.path.splitext(n)[1].lower() in format_rank else 99)
+        files = [os.path.join(d, n) for n in members]
+        # sidecar .mtl / .bin files
+        for n in members:
+            stem = os.path.splitext(n)[0]
+            for side in (".mtl", ".bin"):
+                real = lower_names.get((stem + side).lower())
+                if real:
+                    files.append(os.path.join(d, real))
+                    used.add(real)
+        a = Asset(type="model", name=_pretty(os.path.splitext(members[0])[0]), root=root,
+                  dir=d, primary=files[0], files=files,
+                  formats=sorted({os.path.splitext(n)[1].lower() for n in members}))
+        used.update(members)
+        model_assets.append(a)
+    assets.extend(model_assets)
+
+    # ---- Images: texture maps, HDRIs, previews
+    mat_groups: dict[str, dict[str, str]] = defaultdict(dict)
+    mat_extra: dict[str, list[str]] = defaultdict(list)
+    previews: list[str] = []
+    hdris: list[str] = []
+    plain: list[str] = []
+    for n in names:
+        if n in used:
+            continue
+        ext = os.path.splitext(n)[1].lower()
+        stem = os.path.splitext(n)[0]
+        if ext == ".hdr":
+            hdris.append(n)
+            continue
+        if ext not in C.IMAGE_EXTS:
+            continue
+        if C.is_preview_name(stem):
+            previews.append(n)
+            continue
+        map_type, key = C.detect_map(stem)
+        if map_type:
+            if map_type in mat_groups[key]:
+                mat_extra[key].append(n)      # second variant/resolution of the map
+            else:
+                mat_groups[key][map_type] = n
+        elif ext == ".exr":
+            hdris.append(n)
+        else:
+            plain.append(n)
+
+    # HDRIs: tonemapped preview = plain image with the same key
+    plain_by_key = {C.detect_map(os.path.splitext(n)[0])[1]: n for n in plain}
+    for n in sorted(hdris):
+        p = os.path.join(d, n)
+        stem = os.path.splitext(n)[0]
+        key = C.detect_map(stem)[1]
+        prev = plain_by_key.pop(key, None)
+        files = [p]
+        if prev:
+            files.append(os.path.join(d, prev))
+            plain.remove(prev)
+        a = Asset(type="hdri", name=_pretty(key or stem), root=root, dir=d, primary=p,
+                  files=files, preview=os.path.join(d, prev) if prev else None,
+                  resolution=C.size_tag(stem) or "", formats=[os.path.splitext(n)[1].lower()])
+        assets.append(a)
+
+    # Materials: need a colour map or at least two maps
+    mat_assets: list[Asset] = []
+    for key, maps in mat_groups.items():
+        if len(maps) < 2 and "basecolor" not in maps and "normal" not in maps:
+            # a lone roughness/ao map is not useful on its own; keep as loose file
+            continue
+        primary_name = maps.get("basecolor") or maps.get("normal") or next(iter(maps.values()))
+        files = [os.path.join(d, n) for n in maps.values()]
+        files += [os.path.join(d, n) for n in mat_extra.get(key, [])]
+        a = Asset(type="material", name=_pretty(key or os.path.splitext(primary_name)[0]),
+                  root=root, dir=d, primary=os.path.join(d, primary_name), files=files,
+                  maps={m: os.path.join(d, n) for m, n in maps.items()},
+                  resolution=C.size_tag(primary_name) or "",
+                  formats=sorted({os.path.splitext(n)[1].lower() for n in maps.values()}))
+        mat_assets.append(a)
+
+    # Previews: match by key, otherwise to the only asset in the folder
+    for n in previews:
+        p = os.path.join(d, n)
+        pkey = " ".join(t for t in C.tokens(os.path.splitext(n)[0])
+                        if t.rstrip("0123456789") not in C.PREVIEW_WORDS
+                        and not C.RES_RE.match(t))
+        target = None
+        for a in model_assets + mat_assets + [x for x in assets if x.type == "hdri"]:
+            akey = " ".join(t for t in C.tokens(a.name) if not C.RES_RE.match(t))
+            if pkey and (pkey == akey or pkey in akey or akey in pkey):
+                target = a
+                break
+        candidates = model_assets + mat_assets
+        if target is None and len(candidates) == 1:
+            target = candidates[0]
+        if target is not None and target.preview is None:
+            target.preview = p
+            target.files.append(p)
+
+    # One model + materials in the same folder: the textures belong to the model
+    # (only sets whose name matches the model, or a lone set next to a lone model;
+    # a Downloads folder full of unrelated materials must stay as separate assets)
+    if len(model_assets) == 1 and mat_assets:
+        m = model_assets[0]
+        mkey = set(C.tokens(m.name))
+        owned = [x for x in mat_assets if mkey & set(C.tokens(x.name))]
+        if not owned and len(mat_assets) == 1:
+            owned = list(mat_assets)
+        for mat in owned:
+            m.files.extend(f for f in mat.files if f not in m.files)
+            if not m.maps:
+                m.maps = dict(mat.maps)
+            m.meta.setdefault("materials", []).append({"name": mat.name, "maps": mat.maps})
+        mat_assets = [x for x in mat_assets if x not in owned]
+    assets.extend(mat_assets)
+    return assets
+
+
+def scan_root(root: str, include_dsf: bool = False,
+              progress: Callable[[str], None] | None = None,
+              cancelled: Callable[[], bool] | None = None,
+              duf_reader: Callable[[str], dict] = C.read_duf_info) -> list[Asset]:
+    root = os.path.abspath(root)
+    out: list[Asset] = []
+    for d, names in walk(root, include_dsf, progress, cancelled):
+        out.extend(group_directory(d, names, root, duf_reader, include_dsf))
+    # Models whose textures live in a "textures"/"maps" subfolder
+    by_dir: dict[str, list[Asset]] = defaultdict(list)
+    for a in out:
+        by_dir[a.dir].append(a)
+    absorbed: set[int] = set()
+    for d, items in by_dir.items():
+        if os.path.basename(d).lower() not in TEXTURE_SUBDIRS:
+            continue
+        parent = os.path.dirname(d)
+        parent_models = [a for a in by_dir.get(parent, []) if a.type == "model"]
+        if len(parent_models) != 1:
+            continue
+        model = parent_models[0]
+        for a in items:
+            if a.type != "material":
+                continue
+            model.files.extend(f for f in a.files if f not in model.files)
+            if not model.maps:
+                model.maps = dict(a.maps)
+            model.meta.setdefault("materials", []).append({"name": a.name, "maps": a.maps})
+            absorbed.add(id(a))
+    return [a for a in out if id(a) not in absorbed]
