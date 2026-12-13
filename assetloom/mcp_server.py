@@ -52,8 +52,9 @@ def search_assets(query: str = "", asset_type: str = "", limit: int = 25) -> lis
     """Search the local asset library.
 
     query: free words plus Pro Search filters, e.g. 'oak type:material res:4k',
-           'type:daz cat:pose -sitting', 'has:normal color:red', 'tag:hero is:fav'.
-    asset_type: optional material | model | hdri | daz | poser.
+           'type:daz cat:pose -sitting', 'has:normal color:red', 'tag:hero is:fav',
+           'type:image', 'is:tileable'.
+    asset_type: optional material | model | hdri | image | daz | poser.
     """
     types = [asset_type] if asset_type else None
     rows = idx().search(query, types=types, limit=max(1, min(limit, 200)))
@@ -68,6 +69,8 @@ def get_asset(asset_id: str) -> dict:
     d["files"] = r.files
     d["map_files"] = r.maps
     d["preview"] = r.preview
+    d["resolutions"] = {k: v for k, v in (r.meta.get("res_maps") or {}).items()}
+    d["related"] = [{"id": x.id, "name": x.name, "type": x.type} for x in idx().related(r)]
     return d
 
 
@@ -90,13 +93,20 @@ def list_collections() -> list[dict]:
 
 
 @mcp.tool()
-def send_to_blender(asset_id: str, assign_to_selection: bool = True) -> str:
+def send_to_blender(asset_id: str, assign_to_selection: bool = True, resolution: str = "",
+                    mapping: str = "UV", displacement: str = "NORMAL", scale: float = 1.0) -> str:
     """Import an asset into the running Blender (materials, models, HDRIs).
-    Materials go onto the selected objects when assign_to_selection is true."""
+    Materials go onto the selected objects when assign_to_selection is true.
+    resolution: '1K', '2K'... when the material has several sets (see get_asset).
+    mapping: UV | BOX | OBJECT. displacement: NORMAL | BUMP | DISPLACE."""
     r = _row(asset_id)
     if r.type not in ("material", "model", "hdri"):
         return "Blender can't import %s assets; use send_to_daz." % r.type
-    bridge.send(r, "blender", {"assign": "selected" if assign_to_selection else "none"})
+    opts = {"assign": "selected" if assign_to_selection else "none",
+            "mapping": mapping.upper(), "displacement": displacement.upper(), "scale": scale}
+    if resolution and resolution.upper() in (r.meta.get("res_maps") or {}):
+        opts["resolution"] = resolution.upper()
+    bridge.send(r, "blender", opts)
     idx().touch(r.id)
     return "Queued %s for Blender." % r.name
 

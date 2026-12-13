@@ -23,7 +23,7 @@ TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", 
 
 @dataclass
 class Asset:
-    type: str                      # material | model | hdri | daz | poser
+    type: str                      # material | model | hdri | image | daz | poser
     name: str
     root: str                      # library root this was found under
     dir: str
@@ -240,7 +240,8 @@ def group_directory(d: str, names: list[str], root: str,
     assets.extend(model_assets)
 
     # ---- Images: texture maps, HDRIs, previews
-    mat_groups: dict[str, dict[str, str]] = defaultdict(dict)
+    # key -> resolution -> map type -> file name
+    mat_res: dict[str, dict[str, dict[str, str]]] = defaultdict(lambda: defaultdict(dict))
     mat_extra: dict[str, list[str]] = defaultdict(list)
     previews: list[str] = []
     hdris: list[str] = []
@@ -260,20 +261,39 @@ def group_directory(d: str, names: list[str], root: str,
             previews.append(n)
             continue
         if map_type:
-            if map_type in mat_groups[key]:
-                cur = mat_groups[key][map_type]
+            res = C.size_tag(stem) or ""
+            slot = mat_res[key][res]
+            if map_type in slot:
+                cur = slot[map_type]
                 # Blender wants OpenGL normals: prefer NormalGL over NormalDX
                 if map_type == "normal" and C.is_directx_normal(cur) and not C.is_directx_normal(n):
-                    mat_groups[key][map_type] = n
+                    slot[map_type] = n
                     mat_extra[key].append(cur)
                 else:
-                    mat_extra[key].append(n)      # second variant/resolution of the map
+                    mat_extra[key].append(n)      # second variant of the map (format, DX...)
             else:
-                mat_groups[key][map_type] = n
+                slot[map_type] = n
         elif ext == ".exr":
             hdris.append(n)
         else:
             plain.append(n)
+    mat_groups: dict[str, dict[str, str]] = {}
+    mat_resolutions: dict[str, dict[str, dict[str, str]]] = {}
+    for key, by_res in mat_res.items():
+        # the default set: 2K if there is one, else the closest smaller, else the smallest
+        order = sorted(by_res, key=_res_value)
+        pick = None
+        for r in order:
+            if _res_value(r) <= 2048:
+                pick = r
+        if pick is None:
+            pick = order[0]
+        mat_groups[key] = dict(by_res[pick])
+        if len(by_res) > 1:
+            mat_resolutions[key] = {r: dict(by_res[r]) for r in order}
+            for r in order:
+                if r != pick:
+                    mat_extra[key].extend(by_res[r].values())
 
     # HDRIs: tonemapped preview = plain image with the same key
     plain_by_key = {C.detect_map(os.path.splitext(n)[0])[1]: n for n in plain}
@@ -293,18 +313,26 @@ def group_directory(d: str, names: list[str], root: str,
 
     # Materials: need a colour map or at least two maps
     mat_assets: list[Asset] = []
+    loose_maps: list[str] = []
     for key, maps in mat_groups.items():
         if len(maps) < 2 and "basecolor" not in maps and "normal" not in maps:
-            # a lone roughness/ao map is not useful on its own; keep as loose file
+            # a lone roughness/ao map is not a material; it is listed as an image
+            loose_maps.extend(maps.values())
+            loose_maps.extend(mat_extra.get(key, []))
             continue
         primary_name = maps.get("basecolor") or maps.get("normal") or next(iter(maps.values()))
         files = [os.path.join(d, n) for n in maps.values()]
         files += [os.path.join(d, n) for n in mat_extra.get(key, [])]
+        resmaps = mat_resolutions.get(key)
+        res_label = ", ".join(r for r in resmaps if r) if resmaps else (C.size_tag(primary_name) or "")
         a = Asset(type="material", name=_pretty(key or os.path.splitext(primary_name)[0]),
                   root=root, dir=d, primary=os.path.join(d, primary_name), files=files,
                   maps={m: os.path.join(d, n) for m, n in maps.items()},
-                  resolution=C.size_tag(primary_name) or "",
+                  resolution=res_label,
                   formats=sorted({os.path.splitext(n)[1].lower() for n in maps.values()}))
+        if resmaps:
+            a.meta["res_maps"] = {r or "default": {m: os.path.join(d, n) for m, n in mm.items()}
+                                  for r, mm in resmaps.items()}
         mat_assets.append(a)
 
     # Previews: match by key, otherwise to the only asset in the folder
@@ -342,7 +370,31 @@ def group_directory(d: str, names: list[str], root: str,
             m.meta.setdefault("materials", []).append({"name": mat.name, "maps": mat.maps})
         mat_assets = [x for x in mat_assets if x not in owned]
     assets.extend(mat_assets)
+
+    # Loose images (a single map, a decal, a reference photo) are assets too, unless
+    # the folder is DAZ / Poser content, where pictures are thumbnails and textures
+    # that belong to the .duf files.
+    if not any(a.type in ("daz", "poser") for a in assets) and not _is_daz_dir(d):
+        for n in sorted(plain + loose_maps):
+            p = os.path.join(d, n)
+            stem, ext = os.path.splitext(n)
+            assets.append(Asset(type="image", name=_pretty(stem), root=root, dir=d, primary=p,
+                                files=[p], preview=p, subtype=(C.detect_map(stem)[0] or ""),
+                                resolution=C.size_tag(stem) or "", formats=[ext.lower()]))
     return assets
+
+
+def _res_value(tag: str) -> int:
+    """'2K' -> 2048, '' -> 0 (unknown sorts first)."""
+    t = (tag or "").upper()
+    if t.endswith("K") and t[:-1].isdigit():
+        return int(t[:-1]) * 1024
+    return 0
+
+
+def _is_daz_dir(d: str) -> bool:
+    parts = {p.lower() for p in d.replace("\\", "/").split("/")}
+    return bool(parts & {"runtime", "data", "people", "props", "environments"})
 
 
 def scan_root(root: str, include_dsf: bool = False,

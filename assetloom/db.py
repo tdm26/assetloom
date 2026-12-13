@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS asset_colors (     -- dominant colour, filled by thum
     asset_id TEXT PRIMARY KEY,
     r INTEGER, g INTEGER, b INTEGER
 );
+CREATE TABLE IF NOT EXISTS asset_props (      -- facts measured from the images
+    asset_id TEXT PRIMARY KEY,
+    tileable INTEGER                              -- 1 seamless, 0 not, NULL unknown
+);
 CREATE TABLE IF NOT EXISTS duf_cache (        -- avoids re-reading .duf over the network
     path TEXT PRIMARY KEY,
     size INTEGER, mtime REAL, info TEXT
@@ -168,7 +172,7 @@ class Index:
                subtype: str | None = None, ext: str | None = None,
                library_id: int | None = None, favorites: bool = False,
                sort: str = "name", limit: int = 20000, collection_id: int | None = None,
-               dir_prefix: str | None = None) -> list[Row]:
+               dir_prefix: str | None = None, tileable: bool | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
         q = parse_query(text)
         sql = ["SELECT a.*, u.favorite, u.tags FROM assets a "
@@ -194,9 +198,15 @@ class Index:
         if exts:
             where.append("(" + " OR ".join("(' ' || a.exts || ' ') LIKE ?" for _ in exts) + ")")
             args += ["% " + e.lower() + " %" for e in exts]
-        if q.resolutions:
-            where.append("UPPER(a.resolution) IN (%s)" % ",".join("?" * len(q.resolutions)))
-            args += q.resolutions
+        if q.resolutions:   # an asset can hold several sets: "1K, 2K, 4K"
+            where.append("(" + " OR ".join(
+                "(',' || REPLACE(UPPER(a.resolution), ' ', '') || ',') LIKE ?"
+                for _ in q.resolutions) + ")")
+            args += ["%," + r.upper() + ",%" for r in q.resolutions]
+        tile = q.tileable if q.tileable is not None else tileable
+        if tile is not None:
+            where.append("a.id IN (SELECT asset_id FROM asset_props WHERE tileable = ?)")
+            args.append(1 if tile else 0)
         for t in q.tags:
             where.append("(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?")
             args.append("%," + t.lower() + "%")
@@ -347,6 +357,48 @@ class Index:
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO asset_colors VALUES (?,?,?,?)",
                               (asset_id, *rgb))
+
+    def set_tileable(self, asset_id: str, tileable: bool | None) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO asset_props(asset_id, tileable) VALUES (?,?)",
+                          (asset_id, None if tileable is None else int(tileable)))
+        self.conn.commit()
+
+    def has_props(self, asset_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM asset_props WHERE asset_id=?",
+                                 (asset_id,)).fetchone() is not None
+
+    def tileable(self, asset_id: str) -> bool | None:
+        r = self.conn.execute("SELECT tileable FROM asset_props WHERE asset_id=?",
+                              (asset_id,)).fetchone()
+        return None if r is None or r[0] is None else bool(r[0])
+
+    def dir_counts(self, library_id: int) -> dict[str, int]:
+        """Assets per folder of a library (only direct children; the UI sums up)."""
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT dir, COUNT(*) FROM assets WHERE library_id=? GROUP BY dir", (library_id,))}
+
+    def related(self, row: "Row", limit: int = 12) -> list["Row"]:
+        """Assets that belong with this one: same base name (a model and its material,
+        other resolutions or variants), or the other assets in a single-asset folder."""
+        import re as _re
+        base = _re.split(r"[_\-\s]+", row.name.strip())
+        stem = base[0] if base else row.name
+        if len(stem) < 4 and len(base) > 1:
+            stem = " ".join(base[:2])
+        out = []
+        for r in self.conn.execute(
+                "SELECT a.*, u.favorite, u.tags FROM assets a LEFT JOIN user_data u "
+                "ON u.asset_id=a.id WHERE a.id != ? AND (a.name LIKE ? OR a.dir = ?) "
+                "ORDER BY (a.dir = ?) DESC, a.name LIMIT ?",
+                (row.id, stem + "%", row.dir, row.dir, limit * 4)):
+            rr = self._row(r)
+            if rr.dir == row.dir and not rr.name.lower().startswith(stem.lower()):
+                # same folder, different name: only related in small folders
+                continue
+            out.append(rr)
+            if len(out) >= limit:
+                break
+        return out
 
     def has_color(self, asset_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM asset_colors WHERE asset_id=?",

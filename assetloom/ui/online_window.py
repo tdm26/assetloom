@@ -26,7 +26,10 @@ class _Task(QRunnable):
         self.fn = fn
 
     def run(self):
-        self.fn()
+        try:
+            self.fn()
+        except RuntimeError:     # window closed while a request was still running
+            pass
 
 
 class OnlineWindow(QDialog):

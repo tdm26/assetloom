@@ -1,344 +1,95 @@
 """AssetLoom Bridge for Blender.
 
-Watches the AssetLoom job queue (~/.assetloom/queue/blender) and imports what
-the AssetLoom app sends: PBR materials (full Principled BSDF node tree), models
-(FBX, OBJ, glTF, USD, Alembic, STL, PLY, DAE, .blend) and HDRIs (world setup).
+* Drag a tile from the AssetLoom app onto the 3D viewport: a material lands on
+  the object (and material slot) under the mouse, a model is placed on the
+  surface you dropped it on, an HDRI becomes the world. The "Import AssetLoom
+  Asset" panel (bottom left, or F9) changes mapping, displacement, scale and
+  material reuse afterwards.
+* Browse your AssetLoom library in the sidebar (N > AssetLoom): search, filter,
+  and Apply / Import with the resolution you want.
+* "Send to Blender" in the app still works through the job queue
+  (~/.assetloom/queue/blender).
 """
 
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 1, 0),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
-    "location": "View3D > Sidebar > AssetLoom",
-    "description": "Import materials, models and HDRIs sent from the AssetLoom library app",
+    "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
+    "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
     "category": "Import-Export",
 }
 
 import json
 import os
-import time
+import sqlite3
 import traceback
 
 import bpy
-from bpy.props import BoolProperty, FloatProperty, StringProperty
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
+                       FloatVectorProperty, IntProperty, StringProperty)
 
-DEFAULT_QUEUE = os.path.join(os.path.expanduser("~"), ".assetloom", "queue", "blender")
-NON_COLOR = {"normal", "roughness", "gloss", "metallic", "specular", "ao", "height",
-             "opacity", "arm", "translucency"}
+from . import core
+from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
+                   _material_has_images)
+
+ADDON = __package__ or __name__
+DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".assetloom")
 _state = {"last": "", "count": 0}
+
+MAPPING_ITEMS = [
+    ("UV", "UV", "Use the object's UV map"),
+    ("BOX", "Box", "Tri-planar projection; works on objects without good UVs"),
+    ("OBJECT", "Object", "Flat projection in object space"),
+]
+DISP_ITEMS = [
+    ("NORMAL", "Normal Only", "Normal map only (fastest)"),
+    ("BUMP", "Bump", "Height map as bump on top of the normal map"),
+    ("DISPLACE", "Displacement", "True displacement from the height map (Cycles)"),
+]
 
 
 def prefs():
     try:
-        return bpy.context.preferences.addons[__name__].preferences
+        return bpy.context.preferences.addons[ADDON].preferences
     except (KeyError, AttributeError):
         return None
 
 
-def queue_dir():
+def home_dir():
     p = prefs()
-    return bpy.path.abspath(p.queue_dir) if p and p.queue_dir else DEFAULT_QUEUE
+    if p and p.home_dir:
+        return bpy.path.abspath(p.home_dir)
+    return os.environ.get("ASSETLOOM_HOME") or DEFAULT_HOME
 
 
-# ------------------------------------------------------------------ materials
-def _img(path, non_color):
-    img = bpy.data.images.load(path, check_existing=True)
-    if non_color:
-        try:
-            img.colorspace_settings.name = "Non-Color"
-        except TypeError:
-            pass
-    return img
+def queue_dir():
+    return os.path.join(home_dir(), "queue", "blender")
 
 
-def _socket(node, *names):
-    for n in names:
-        s = node.inputs.get(n)
-        if s is not None:
-            return s
-    return None
-
-
-def build_material(name, maps, displacement=True):
-    """Create a Principled BSDF material from a {map_type: path} dict."""
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nodes, links = nt.nodes, nt.links
-    for n in list(nodes):
-        nodes.remove(n)
-    out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (900, 0)
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (500, 0)
-    links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-    coord = nodes.new("ShaderNodeTexCoord")
-    coord.location = (-900, 0)
-    mapping = nodes.new("ShaderNodeMapping")
-    mapping.location = (-700, 0)
-    links.new(coord.outputs["UV"], mapping.inputs["Vector"])
-
-    y = 400
-    tex = {}
-    for kind in ("basecolor", "ao", "metallic", "specular", "roughness", "gloss", "arm",
-                 "normal", "height", "opacity", "emission", "translucency"):
-        path = maps.get(kind)
-        if not path or not os.path.isfile(path):
-            continue
-        t = nodes.new("ShaderNodeTexImage")
-        t.label = kind
-        t.image = _img(path, kind in NON_COLOR)
-        t.location = (-400, y)
-        y -= 280
-        links.new(mapping.outputs["Vector"], t.inputs["Vector"])
-        tex[kind] = t
-
-    if "basecolor" in tex:
-        color_out = tex["basecolor"].outputs["Color"]
-        if "ao" in tex:
-            mix = nodes.new("ShaderNodeMix")
-            mix.data_type = "RGBA"
-            mix.blend_type = "MULTIPLY"
-            mix.location = (150, 350)
-            mix.inputs[0].default_value = 1.0
-            links.new(color_out, mix.inputs[6])
-            links.new(tex["ao"].outputs["Color"], mix.inputs[7])
-            color_out = mix.outputs[2]
-        links.new(color_out, bsdf.inputs["Base Color"])
-    if "arm" in tex:   # packed: R=AO G=Roughness B=Metallic
-        sep = nodes.new("ShaderNodeSeparateColor")
-        sep.location = (150, 100)
-        links.new(tex["arm"].outputs["Color"], sep.inputs["Color"])
-        if "roughness" not in tex:
-            links.new(sep.outputs[1], bsdf.inputs["Roughness"])
-        if "metallic" not in tex:
-            links.new(sep.outputs[2], bsdf.inputs["Metallic"])
-    if "metallic" in tex:
-        links.new(tex["metallic"].outputs["Color"], bsdf.inputs["Metallic"])
-    if "roughness" in tex:
-        links.new(tex["roughness"].outputs["Color"], bsdf.inputs["Roughness"])
-    elif "gloss" in tex:
-        inv = nodes.new("ShaderNodeInvert")
-        inv.location = (150, -50)
-        links.new(tex["gloss"].outputs["Color"], inv.inputs["Color"])
-        links.new(inv.outputs["Color"], bsdf.inputs["Roughness"])
-    if "specular" in tex and "metallic" not in tex:
-        s = _socket(bsdf, "Specular IOR Level", "Specular")
-        if s:
-            links.new(tex["specular"].outputs["Color"], s)
-    if "normal" in tex:
-        nm = nodes.new("ShaderNodeNormalMap")
-        nm.location = (150, -300)
-        # DirectX normal maps have an inverted green channel
-        stem = os.path.splitext(os.path.basename(maps["normal"]))[0].lower()
-        toks = stem.replace("-", "_").replace(" ", "_").split("_")
-        if "dx" in toks or any(t.endswith(("normaldx", "nordx", "nrmdx")) for t in toks):
-            sep = nodes.new("ShaderNodeSeparateColor")
-            inv = nodes.new("ShaderNodeMath")
-            inv.operation = "SUBTRACT"
-            inv.inputs[0].default_value = 1.0
-            comb = nodes.new("ShaderNodeCombineColor")
-            sep.location, inv.location, comb.location = (-100, -500), (0, -560), (100, -500)
-            links.new(tex["normal"].outputs["Color"], sep.inputs["Color"])
-            links.new(sep.outputs[0], comb.inputs[0])
-            links.new(sep.outputs[1], inv.inputs[1])
-            links.new(inv.outputs[0], comb.inputs[1])
-            links.new(sep.outputs[2], comb.inputs[2])
-            links.new(comb.outputs["Color"], nm.inputs["Color"])
-        else:
-            links.new(tex["normal"].outputs["Color"], nm.inputs["Color"])
-        links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
-    if "height" in tex and displacement:
-        disp = nodes.new("ShaderNodeDisplacement")
-        disp.location = (600, -400)
-        disp.inputs["Scale"].default_value = 0.05
-        disp.inputs["Midlevel"].default_value = 0.5
-        links.new(tex["height"].outputs["Color"], disp.inputs["Height"])
-        links.new(disp.outputs["Displacement"], out.inputs["Displacement"])
-        try:
-            mat.displacement_method = "BOTH"
-        except (AttributeError, TypeError):
-            pass
-    if "opacity" in tex:
-        links.new(tex["opacity"].outputs["Color"], bsdf.inputs["Alpha"])
-        for attr, val in (("blend_method", "HASHED"), ("surface_render_method", "DITHERED")):
-            try:
-                setattr(mat, attr, val)
-            except (AttributeError, TypeError):
-                pass
-    if "emission" in tex:
-        s = _socket(bsdf, "Emission Color", "Emission")
-        if s:
-            links.new(tex["emission"].outputs["Color"], s)
-        st = _socket(bsdf, "Emission Strength")
-        if st:
-            st.default_value = 1.0
-    if "translucency" in tex:
-        s = _socket(bsdf, "Transmission Weight", "Transmission")
-        if s:
-            links.new(tex["translucency"].outputs["Color"], s)
-    return mat
-
-
-def _mesh_targets(context, assign):
-    if assign == "none":
-        return []
-    sel = [o for o in context.selected_objects if o.type == "MESH"]
-    if sel or assign == "selected":
-        return sel
-    return []
-
-
-def import_material(job, context):
-    a = job["asset"]
-    mat = build_material(a["name"], a.get("maps", {}))
-    assign = job.get("options", {}).get("assign", "selected")
-    targets = _mesh_targets(context, assign)
-    if not targets and assign == "new_plane":
-        bpy.ops.mesh.primitive_plane_add(size=2)
-        targets = [context.active_object]
-    for o in targets:
-        if o.data.materials:
-            o.data.materials[0] = mat
-        else:
-            o.data.materials.append(mat)
-    mat.use_fake_user = not targets
-    return "Material '%s'%s" % (mat.name, (" on %d object(s)" % len(targets)) if targets else
-                                " created (select an object and use it from the material slot)")
-
-
-# ------------------------------------------------------------------ models
-def _pick_model_file(asset):
-    order = [".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usdz", ".usda", ".obj",
-             ".abc", ".dae", ".ply", ".stl", ".x3d"]
-    files = [f for f in asset["files"] if os.path.splitext(f)[1].lower() in order]
-    files.sort(key=lambda f: order.index(os.path.splitext(f)[1].lower()))
-    return files[0] if files else asset["primary"]
-
-
-def _append_blend(path):
-    with bpy.data.libraries.load(path, link=False) as (src, dst):
-        if src.collections:
-            dst.collections = list(src.collections)
-        else:
-            dst.objects = list(src.objects)
-    coll = bpy.context.scene.collection
-    new = []
-    if dst.collections:
-        # only link top-level collections
-        children = {c for col in dst.collections if col for c in col.children}
-        for col in dst.collections:
-            if col and col not in children:
-                coll.children.link(col)
-                new += list(col.all_objects)
-    else:
-        for o in dst.objects:
-            if o:
-                coll.objects.link(o)
-                new.append(o)
-    return new
-
-
-def import_file(path):
-    ext = os.path.splitext(path)[1].lower()
-    before = set(bpy.data.objects)
-    ops = bpy.ops
-    if ext == ".blend":
-        return _append_blend(path)
-    if ext == ".fbx":
-        ops.import_scene.fbx(filepath=path)
-    elif ext == ".obj":
-        ops.wm.obj_import(filepath=path)
-    elif ext in (".gltf", ".glb"):
-        ops.import_scene.gltf(filepath=path)
-    elif ext in (".usd", ".usda", ".usdc", ".usdz"):
-        ops.wm.usd_import(filepath=path)
-    elif ext == ".abc":
-        ops.wm.alembic_import(filepath=path, as_background_job=False)
-    elif ext == ".stl":
-        ops.wm.stl_import(filepath=path)
-    elif ext == ".ply":
-        ops.wm.ply_import(filepath=path)
-    elif ext == ".dae":
-        ops.wm.collada_import(filepath=path)
-    elif ext == ".x3d":
-        ops.import_scene.x3d(filepath=path)
-    else:
-        raise RuntimeError("No Blender importer for %s" % ext)
-    return [o for o in bpy.data.objects if o not in before]
-
-
-def _material_has_images(mat):
-    if not mat or not mat.use_nodes:
-        return False
-    return any(n.type == "TEX_IMAGE" and n.image and n.image.has_data is not False
-               for n in mat.node_tree.nodes)
-
-
-def import_model(job, context):
-    a = job["asset"]
-    path = _pick_model_file(a)
-    new = import_file(path)
-    meshes = [o for o in new if o.type == "MESH"]
-    applied = 0
-    if a.get("maps") and meshes:
-        # give untextured meshes the PBR set that shipped with the model
-        mats = a.get("materials") or [{"name": a["name"], "maps": a["maps"]}]
-        built = None
-        for o in meshes:
-            if any(_material_has_images(s.material) for s in o.material_slots):
-                continue
-            if built is None:
-                built = build_material(mats[0]["name"], mats[0]["maps"], displacement=False)
-            if o.data.materials:
-                for i in range(len(o.data.materials)):
-                    o.data.materials[i] = built
-            else:
-                o.data.materials.append(built)
-            applied += 1
-    for o in context.selected_objects:
-        o.select_set(False)
-    for o in new:
-        try:
-            o.select_set(True)
-        except RuntimeError:
-            pass
-    if new:
-        context.view_layer.objects.active = new[0]
-    msg = "Imported %s (%d object(s))" % (os.path.basename(path), len(new))
-    if applied:
-        msg += ", textured %d mesh(es)" % applied
-    return msg
-
-
-# ------------------------------------------------------------------ hdri
-def import_hdri(job, context):
-    a = job["asset"]
-    scene = context.scene
-    world = scene.world or bpy.data.worlds.new("World")
-    scene.world = world
-    world.use_nodes = True
-    nt = world.node_tree
-    for n in list(nt.nodes):
-        nt.nodes.remove(n)
-    coord = nt.nodes.new("ShaderNodeTexCoord")
-    mapping = nt.nodes.new("ShaderNodeMapping")
-    env = nt.nodes.new("ShaderNodeTexEnvironment")
-    bg = nt.nodes.new("ShaderNodeBackground")
-    out = nt.nodes.new("ShaderNodeOutputWorld")
-    for i, n in enumerate((coord, mapping, env, bg, out)):
-        n.location = (-800 + i * 250, 0)
-    env.image = bpy.data.images.load(a["primary"], check_existing=True)
-    nt.links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
-    nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
-    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
-    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
-    world.name = a["name"]
-    return "World HDRI set to %s (rotate it with the Mapping node's Z rotation)" % a["name"]
-
-
-HANDLERS = {"material": import_material, "model": import_model, "hdri": import_hdri}
+# ------------------------------------------------------------------ apply
+def apply_asset(asset, context, *, target=None, slot=None, location=None, resolution="",
+                mapping="UV", disp_mode="NORMAL", scale=1.0, reuse=True, assign="selected"):
+    kind = asset.get("type")
+    if kind == "material":
+        mat, reused = core.get_material(asset, resolution, mapping, disp_mode, scale, reuse)
+        targets = [target] if target is not None else core.mesh_targets(context, assign)
+        if not targets and assign == "new_plane":
+            bpy.ops.mesh.primitive_plane_add(size=2)
+            targets = [context.active_object]
+        done = [o for o in targets if core.assign_material(o, mat, slot if target else None)]
+        mat.use_fake_user = not done
+        if done:
+            names = ", ".join(o.name for o in done[:3]) + ("..." if len(done) > 3 else "")
+            return "Applied '%s' to %s" % (mat.name, names)
+        return "Material '%s' %s (select an object, or drop it onto one)" % (
+            mat.name, "reused" if reused else "created")
+    if kind == "model":
+        return core.import_model(asset, context, location=location, reuse=reuse)
+    if kind == "hdri":
+        return core.set_world_hdri(asset, context)
+    raise RuntimeError("Blender can't import %s assets" % kind)
 
 
 # ------------------------------------------------------------------ queue
@@ -357,12 +108,15 @@ def _context_override():
 def run_job(path):
     with open(path, "r", encoding="utf-8") as fh:
         job = json.load(fh)
-    handler = HANDLERS.get(job["asset"]["type"])
-    if handler is None:
-        raise RuntimeError("Blender can't import %s assets" % job["asset"]["type"])
-    override = _context_override()
-    with bpy.context.temp_override(**override):
-        return handler(job, bpy.context)
+    opts = job.get("options", {})
+    p = prefs()
+    with bpy.context.temp_override(**_context_override()):
+        return apply_asset(
+            job["asset"], bpy.context, resolution=opts.get("resolution", ""),
+            mapping=opts.get("mapping", p.mapping if p else "UV"),
+            disp_mode=opts.get("displacement", p.displacement if p else "NORMAL"),
+            scale=opts.get("scale", 1.0), reuse=opts.get("reuse", True),
+            assign=opts.get("assign", "selected"))
 
 
 def process_queue():
@@ -375,8 +129,7 @@ def process_queue():
             continue
         path = os.path.join(qdir, name)
         try:
-            msg = run_job(path)
-            _state["last"] = msg
+            _state["last"] = run_job(path)
             done += 1
         except Exception as exc:
             traceback.print_exc()
@@ -390,9 +143,17 @@ def process_queue():
     if done:
         _state["count"] += done
         print("[AssetLoom]", _state["last"])
-        for area in bpy.context.screen.areas if bpy.context.screen else []:
-            area.tag_redraw()
+        _redraw()
     return done
+
+
+def _redraw():
+    try:
+        for win in bpy.context.window_manager.windows:
+            for area in win.screen.areas:
+                area.tag_redraw()
+    except Exception:
+        pass
 
 
 def _move_failed(path):
@@ -415,7 +176,286 @@ def _timer():
     return max(0.25, p.interval if p else 1.0)
 
 
-# ------------------------------------------------------------------ UI
+# ------------------------------------------------------------------ library (read only)
+class Library:
+    """Reads the AssetLoom index (SQLite) that the app keeps up to date."""
+    BLENDER_TYPES = ("material", "model", "hdri")
+
+    def __init__(self):
+        self.results = []
+        self.libs = []
+        self.previews = None
+        self.error = ""
+
+    def db_path(self):
+        return os.path.join(home_dir(), "library.sqlite")
+
+    def _conn(self):
+        if not os.path.isfile(self.db_path()):
+            raise FileNotFoundError(self.db_path())
+        uri = "file:%s?mode=ro" % self.db_path().replace("\\", "/")
+        c = sqlite3.connect(uri, uri=True, timeout=2)
+        c.row_factory = sqlite3.Row
+        return c
+
+    def load_libraries(self):
+        try:
+            c = self._conn()
+            self.libs = [(str(r["id"]), r["name"] or r["path"]) for r in
+                         c.execute("SELECT id, name, path FROM libraries ORDER BY name")]
+            c.close()
+        except Exception as exc:
+            self.libs, self.error = [], str(exc)
+        return self.libs
+
+    def search(self, text, kind, lib, favorites):
+        self.error = ""
+        sql = ("SELECT a.*, COALESCE(u.favorite, 0) AS favorite, COALESCE(u.tags, '') AS tags "
+               "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id")
+        where, args = [], []
+        types = self.BLENDER_TYPES if kind == "ALL" else (kind,)
+        where.append("a.type IN (%s)" % ",".join("?" * len(types)))
+        args += list(types)
+        for w in text.lower().split():
+            where.append("(LOWER(a.name) LIKE ? OR LOWER(a.dir) LIKE ? "
+                         "OR LOWER(COALESCE(u.tags, '')) LIKE ? OR LOWER(a.subtype) LIKE ?)")
+            args += ["%" + w + "%"] * 4
+        if lib and lib != "ALL":
+            where.append("a.library_id = ?")
+            args.append(int(lib))
+        if favorites:
+            where.append("u.favorite = 1")
+        sql += " WHERE " + " AND ".join(where) + " ORDER BY a.name COLLATE NOCASE LIMIT 2000"
+        try:
+            c = self._conn()
+            rows = list(c.execute(sql, args))
+            c.close()
+        except Exception as exc:
+            self.results, self.error = [], "AssetLoom library not found (%s)" % exc
+            return self.results
+        out = []
+        for r in rows:
+            meta = json.loads(r["meta"] or "{}")
+            out.append({
+                "id": r["id"], "type": r["type"], "subtype": r["subtype"] or "",
+                "name": r["name"], "primary": r["primary_path"],
+                "files": json.loads(r["files"] or "[]"), "maps": json.loads(r["maps"] or "{}"),
+                "formats": json.loads(r["formats"] or "[]"), "dir": r["dir"],
+                "materials": meta.get("materials", []), "res_maps": meta.get("res_maps", {}),
+                "favorite": bool(r["favorite"]),
+            })
+        self.results = out
+        return out
+
+    def icon(self, asset):
+        if self.previews is None:
+            return 0
+        aid = asset["id"]
+        if aid in self.previews:
+            return self.previews[aid].icon_id
+        thumbs = os.path.join(home_dir(), "thumbs")
+        for cand in (os.path.join(thumbs, "rendered", aid + ".png"),
+                     os.path.join(thumbs, aid + "_256.jpg"),
+                     os.path.join(thumbs, aid + "_320.jpg")):
+            if os.path.isfile(cand):
+                return self.previews.load(aid, cand, "IMAGE").icon_id
+        return 0
+
+
+LIB = Library()
+
+
+def _refresh(self=None, context=None):
+    wm = bpy.context.window_manager
+    LIB.search(wm.assetloom_search, wm.assetloom_type, wm.assetloom_library,
+               wm.assetloom_favorites)
+    wm.assetloom_page = 0
+
+
+def _library_items(self, context):
+    items = [("ALL", "All libraries", "")]
+    items += [(i, n, "") for i, n in (LIB.libs or LIB.load_libraries())]
+    _library_items.keep = items      # Blender needs the strings kept alive
+    return items
+
+
+def find_asset(aid):
+    for a in LIB.results:
+        if a["id"] == aid:
+            return a
+    for a in Library.search(Library(), "", "ALL", "ALL", False):
+        if a["id"] == aid:
+            return a
+    return None
+
+
+# ------------------------------------------------------------------ operators
+class _ImportOptions:
+    resolution: StringProperty(name="Resolution", default="")
+    mapping: EnumProperty(name="Mapping", items=MAPPING_ITEMS, default="UV")
+    displacement: EnumProperty(name="Displacement", items=DISP_ITEMS, default="NORMAL")
+    scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=100)
+    reuse: BoolProperty(name="Reuse Material", default=True,
+                        description="Use the material (or model data) already in the file "
+                                    "when the same asset was imported before")
+
+    def draw_options(self, layout, kind):
+        if kind == "material":
+            layout.prop(self, "mapping")
+            layout.prop(self, "displacement")
+            layout.prop(self, "scale")
+            layout.prop(self, "reuse")
+        elif kind == "model":
+            layout.prop(self, "reuse", text="Reuse Model Data")
+
+    def init_from_prefs(self):
+        p = prefs()
+        if p:
+            self.mapping, self.displacement = p.mapping, p.displacement
+
+
+class ASSETLOOM_OT_drop(_ImportOptions, bpy.types.Operator):
+    """Import assets dragged from the AssetLoom app onto the viewport"""
+    bl_idname = "assetloom.drop_asset"
+    bl_label = "Import AssetLoom Asset"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE", "HIDDEN"})
+    directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE", "HIDDEN"})
+    files: CollectionProperty(type=bpy.types.OperatorFileListElement,
+                              options={"SKIP_SAVE", "HIDDEN"})
+    target: StringProperty(options={"HIDDEN"})
+    slot: IntProperty(default=-1, options={"HIDDEN"})
+    location: FloatVectorProperty(size=3, options={"HIDDEN"})
+    has_location: BoolProperty(default=False, options={"HIDDEN"})
+    kinds: StringProperty(options={"HIDDEN"})
+
+    def _paths(self):
+        if self.files and self.directory:
+            return [os.path.join(self.directory, f.name) for f in self.files if f.name]
+        return [self.filepath] if self.filepath else []
+
+    def invoke(self, context, event):
+        self.init_from_prefs()
+        area = context.area
+        region = context.region
+        if area is not None and area.type == "VIEW_3D":
+            if region is None or region.type != "WINDOW":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            rv3d = area.spaces.active.region_3d
+            if region is not None and rv3d is not None:
+                coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+                obj, slot, loc = core.ray_hit(context, region, rv3d, coord)
+                self.target = obj.name if obj else ""
+                self.slot = -1 if slot is None else slot
+                if loc is not None:
+                    self.location, self.has_location = loc, True
+        return self.execute(context)
+
+    def draw(self, context):
+        kinds = set(self.kinds.split(","))
+        self.draw_options(self.layout, "material" if "material" in kinds else
+                          ("model" if "model" in kinds else ""))
+
+    def execute(self, context):
+        msgs, kinds = [], set()
+        target = bpy.data.objects.get(self.target) if self.target else None
+        for path in self._paths():
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                asset = data.get("asset", data)
+                kinds.add(asset.get("type", ""))
+                msgs.append(apply_asset(
+                    asset, context, target=target,
+                    slot=None if self.slot < 0 else self.slot,
+                    location=tuple(self.location) if self.has_location else None,
+                    resolution=self.resolution or data.get("resolution", ""),
+                    mapping=self.mapping, disp_mode=self.displacement, scale=self.scale,
+                    reuse=self.reuse))
+            except Exception as exc:
+                traceback.print_exc()
+                self.report({"ERROR"}, "AssetLoom: %s" % exc)
+                return {"CANCELLED"}
+        self.kinds = ",".join(sorted(kinds))
+        if msgs:
+            _state["last"] = msgs[-1]
+            _state["count"] += len(msgs)
+            self.report({"INFO"}, msgs[-1])
+        return {"FINISHED"}
+
+
+class ASSETLOOM_FH_drop(bpy.types.FileHandler):
+    bl_idname = "ASSETLOOM_FH_drop"
+    bl_label = "AssetLoom asset"
+    bl_import_operator = "assetloom.drop_asset"
+    bl_file_extensions = ".alasset"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return context.area is not None and context.area.type in {"VIEW_3D", "OUTLINER"}
+
+
+class ASSETLOOM_OT_apply(_ImportOptions, bpy.types.Operator):
+    """Apply this material to the selected objects, import this model at the 3D cursor,
+    or set this HDRI as the world"""
+    bl_idname = "assetloom.apply_asset"
+    bl_label = "Import AssetLoom Asset"
+    bl_options = {"REGISTER", "UNDO"}
+
+    asset_id: StringProperty(options={"HIDDEN"})
+    kind: StringProperty(options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        self.init_from_prefs()
+        return self.execute(context)
+
+    def draw(self, context):
+        self.draw_options(self.layout, self.kind)
+
+    def execute(self, context):
+        asset = find_asset(self.asset_id)
+        if asset is None:
+            self.report({"ERROR"}, "Asset not found in the AssetLoom library")
+            return {"CANCELLED"}
+        self.kind = asset["type"]
+        try:
+            msg = apply_asset(asset, context, resolution=self.resolution, mapping=self.mapping,
+                              disp_mode=self.displacement, scale=self.scale, reuse=self.reuse)
+        except Exception as exc:
+            traceback.print_exc()
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        _state["last"] = msg
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class ASSETLOOM_OT_refresh(bpy.types.Operator):
+    """Reload the library (after a rescan in the AssetLoom app)"""
+    bl_idname = "assetloom.refresh"
+    bl_label = "Refresh"
+
+    def execute(self, context):
+        LIB.load_libraries()
+        if LIB.previews is not None:
+            LIB.previews.clear()
+        _refresh()
+        return {"FINISHED"}
+
+
+class ASSETLOOM_OT_page(bpy.types.Operator):
+    bl_idname = "assetloom.page"
+    bl_label = "Page"
+    bl_options = {"INTERNAL"}
+    step: IntProperty(default=1)
+
+    def execute(self, context):
+        wm = context.window_manager
+        wm.assetloom_page = max(0, wm.assetloom_page + self.step)
+        return {"FINISHED"}
+
+
 class ASSETLOOM_OT_process(bpy.types.Operator):
     bl_idname = "assetloom.process_queue"
     bl_label = "Import Pending Assets"
@@ -437,17 +477,90 @@ class ASSETLOOM_OT_open_queue(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class ASSETLOOM_PT_panel(bpy.types.Panel):
+# ------------------------------------------------------------------ UI
+PAGE_SIZE = 8
+
+
+class ASSETLOOM_PT_browser(bpy.types.Panel):
     bl_label = "AssetLoom"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "AssetLoom"
 
     def draw(self, context):
+        wm = context.window_manager
+        lay = self.layout
+        row = lay.row(align=True)
+        row.prop(wm, "assetloom_search", text="", icon="VIEWZOOM")
+        row.operator("assetloom.refresh", text="", icon="FILE_REFRESH")
+        row = lay.row(align=True)
+        row.prop(wm, "assetloom_type", expand=True)
+        row = lay.row(align=True)
+        row.prop(wm, "assetloom_library", text="")
+        row.prop(wm, "assetloom_favorites", text="", icon="SOLO_ON")
+        if LIB.error:
+            box = lay.box()
+            for line in _wrap(LIB.error, 34):
+                box.label(text=line)
+            box.label(text="Open the AssetLoom app and add a folder.")
+            return
+        res = LIB.results
+        pages = max(1, (len(res) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(wm.assetloom_page, pages - 1)
+        lay.label(text="%d asset(s)" % len(res))
+        grid = lay.grid_flow(row_major=True, columns=wm.assetloom_columns, even_columns=True)
+        for a in res[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+            box = grid.box()
+            col = box.column(align=True)
+            icon = LIB.icon(a)
+            if icon:
+                col.template_icon(icon_value=icon, scale=5.0)
+            col.label(text=a["name"][:28])
+            self.draw_buttons(col, a)
+        row = lay.row(align=True)
+        sub = row.row(align=True)
+        sub.enabled = page > 0
+        sub.operator("assetloom.page", text="", icon="TRIA_LEFT").step = -1
+        row.label(text="Page %d / %d" % (page + 1, pages))
+        sub = row.row(align=True)
+        sub.enabled = page < pages - 1
+        sub.operator("assetloom.page", text="", icon="TRIA_RIGHT").step = 1
+        row.prop(wm, "assetloom_columns", text="")
+
+    @staticmethod
+    def draw_buttons(col, a):
+        kind = a["type"]
+        if kind == "material":
+            resl = core.resolutions(a)
+            row = col.row(align=True)
+            if resl:
+                for r in resl[:4]:
+                    op = row.operator("assetloom.apply_asset", text="Apply " + r)
+                    op.asset_id, op.resolution = a["id"], r
+            else:
+                op = row.operator("assetloom.apply_asset", text="Apply", icon="MATERIAL")
+                op.asset_id = a["id"]
+        elif kind == "model":
+            ext = os.path.splitext(core._pick_model_file(a))[1][1:].upper()
+            op = col.operator("assetloom.apply_asset", text="Import " + ext, icon="IMPORT")
+            op.asset_id = a["id"]
+        elif kind == "hdri":
+            op = col.operator("assetloom.apply_asset", text="Set World", icon="WORLD")
+            op.asset_id = a["id"]
+
+
+class ASSETLOOM_PT_status(bpy.types.Panel):
+    bl_label = "Bridge"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AssetLoom"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
         p = prefs()
         col = self.layout.column()
         if p:
-            col.prop(p, "listen", text="Listen for assets")
+            col.prop(p, "listen", text="Listen for 'Send to Blender'")
         n = 0
         try:
             n = sum(1 for f in os.listdir(queue_dir()) if f.endswith(".json"))
@@ -461,6 +574,8 @@ class ASSETLOOM_PT_panel(bpy.types.Panel):
             for line in _wrap(_state["last"], 32):
                 box.label(text=line)
         col.operator("assetloom.open_queue", icon="FILE_FOLDER")
+        col.label(text="Tip: drag tiles from AssetLoom")
+        col.label(text="straight onto objects.")
 
 
 def _wrap(text, width):
@@ -477,30 +592,63 @@ def _wrap(text, width):
 
 
 class AssetLoomPreferences(bpy.types.AddonPreferences):
-    bl_idname = __name__
+    bl_idname = ADDON
     listen: BoolProperty(name="Listen for assets", default=True)
     interval: FloatProperty(name="Check every (s)", default=1.0, min=0.25, max=30)
-    queue_dir: StringProperty(name="Queue folder", subtype="DIR_PATH", default="",
-                              description="Leave empty for ~/.assetloom/queue/blender")
+    home_dir: StringProperty(name="AssetLoom data folder", subtype="DIR_PATH", default="",
+                             description="Leave empty for ~/.assetloom")
+    mapping: EnumProperty(name="Default mapping", items=MAPPING_ITEMS, default="UV")
+    displacement: EnumProperty(name="Default displacement", items=DISP_ITEMS, default="NORMAL")
 
     def draw(self, context):
-        self.layout.prop(self, "listen")
-        self.layout.prop(self, "interval")
-        self.layout.prop(self, "queue_dir")
+        for p in ("listen", "interval", "home_dir", "mapping", "displacement"):
+            self.layout.prop(self, p)
 
 
-CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_process, ASSETLOOM_OT_open_queue, ASSETLOOM_PT_panel)
+CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop, ASSETLOOM_OT_apply,
+           ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
+           ASSETLOOM_OT_open_queue, ASSETLOOM_PT_browser, ASSETLOOM_PT_status)
+
+
+def _first_refresh():
+    try:
+        _refresh()
+    except Exception:
+        traceback.print_exc()
+    return None
 
 
 def register():
+    import bpy.utils.previews
     for c in CLASSES:
         bpy.utils.register_class(c)
+    wm = bpy.types.WindowManager
+    wm.assetloom_search = StringProperty(name="Search", update=_refresh,
+                                         options={"TEXTEDIT_UPDATE"})
+    wm.assetloom_type = EnumProperty(name="Type", update=_refresh, items=[
+        ("ALL", "All", ""), ("material", "Materials", ""), ("model", "Models", ""),
+        ("hdri", "HDRIs", "")])
+    wm.assetloom_library = EnumProperty(name="Library", items=_library_items, update=_refresh)
+    wm.assetloom_favorites = BoolProperty(name="Favorites only", update=_refresh)
+    wm.assetloom_page = IntProperty(default=0, min=0)
+    wm.assetloom_columns = IntProperty(name="Columns", default=1, min=1, max=4)
+    LIB.previews = bpy.utils.previews.new()
     if not bpy.app.timers.is_registered(_timer):
         bpy.app.timers.register(_timer, first_interval=1.0, persistent=True)
+    bpy.app.timers.register(_first_refresh, first_interval=0.5)
 
 
 def unregister():
+    import bpy.utils.previews
     if bpy.app.timers.is_registered(_timer):
         bpy.app.timers.unregister(_timer)
+    if LIB.previews is not None:
+        bpy.utils.previews.remove(LIB.previews)
+        LIB.previews = None
+    wm = bpy.types.WindowManager
+    for p in ("assetloom_search", "assetloom_type", "assetloom_library", "assetloom_favorites",
+              "assetloom_page", "assetloom_columns"):
+        if hasattr(wm, p):
+            delattr(wm, p)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "assetloom_bridge"
+version = "0.3.0"
+name = "AssetLoom Bridge"
+tagline = "Drag and drop materials, models and HDRIs from the AssetLoom app"
+maintainer = "AssetLoom"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Import-Export", "Material"]
+
+[permissions]
+files = "Reads your AssetLoom library and imports asset files from disk"

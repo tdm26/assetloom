@@ -168,8 +168,16 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         img = material_swatch(row.maps, size)
     if img is None and row.type == "hdri":
         img = _open_any(row.primary_path)
+    if img is None and row.type == "model":
+        try:
+            from .model_preview import preview_for
+            img = preview_for(row, max(size, 256))
+        except Exception:
+            img = None
     if img is None and row.type == "model" and row.maps:
         img = material_swatch(row.maps, size)
+    if img is None and row.type == "image":
+        img = _open_any(row.primary_path)
     if img is None:
         label = row.subtype if row.type in ("daz", "poser") and row.subtype else \
             (row.formats[0][1:] if row.formats else row.type)
@@ -201,3 +209,37 @@ def dominant_color(thumb_file: str) -> tuple[int, int, int] | None:
         keep = a
     # median is robust against highlights and shadows
     return tuple(int(v) for v in np.median(keep, axis=0))
+
+
+def is_tileable(path: str) -> bool | None:
+    """Guess whether a texture repeats without a seam.
+
+    Compares the jump across the wrap-around edge (last column -> first column,
+    last row -> first row) with the typical jump between neighbouring pixels
+    inside the image. On a seamless texture they are about the same size.
+    """
+    try:
+        with Image.open(path) as im:
+            im.draft("L", (512, 512))
+            g = np.asarray(im.convert("L").resize((256, 256), Image.BILINEAR), dtype=np.float32)
+    except Exception:
+        return None
+    inner_x = np.abs(np.diff(g, axis=1)).mean()
+    inner_y = np.abs(np.diff(g, axis=0)).mean()
+    edge_x = np.abs(g[:, 0] - g[:, -1]).mean()
+    edge_y = np.abs(g[0, :] - g[-1, :]).mean()
+    if inner_x < 0.5 and inner_y < 0.5:          # flat colour: tiles trivially
+        return True
+    return bool(edge_x <= inner_x * 1.8 + 1.0 and edge_y <= inner_y * 1.8 + 1.0)
+
+
+def tile_source(row) -> str | None:
+    """The image to test for tiling: colour map, else height/normal, else the image itself."""
+    if row.type == "material":
+        for k in ("basecolor", "height", "roughness", "normal"):
+            if row.maps.get(k):
+                return row.maps[k]
+        return row.primary_path
+    if row.type == "image":
+        return row.primary_path
+    return None

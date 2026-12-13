@@ -88,7 +88,8 @@ def test_scan_groups_everything(library):
     assert not any(a.type == "material" and "Chair" in a.name for a in assets)
     assert ("model", "Office Chair") in types
     assert not names["Office Chair"].maps
-    assert len(assets) == 7, types
+    assert ("image", "Random Photo") in types
+    assert len(assets) == 8, types
 
     rock = names["Rock Wall"]
     assert set(rock.maps) == {"basecolor", "normal", "roughness", "height", "ao"}
@@ -123,7 +124,7 @@ def test_dsf_only_when_asked(library):
 def test_index_search_and_user_data(library, tmp_path):
     idx = Index(str(tmp_path / "db" / "lib.sqlite"))
     lib = idx.add_library(library)
-    assert idx.replace_library_assets(lib, scan_root(library)) == 7
+    assert idx.replace_library_assets(lib, scan_root(library)) == 8
     assert {r.name for r in idx.search("rock")} == {"Rock Wall"}
     # folder names are searchable too, so the pose inside "Genesis 9/" matches
     assert {r.name for r in idx.search("gen")} == {"Genesis 9", "Wave"}

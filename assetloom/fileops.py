@@ -139,3 +139,30 @@ def move_asset(row, dest_dir: str, copy: bool = False) -> list[tuple[str, str]]:
 def delete_asset(row) -> list[str]:
     trash(list(row.files))
     return list(row.files)
+
+
+def _unique(path: str) -> str:
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    i = 2
+    while os.path.exists("%s (%d)%s" % (base, i, ext)):
+        i += 1
+    return "%s (%d)%s" % (base, i, ext)
+
+
+def paste_folder(src: str, dest_parent: str, cut: bool = False) -> str:
+    """Copy (or move, when cut) a whole folder into dest_parent. Never overwrites:
+    a clash gets a ' (2)' suffix."""
+    src = os.path.abspath(src)
+    dest_parent = os.path.abspath(dest_parent)
+    if not os.path.isdir(src):
+        raise FileOpError("The folder no longer exists: %s" % src)
+    if os.path.normcase(dest_parent + os.sep).startswith(os.path.normcase(src + os.sep)):
+        raise FileOpError("Can't paste a folder into itself.")
+    dest = _unique(os.path.join(dest_parent, os.path.basename(src.rstrip("\\/"))))
+    if cut:
+        shutil.move(src, dest)
+    else:
+        shutil.copytree(src, dest)
+    return dest

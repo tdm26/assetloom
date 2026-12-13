@@ -38,6 +38,7 @@ def make_job(row, host: str, options: dict | None = None) -> dict:
             "maps": row.maps,
             "formats": row.formats,
             "materials": row.meta.get("materials", []),
+            "res_maps": row.meta.get("res_maps", {}),
             "dir": row.dir,
         },
         "options": options or {},
@@ -51,6 +52,27 @@ def send(row, host: str, options: dict | None = None, queue_dir: str | None = No
     # sortable name keeps jobs in the order they were sent
     name = "%020d-%04d-%s.json" % (time.time_ns(), next(_seq) % 10000, job["id"][:8])
     path = os.path.join(qdir, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(job, fh, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+def drag_file(row, resolution: str = "", drag_dir: str | None = None) -> str:
+    """Write a small .alasset file describing the asset, for drag and drop into Blender.
+
+    The Blender add-on registers a file handler for .alasset: dropping one on the
+    viewport applies the material to the object under the mouse or places the model
+    where it lands. The file is rewritten on every drag, so it is always current.
+    """
+    import re
+    ddir = drag_dir or os.path.join(config.HOME, "drag")
+    os.makedirs(ddir, exist_ok=True)
+    job = make_job(row, "blender")
+    job["resolution"] = resolution
+    safe = re.sub(r"[^\w\-. ]+", "_", row.name).strip() or row.id
+    path = os.path.join(ddir, "%s.alasset" % safe[:80])
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(job, fh, indent=1)

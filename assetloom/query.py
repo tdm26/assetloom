@@ -22,6 +22,7 @@ TYPE_ALIASES = {
     "model": "model", "models": "model", "mesh": "model", "3d": "model",
     "hdri": "hdri", "hdr": "hdri", "hdris": "hdri", "env": "hdri",
     "daz": "daz", "duf": "daz", "poser": "poser",
+    "image": "image", "images": "image", "img": "image", "map": "image", "decal": "image",
 }
 NAMED_COLORS = {
     "red": (200, 40, 40), "orange": (230, 130, 40), "yellow": (230, 210, 60),
@@ -55,6 +56,7 @@ class Query:
     newer_than: int | None = None      # seconds
     older_than: int | None = None
     favorite: bool = False
+    tileable: bool | None = None
     color: tuple[int, int, int] | None = None
     errors: list[str] = field(default_factory=list)
 
@@ -101,6 +103,12 @@ def parse(text: str) -> Query:
             continue
         if low in ("is:fav", "is:favorite", "fav", "is:favourite"):
             q.favorite = True
+            continue
+        if low in ("is:tileable", "is:seamless", "tiling:yes", "tileable", "seamless"):
+            q.tileable = True
+            continue
+        if low in ("-is:tileable", "-tileable", "tiling:no", "is:not-tileable"):
+            q.tileable = False
             continue
         m = _SIZE_RE.match(low)
         if m:

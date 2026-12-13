@@ -1,8 +1,20 @@
-# AssetLoom 0.2
+# AssetLoom 0.3
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.3
+
+- **Drag and drop into Blender.** Drag a material onto an object in the 3D viewport and it lands on that object (on the material slot under the mouse). Drag a model and it's placed on the surface you dropped it on. Drag an HDRI and it becomes the world. Afterwards, the **Import AssetLoom Asset** panel (bottom left, or F9) changes mapping (UV, Box, Object), displacement (Normal only, Bump, Displacement), scale and **Reuse material**.
+- **Your library inside Blender.** The N sidebar > AssetLoom tab now has search, type and library filters, favorites and thumbnails, with **Apply 1K / 2K / 4K**, **Import FBX/GLB/...** and **Set World** buttons.
+- **One-step add-on install.** Click **Blender add-on** in the toolbar and drag the zip into Blender (installs as a Blender 4.2+ extension).
+- **Resolution sets.** 1K, 2K and 4K files of the same texture are one asset ("Texture · 1K, 2K, 4K · 12 Files"). Pick the resolution in the details panel or in Blender.
+- **Model previews without Blender.** glTF/GLB, OBJ, STL, PLY, OFF and 3MF models get a shaded 3D thumbnail automatically. FBX and .blend still use Blender.
+- **New layout.** A Local / Online / Create rail on the left; breadcrumbs; asset counts on every folder; **Type**, **Extension** and **Tiling** filters; a separate **Search folder** box (the top box searches everything); tiles that say what they are ("PBR Material · 7 Files", "Model · GLB"); and a progress bar while assets sync and previews build.
+- **Details panel.** Files listed with what they are ("Ambient Occlusion Map (2K) · 4.1 MB"), the maps an asset has, whether it tiles, cycling through all of an author's previews, and **Related assets** (a model and its materials, other variants).
+- **Images and seamless check.** Loose images (decals, single maps) are listed as **Images**. Textures are checked for seams; filter with **Tiling** or `is:tileable`.
+- **Right-click menus.** Show in Explorer, Copy path, **Copy asset name**, Cut, Copy and Paste for assets and folders, and **Refresh folder**.
 
 ## Features
 
@@ -42,7 +54,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 ### Blender and DAZ Studio
 - **Send to Blender** (add-on for Blender 4.2+, tested on 5.0). Materials get a full Principled BSDF node tree with AO multiply, gloss→roughness, DirectX→OpenGL normal fix, displacement, alpha and emission. Models are imported in any format Blender supports, and untextured meshes get their textures. HDRIs are set up as the world.
 - **Send to DAZ Studio** (DAZ Script). `.duf` files merge into the scene (presets apply to the selection), OBJ/FBX are imported, and texture maps are applied to the selected surfaces (Iray Uber).
-- **Drag and drop** tiles straight into Blender, the DAZ viewport or Explorer.
+- **Drag and drop** tiles straight onto objects in Blender, or into the DAZ viewport. Hold Shift while dragging to drag the original files (for Explorer or other apps).
 
 ## Install and run (Windows)
 
@@ -56,9 +68,9 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 
 ## Connect Blender (4.2 or newer)
 
-1. In AssetLoom: **Tools > Save Blender add-on (.zip)**.
-2. In Blender: **Edit > Preferences > Add-ons > ▾ > Install from Disk**, pick the zip, and enable **AssetLoom Bridge**.
-3. While Blender is open, anything you send is imported within a second. The **N sidebar > AssetLoom** tab shows status and has a manual import button.
+1. In AssetLoom, click **Blender add-on** in the toolbar and drag the zip into your Blender window. Blender installs it as an extension. (Or in Blender: **Edit > Preferences > Get Extensions > ⌄ > Install from Disk** and pick the zip.)
+2. Drag tiles from AssetLoom onto objects in the viewport, or browse in the **N sidebar > AssetLoom** tab.
+3. **Send to Blender** still works too: while Blender is open, anything you send is imported within a second.
 
 ## Connect DAZ Studio (4.x)
 
@@ -78,7 +90,8 @@ assetloom/
   scanner.py         parallel, network-friendly folder walking and grouping
   db.py              SQLite index, FTS5 + Pro Search, collections, colours, .duf cache
   query.py           Pro Search parser
-  thumbs.py          thumbnails, HDR decoding, dominant colour
+  thumbs.py          thumbnails, HDR decoding, dominant colour, seamless check
+  model_preview.py   shaded model thumbnails without Blender
   render.py          background-Blender thumbnail renders and GLB conversion
   fileops.py         folder management (Recycle Bin deletes)
   sync.py            cloud sync, team sharing, asset packs
@@ -88,7 +101,7 @@ assetloom/
   mcp_server.py      MCP server for AI assistants
   services.py        shared operations
   ui/                main window, 3D viewer, online browser, dialogs
-hosts/blender/       Blender add-on, thumbnail renderer, GLB converter
+hosts/blender/       Blender add-on (extension: drag and drop, sidebar browser), thumbnail renderer, GLB converter
 hosts/daz/           DAZ Studio scripts
 tests/               pytest suite (python -m pytest)
 ```

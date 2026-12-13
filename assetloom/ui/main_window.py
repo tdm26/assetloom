@@ -7,15 +7,17 @@ import shutil
 import sys
 import zipfile
 
-from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject, QRunnable,
-                            QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QListView, QListWidget, QMainWindow, QMenu,
-                               QMessageBox, QPushButton, QSlider, QSplitter, QStyle, QTabWidget,
-                               QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject, QRect,
+                            QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
+                           QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
+                               QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+                               QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+                               QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle,
+                               QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, bridge, config, fileops, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
@@ -26,7 +28,15 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchH
 from .viewer import ViewerPanel
 
 TYPE_LABELS = {"material": "Materials", "model": "Models", "hdri": "HDRIs",
-               "daz": "DAZ Studio", "poser": "Poser"}
+               "image": "Images", "daz": "DAZ Studio", "poser": "Poser"}
+TYPE_NOUN = {"material": "PBR Material", "model": "Model", "hdri": "HDRI", "image": "Image Map",
+             "daz": "DAZ", "poser": "Poser"}
+MAP_LABELS = {"basecolor": "Color", "normal": "Normal", "roughness": "Roughness",
+              "gloss": "Gloss", "metallic": "Metalness", "specular": "Specular",
+              "ao": "Ambient Occlusion", "height": "Displacement", "opacity": "Opacity",
+              "arm": "Pack Map (ORM/ARM)", "emission": "Emission",
+              "translucency": "Translucency"}
+SUBTITLE_ROLE = Qt.UserRole + 1
 BLENDER_TYPES = {"material", "model", "hdri"}
 DAZ_TYPES = {"daz", "poser", "model", "material"}
 ASSET_MIME = "application/x-assetloom-ids"
@@ -96,19 +106,27 @@ class AnalyzeWorker(QThread):
 
     def run(self):
         idx = Index(config.DB_PATH)
-        todo = [r for r in idx.search(limit=10 ** 7) if not idx.has_color(r.id)]
+        todo = [r for r in idx.search(limit=10 ** 7)
+                if not idx.has_color(r.id)
+                or (r.type in ("material", "image") and not idx.has_props(r.id))]
         for i, r in enumerate(todo):
             if self._stop:
                 break
             try:
-                p = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
-                c = thumbs.dominant_color(p)
-                if c:
-                    idx.set_color(r.id, c)
+                if not idx.has_color(r.id):
+                    p = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
+                    c = thumbs.dominant_color(p)
+                    if c:
+                        idx.set_color(r.id, c)
+                src = thumbs.tile_source(r)
+                if src and not idx.has_props(r.id):
+                    t = thumbs.is_tileable(src)
+                    if t is not None:          # unreadable now: try again next time
+                        idx.set_tileable(r.id, t)
             except Exception:
                 pass
-            if i % 20 == 0:
-                self.progress.emit(i, len(todo))
+            if i % 10 == 0 or i == len(todo) - 1:
+                self.progress.emit(i + 1, len(todo))
         idx.conn.close()
 
 
@@ -159,6 +177,7 @@ class AssetModel(QAbstractListModel):
         blank = QPixmap(self.THUMB_RES, self.THUMB_RES)
         blank.fill(QColor(45, 45, 45))
         self.blank = QIcon(blank)
+        self.drag_resolution = ""
 
     def set_rows(self, rows: list[Row]):
         self.beginResetModel()
@@ -190,6 +209,8 @@ class AssetModel(QAbstractListModel):
                                            human_size(r.size), r.dir, tags)
         if role == Qt.UserRole:
             return r
+        if role == SUBTITLE_ROLE:
+            return card_subtitle(r)
         return None
 
     def _thumb_ready(self, asset_id: str, path: str):
@@ -221,16 +242,84 @@ class AssetModel(QAbstractListModel):
         return ["text/uri-list", ASSET_MIME]
 
     def mimeData(self, indexes):
+        """Blender gets a small .alasset file per asset (the add-on applies it to the
+        object under the mouse); DAZ, Explorer and other apps get the real files.
+        Hold Shift while dragging to always drag the real files."""
         md = QMimeData()
         urls, ids = [], []
+        raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         for ix in indexes:
             r = self.rows[ix.row()]
             ids.append(r.id)
+            if not raw and r.type in BLENDER_TYPES:
+                try:
+                    res = self.drag_resolution if (self.drag_resolution and
+                                                    self.drag_resolution in
+                                                    r.meta.get("res_maps", {})) else ""
+                    urls.append(QUrl.fromLocalFile(bridge.drag_file(r, res)))
+                    continue
+                except OSError:
+                    pass
             paths = list(r.maps.values()) if r.type == "material" else [r.primary_path]
             urls += [QUrl.fromLocalFile(p) for p in paths]
         md.setUrls(urls)
         md.setData(ASSET_MIME, "\n".join(ids).encode())
         return md
+
+
+def card_subtitle(r) -> str:
+    noun = TYPE_NOUN.get(r.type, r.type)
+    if r.type in ("daz", "poser"):
+        return r.subtype or noun
+    if r.type in ("material",):
+        return "%s \u00b7 %d Files" % (noun, len(r.files))
+    fmt = (r.formats[0][1:].upper() if r.formats else "")
+    return ("%s \u00b7 %s" % (noun, fmt)) if fmt else noun
+
+
+class CardDelegate(QStyledItemDelegate):
+    """Asset tile: rounded thumbnail, name, and a grey 'PBR Material \u00b7 7 Files' line."""
+
+    def paint(self, painter: QPainter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = option.rect.adjusted(4, 4, -4, -4)
+        icon_size = option.decorationSize.width()
+        selected = bool(option.state & QStyle.State_Selected)
+        hover = bool(option.state & QStyle.State_MouseOver)
+        if selected or hover:
+            painter.setPen(QPen(QColor("#d9822b") if selected else QColor(90, 90, 90), 2))
+            painter.setBrush(QColor(255, 255, 255, 12))
+            painter.drawRoundedRect(rect, 8, 8)
+        img_rect = QRect(rect.x() + (rect.width() - icon_size) // 2, rect.y() + 4,
+                         icon_size, icon_size)
+        icon = index.data(Qt.DecorationRole)
+        if isinstance(icon, QIcon):
+            path = QPainterPath()
+            path.addRoundedRect(img_rect, 6, 6)
+            painter.setClipPath(path)
+            icon.paint(painter, img_rect, Qt.AlignCenter, QIcon.Normal)
+            painter.setClipping(False)
+        name = index.data(Qt.DisplayRole) or ""
+        sub = index.data(SUBTITLE_ROLE) or ""
+        tx = QRect(rect.x() + 4, img_rect.bottom() + 4, rect.width() - 8, 18)
+        f = QFont(option.font)
+        painter.setFont(f)
+        painter.setPen(QColor(230, 230, 230))
+        fm = painter.fontMetrics()
+        painter.drawText(tx, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideRight, tx.width()))
+        f2 = QFont(option.font)
+        f2.setPointSizeF(max(7.0, f.pointSizeF() - 1.5))
+        painter.setFont(f2)
+        painter.setPen(QColor(150, 150, 150))
+        sx = QRect(tx.x(), tx.bottom() + 1, tx.width(), 16)
+        painter.drawText(sx, Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(sub, Qt.ElideRight, sx.width()))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        s = option.decorationSize.width()
+        return QSize(s + 24, s + 52)
 
 
 class SideTree(QTreeWidget):
@@ -265,6 +354,68 @@ class SideTree(QTreeWidget):
             self.assets_dropped.emit(d, ids)
 
 
+class DragFileLabel(QLabel):
+    """A tile you can drag out of the app: drops the file into Blender, Explorer..."""
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.setAlignment(Qt.AlignCenter)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setFixedSize(150, 130)
+        self.setStyleSheet("QLabel{background:#2e2e2e;border:2px dashed #666;border-radius:10px;"
+                           "color:#ddd}")
+        self.setText("\U0001F4E6\n\n" + os.path.basename(path))
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(self.path)])
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        drag.setPixmap(self.grab())
+        drag.exec(Qt.CopyAction)
+
+
+class AddonInstallDialog(QDialog):
+    def __init__(self, zip_path: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Install the Blender add-on")
+        lay = QVBoxLayout(self)
+        t = QLabel("Drag the .zip below into your Blender window")
+        t.setStyleSheet("font-size:16px;font-weight:600")
+        lay.addWidget(t, 0, Qt.AlignCenter)
+        lay.addWidget(QLabel("Blender 4.2 or newer installs it as an extension. Say yes when "
+                             "Blender asks, and the AssetLoom tab appears in the 3D View sidebar "
+                             "(press N).", wordWrap=True))
+        lay.addWidget(DragFileLabel(zip_path, self), 0, Qt.AlignCenter)
+        alt = QLabel("No drag and drop? In Blender: Edit > Preferences > Get Extensions > "
+                     "\u2304 > Install from Disk, and pick the zip.", wordWrap=True)
+        alt.setStyleSheet("color:#999")
+        lay.addWidget(alt)
+        row = QHBoxLayout()
+        show = QPushButton("Show zip in folder")
+        show.clicked.connect(lambda: bridge.reveal(zip_path))
+        save = QPushButton("Save a copy...")
+        save.clicked.connect(lambda: self._save(zip_path))
+        close = QPushButton("Done")
+        close.clicked.connect(self.accept)
+        for b in (show, save):
+            row.addWidget(b)
+        row.addStretch(1)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.resize(460, 340)
+
+    def _save(self, zip_path):
+        dest, _ = QFileDialog.getSaveFileName(self, "Save Blender add-on",
+                                              os.path.expanduser("~/assetloom_bridge.zip"),
+                                              "Zip (*.zip)")
+        if dest:
+            shutil.copyfile(zip_path, dest)
+
+
 # ---------------------------------------------------------------- window
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -280,6 +431,7 @@ class MainWindow(QMainWindow):
         self.current: Row | None = None
         self.pending_after_scan = []
         self.scan_queue: set[int] = set()
+        self.clipboard = None
 
         self.setWindowTitle("%s %s" % (APP_NAME, __version__))
         self.resize(1500, 900)
@@ -350,7 +502,7 @@ class MainWindow(QMainWindow):
         self._act(t, "Set up team folder...", self.setup_team)
         t.addSeparator()
         self._act(t, "Connect AI assistants (MCP)...", lambda: MCPDialog(resource_dir(), self).exec())
-        self._act(t, "Save Blender add-on (.zip)...", self.export_blender_addon)
+        self._act(t, "Install Blender add-on...", self.export_blender_addon)
         self._act(t, "Save DAZ Studio scripts...", self.export_daz_scripts)
         self._act(t, "Open job queue folder", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(config.QUEUE_DIR)))
@@ -376,6 +528,27 @@ class MainWindow(QMainWindow):
         return a
 
     def _build_toolbar(self):
+        # left rail: Local / Online / Create, like switching rooms
+        rail = QToolBar("Sections", self)
+        rail.setMovable(False)
+        rail.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        rail.setIconSize(QSize(22, 22))
+        rail.setStyleSheet("QToolBar{spacing:6px;padding:6px 2px}"
+                           "QToolButton{min-width:56px;padding:6px 2px;border-radius:6px}"
+                           "QToolButton:checked{background:#3a3a3a;color:#f0a050}")
+        self.addToolBar(Qt.LeftToolBarArea, rail)
+        group = QActionGroup(self)
+        self.page_actions = []
+        for i, (label, icon) in enumerate((("Local", QStyle.SP_DirHomeIcon),
+                                           ("Online", QStyle.SP_DriveNetIcon),
+                                           ("Create", QStyle.SP_FileDialogNewFolder))):
+            act = QAction(self.style().standardIcon(icon), label, self, checkable=True)
+            act.setChecked(i == 0)
+            act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
+            group.addAction(act)
+            rail.addAction(act)
+            self.page_actions.append(act)
+
         tb = QToolBar("Main", self)
         tb.setMovable(False)
         self.addToolBar(tb)
@@ -385,21 +558,11 @@ class MainWindow(QMainWindow):
         self.rescan_btn = QPushButton(self.style().standardIcon(QStyle.SP_BrowserReload), " Rescan")
         self.rescan_btn.clicked.connect(lambda: self.rescan())
         tb.addWidget(self.rescan_btn)
-        create = QToolButton()
-        create.setText(" Create ")
-        create.setPopupMode(QToolButton.InstantPopup)
-        cm = QMenu(create)
-        cm.addAction("PBR texture...", self.create_texture)
-        cm.addAction("Model...", self.create_model)
-        create.setMenu(cm)
-        tb.addWidget(create)
-        onl = QPushButton(" Online ")
-        onl.clicked.connect(self.open_online)
-        tb.addWidget(onl)
         tb.addSeparator()
-        self.search = QLineEdit(placeholderText="Search...  try: oak type:material res:4k has:normal -dirty")
+        self.search = QLineEdit(placeholderText="Search all assets...  try: oak type:material "
+                                                "res:4k has:normal -dirty")
         self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(380)
+        self.search.setMinimumWidth(420)
         self.search.textChanged.connect(lambda: self.search_timer.start())
         tb.addWidget(self.search)
         star = QToolButton(text="\u2606")
@@ -412,33 +575,85 @@ class MainWindow(QMainWindow):
         tb.addWidget(helpb)
         f = QAction(self)
         f.setShortcut(QKeySequence.Find)
-        f.triggered.connect(lambda: (self.search.setFocus(), self.search.selectAll()))
+        f.triggered.connect(lambda: (self.show_page(0), self.search.setFocus(),
+                                     self.search.selectAll()))
         self.addAction(f)
-        tb.addWidget(QLabel("  Ext "))
-        self.ext_combo = QComboBox()
-        self.ext_combo.currentIndexChanged.connect(self.refresh)
-        tb.addWidget(self.ext_combo)
-        tb.addWidget(QLabel("  Sort "))
-        self.sort_combo = QComboBox()
-        for key, label in (("name", "Name"), ("newest", "Newest"), ("size", "Size"),
-                           ("type", "Type"), ("recent", "Recently used")):
-            self.sort_combo.addItem(label, key)
-        self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
-        self.sort_combo.currentIndexChanged.connect(self.refresh)
-        tb.addWidget(self.sort_combo)
-        tb.addWidget(QLabel("  Size "))
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(QLabel(" Size "))
         self.size_slider = QSlider(Qt.Horizontal, minimum=80, maximum=320,
                                    value=int(self.settings["thumb_size"]))
         self.size_slider.setFixedWidth(110)
         self.size_slider.valueChanged.connect(self._set_icon_size)
         tb.addWidget(self.size_slider)
+        bl = QToolButton(text=" Blender add-on ")
+        bl.setToolTip("Install the Blender add-on (drag and drop the zip into Blender)")
+        bl.clicked.connect(self.export_blender_addon)
+        tb.addWidget(bl)
         settings = QToolButton(text="\u2699")
         settings.setToolTip("Settings")
         settings.clicked.connect(self.open_settings)
         tb.addWidget(settings)
 
+    def _build_filter_bar(self) -> QWidget:
+        bar = QWidget()
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(6, 4, 6, 2)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        self.crumbs = QLabel()
+        self.crumbs.setTextFormat(Qt.RichText)
+        self.crumbs.linkActivated.connect(self._crumb_clicked)
+        self.crumbs.setStyleSheet("color:#bbb")
+        top.addWidget(self.crumbs, 1)
+        self.folder_search = QLineEdit(placeholderText="Search folder...")
+        self.folder_search.setClearButtonEnabled(True)
+        self.folder_search.setFixedWidth(200)
+        self.folder_search.textChanged.connect(lambda: self.search_timer.start())
+        top.addWidget(self.folder_search)
+        lay.addLayout(top)
+        row = QHBoxLayout()
+        self.type_combo = QComboBox()
+        for key, label in ((None, "Type: Any"), ("material", "Texture"), ("model", "Model"),
+                           ("hdri", "HDRI"), ("image", "Image"), ("daz", "DAZ"),
+                           ("poser", "Poser")):
+            self.type_combo.addItem(label, key)
+        self.type_combo.currentIndexChanged.connect(self.refresh)
+        self.ext_combo = QComboBox()
+        self.ext_combo.currentIndexChanged.connect(self.refresh)
+        self.tile_combo = QComboBox()
+        for key, label in ((None, "Tiling: Any"), (True, "Tileable"), (False, "Not tileable")):
+            self.tile_combo.addItem(label, key)
+        self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
+        self.tile_combo.currentIndexChanged.connect(self.refresh)
+        self.reset_btn = QToolButton(text="Reset filters")
+        self.reset_btn.setAutoRaise(True)
+        self.reset_btn.clicked.connect(self.reset_filters)
+        for w in (self.type_combo, self.ext_combo, self.tile_combo, self.reset_btn):
+            row.addWidget(w)
+        row.addStretch(1)
+        self.sort_combo = QComboBox()
+        for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
+                           ("type", "Type"), ("recent", "Recently used")):
+            self.sort_combo.addItem(label, key)
+        self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
+        self.sort_combo.currentIndexChanged.connect(self.refresh)
+        row.addWidget(self.sort_combo)
+        lay.addLayout(row)
+        return bar
+
+    def reset_filters(self):
+        for c in (self.type_combo, self.ext_combo, self.tile_combo):
+            c.blockSignals(True)
+            c.setCurrentIndex(0)
+            c.blockSignals(False)
+        self.folder_search.clear()
+        self.refresh()
+
     def _build_body(self):
-        split = QSplitter(self)
+        self.stack = QStackedWidget(self)
+        split = QSplitter()
         self.tree = SideTree()
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
@@ -450,10 +665,13 @@ class MainWindow(QMainWindow):
         self.model = AssetModel(self)
         self.view = QListView()
         self.view.setModel(self.model)
+        self.view.setItemDelegate(CardDelegate(self.view))
+        self.view.setMouseTracking(True)
         self.view.setViewMode(QListView.IconMode)
         self.view.setResizeMode(QListView.Adjust)
         self.view.setMovement(QListView.Static)
-        self.view.setWordWrap(True)
+        self.view.setUniformItemSizes(True)
+        self.view.setSpacing(2)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.view.setDragEnabled(True)
         self.view.setDragDropMode(QAbstractItemView.DragOnly)
@@ -463,12 +681,24 @@ class MainWindow(QMainWindow):
         self.view.doubleClicked.connect(self._default_action)
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._grid_menu)
+        self.view.setToolTip("")
+        mid = QWidget()
+        ml = QVBoxLayout(mid)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(0)
+        ml.addWidget(self._build_filter_bar())
+        ml.addWidget(self.view, 1)
         self._set_icon_size(self.size_slider.value())
-        split.addWidget(self.view)
+        split.addWidget(mid)
         split.addWidget(self._build_details())
         split.setSizes([240, 860, 380])
         split.setStretchFactor(1, 1)
-        self.setCentralWidget(split)
+        self.stack.addWidget(split)                   # 0 Local
+        self.online_page = QWidget()                  # 1 Online (built on first visit)
+        QVBoxLayout(self.online_page).setContentsMargins(0, 0, 0, 0)
+        self.stack.addWidget(self.online_page)
+        self.stack.addWidget(self._build_create_page())   # 2 Create
+        self.setCentralWidget(self.stack)
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
         dl.triggered.connect(self.delete_selected)
@@ -477,38 +707,193 @@ class MainWindow(QMainWindow):
         rn.setShortcut(QKeySequence("F2"))
         rn.triggered.connect(self.rename_selected)
         self.view.addAction(rn)
+        for seq, fn in ((QKeySequence.Copy, lambda: self.clip_rows(False)),
+                        (QKeySequence.Cut, lambda: self.clip_rows(True)),
+                        (QKeySequence.Paste, self.paste_here)):
+            a = QAction(self)
+            a.setShortcut(seq)
+            a.triggered.connect(fn)
+            self.view.addAction(a)
+
+        # status bar: sync / thumbnail progress
+        self.sync_label = QLabel("")
+        self.sync_bar = QProgressBar()
+        self.sync_bar.setFixedWidth(160)
+        self.sync_bar.setMaximumHeight(14)
+        self.sync_bar.setTextVisible(False)
+        self.statusBar().addPermanentWidget(self.sync_label)
+        self.statusBar().addPermanentWidget(self.sync_bar)
+        self._set_progress(None)
+
+    def _set_progress(self, value, text=""):
+        """value None hides the bar, -1 shows a busy bar, 0..100 a percentage."""
+        if value is None:
+            self.sync_bar.hide()
+            self.sync_label.setText("")
+            return
+        self.sync_bar.show()
+        if value < 0:
+            self.sync_bar.setRange(0, 0)
+        else:
+            self.sync_bar.setRange(0, 100)
+            self.sync_bar.setValue(int(value))
+        self.sync_label.setText(text)
+
+    def _build_create_page(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(40, 30, 40, 30)
+        title = QLabel("Create")
+        title.setStyleSheet("font-size:22px;font-weight:600")
+        lay.addWidget(title)
+        lay.addWidget(QLabel("Make your own assets. They are saved to your Created folder and "
+                             "show up in the library right away."))
+        row = QHBoxLayout()
+        for label, text, fn in (
+                ("PBR Texture", "Seamless PBR maps from a photo, or procedural bricks, tiles, "
+                                "wood, metal, fabric and concrete.", self.create_texture),
+                ("Model", "Primitives with a material, heightmap reliefs and image cards, "
+                          "exported as OBJ.", self.create_model)):
+            card = QFrame()
+            card.setStyleSheet("QFrame{background:#2b2b2b;border-radius:10px}")
+            cl = QVBoxLayout(card)
+            h = QLabel(label)
+            h.setStyleSheet("font-size:17px;font-weight:600")
+            d = QLabel(text, wordWrap=True)
+            d.setStyleSheet("color:#aaa")
+            b = QPushButton("Create " + label)
+            b.clicked.connect(fn)
+            cl.addWidget(h)
+            cl.addWidget(d)
+            cl.addStretch(1)
+            cl.addWidget(b)
+            card.setFixedSize(320, 180)
+            row.addWidget(card)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addSpacing(20)
+        lay.addWidget(QLabel("Recently created"))
+        self.created_list = QListWidget()
+        self.created_list.setViewMode(QListWidget.IconMode)
+        self.created_list.setIconSize(QSize(120, 120))
+        self.created_list.setGridSize(QSize(140, 160))
+        self.created_list.setResizeMode(QListWidget.Adjust)
+        self.created_list.setMovement(QListWidget.Static)
+        self.created_list.itemDoubleClicked.connect(
+            lambda it: self.reveal_asset(it.data(Qt.UserRole)))
+        lay.addWidget(self.created_list, 1)
+        return w
+
+    def _fill_created(self):
+        self.created_list.clear()
+        cdir = self.settings.get("created_dir")
+        if not cdir:
+            return
+        rows = self.index.search(dir_prefix=os.path.abspath(cdir), sort="newest", limit=60)
+        for r in rows:
+            it = QListWidgetItem(r.name)
+            try:
+                it.setIcon(QIcon(thumbs.make_thumbnail(r, config.THUMB_DIR, 256)))
+            except Exception:
+                pass
+            it.setData(Qt.UserRole, r.id)
+            self.created_list.addItem(it)
+
+    def show_page(self, i: int):
+        if i == 1 and self.online_win is None:
+            from .online_window import OnlineWindow
+            self.online_win = OnlineWindow(self.settings, self.online_page)
+            self.online_win.setWindowFlags(Qt.Widget)
+            self.online_win.downloaded.connect(self._online_downloaded)
+            self.online_page.layout().addWidget(self.online_win)
+            self.online_win.show()
+        if i == 2:
+            self._fill_created()
+        self.stack.setCurrentIndex(i)
+        self.page_actions[i].setChecked(True)
+
+    def reveal_asset(self, asset_id):
+        """Jump to an asset in the Local view."""
+        self.show_page(0)
+        r = self.index.get(asset_id)
+        if r is None:
+            return
+        if r.id not in self.model.pos:
+            self.search.clear()
+            self.reset_filters()
+            self._select_sidebar(("dir", r.dir)) or self._select_sidebar(("all", None))
+        if r.id in self.model.pos:
+            ix = self.model.index(self.model.pos[r.id])
+            self.view.setCurrentIndex(ix)
+            self.view.scrollTo(ix)
+
+    def _select_sidebar(self, data) -> bool:
+        for it in self._iter_tree():
+            if it.data(0, Qt.UserRole) == data:
+                self.tree.setCurrentItem(it)
+                return True
+        return False
 
     def _build_details(self) -> QWidget:
+        from PySide6.QtWidgets import QScrollArea
+        outer = QScrollArea()
+        outer.setWidgetResizable(True)
+        outer.setMinimumWidth(350)
+        outer.setFrameShape(QFrame.NoFrame)
+        outer.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         w = QWidget()
-        w.setMinimumWidth(330)
+        outer.setWidget(w)
         lay = QVBoxLayout(w)
+        self.d_name = QLabel(wordWrap=True)
+        self.d_name.setStyleSheet("font-size:16px;font-weight:600")
+        lay.addWidget(self.d_name)
+        self.d_sub = QLabel()
+        self.d_sub.setStyleSheet("color:#999")
+        lay.addWidget(self.d_sub)
         self.d_tabs = QTabWidget()
         self.d_preview = QLabel(alignment=Qt.AlignCenter)
-        self.d_preview.setMinimumSize(320, 320)
+        self.d_preview.setMinimumSize(300, 300)
         self.d_preview.setStyleSheet("background:#262626;border-radius:6px")
         self.d_tabs.addTab(self.d_preview, "Preview")
         self.viewer = ViewerPanel(convert_fn=self._convert_for_viewer)
         self.d_tabs.addTab(self.viewer, "3D view")
         self.d_tabs.currentChanged.connect(
             lambda i: i == 1 and self.current and self.viewer.show_row(self.current))
-        self.d_tabs.setFixedHeight(390)
+        self.d_tabs.setFixedHeight(370)
         lay.addWidget(self.d_tabs)
-        self.d_name = QLabel(wordWrap=True)
-        self.d_name.setStyleSheet("font-size:16px;font-weight:600")
-        lay.addWidget(self.d_name)
-        form = QFormLayout()
-        self.d_type, self.d_size, self.d_res, self.d_formats, self.d_loc, self.d_src = (
-            QLabel(wordWrap=True) for _ in range(6))
-        self.d_loc.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.d_src.setOpenExternalLinks(True)
-        for label, wid in (("Type", self.d_type), ("Size", self.d_size), ("Resolution", self.d_res),
-                           ("Formats", self.d_formats), ("Location", self.d_loc),
-                           ("Source", self.d_src)):
-            form.addRow(label, wid)
-        self.d_tags = QLineEdit(placeholderText="tags, comma separated")
-        self.d_tags.editingFinished.connect(self._save_tags)
-        form.addRow("Tags", self.d_tags)
-        lay.addLayout(form)
+        prow = QHBoxLayout()
+        self.d_prev_btn = QToolButton(text="\u25c0")
+        self.d_next_btn = QToolButton(text="\u25b6")
+        self.d_prev_label = QLabel()
+        self.d_prev_label.setStyleSheet("color:#999")
+        self.d_prev_btn.clicked.connect(lambda: self._cycle_preview(-1))
+        self.d_next_btn.clicked.connect(lambda: self._cycle_preview(1))
+        prow.addWidget(self.d_prev_btn)
+        prow.addWidget(self.d_prev_label, 1, Qt.AlignCenter)
+        prow.addWidget(self.d_next_btn)
+        lay.addLayout(prow)
+
+        rrow = QHBoxLayout()
+        rrow.addWidget(QLabel("Resolution"))
+        self.d_res_combo = QComboBox()
+        self.d_res_combo.setToolTip("Which texture set Send to Blender and drag and drop use")
+        self.d_res_combo.currentIndexChanged.connect(
+            lambda: setattr(self.model, "drag_resolution", self.d_res_combo.currentData() or ""))
+        rrow.addWidget(self.d_res_combo, 1)
+        self.d_res_row = QWidget()
+        self.d_res_row.setLayout(rrow)
+        lay.addWidget(self.d_res_row)
+        btns = QHBoxLayout()
+        self.b_blender = QPushButton("Send to Blender")
+        self.b_blender.clicked.connect(lambda: self.send_selected("blender"))
+        self.b_daz = QPushButton("Send to DAZ")
+        self.b_daz.clicked.connect(lambda: self.send_selected("daz"))
+        btns.addWidget(self.b_blender)
+        btns.addWidget(self.b_daz)
+        lay.addLayout(btns)
+        hint = QLabel("Tip: drag the tile onto an object in Blender.")
+        hint.setStyleSheet("color:#777;font-size:11px")
+        lay.addWidget(hint)
         row = QHBoxLayout()
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)
@@ -518,30 +903,104 @@ class MainWindow(QMainWindow):
         self.b_light.clicked.connect(lambda: self.current and self.viewer.set_environment(
             self.current.primary_path))
         row.addWidget(self.b_light)
+        row.addStretch(1)
         lay.addLayout(row)
-        btns = QHBoxLayout()
-        self.b_blender = QPushButton("Send to Blender")
-        self.b_blender.clicked.connect(lambda: self.send_selected("blender"))
-        self.b_daz = QPushButton("Send to DAZ")
-        self.b_daz.clicked.connect(lambda: self.send_selected("daz"))
-        btns.addWidget(self.b_blender)
-        btns.addWidget(self.b_daz)
-        lay.addLayout(btns)
-        btns2 = QHBoxLayout()
-        self.b_open = QPushButton("Open with app")
+        row = QHBoxLayout()
+        self.b_open = QPushButton("Open")
         self.b_open.clicked.connect(lambda: self.current and bridge.open_with_system(
             self.current.primary_path))
         self.b_reveal = QPushButton("Show in folder")
         self.b_reveal.clicked.connect(lambda: self.current and bridge.reveal(self.current.primary_path))
-        btns2.addWidget(self.b_open)
-        btns2.addWidget(self.b_reveal)
-        lay.addLayout(btns2)
-        lay.addWidget(QLabel("Files"))
+        row.addWidget(self.b_open)
+        row.addWidget(self.b_reveal)
+        lay.addLayout(row)
+
+        lay.addWidget(self._heading("Properties"))
+        form = QFormLayout()
+        self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
+            QLabel(wordWrap=True) for _ in range(6))
+        self.d_loc.setTextFormat(Qt.RichText)
+        self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
+        self.d_src.setOpenExternalLinks(True)
+        for label, wid in (("Location", self.d_loc), ("Maps", self.d_maps), ("Size", self.d_size),
+                           ("Formats", self.d_formats), ("Tiling", self.d_tile),
+                           ("Source", self.d_src)):
+            form.addRow(label, wid)
+        self.d_tags = QLineEdit(placeholderText="tags, comma separated")
+        self.d_tags.editingFinished.connect(self._save_tags)
+        form.addRow("Tags", self.d_tags)
+        lay.addLayout(form)
+
+        self.d_files_head = self._heading("Files")
+        lay.addWidget(self.d_files_head)
         self.d_files = QListWidget()
+        self.d_files.setIconSize(QSize(36, 36))
+        self.d_files.setMinimumHeight(180)
+        self.d_files.setDragEnabled(True)
         self.d_files.itemDoubleClicked.connect(lambda it: bridge.reveal(it.data(Qt.UserRole)))
-        lay.addWidget(self.d_files, 1)
+        self.d_files.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.d_files.customContextMenuRequested.connect(self._files_menu)
+        lay.addWidget(self.d_files)
+        self.d_rel_head = self._heading("Related assets")
+        lay.addWidget(self.d_rel_head)
+        self.d_related = QListWidget()
+        self.d_related.setIconSize(QSize(40, 40))
+        self.d_related.setMinimumHeight(140)
+        self.d_related.itemClicked.connect(lambda it: self.reveal_asset(it.data(Qt.UserRole)))
+        lay.addWidget(self.d_related)
+        lay.addStretch(1)
+        self.previews: list[str] = []
+        self.preview_i = 0
         self.show_details(QModelIndex())
-        return w
+        return outer
+
+    @staticmethod
+    def _heading(text):
+        h = QLabel(text)
+        h.setStyleSheet("font-weight:600;margin-top:8px;border-bottom:1px solid #3a3a3a;"
+                        "padding-bottom:3px")
+        return h
+
+    def _files_menu(self, pos):
+        it = self.d_files.itemAt(pos)
+        if not it:
+            return
+        path = it.data(Qt.UserRole)
+        m = QMenu(self)
+        m.addAction("Show in Explorer", lambda: bridge.reveal(path))
+        m.addAction("Open", lambda: bridge.open_with_system(path))
+        m.addAction("Copy path", lambda: QApplication.clipboard().setText(path))
+        m.exec(self.d_files.viewport().mapToGlobal(pos))
+
+    def _cycle_preview(self, step):
+        if not self.previews:
+            return
+        self.preview_i = (self.preview_i + step) % len(self.previews)
+        self._show_preview_image()
+
+    def _show_preview_image(self):
+        r = self.current
+        if r is None:
+            return
+        n = len(self.previews)
+        self.d_prev_btn.setVisible(n > 1)
+        self.d_next_btn.setVisible(n > 1)
+        self.d_prev_label.setText(("Preview %d of %d" % (self.preview_i + 1, n)) if n > 1 else "")
+        try:
+            if n and self.preview_i > 0:
+                pm = QPixmap(self.previews[self.preview_i])
+                if pm.isNull():
+                    from PIL import Image  # e.g. .tif previews Qt can't open
+                    tmp = os.path.join(config.THUMB_DIR, "_preview.png")
+                    Image.open(self.previews[self.preview_i]).convert("RGB").save(tmp)
+                    pm = QPixmap(tmp)
+                self.d_preview.setPixmap(pm.scaled(320, 320, Qt.KeepAspectRatio,
+                                                   Qt.SmoothTransformation))
+            else:
+                p = thumbs.make_thumbnail(r, config.THUMB_DIR, 320, prefer_render=True)
+                self.d_preview.setPixmap(QPixmap(p))
+        except Exception as exc:
+            self.d_preview.setText("No preview\n" + str(exc)[:80])
 
     # ------------------------------------------------------------ sidebar
     def reload_sidebar(self):
@@ -591,7 +1050,9 @@ class MainWindow(QMainWindow):
             it.setToolTip(0, r["path"])
             it.setData(0, Qt.UserRole, ("lib", r["id"]))
             it.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
-            self._add_dir_nodes(it, r["path"], dirs_by_lib.get(r["id"], set()))
+            counts_by_dir = self.index.dir_counts(r["id"])
+            self._add_dir_nodes(it, r["path"], dirs_by_lib.get(r["id"], set()), counts_by_dir)
+            it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())))
         for top in (lib, colls, folders, ss):
             if top is not None:
                 self.tree.expandItem(top)
@@ -613,7 +1074,7 @@ class MainWindow(QMainWindow):
         cur = self.ext_combo.currentData()
         self.ext_combo.blockSignals(True)
         self.ext_combo.clear()
-        self.ext_combo.addItem("Any", None)
+        self.ext_combo.addItem("Extension: Any", None)
         for e in self.index.extensions():
             self.ext_combo.addItem(e, e)
         self.ext_combo.setCurrentIndex(max(0, self.ext_combo.findData(cur)))
@@ -633,9 +1094,13 @@ class MainWindow(QMainWindow):
         pm.fill(QColor(color))
         return QIcon(pm)
 
-    def _add_dir_nodes(self, lib_item, root, dirs):
-        """Folder tree of a library, built from the folders that hold assets."""
+    def _add_dir_nodes(self, lib_item, root, dirs, counts=None):
+        """Folder tree of a library, built from the folders that hold assets,
+        each with the number of assets inside it (subfolders included)."""
+        counts = counts or {}
         nodes = {os.path.normcase(root): lib_item}
+        totals: dict[str, int] = {}
+        names: dict[str, str] = {}
         for d in sorted(dirs, key=lambda x: x.lower()):
             try:
                 rel = os.path.relpath(d, root)
@@ -654,7 +1119,12 @@ class MainWindow(QMainWindow):
                     node.setData(0, Qt.UserRole, ("dir", cur))
                     node.setToolTip(0, cur)
                     nodes[key] = node
+                    names[key] = p
+                totals[key] = totals.get(key, 0) + counts.get(d, 0)
                 parent = nodes[key]
+        for key, node in nodes.items():
+            if key in names:
+                node.setText(0, "%s  %d" % (names[key], totals.get(key, 0)))
 
     def _sidebar_changed(self):
         items = self.tree.selectedItems()
@@ -698,15 +1168,27 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         if kind == "lib":
             path = self._lib_path(val)
-            menu.addAction("New folder...", lambda: self.new_folder(path))
+            menu.addAction("Refresh folder", lambda: self.rescan(only=val))
+            menu.addAction("Copy path", lambda: QApplication.clipboard().setText(path))
             menu.addAction("Show in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
-            menu.addAction("Rescan this folder", lambda: self.rescan(only=val))
+            menu.addSeparator()
+            menu.addAction("New folder...", lambda: self.new_folder(path))
+            if getattr(self, "clipboard", None):
+                menu.addAction("Paste", lambda: self.paste_here(path))
             menu.addSeparator()
             menu.addAction("Remove from library (keeps files)", lambda: self.remove_library(val))
         elif kind == "dir":
+            lib = self.index.library_for_path(val)
+            menu.addAction("Refresh folder", lambda: lib and self.rescan(only=lib["id"]))
+            menu.addAction("Copy path", lambda: QApplication.clipboard().setText(val))
+            menu.addAction("Show in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(val)))
+            menu.addSeparator()
+            menu.addAction("Cut", lambda: self.clip_folder(val, True))
+            menu.addAction("Copy", lambda: self.clip_folder(val, False))
+            if getattr(self, "clipboard", None):
+                menu.addAction("Paste", lambda: self.paste_here(val))
             menu.addAction("New subfolder...", lambda: self.new_folder(val))
             menu.addAction("Rename folder...", lambda: self.rename_folder(val))
-            menu.addAction("Show in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(val)))
             menu.addSeparator()
             menu.addAction("Delete folder (to Recycle Bin)...", lambda: self.delete_folder(val))
         elif kind == "coll":
@@ -743,23 +1225,66 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ grid
     def _set_icon_size(self, v: int):
         self.view.setIconSize(QSize(v, v))
-        self.view.setGridSize(QSize(v + 24, v + 44))
+        self.view.setGridSize(QSize(v + 24, v + 62))
         self.settings["thumb_size"] = v
 
     def refresh(self):
-        q = parse_query(self.search.text())
+        """Top search box searches everything; the folder box searches inside the
+        folder / collection / category picked in the sidebar."""
+        text_all = self.search.text().strip()
+        text_folder = self.folder_search.text().strip()
+        q = parse_query(text_all or text_folder)
         if q.errors:
             self.statusBar().showMessage("Search: " + "; ".join(q.errors), 4000)
+        f = self._blank_filter() if text_all else self.filter
+        types = list(f["types"])
+        if self.type_combo.currentData():
+            types = [self.type_combo.currentData()]
         rows = self.index.search(
-            text=self.search.text(), types=self.filter["types"], subtype=self.filter["subtype"],
-            ext=self.ext_combo.currentData(), library_id=self.filter["library_id"],
-            favorites=self.filter["favorites"], sort=self.sort_combo.currentData() or "name",
-            collection_id=self.filter["collection_id"], dir_prefix=self.filter["dir_prefix"])
+            text=text_all or text_folder, types=types, subtype=f["subtype"],
+            ext=self.ext_combo.currentData(), library_id=f["library_id"],
+            favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
+            collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
+            tileable=self.tile_combo.currentData())
         keep = self.current.id if self.current else None
         self.model.set_rows(rows)
         if keep and keep in self.model.pos:
             self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
+        self._update_crumbs(bool(text_all))
         self._update_status()
+
+    def _update_crumbs(self, global_search=False):
+        link = '<a style="color:#ccc;text-decoration:none" href="%s">%s</a>'
+        parts = [link % ("all", "All")]
+        if global_search:
+            parts.append("Search results")
+        else:
+            sel = self.tree.selectedItems()
+            data = sel[0].data(0, Qt.UserRole) if sel else None
+            if data and data[0] == "dir":
+                lib = self.index.library_for_path(data[1])
+                if lib:
+                    parts.append(link % ("lib:%d" % lib["id"], lib["name"]))
+                    rel = os.path.relpath(data[1], lib["path"])
+                    cur = lib["path"]
+                    segs = [x for x in rel.replace("\\", "/").split("/") if x and x != "."]
+                    for i, seg in enumerate(segs):
+                        cur = os.path.join(cur, seg)
+                        parts.append(("<b>%s</b>" % seg) if i == len(segs) - 1 else
+                                     link % ("dir:" + cur, seg))
+            elif sel and data and data[0] != "all":
+                parts.append("<b>%s</b>" % sel[0].text(0).split("  ")[0])
+        self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
+                            ' &nbsp; <span style="color:#777">%d items</span>' % self.model.rowCount())
+
+    def _crumb_clicked(self, href: str):
+        self.search.clear()
+        if href == "all":
+            self._select_sidebar(("all", None))
+        elif href.startswith("lib:"):
+            self._select_sidebar(("lib", int(href[4:])))
+        elif href.startswith("dir:"):
+            self._select_sidebar(("dir", href[4:]))
 
     def selected_rows(self) -> list[Row]:
         rows = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
@@ -772,6 +1297,12 @@ class MainWindow(QMainWindow):
         r = rows[0]
         ids = [x.id for x in rows]
         menu = QMenu(self)
+        menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
+        menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
+            "\n".join(x.primary_path for x in rows)))
+        menu.addAction("Copy asset name", lambda: QApplication.clipboard().setText(
+            "\n".join(x.name for x in rows)))
+        menu.addSeparator()
         menu.addAction("Send to Blender", lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         menu.addSeparator()
@@ -788,6 +1319,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))
         menu.addSeparator()
+        menu.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
+        menu.addAction("Copy (Ctrl+C)", lambda: self.clip_rows(False))
         menu.addAction("Rename... (F2)", self.rename_selected)
         menu.addAction("Move to folder...", lambda: self.move_rows(rows, None))
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
@@ -800,9 +1333,53 @@ class MainWindow(QMainWindow):
             menu.addAction("Copy files to cloud folder", lambda: self.upload_cloud(rows))
         menu.addSeparator()
         menu.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
-        menu.addAction("Show in folder", lambda: bridge.reveal(r.primary_path))
-        menu.addAction("Copy path", lambda: QApplication.clipboard().setText(r.primary_path))
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ clipboard
+    def clip_rows(self, cut: bool):
+        rows = [r for r in self.selected_rows() if r]
+        if not rows:
+            return
+        self.clipboard = {"kind": "assets", "ids": [r.id for r in rows], "cut": cut}
+        QApplication.clipboard().setText("\n".join(r.primary_path for r in rows))
+        self.statusBar().showMessage("%s %d asset(s). Right-click a folder and Paste." % (
+            "Cut" if cut else "Copied", len(rows)), 5000)
+
+    def clip_folder(self, path: str, cut: bool):
+        self.clipboard = {"kind": "folder", "path": path, "cut": cut}
+        QApplication.clipboard().setText(path)
+        self.statusBar().showMessage("%s folder %s. Right-click a folder and Paste." % (
+            "Cut" if cut else "Copied", os.path.basename(path)), 5000)
+
+    def paste_here(self, dest: str | None = None):
+        clip = getattr(self, "clipboard", None)
+        if not clip:
+            return
+        if dest is None:
+            sel = self.tree.selectedItems()
+            data = sel[0].data(0, Qt.UserRole) if sel else None
+            if not data or data[0] not in ("dir", "lib"):
+                self.statusBar().showMessage("Pick a folder in the sidebar to paste into.", 4000)
+                return
+            dest = data[1] if data[0] == "dir" else self._lib_path(data[1])
+        try:
+            if clip["kind"] == "folder":
+                out = fileops.paste_folder(clip["path"], dest, cut=clip["cut"])
+                self._after_fileop([clip["path"], out])
+            else:
+                rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
+                if clip["cut"]:
+                    self.move_rows(rows, dest)
+                else:
+                    for r in rows:
+                        fileops.move_asset(r, dest, copy=True)
+                    self._after_fileop([dest])
+        except (fileops.FileOpError, OSError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+        if clip["cut"]:
+            self.clipboard = None
+        self.statusBar().showMessage("Pasted into " + dest, 5000)
 
     def _default_action(self, ix):
         r = ix.data(Qt.UserRole)
@@ -817,26 +1394,48 @@ class MainWindow(QMainWindow):
             wdg.setEnabled(has)
         self.b_light.setVisible(bool(has and r.type == "hdri"))
         self.d_files.clear()
+        self.d_related.clear()
+        self.d_res_row.setVisible(False)
         if not has:
-            self.d_preview.setText("Select an asset")
+            self.d_preview.setText("Select an item in the grid\nto see more detailed information")
             self.d_name.setText("")
-            for l in (self.d_type, self.d_size, self.d_res, self.d_formats, self.d_loc, self.d_src):
+            self.d_sub.setText("")
+            for l in (self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src):
                 l.setText("")
+            self.d_prev_btn.hide()
+            self.d_next_btn.hide()
+            self.d_prev_label.setText("")
+            self.d_files_head.setText("Files")
+            self.d_rel_head.setText("Related assets")
             self.viewer.clear()
             return
         self.b_blender.setEnabled(r.type in BLENDER_TYPES)
         self.b_daz.setEnabled(r.type in DAZ_TYPES)
         self.d_name.setText(r.name)
-        sub = (" / " + r.subtype) if r.subtype else ""
-        meta = r.meta.get("author")
-        self.d_type.setText(TYPE_LABELS.get(r.type, r.type) + sub + (("\nby " + meta) if meta else ""))
-        self.d_size.setText("%s in %d file(s)" % (human_size(r.size), len(r.files)))
-        self.d_res.setText(r.resolution or "-")
-        fm = ", ".join(r.formats)
-        if r.maps:
-            fm += "\nMaps: " + ", ".join(sorted(r.maps))
-        self.d_formats.setText(fm)
-        self.d_loc.setText(r.dir)
+        noun = {"material": "Texture"}.get(r.type, TYPE_NOUN.get(r.type, r.type))
+        bits = [noun + ((" / " + r.subtype) if r.subtype and r.type != "image" else "")]
+        if r.resolution:
+            bits.append(r.resolution)
+        bits.append("%d File%s" % (len(r.files), "" if len(r.files) == 1 else "s"))
+        author = r.meta.get("author")
+        self.d_sub.setText(" \u00b7 ".join(bits) + (("  by " + author) if author else ""))
+        res_maps = r.meta.get("res_maps") or {}
+        self.d_res_combo.blockSignals(True)
+        self.d_res_combo.clear()
+        for k in res_maps:
+            if k != "default":
+                self.d_res_combo.addItem(k, k)
+        default_res = next((k for k, mm in res_maps.items() if mm == r.maps), "")
+        self.d_res_combo.setCurrentIndex(max(0, self.d_res_combo.findData(default_res)))
+        self.d_res_combo.blockSignals(False)
+        self.model.drag_resolution = self.d_res_combo.currentData() or ""
+        self.d_res_row.setVisible(self.d_res_combo.count() > 1)
+        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.primary_path, r.dir))
+        self.d_maps.setText(", ".join(MAP_LABELS.get(m, m) for m in sorted(r.maps)) or "-")
+        self.d_size.setText(human_size(r.size))
+        self.d_formats.setText(", ".join(f[1:].upper() for f in r.formats) or "-")
+        tile = self.index.tileable(r.id) if r.type in ("material", "image") else None
+        self.d_tile.setText({True: "Seamless", False: "Not seamless", None: "-"}[tile])
         self.d_src.setText(self._source_text(r))
         self.d_tags.blockSignals(True)
         self.d_tags.setText(r.tags)
@@ -844,18 +1443,83 @@ class MainWindow(QMainWindow):
         self.d_fav.blockSignals(True)
         self.d_fav.setChecked(r.favorite)
         self.d_fav.blockSignals(False)
+        self._fill_files(r)
+        rel = self.index.related(r)
+        self.d_rel_head.setText("Related assets (%d)" % len(rel))
+        self.d_rel_head.setVisible(bool(rel))
+        self.d_related.setVisible(bool(rel))
+        for rr in rel:
+            it = QListWidgetItem("%s\n%s" % (rr.name, card_subtitle(rr)))
+            icon = self.model.icons.get(rr.id)
+            if icon is None:
+                try:
+                    icon = QIcon(thumbs.make_thumbnail(rr, config.THUMB_DIR, 256))
+                except Exception:
+                    icon = self.model.blank
+            it.setIcon(icon)
+            it.setData(Qt.UserRole, rr.id)
+            self.d_related.addItem(it)
+        self.previews = [r.preview] if r.preview else []
+        img_ext = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp")
         for f in r.files:
-            self.d_files.addItem(os.path.basename(f))
-            it = self.d_files.item(self.d_files.count() - 1)
-            it.setData(Qt.UserRole, f)
-            it.setToolTip(f)
-        try:
-            p = thumbs.make_thumbnail(r, config.THUMB_DIR, 320, prefer_render=True)
-            self.d_preview.setPixmap(QPixmap(p))
-        except Exception as exc:
-            self.d_preview.setText("No preview\n" + str(exc)[:80])
+            if f != r.preview and f.lower().endswith(img_ext) and \
+                    any(w in os.path.basename(f).lower() for w in ("preview", "sphere", "cube",
+                                                                    "flat", "thumb", "render")):
+                self.previews.append(f)
+        self.previews.insert(0, "")      # 0 = the generated / rendered thumbnail
+        if not r.preview and len(self.previews) == 1:
+            self.previews = []
+        self.preview_i = 0
+        self._show_preview_image()
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
+
+    def _fill_files(self, r):
+        """Files with what they are: 'Color Map (2K)  1.2 MB'."""
+        from .. import classify as C
+        self.d_files_head.setText("Files (%d)" % len(r.files))
+        for f in sorted(r.files, key=lambda x: os.path.basename(x).lower()):
+            base = os.path.basename(f)
+            stem, ext = os.path.splitext(base)
+            desc = ""
+            if ext.lower() in C.IMAGE_EXTS or ext.lower() == ".hdr":
+                mt, _ = C.detect_map(stem)
+                res = C.size_tag(stem)
+                if f == r.preview or (not mt and C.is_preview_name(stem)):
+                    desc = "Preview"
+                elif mt:
+                    desc = "%s Map" % MAP_LABELS.get(mt, mt.title())
+                elif ext.lower() in (".hdr", ".exr"):
+                    desc = "HDRI"
+                else:
+                    desc = "Image"
+                extra = []
+                if mt == "normal":
+                    extra.append("DirectX" if C.is_directx_normal(base) else "OpenGL")
+                if res:
+                    extra.append(res)
+                if extra:
+                    desc += " (%s)" % ", ".join(extra)
+            else:
+                desc = {".duf": "DAZ Studio file", ".mtl": "OBJ materials", ".bin": "glTF data"}.get(
+                    ext.lower(), ext[1:].upper() + " file")
+            try:
+                size = human_size(os.path.getsize(f))
+            except OSError:
+                size = "missing"
+            it = QListWidgetItem("%s\n%s \u00b7 %s" % (base, desc, size))
+            it.setData(Qt.UserRole, f)
+            it.setToolTip(f)
+            if ext.lower() in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
+                from PySide6.QtGui import QImageReader
+                rd = QImageReader(f)
+                sz = rd.size()
+                if sz.isValid() and sz.width() > 0:
+                    rd.setScaledSize(sz.scaled(36, 36, Qt.KeepAspectRatio))
+                img = rd.read()
+                if not img.isNull():
+                    it.setIcon(QIcon(QPixmap.fromImage(img)))
+            self.d_files.addItem(it)
 
     @staticmethod
     def _source_text(r) -> str:
@@ -905,7 +1569,11 @@ class MainWindow(QMainWindow):
             return
         opts = {"assign": self.settings.get("blender_material_assign", "selected")} if host == "blender" else {}
         for r in ok:
-            bridge.send(r, host, opts)
+            o = dict(opts)
+            res = self.model.drag_resolution
+            if host == "blender" and res and res in (r.meta.get("res_maps") or {}):
+                o["resolution"] = res
+            bridge.send(r, host, o)
             self.index.touch(r.id)
         self.statusBar().showMessage(
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
@@ -1107,6 +1775,7 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setEnabled(False)
         self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")))
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
+        self._set_progress(-1, "Assets syncing...")
         self.scan_worker.library_done.connect(
             lambda lib_id, n: self.statusBar().showMessage("Indexed %d assets" % n, 4000))
         self.scan_worker.finished.connect(self._scan_finished)
@@ -1130,9 +1799,16 @@ class MainWindow(QMainWindow):
         if self.analyze_worker and self.analyze_worker.isRunning():
             self.analyze_worker.wait(2000)
         self.analyze_worker = AnalyzeWorker()
-        self.analyze_worker.progress.connect(
-            lambda i, n: self.statusBar().showMessage("Building thumbnails and colours %d/%d" % (i, n), 2000))
+        self.analyze_worker.progress.connect(self._analyze_progress)
+        self.analyze_worker.finished.connect(lambda: self._set_progress(None))
+        self._set_progress(0, "Generating previews 0%")
         self.analyze_worker.start()
+
+    def _analyze_progress(self, i, n):
+        pct = 100 * i / max(1, n)
+        self._set_progress(pct, "Generating previews %d%%" % pct)
+        if i == n:
+            self._set_progress(None)
 
     def _iter_tree(self):
         stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
@@ -1177,12 +1853,7 @@ class MainWindow(QMainWindow):
         return rows
 
     def open_online(self):
-        from .online_window import OnlineWindow
-        if self.online_win is None:
-            self.online_win = OnlineWindow(self.settings, self)
-            self.online_win.downloaded.connect(self._online_downloaded)
-        self.online_win.show()
-        self.online_win.raise_()
+        self.show_page(1)
 
     def _online_downloaded(self, folder, then):
         lib = services.ensure_library(self.index, folder)
@@ -1344,20 +2015,20 @@ class MainWindow(QMainWindow):
                 self.online_win.settings = self.settings
 
     # ------------------------------------------------------------ host bridges
-    def export_blender_addon(self):
+    def build_blender_zip(self, dest: str) -> str:
+        """Package the add-on as a Blender extension zip (works for 4.2+ drag and drop,
+        and for Install from Disk)."""
         src = os.path.join(resource_dir(), "hosts", "blender", "assetloom_bridge")
-        dest, _ = QFileDialog.getSaveFileName(self, "Save Blender add-on",
-                                              os.path.expanduser("~/assetloom_bridge.zip"),
-                                              "Zip (*.zip)")
-        if not dest:
-            return
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-            for name in os.listdir(src):
-                if name.endswith(".py") or name.endswith(".toml"):
+            for name in sorted(os.listdir(src)):
+                if name.endswith((".py", ".toml")):
                     z.write(os.path.join(src, name), "assetloom_bridge/" + name)
-        QMessageBox.information(self, APP_NAME, "Saved %s\n\nIn Blender: Edit > Preferences > "
-                                "Add-ons > Install from Disk, pick the zip and enable "
-                                "'AssetLoom Bridge'." % dest)
+        return dest
+
+    def export_blender_addon(self):
+        path = self.build_blender_zip(os.path.join(config.HOME, "addon", "assetloom_bridge.zip"))
+        AddonInstallDialog(path, self).exec()
 
     def export_daz_scripts(self):
         src = os.path.join(resource_dir(), "hosts", "daz")
@@ -1380,13 +2051,16 @@ class MainWindow(QMainWindow):
     def show_help(self):
         QMessageBox.information(self, APP_NAME, (
             "Blender\n"
-            "1. Tools > Save Blender add-on, then install it in Blender (Preferences > Add-ons > "
-            "Install from Disk).\n"
-            "2. The add-on watches for assets while Blender is open (3D View sidebar > AssetLoom).\n\n"
+            "1. Click 'Blender add-on' in the toolbar and drag the zip into Blender.\n"
+            "2. Drag tiles from AssetLoom onto objects in the 3D viewport: materials go on the "
+            "object under the mouse, models land where you drop them. Change mapping, "
+            "displacement and scale in the panel that appears bottom left.\n"
+            "3. Or browse your library inside Blender: 3D View sidebar (N) > AssetLoom.\n\n"
             "DAZ Studio\n"
             "1. Tools > Save DAZ Studio scripts into a folder in your DAZ library.\n"
             "2. In DAZ Studio, run 'AssetLoom Listener.dsa'. Sent .duf files merge into the scene.\n\n"
-            "You can also drag tiles straight into Blender or the DAZ viewport."))
+            "Drag tiles into the DAZ viewport to load .duf files. Hold Shift while dragging to "
+            "drag the original files instead (for Explorer or other apps)."))
 
     def first_run(self):
         box = QMessageBox(self)
