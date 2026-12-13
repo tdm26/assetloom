@@ -16,6 +16,8 @@ from . import classify as C
 
 SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", "$recycle.bin", ".trash",
              "system volume information", ".assetloom"}
+DAZ_ROOT_MARKERS = {"runtime", "people", "props", "environments", "light presets",
+                    "render presets", "scenes", "camera presets", "shader presets"}
 TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", "sourceimages"}
 
 
@@ -33,30 +35,31 @@ class Asset:
     subtype: str = ""
     resolution: str = ""
     meta: dict = field(default_factory=dict)
+    # path -> (size, mtime) gathered during the directory walk, so we never
+    # stat files one by one (slow on network drives)
+    stats: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def id(self) -> str:
         return hashlib.sha1(os.path.normcase(self.primary).encode("utf-8")).hexdigest()[:16]
 
+    def _stat(self, f: str) -> tuple[int, float]:
+        st = self.stats.get(f)
+        if st is None:
+            try:
+                o = os.stat(f)
+                st = (o.st_size, o.st_mtime)
+            except OSError:
+                st = (0, 0.0)
+        return st
+
     @property
     def size(self) -> int:
-        total = 0
-        for f in self.files:
-            try:
-                total += os.path.getsize(f)
-            except OSError:
-                pass
-        return total
+        return sum(self._stat(f)[0] for f in self.files)
 
     @property
     def mtime(self) -> float:
-        best = 0.0
-        for f in self.files:
-            try:
-                best = max(best, os.path.getmtime(f))
-            except OSError:
-                pass
-        return best
+        return max((self._stat(f)[1] for f in self.files), default=0.0)
 
     @property
     def exts(self) -> list[str]:
@@ -69,38 +72,81 @@ def _pretty(name: str) -> str:
                     for w in name.split()) or "Untitled"
 
 
-def walk(root: str, include_dsf: bool = False,
-         progress: Callable[[str], None] | None = None,
-         cancelled: Callable[[], bool] | None = None) -> Iterable[tuple[str, list[str]]]:
-    """Yield (directory, [file names]) pairs below root, skipping junk and DAZ data/."""
-    stack = [root]
-    while stack:
-        d = stack.pop()
-        if cancelled and cancelled():
-            return
-        if progress:
-            progress(d)
+def is_network_path(path: str) -> bool:
+    """UNC paths and mapped network drives (Windows), or common NAS mounts."""
+    p = path.replace("/", "\\")
+    if p.startswith("\\\\"):
+        return True
+    if os.name == "nt" and len(path) >= 2 and path[1] == ":":
         try:
-            entries = list(os.scandir(d))
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(path[:2] + "\\") == 4  # DRIVE_REMOTE
+        except Exception:
+            return False
+    return path.startswith(("/mnt/", "/Volumes/", "/media/", "/net/"))
+
+
+def _list_dir(d: str, include_dsf: bool):
+    """One directory listing: files with (size, mtime) from the listing itself."""
+    files, stats, subdirs = [], {}, []
+    try:
+        with os.scandir(d) as it:
+            entries = list(it)
+    except OSError:
+        return d, files, stats, subdirs
+    daz_root = None
+    for e in entries:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                low = e.name.lower()
+                if low in SKIP_DIRS or low.startswith("."):
+                    continue
+                if low == "data" and not include_dsf:
+                    if daz_root is None:
+                        names = {x.name.lower() for x in entries}
+                        daz_root = bool(names & DAZ_ROOT_MARKERS)
+                    if daz_root:
+                        continue
+                subdirs.append(e.path)
+            elif e.is_file():
+                files.append(e.name)
+                st = e.stat()  # free on Windows: comes from the directory listing
+                stats[e.path] = (st.st_size, st.st_mtime)
         except OSError:
             continue
-        files, subdirs = [], []
-        for e in entries:
-            try:
-                if e.is_dir(follow_symlinks=False):
-                    low = e.name.lower()
-                    if low in SKIP_DIRS or low.startswith("."):
-                        continue
-                    # DAZ "data" folders hold .dsf support files only
-                    if low == "data" and not include_dsf and _looks_like_daz_root(d):
-                        continue
-                    subdirs.append(e.path)
-                elif e.is_file():
-                    files.append(e.name)
-            except OSError:
-                continue
-        yield d, files
-        stack.extend(sorted(subdirs, reverse=True))
+    return d, files, stats, subdirs
+
+
+def walk(root: str, include_dsf: bool = False,
+         progress: Callable[[str], None] | None = None,
+         cancelled: Callable[[], bool] | None = None,
+         stats_out: dict | None = None,
+         workers: int | None = None) -> Iterable[tuple[str, list[str]]]:
+    """Yield (directory, [file names]) pairs below root, skipping junk and DAZ data/.
+
+    Directories are listed in parallel. On network drives each listing is a
+    round trip, so running many at once makes scans several times faster.
+    """
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    if workers is None:
+        workers = 16 if is_network_path(root) else 4
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {pool.submit(_list_dir, root, include_dsf)}
+        while pending:
+            if cancelled and cancelled():
+                for f in pending:
+                    f.cancel()
+                return
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in done:
+                d, files, stats, subdirs = fut.result()
+                if progress:
+                    progress(d)
+                if stats_out is not None:
+                    stats_out.update(stats)
+                yield d, files
+                for sd in subdirs:
+                    pending.add(pool.submit(_list_dir, sd, include_dsf))
 
 
 def _looks_like_daz_root(d: str) -> bool:
@@ -183,7 +229,7 @@ def group_directory(d: str, names: list[str], root: str,
             stem = os.path.splitext(n)[0]
             for side in (".mtl", ".bin"):
                 real = lower_names.get((stem + side).lower())
-                if real:
+                if real and os.path.join(d, real) not in files:
                     files.append(os.path.join(d, real))
                     used.add(real)
         a = Asset(type="model", name=_pretty(os.path.splitext(members[0])[0]), root=root,
@@ -209,13 +255,19 @@ def group_directory(d: str, names: list[str], root: str,
             continue
         if ext not in C.IMAGE_EXTS:
             continue
-        if C.is_preview_name(stem):
+        map_type, key = C.detect_map(stem)
+        if C.is_preview_name(stem) and not (map_type and map_type in C.STRONG_PREVIEW_SAFE):
             previews.append(n)
             continue
-        map_type, key = C.detect_map(stem)
         if map_type:
             if map_type in mat_groups[key]:
-                mat_extra[key].append(n)      # second variant/resolution of the map
+                cur = mat_groups[key][map_type]
+                # Blender wants OpenGL normals: prefer NormalGL over NormalDX
+                if map_type == "normal" and C.is_directx_normal(cur) and not C.is_directx_normal(n):
+                    mat_groups[key][map_type] = n
+                    mat_extra[key].append(cur)
+                else:
+                    mat_extra[key].append(n)      # second variant/resolution of the map
             else:
                 mat_groups[key][map_type] = n
         elif ext == ".exr":
@@ -299,8 +351,14 @@ def scan_root(root: str, include_dsf: bool = False,
               duf_reader: Callable[[str], dict] = C.read_duf_info) -> list[Asset]:
     root = os.path.abspath(root)
     out: list[Asset] = []
-    for d, names in walk(root, include_dsf, progress, cancelled):
-        out.extend(group_directory(d, names, root, duf_reader, include_dsf))
+    stats: dict = {}
+    reader = duf_reader
+    if getattr(duf_reader, "wants_stat", False):   # cache-aware reader (see db.DufCache)
+        reader = lambda p: duf_reader(p, stats.get(p))  # noqa: E731
+    for d, names in walk(root, include_dsf, progress, cancelled, stats_out=stats):
+        out.extend(group_directory(d, names, root, reader, include_dsf))
+    for a in out:
+        a.stats = stats
     # Models whose textures live in a "textures"/"maps" subfolder
     by_dir: dict[str, list[Asset]] = defaultdict(list)
     for a in out:

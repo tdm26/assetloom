@@ -151,14 +151,18 @@ def material_swatch(maps: dict, size: int) -> Image.Image | None:
     return Image.fromarray((out * 255).astype(np.uint8), "RGB")
 
 
-def make_thumbnail(row, thumb_dir: str, size: int = 256) -> str:
+def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = False) -> str:
     """Create (or reuse) the cached thumbnail for an index row; returns its path."""
     out = thumb_path(thumb_dir, row.id, size)
-    src_mtime = row.mtime or 0
+    rendered = os.path.join(thumb_dir, "rendered", row.id + ".png")
+    has_render = os.path.exists(rendered)
+    src_mtime = max(row.mtime or 0, os.path.getmtime(rendered) if has_render else 0)
     if os.path.exists(out) and os.path.getmtime(out) >= src_mtime:
         return out
     img = None
-    if row.preview:
+    if has_render and (prefer_render or not row.preview):
+        img = _open_any(rendered)
+    if img is None and row.preview:
         img = _open_any(row.preview)
     if img is None and row.type == "material":
         img = material_swatch(row.maps, size)
@@ -179,3 +183,21 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256) -> str:
     canvas.save(tmp, "JPEG", quality=88)
     os.replace(tmp, out)
     return out
+
+
+def dominant_color(thumb_file: str) -> tuple[int, int, int] | None:
+    """Average colour of the thumbnail's central area (skips the dark background)."""
+    try:
+        img = Image.open(thumb_file).convert("RGB")
+    except Exception:
+        return None
+    w, h = img.size
+    img = img.crop((w // 4, h // 4, w * 3 // 4, h * 3 // 4)).resize((24, 24))
+    if np is None:
+        return img.resize((1, 1)).getpixel((0, 0))
+    a = np.asarray(img, dtype=np.float32).reshape(-1, 3)
+    keep = a[np.abs(a - 40).sum(1) > 12]       # drop the canvas grey
+    if len(keep) < 10:
+        keep = a
+    # median is robust against highlights and shadows
+    return tuple(int(v) for v in np.median(keep, axis=0))

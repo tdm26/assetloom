@@ -43,6 +43,10 @@ for _m, _toks in MAP_TOKENS.items():
     for _t in _toks:
         _TOKEN_TO_MAP.setdefault(_t.replace("_", ""), _m)
 
+# A file named e.g. "Sphere_BaseColor" is a texture map, not a preview render,
+# as long as the map token is a strong (multi-letter) one.
+STRONG_PREVIEW_SAFE = {"basecolor", "normal", "roughness", "gloss", "metallic", "specular", "ao",
+                       "height", "opacity", "emission", "translucency", "arm"}
 PREVIEW_WORDS = ("preview", "thumb", "thumbnail", "render", "sphere", "cube", "flat",
                  "cover", "promo", "icon", "sample")
 RES_RE = re.compile(r"^(\d{1,2}k|\d{3,5}(px)?|\d{3,5}x\d{3,5})$", re.I)
@@ -240,3 +244,9 @@ def daz_library_root(path: str) -> str | None:
             return None
         d = parent
     return None
+
+
+def is_directx_normal(name: str) -> bool:
+    toks = tokens(os.path.splitext(os.path.basename(name))[0])
+    return any(t in ("dx", "normaldx", "directx", "nordx", "nrmdx") for t in toks) or \
+        any(a in ("nor", "normal", "nrm") and b == "dx" for a, b in zip(toks, toks[1:]))

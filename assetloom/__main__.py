@@ -7,6 +7,8 @@ from assetloom.ui.main_window import MainWindow
 
 
 def main() -> int:
+    from assetloom.ui.viewer import configure_default_format
+    configure_default_format()   # OpenGL 3.3 core for the 3D viewer
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")

@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Iterable
 
+from .query import fts_terms, parse as parse_query
 from .scanner import Asset
 
 SCHEMA = """
@@ -34,6 +35,35 @@ CREATE TABLE IF NOT EXISTS user_data (       -- survives rescans
     favorite INTEGER DEFAULT 0,
     tags TEXT DEFAULT '',
     last_used REAL
+);
+CREATE TABLE IF NOT EXISTS collections (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    color TEXT DEFAULT '#d9822b',
+    shared INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS collection_items (
+    collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
+    asset_id TEXT,
+    added REAL,
+    PRIMARY KEY (collection_id, asset_id)
+);
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    query TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS asset_colors (     -- dominant colour, filled by thumbnailer
+    asset_id TEXT PRIMARY KEY,
+    r INTEGER, g INTEGER, b INTEGER
+);
+CREATE TABLE IF NOT EXISTS duf_cache (        -- avoids re-reading .duf over the network
+    path TEXT PRIMARY KEY,
+    size INTEGER, mtime REAL, info TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_state (
+    key TEXT PRIMARY KEY,
+    value TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
     id UNINDEXED, name, subtype, dir, tags, tokenize='unicode61 remove_diacritics 2'
@@ -137,37 +167,89 @@ class Index:
     def search(self, text: str = "", types: Iterable[str] | None = None,
                subtype: str | None = None, ext: str | None = None,
                library_id: int | None = None, favorites: bool = False,
-               sort: str = "name", limit: int = 20000) -> list[Row]:
+               sort: str = "name", limit: int = 20000, collection_id: int | None = None,
+               dir_prefix: str | None = None) -> list[Row]:
+        """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
+        q = parse_query(text)
         sql = ["SELECT a.*, u.favorite, u.tags FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
-        text = (text or "").strip()
-        if text:
-            terms = [t for t in re.split(r"[^\w]+", text, flags=re.U) if t]
-            if terms:
-                q = " ".join('"%s"*' % t.replace('"', "") for t in terms)
-                where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
-                args.append(q)
-        types = list(types or [])
+        terms = fts_terms(q.words) + ['"%s"' % p.replace('"', "") for p in q.phrases]
+        if terms:
+            where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
+            args.append(" ".join(terms))
+        ex = fts_terms(q.exclude)
+        if ex:
+            where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
+            args.append(" OR ".join(ex))
+        types = list(types or []) + q.types
         if types:
             where.append("a.type IN (%s)" % ",".join("?" * len(types)))
             args += types
-        if subtype:
-            where.append("a.subtype = ?")
-            args.append(subtype)
-        if ext:
-            where.append("(' ' || a.exts || ' ') LIKE ?")
-            args.append("% " + ext.lower() + " %")
+        subs = ([subtype] if subtype else []) + q.subtypes
+        if subs:
+            where.append("(" + " OR ".join("a.subtype LIKE ?" for _ in subs) + ")")
+            args += ["%" + x + "%" for x in subs]
+        exts = ([ext] if ext else []) + q.exts
+        if exts:
+            where.append("(" + " OR ".join("(' ' || a.exts || ' ') LIKE ?" for _ in exts) + ")")
+            args += ["% " + e.lower() + " %" for e in exts]
+        if q.resolutions:
+            where.append("UPPER(a.resolution) IN (%s)" % ",".join("?" * len(q.resolutions)))
+            args += q.resolutions
+        for t in q.tags:
+            where.append("(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?")
+            args.append("%," + t.lower() + "%")
+        for au in q.authors:
+            where.append("LOWER(a.meta) LIKE ?")
+            args.append('%"author": "%' + au.lower() + '%')
+        for pth in q.paths:
+            where.append("LOWER(a.dir) LIKE ?")
+            args.append("%" + pth.lower() + "%")
+        for m in q.has_maps:
+            where.append("a.maps LIKE ?")
+            args.append('%"' + m + '":%')
+        for c in q.collections:
+            where.append("a.id IN (SELECT ci.asset_id FROM collection_items ci JOIN collections c "
+                         "ON c.id = ci.collection_id WHERE LOWER(c.name) LIKE ?)")
+            args.append("%" + c.lower() + "%")
+        if q.min_size is not None:
+            where.append("a.size >= ?")
+            args.append(q.min_size)
+        if q.max_size is not None:
+            where.append("a.size <= ?")
+            args.append(q.max_size)
+        if q.newer_than is not None:
+            where.append("a.mtime >= ?")
+            args.append(time.time() - q.newer_than)
+        if q.older_than is not None:
+            where.append("a.mtime <= ?")
+            args.append(time.time() - q.older_than)
         if library_id:
             where.append("a.library_id = ?")
             args.append(library_id)
-        if favorites:
+        if dir_prefix:
+            where.append("(a.dir = ? OR a.dir LIKE ? OR a.dir LIKE ?)")
+            args += [dir_prefix, dir_prefix + "/%", dir_prefix + "\\%"]
+        if collection_id:
+            where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
+            args.append(collection_id)
+        if favorites or q.favorite:
             where.append("u.favorite = 1")
-        if where:
-            sql.append("WHERE " + " AND ".join(where))
         order = {"name": "a.name COLLATE NOCASE", "newest": "a.mtime DESC",
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name"}.get(sort, "a.name")
+        if q.color:
+            sql = ["SELECT a.*, u.favorite, u.tags, "
+                   "((c.r-?)*(c.r-?)*2 + (c.g-?)*(c.g-?)*4 + (c.b-?)*(c.b-?)*3) AS cdist "
+                   "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+                   "JOIN asset_colors c ON c.asset_id = a.id"]
+            r, g, b = q.color
+            args = [r, r, g, g, b, b] + args
+            where.append("cdist < 40000")
+            order = "cdist"
+        if where:
+            sql.append("WHERE " + " AND ".join(where))
         sql.append("ORDER BY " + order + " LIMIT ?")
         args.append(limit)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
@@ -211,3 +293,116 @@ class Index:
         with self.conn:
             self._ensure_user(asset_id)
             self.conn.execute("UPDATE user_data SET last_used=? WHERE asset_id=?", (time.time(), asset_id))
+
+    # ------------------------------------------------------------ collections
+    def collections(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT c.*, (SELECT COUNT(*) FROM collection_items i WHERE i.collection_id=c.id) AS n "
+            "FROM collections c ORDER BY name COLLATE NOCASE"))
+
+    def add_collection(self, name: str, color: str = "#d9822b") -> int:
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO collections(name, color) VALUES (?,?)",
+                              (name.strip(), color))
+        return self.conn.execute("SELECT id FROM collections WHERE name=?", (name.strip(),)).fetchone()[0]
+
+    def rename_collection(self, cid: int, name: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE collections SET name=? WHERE id=?", (name.strip(), cid))
+
+    def remove_collection(self, cid: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM collections WHERE id=?", (cid,))
+
+    def add_to_collection(self, cid: int, asset_ids: Iterable[str]) -> None:
+        now = time.time()
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO collection_items VALUES (?,?,?)",
+                                  [(cid, a, now) for a in asset_ids])
+
+    def remove_from_collection(self, cid: int, asset_ids: Iterable[str]) -> None:
+        with self.conn:
+            self.conn.executemany("DELETE FROM collection_items WHERE collection_id=? AND asset_id=?",
+                                  [(cid, a) for a in asset_ids])
+
+    def collection_assets(self, cid: int) -> list[str]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT asset_id FROM collection_items WHERE collection_id=?", (cid,))]
+
+    # ------------------------------------------------------------ saved searches
+    def saved_searches(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute("SELECT * FROM saved_searches ORDER BY name COLLATE NOCASE"))
+
+    def save_search(self, name: str, query: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO saved_searches(name, query) VALUES (?,?)",
+                              (name.strip(), query))
+
+    def delete_search(self, sid: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM saved_searches WHERE id=?", (sid,))
+
+    # ------------------------------------------------------------ colours
+    def set_color(self, asset_id: str, rgb: tuple[int, int, int]) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO asset_colors VALUES (?,?,?,?)",
+                              (asset_id, *rgb))
+
+    def has_color(self, asset_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM asset_colors WHERE asset_id=?",
+                                 (asset_id,)).fetchone() is not None
+
+    # ------------------------------------------------------------ misc
+    def get_state(self, key: str, default: str = "") -> str:
+        r = self.conn.execute("SELECT value FROM sync_state WHERE key=?", (key,)).fetchone()
+        return r[0] if r else default
+
+    def set_state(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO sync_state VALUES (?,?)", (key, value))
+
+    def library_for_path(self, path: str) -> sqlite3.Row | None:
+        path = os.path.normcase(os.path.abspath(path))
+        best = None
+        for r in self.libraries():
+            lp = os.path.normcase(r["path"])
+            if path == lp or path.startswith(lp.rstrip("\\/") + os.sep):
+                if best is None or len(lp) > len(best["path"]):
+                    best = r
+        return best
+
+    def all_user_data(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT u.*, a.primary_path, a.library_id FROM user_data u "
+            "LEFT JOIN assets a ON a.id = u.asset_id"))
+
+
+class DufCache:
+    """Cache of .duf metadata keyed by path + size + mtime.
+
+    Passed to scanner.scan_root as ``duf_reader``; with network libraries this
+    turns thousands of remote file reads into a local database lookup.
+    """
+    wants_stat = True
+
+    def __init__(self, index: "Index"):
+        self.conn = index.conn
+        self.mem = {r[0]: (r[1], r[2], r[3]) for r in
+                    self.conn.execute("SELECT path, size, mtime, info FROM duf_cache")}
+        self.new: list[tuple] = []
+
+    def __call__(self, path: str, stat: tuple | None = None) -> dict:
+        from .classify import read_duf_info
+        hit = self.mem.get(path)
+        if hit and stat and hit[0] == stat[0] and abs(hit[1] - stat[1]) < 1:
+            return json.loads(hit[2])
+        info = read_duf_info(path)
+        if stat:
+            self.new.append((path, stat[0], stat[1], json.dumps(info)))
+        return info
+
+    def flush(self) -> None:
+        if self.new:
+            with self.conn:
+                self.conn.executemany("INSERT OR REPLACE INTO duf_cache VALUES (?,?,?,?)", self.new)
+            self.new = []

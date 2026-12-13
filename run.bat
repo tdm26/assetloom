@@ -1,5 +1,6 @@
 @echo off
-rem AssetLoom launcher for Windows: creates a private Python environment on first run.
+rem AssetLoom launcher for Windows: creates a private Python environment on first run
+rem and installs new requirements automatically after an update.
 cd /d "%~dp0"
 if not exist .venv (
     echo Setting up AssetLoom for the first time...
@@ -10,6 +11,11 @@ if not exist .venv (
         exit /b 1
     )
     .venv\Scripts\python -m pip install --upgrade pip
-    .venv\Scripts\python -m pip install -r requirements.txt
+)
+fc /b requirements.txt .venv\installed-requirements.txt >nul 2>&1
+if errorlevel 1 (
+    echo Installing AssetLoom requirements...
+    .venv\Scripts\python -m pip install -r requirements.txt || (pause & exit /b 1)
+    copy /y requirements.txt .venv\installed-requirements.txt >nul
 )
 start "" .venv\Scripts\pythonw -m assetloom

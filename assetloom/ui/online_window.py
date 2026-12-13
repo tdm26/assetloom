@@ -1,0 +1,269 @@
+"""Online libraries browser: Poly Haven, ambientCG (APIs) and Poliigon (website)."""
+from __future__ import annotations
+
+import os
+
+from PIL import Image
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
+                               QSplitter, QVBoxLayout, QWidget)
+
+from .. import online
+
+
+class _Sig(QObject):
+    results = Signal(int, object)          # token, list | Exception
+    thumb = Signal(str, str)               # key, path
+    progress = Signal(int, int)
+    downloaded = Signal(str, object)       # folder or "", error
+
+
+class _Task(QRunnable):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        self.fn()
+
+
+class OnlineWindow(QDialog):
+    """Non-modal window. Emits ``downloaded(folder, then)`` where then is
+    "" / "blender" / "daz" so the main window can rescan and send."""
+    downloaded = Signal(str, str)
+
+    def __init__(self, settings: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Online libraries")
+        self.resize(1100, 720)
+        self.settings = settings
+        self.sig = _Sig()
+        self.sig.results.connect(self._results)
+        self.sig.thumb.connect(self._thumb)
+        self.sig.progress.connect(self._progress)
+        self.sig.downloaded.connect(self._downloaded)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(6)
+        self.token = 0
+        self.items: dict[str, QListWidgetItem] = {}
+        self.current: online.OnlineAsset | None = None
+        self.busy = False
+        self.cancel = False
+
+        top = QHBoxLayout()
+        self.source = QComboBox()
+        self.source.addItem("Poly Haven", "polyhaven")
+        self.source.addItem("ambientCG", "ambientcg")
+        self.source.addItem("Poliigon (opens website)", "poliigon")
+        self.type = QComboBox()
+        for k, label in (("material", "Textures / materials"), ("hdri", "HDRIs"), ("model", "Models")):
+            self.type.addItem(label, k)
+        self.query = QLineEdit(placeholderText="Search, e.g. brick, forest, sunset")
+        self.query.returnPressed.connect(self.search)
+        go = QPushButton("Search")
+        go.clicked.connect(self.search)
+        self.source.currentIndexChanged.connect(self._source_changed)
+        self.type.currentIndexChanged.connect(self.search)
+        for w in (self.source, self.type):
+            top.addWidget(w)
+        top.addWidget(self.query, 1)
+        top.addWidget(go)
+
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListWidget.IconMode)
+        self.grid.setIconSize(QSize(150, 150))
+        self.grid.setGridSize(QSize(170, 190))
+        self.grid.setResizeMode(QListWidget.Adjust)
+        self.grid.setMovement(QListWidget.Static)
+        self.grid.setWordWrap(True)
+        self.grid.currentItemChanged.connect(self._select)
+        self.grid.itemDoubleClicked.connect(lambda _: self.download(""))
+
+        side = QWidget()
+        side.setMinimumWidth(300)
+        s = QVBoxLayout(side)
+        self.big = QLabel(alignment=Qt.AlignCenter)
+        self.big.setFixedSize(280, 280)
+        self.big.setStyleSheet("background:#262626")
+        self.name = QLabel(wordWrap=True)
+        self.name.setStyleSheet("font-size:15px;font-weight:600")
+        self.meta = QLabel(wordWrap=True)
+        self.meta.setStyleSheet("color:#aaa")
+        self.res = QComboBox()
+        self.dl = QPushButton("Download to library")
+        self.dl.clicked.connect(lambda: self.download(""))
+        self.dl_b = QPushButton("Download and send to Blender")
+        self.dl_b.clicked.connect(lambda: self.download("blender"))
+        self.dl_d = QPushButton("Download and send to DAZ")
+        self.dl_d.clicked.connect(lambda: self.download("daz"))
+        self.page = QPushButton("Open web page")
+        self.page.clicked.connect(lambda: self.current and QDesktopServices.openUrl(QUrl(self.current.page_url)))
+        self.bar = QProgressBar()
+        self.bar.setVisible(False)
+        for w in (self.big, self.name, self.meta, QLabel("Resolution"), self.res, self.dl, self.dl_b,
+                  self.dl_d, self.page, self.bar):
+            s.addWidget(w)
+        s.addStretch(1)
+        self.credit = QLabel()
+        self.credit.setStyleSheet("color:#d9822b;font-weight:600")
+        self.credit.setOpenExternalLinks(True)
+        s.addWidget(self.credit)
+        self.status = QLabel("")
+        split = QSplitter()
+        split.addWidget(self.grid)
+        split.addWidget(side)
+        split.setSizes([780, 320])
+        lay = QVBoxLayout(self)
+        lay.addLayout(top)
+        lay.addWidget(split, 1)
+        lay.addWidget(self.status)
+        self._select(None, None)
+        self._source_changed()
+
+    # ---------------------------------------------------------- search
+    def _src(self):
+        return online.SOURCES.get(self.source.currentData())
+
+    def _source_changed(self):
+        key = self.source.currentData()
+        credits = {
+            "polyhaven": '<a style="color:#d9822b" href="https://polyhaven.com">Powered by Poly Haven</a>'
+                         ' - free CC0 assets',
+            "ambientcg": '<a style="color:#d9822b" href="https://ambientcg.com">Assets from ambientCG.com</a>'
+                         ' - free CC0 assets',
+            "poliigon": "Poliigon has no public API for other apps. Search opens poliigon.com; "
+                        "add your Poliigon downloads folder as a library to browse what you own.",
+        }
+        self.credit.setText(credits[key])
+        self.search()
+
+    def search(self):
+        key = self.source.currentData()
+        if key == "poliigon":
+            self.grid.clear()
+            self.status.setText("Poliigon opens in your web browser.")
+            if self.query.text().strip():
+                QDesktopServices.openUrl(QUrl(online.Poliigon.search_url(self.query.text().strip(),
+                                                                         self.type.currentData())))
+            return
+        self.token += 1
+        token = self.token
+        src, q, t = self._src(), self.query.text().strip(), self.type.currentData()
+        self.status.setText("Searching %s..." % src.name)
+        self.grid.clear()
+        self.items.clear()
+
+        def work():
+            try:
+                res = src.search(q, t, limit=120)
+            except Exception as exc:
+                res = exc
+            self.sig.results.emit(token, res)
+        self.pool.start(_Task(work))
+
+    def _results(self, token, res):
+        if token != self.token:
+            return
+        if isinstance(res, Exception):
+            self.status.setText("Couldn't reach the library: %s" % res)
+            return
+        self.status.setText("%d results" % len(res))
+        ph = QPixmap(150, 150)
+        ph.fill(QColor(45, 45, 45))
+        for a in res:
+            it = QListWidgetItem(QIcon(ph), a.name)
+            it.setData(Qt.UserRole, a)
+            it.setToolTip("%s\n%s" % (a.name, ", ".join(a.tags[:8])))
+            self.grid.addItem(it)
+            key = a.source + ":" + a.id
+            self.items[key] = it
+            self.pool.start(_Task(lambda a=a, key=key: self._load_thumb(a, key)))
+
+    def _load_thumb(self, a, key):
+        try:
+            p = online.fetch_thumb(a)
+            png = p + ".png"
+            if p and not os.path.exists(png):
+                Image.open(p).convert("RGB").save(png)   # webp -> png for Qt
+            self.sig.thumb.emit(key, png if p else "")
+        except Exception:
+            self.sig.thumb.emit(key, "")
+
+    def _thumb(self, key, path):
+        it = self.items.get(key)
+        if it is not None and path:
+            it.setIcon(QIcon(QPixmap(path)))
+            if self.current is not None and key == self.current.source + ":" + self.current.id:
+                self.big.setPixmap(QPixmap(path).scaled(280, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _select(self, cur, _prev):
+        a = cur.data(Qt.UserRole) if cur else None
+        self.current = a
+        for w in (self.dl, self.dl_b, self.dl_d, self.page, self.res):
+            w.setEnabled(a is not None and not self.busy)
+        if a is None:
+            self.name.setText("")
+            self.meta.setText("Pick an asset")
+            self.big.clear()
+            return
+        self.name.setText(a.name)
+        self.meta.setText("%s  |  %s licence\n%s" % (a.source, a.license, ", ".join(a.tags[:12])))
+        self.res.clear()
+        self.res.addItems(a.resolutions)
+        default = next((i for i, r in enumerate(a.resolutions) if r.lower().startswith("2k")), 0)
+        self.res.setCurrentIndex(default)
+        self.dl_b.setEnabled(not self.busy)
+        self.dl_d.setEnabled(not self.busy and a.type in ("model", "material"))
+        p = online.thumb_cache_path(a) + ".png"
+        if os.path.exists(p):
+            self.big.setPixmap(QPixmap(p).scaled(280, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.big.clear()
+
+    # ---------------------------------------------------------- download
+    def download(self, then: str):
+        a = self.current
+        if a is None or self.busy:
+            return
+        res = self.res.currentText()
+        src = self._src()
+        dest = self.settings["downloads_dir"]
+        self.busy = True
+        self.cancel = False
+        self.bar.setVisible(True)
+        self.bar.setValue(0)
+        self.status.setText("Downloading %s (%s)..." % (a.name, res))
+        self._select(self.grid.currentItem(), None)
+        self._then = then
+
+        def work():
+            try:
+                folder = src.download(a, res, dest,
+                                      progress=lambda i, n, d, t: self.sig.progress.emit(
+                                          int((i + (d / t if t else 0)) / max(n, 1) * 100), 100),
+                                      cancelled=lambda: self.cancel)
+                self.sig.downloaded.emit(folder, None)
+            except Exception as exc:
+                self.sig.downloaded.emit("", exc)
+        self.pool.start(_Task(work))
+
+    def _progress(self, v, total):
+        self.bar.setMaximum(total)
+        self.bar.setValue(v)
+
+    def _downloaded(self, folder, err):
+        self.busy = False
+        self.bar.setVisible(False)
+        self._select(self.grid.currentItem(), None)
+        if err:
+            self.status.setText("Download failed: %s" % err)
+            QMessageBox.warning(self, "Online libraries", "Download failed:\n%s" % err)
+            return
+        self.status.setText("Downloaded to %s" % folder)
+        self.downloaded.emit(folder, self._then)
+
+    def closeEvent(self, e):
+        self.cancel = True
+        super().closeEvent(e)

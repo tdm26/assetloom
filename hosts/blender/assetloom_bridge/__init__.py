@@ -132,7 +132,8 @@ def build_material(name, maps, displacement=True):
         nm.location = (150, -300)
         # DirectX normal maps have an inverted green channel
         stem = os.path.splitext(os.path.basename(maps["normal"]))[0].lower()
-        if "dx" in stem.replace("-", "_").replace(" ", "_").split("_"):
+        toks = stem.replace("-", "_").replace(" ", "_").split("_")
+        if "dx" in toks or any(t.endswith(("normaldx", "nordx", "nrmdx")) for t in toks):
             sep = nodes.new("ShaderNodeSeparateColor")
             inv = nodes.new("ShaderNodeMath")
             inv.operation = "SUBTRACT"

@@ -1,0 +1,542 @@
+"""Settings, Create PBR texture, Create model, MCP setup and Pro Search help dialogs."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                               QPlainTextEdit, QPushButton, QSlider, QSpinBox, QTabWidget,
+                               QTextBrowser, QVBoxLayout, QWidget)
+
+from .. import config, create_models, create_textures, render
+
+
+def pil_to_pixmap(img: Image.Image) -> QPixmap:
+    img = img.convert("RGB")
+    data = img.tobytes("raw", "RGB")
+    q = QImage(data, img.width, img.height, img.width * 3, QImage.Format_RGB888)
+    return QPixmap.fromImage(q.copy())
+
+
+class PathEdit(QWidget):
+    def __init__(self, value="", folder=True, filt="", parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(value)
+        b = QPushButton("Browse...")
+        b.clicked.connect(lambda: self._pick(folder, filt))
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(b)
+
+    def _pick(self, folder, filt):
+        if folder:
+            p = QFileDialog.getExistingDirectory(self, "Choose folder", self.edit.text())
+        else:
+            p, _ = QFileDialog.getOpenFileName(self, "Choose file", self.edit.text(), filt)
+        if p:
+            self.edit.setText(p)
+
+    def text(self):
+        return self.edit.text().strip()
+
+
+class ColorButton(QPushButton):
+    changed = Signal()
+
+    def __init__(self, color="#888888", parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(60)
+        self.set_color(color)
+        self.clicked.connect(self._pick)
+
+    def set_color(self, c):
+        self.color = c
+        self.setStyleSheet("background:%s; border:1px solid #555; min-height:20px" % c)
+
+    def _pick(self):
+        c = QColorDialog.getColor(QColor(self.color), self)
+        if c.isValid():
+            self.set_color(c.name())
+            self.changed.emit()
+
+
+# ------------------------------------------------------------------ settings
+class SettingsDialog(QDialog):
+    def __init__(self, settings: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(620)
+        self.s = dict(settings)
+        tabs = QTabWidget()
+        # general
+        g = QWidget()
+        f = QFormLayout(g)
+        self.user = QLineEdit(self.s.get("user_name", ""))
+        f.addRow("Your name (for team sharing)", self.user)
+        self.created = PathEdit(self.s["created_dir"])
+        f.addRow("Created assets folder", self.created)
+        self.downloads = PathEdit(self.s["downloads_dir"])
+        f.addRow("Online downloads folder", self.downloads)
+        self.assign = QComboBox()
+        for k, label in (("selected", "Selected objects"), ("new_plane", "New plane if nothing selected"),
+                         ("none", "Don't assign")):
+            self.assign.addItem(label, k)
+        self.assign.setCurrentIndex(max(0, self.assign.findData(self.s.get("blender_material_assign"))))
+        f.addRow("Blender: put materials on", self.assign)
+        tabs.addTab(g, "General")
+        # apps
+        a = QWidget()
+        f = QFormLayout(a)
+        found = render.find_blender(self.s.get("blender_exe", "")) or ""
+        self.blender = PathEdit(self.s.get("blender_exe") or found, folder=False,
+                                filt="Blender (blender.exe Blender blender);;All files (*)")
+        f.addRow("Blender executable", self.blender)
+        f.addRow("", QLabel("Used for rendered thumbnails and for previewing FBX/.blend/USD in 3D."
+                            + ("" if found else "\nBlender wasn't found automatically.")))
+        self.engine = QComboBox()
+        self.engine.addItems(["auto", "eevee", "cycles"])
+        self.engine.setCurrentText(self.s.get("render_engine", "auto"))
+        f.addRow("Thumbnail render engine", self.engine)
+        self.rsize = QSpinBox(minimum=128, maximum=1024, singleStep=64,
+                              value=int(self.s.get("render_size", 384)))
+        f.addRow("Thumbnail render size", self.rsize)
+        tabs.addTab(a, "Blender")
+        # sync
+        sy = QWidget()
+        f = QFormLayout(sy)
+        self.sync = PathEdit(self.s.get("sync_dir", ""))
+        f.addRow("Cloud sync folder", self.sync)
+        f.addRow("", QLabel("Pick a folder that OneDrive, Dropbox, Google Drive or iCloud already syncs.\n"
+                            "Favorites, tags, collections and saved searches follow you to every\n"
+                            "computer that uses the same folder."))
+        self.team = PathEdit(self.s.get("team_dir", ""))
+        f.addRow("Team folder", self.team)
+        f.addRow("", QLabel("A shared folder on a NAS, network drive or shared cloud folder.\n"
+                            "It is added as a library; tags and collections are shared with the team."))
+        self.auto_sync = QCheckBox("Sync automatically (on start and every 10 minutes)")
+        self.auto_sync.setChecked(bool(self.s.get("auto_sync", True)))
+        f.addRow("", self.auto_sync)
+        tabs.addTab(sy, "Sync and team")
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def result_settings(self) -> dict:
+        s = dict(self.s)
+        s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
+                 downloads_dir=self.downloads.text(), blender_material_assign=self.assign.currentData(),
+                 blender_exe=self.blender.text(), render_engine=self.engine.currentText(),
+                 render_size=self.rsize.value(), sync_dir=self.sync.text(), team_dir=self.team.text(),
+                 auto_sync=self.auto_sync.isChecked())
+        return s
+
+
+# ------------------------------------------------------------------ create texture
+class _Sig(QObject):
+    done = Signal(object, object)
+
+
+class _Job(QRunnable):
+    def __init__(self, fn, sig, token):
+        super().__init__()
+        self.fn, self.sig, self.token = fn, sig, token
+
+    def run(self):
+        try:
+            self.sig.done.emit(self.token, self.fn())
+        except Exception as exc:
+            self.sig.done.emit(self.token, exc)
+
+
+class CreateTextureDialog(QDialog):
+    """Make a PBR material from a photo or from a procedural preset, with live preview."""
+    created = Signal(str)          # folder
+
+    def __init__(self, settings: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create PBR texture")
+        self.settings = settings
+        self.pbr = None
+        self.token = 0
+        self.sig = _Sig()
+        self.sig.done.connect(self._preview_done)
+        self.timer = QTimer(self, singleShot=True, interval=250, timeout=self._update_preview)
+
+        self.tabs = QTabWidget()
+        # photo tab
+        ph = QWidget()
+        f = QFormLayout(ph)
+        self.photo = PathEdit("", folder=False, filt="Images (*.jpg *.jpeg *.png *.tif *.tiff *.bmp *.webp)")
+        self.photo.edit.textChanged.connect(self._changed)
+        f.addRow("Photo", self.photo)
+        self.seamless = QCheckBox("Make seamless (tileable)", checked=True)
+        self.delight = self._slider(0, 100, 70)
+        self.detail = self._slider(0, 100, 50)
+        self.invert = QCheckBox("Invert height (dark = raised)")
+        for w in (self.seamless, self.invert):
+            w.toggled.connect(self._changed)
+        f.addRow("", self.seamless)
+        f.addRow("Remove lighting", self.delight)
+        f.addRow("Fine vs. broad height", self.detail)
+        f.addRow("", self.invert)
+        self.tabs.addTab(ph, "From photo")
+        # procedural tab
+        pr = QWidget()
+        f = QFormLayout(pr)
+        self.kind = QComboBox()
+        self.kind.addItems([k.title() for k in create_textures.PROCEDURAL])
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        f.addRow("Preset", self.kind)
+        self.color_a = ColorButton()
+        self.color_b = ColorButton()
+        for c in (self.color_a, self.color_b):
+            c.changed.connect(self._changed)
+        row = QHBoxLayout()
+        row.addWidget(self.color_a)
+        row.addWidget(self.color_b)
+        row.addStretch(1)
+        f.addRow("Colours", row)
+        self.scale = QDoubleSpinBox(minimum=1, maximum=64, value=8, singleStep=1)
+        self.rows = QSpinBox(minimum=1, maximum=64, value=8)
+        self.cols = QSpinBox(minimum=1, maximum=64, value=4)
+        self.seed = QSpinBox(minimum=0, maximum=99999, value=1)
+        for w in (self.scale, self.rows, self.cols, self.seed):
+            w.valueChanged.connect(self._changed)
+        f.addRow("Scale", self.scale)
+        f.addRow("Rows / columns (bricks, tiles)", self._pair(self.rows, self.cols))
+        f.addRow("Seed", self.seed)
+        self.tabs.addTab(pr, "Procedural")
+        self.tabs.currentChanged.connect(self._changed)
+        # shared
+        common = QGroupBox("Surface")
+        f = QFormLayout(common)
+        self.rough = self._slider(0, 100, 65)
+        self.normal = self._slider(0, 100, 40)
+        self.metal = self._slider(0, 100, 0)
+        f.addRow("Roughness", self.rough)
+        f.addRow("Normal strength", self.normal)
+        f.addRow("Metallic (photo)", self.metal)
+        out = QGroupBox("Output")
+        f = QFormLayout(out)
+        self.name = QLineEdit("My Material")
+        self.size = QComboBox()
+        self.size.addItems(["512", "1024", "2048", "4096"])
+        self.size.setCurrentText("2048")
+        self.fmt = QComboBox()
+        self.fmt.addItems(["png", "jpg"])
+        f.addRow("Name", self.name)
+        f.addRow("Resolution", self.size)
+        f.addRow("Format", self.fmt)
+        left = QVBoxLayout()
+        left.addWidget(self.tabs)
+        left.addWidget(common)
+        left.addWidget(out)
+        self.preview = QLabel(alignment=Qt.AlignCenter)
+        self.preview.setFixedSize(320, 320)
+        self.preview.setStyleSheet("background:#262626")
+        self.maps_preview = QLabel(alignment=Qt.AlignCenter)
+        self.maps_preview.setFixedSize(320, 64)
+        right = QVBoxLayout()
+        right.addWidget(self.preview)
+        right.addWidget(self.maps_preview)
+        right.addWidget(QLabel("Colour, normal, roughness, height, AO", alignment=Qt.AlignCenter))
+        right.addStretch(1)
+        body = QHBoxLayout()
+        body.addLayout(left, 1)
+        body.addLayout(right)
+        lay = QVBoxLayout(self)
+        lay.addLayout(body)
+        bb = QDialogButtonBox()
+        self.save_btn = bb.addButton("Create material", QDialogButtonBox.AcceptRole)
+        bb.addButton(QDialogButtonBox.Close)
+        bb.accepted.connect(self._save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._kind_changed()
+        self.tabs.setCurrentIndex(1)
+
+    def _slider(self, lo, hi, val):
+        s = QSlider(Qt.Horizontal, minimum=lo, maximum=hi, value=val)
+        s.valueChanged.connect(self._changed)
+        return s
+
+    @staticmethod
+    def _pair(a, b):
+        w = QWidget()
+        l = QHBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.addWidget(a)
+        l.addWidget(b)
+        return w
+
+    def _kind_changed(self):
+        k = create_textures.PROCEDURAL[self.kind.currentIndex()]
+        a, b = create_textures.PRESET_COLORS[k]
+        self.color_a.set_color(a)
+        self.color_b.set_color(b)
+        self.name.setText(k.title())
+        self._changed()
+
+    def _changed(self, *a):
+        self.timer.start()
+
+    def _params(self, size):
+        rough = self.rough.value() / 100
+        nstr = 0.5 + self.normal.value() / 100 * 10
+        if self.tabs.currentIndex() == 0:
+            path = self.photo.text()
+            if not os.path.isfile(path):
+                return None
+            return lambda: create_textures.from_photo(
+                path, size=size, seamless=self.seamless.isChecked(), delight=self.delight.value() / 100,
+                height_detail=self.detail.value() / 100, normal_strength=nstr, roughness_base=rough,
+                metallic=self.metal.value() / 100, invert_height=self.invert.isChecked())
+        k = create_textures.PROCEDURAL[self.kind.currentIndex()]
+        return lambda: create_textures.procedural(
+            k, size=size, seed=self.seed.value(), scale=self.scale.value(), color_a=self.color_a.color,
+            color_b=self.color_b.color, roughness_base=rough, normal_strength=nstr,
+            rows=self.rows.value(), cols=self.cols.value())
+
+    def _update_preview(self):
+        fn = self._params(256)
+        if fn is None:
+            self.preview.setText("Choose a photo")
+            return
+        self.token += 1
+        QThreadPool.globalInstance().start(_Job(fn, self.sig, self.token))
+
+    def _preview_done(self, token, result):
+        if token != self.token:
+            return
+        if isinstance(result, Exception):
+            self.preview.setText(str(result))
+            return
+        self.preview.setPixmap(pil_to_pixmap(create_textures.preview_sphere(result, 320)))
+        strip = Image.new("RGB", (320, 64))
+        maps = [result.basecolor, result.normal, result.roughness, result.height, result.ao]
+        for i, m in enumerate(maps):
+            arr = (np.clip(m, 0, 1) * 255).astype(np.uint8)
+            im = Image.fromarray(arr if arr.ndim == 3 else arr, "RGB" if arr.ndim == 3 else "L")
+            strip.paste(im.convert("RGB").resize((64, 64)), (i * 64, 0))
+        self.maps_preview.setPixmap(pil_to_pixmap(strip))
+
+    def _save(self):
+        size = int(self.size.currentText())
+        fn = self._params(size)
+        if fn is None:
+            QMessageBox.warning(self, "Create", "Choose a photo first.")
+            return
+        name = "".join(c for c in self.name.text().strip() if c.isalnum() or c in " -_") or "Material"
+        folder = os.path.join(self.settings["created_dir"], "Materials", name)
+        if os.path.exists(folder) and os.listdir(folder):
+            if QMessageBox.question(self, "Create", "'%s' exists. Replace its maps?" % name) != QMessageBox.Yes:
+                return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            pbr = fn()
+            tag = {512: "05K", 1024: "1K", 2048: "2K", 4096: "4K"}[size].replace("05K", "")
+            create_textures.save(pbr, folder, name.replace(" ", "_"), self.fmt.currentText(), tag)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.created.emit(folder)
+        QMessageBox.information(self, "Create", "Created %s in\n%s" % (name, folder))
+
+
+# ------------------------------------------------------------------ create model
+class CreateModelDialog(QDialog):
+    created = Signal(str)
+
+    def __init__(self, settings: dict, material_rows: list, viewer_factory=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create model")
+        self.settings = settings
+        self.materials = material_rows
+        f = QFormLayout()
+        self.mode = QComboBox()
+        self.mode.addItems(["Primitive", "Heightmap relief (from image)", "Image card (from image)"])
+        f.addRow("Type", self.mode)
+        self.prim = QComboBox()
+        self.prim.addItems([p.title() for p in create_models.PRIMITIVES])
+        f.addRow("Shape", self.prim)
+        self.image = PathEdit("", folder=False, filt="Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
+        f.addRow("Image", self.image)
+        self.size = QDoubleSpinBox(minimum=0.01, maximum=1000, value=2.0, suffix=" m")
+        f.addRow("Size", self.size)
+        self.depth = QDoubleSpinBox(minimum=0.0, maximum=100, value=0.2, suffix=" m")
+        f.addRow("Relief depth", self.depth)
+        self.detail = QSpinBox(minimum=8, maximum=512, value=64)
+        f.addRow("Detail", self.detail)
+        self.mat = QComboBox()
+        self.mat.addItem("(no material)", None)
+        for r in material_rows:
+            self.mat.addItem(r.name, r.id)
+        f.addRow("Material", self.mat)
+        self.name = QLineEdit("New Model")
+        f.addRow("Name", self.name)
+        self.mode.currentIndexChanged.connect(self._mode)
+        self.viewer = viewer_factory() if viewer_factory else None
+        lay = QHBoxLayout(self)
+        left = QVBoxLayout()
+        left.addLayout(f)
+        prev = QPushButton("Preview in 3D")
+        prev.clicked.connect(self._preview)
+        left.addWidget(prev)
+        left.addStretch(1)
+        bb = QDialogButtonBox()
+        bb.addButton("Create model", QDialogButtonBox.AcceptRole)
+        bb.addButton(QDialogButtonBox.Close)
+        bb.accepted.connect(self._save)
+        bb.rejected.connect(self.reject)
+        left.addWidget(bb)
+        lay.addLayout(left)
+        if self.viewer is not None:
+            self.viewer.setMinimumSize(380, 380)
+            lay.addWidget(self.viewer, 1)
+        self._mode()
+
+    def _mode(self):
+        m = self.mode.currentIndex()
+        self.prim.setEnabled(m == 0)
+        self.image.setEnabled(m != 0)
+        self.depth.setEnabled(m == 1)
+
+    def _mesh(self):
+        m = self.mode.currentIndex()
+        if m == 0:
+            return create_models.primitive(create_models.PRIMITIVES[self.prim.currentIndex()],
+                                           self.size.value(), self.detail.value())
+        path = self.image.text()
+        if not os.path.isfile(path):
+            raise ValueError("Choose an image first.")
+        if m == 1:
+            return create_models.heightmap_relief(path, self.size.value(), self.depth.value(),
+                                                  self.detail.value())
+        return create_models.image_card(path, self.size.value())
+
+    def _maps(self):
+        maps = {}
+        aid = self.mat.currentData()
+        if aid:
+            r = next((x for x in self.materials if x.id == aid), None)
+            if r:
+                maps = dict(r.maps)
+        if self.mode.currentIndex() == 2 and not maps:
+            maps = {"basecolor": self.image.text()}
+            img = Image.open(self.image.text())
+            if img.mode in ("RGBA", "LA"):
+                maps["opacity"] = self.image.text()
+        elif self.mode.currentIndex() == 1 and not maps:
+            maps = {"basecolor": self.image.text()}
+        return maps
+
+    def _preview(self):
+        if self.viewer is None or self.viewer.view is None:
+            return
+        from .viewer import Part
+        try:
+            pos, nor, uv, idx = self._mesh().arrays()
+        except Exception as exc:
+            QMessageBox.warning(self, "Create model", str(exc))
+            return
+        self.viewer.view.set_content([Part(pos, nor, uv, idx)], self._maps(), None)
+
+    def _save(self):
+        try:
+            mesh = self._mesh()
+        except Exception as exc:
+            QMessageBox.warning(self, "Create model", str(exc))
+            return
+        name = "".join(c for c in self.name.text().strip() if c.isalnum() or c in " -_") or "Model"
+        safe = name.replace(" ", "_")
+        folder = os.path.join(self.settings["created_dir"], "Models", name)
+        create_models.write_obj(mesh, folder, safe, self._maps())
+        self.created.emit(folder)
+        QMessageBox.information(self, "Create model", "Created %s.obj in\n%s" % (safe, folder))
+
+
+# ------------------------------------------------------------------ MCP + help
+def mcp_config_text(resource_dir: str) -> str:
+    py = sys.executable
+    if os.path.basename(py).lower() == "pythonw.exe":
+        py = os.path.join(os.path.dirname(py), "python.exe")
+    cfg = {"mcpServers": {"assetloom": {"command": py, "args": ["-m", "assetloom.mcp_server"],
+                                        "cwd": resource_dir}}}
+    return json.dumps(cfg, indent=2)
+
+
+class MCPDialog(QDialog):
+    def __init__(self, resource_dir: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Connect AI assistants (MCP)")
+        self.setMinimumWidth(620)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "AssetLoom includes an MCP server, so AI assistants such as Claude Desktop, Claude Code\n"
+            "or Cursor can search your library, tag and collect assets, create PBR materials,\n"
+            "fetch CC0 assets from Poly Haven / ambientCG and send them into Blender or DAZ Studio.\n\n"
+            "Claude Desktop: Settings > Developer > Edit Config, and add this to the file:"))
+        self.text = QPlainTextEdit(mcp_config_text(resource_dir))
+        self.text.setReadOnly(True)
+        self.text.setMinimumHeight(170)
+        lay.addWidget(self.text)
+        lay.addWidget(QLabel("Claude Code:  claude mcp add assetloom -- \"%s\" -m assetloom.mcp_server"
+                             % sys.executable.replace("pythonw", "python")))
+        row = QHBoxLayout()
+        copy = QPushButton("Copy config")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.text.toPlainText()))
+        row.addWidget(copy)
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+
+SEARCH_HELP = """
+<h3>Pro Search</h3>
+<p>Type words to search names, folders and tags. Combine with filters:</p>
+<table cellspacing=6>
+<tr><td><b>type:material</b> model hdri daz poser</td><td>asset type</td></tr>
+<tr><td><b>cat:pose</b></td><td>DAZ category (Figure, Wardrobe, Pose, Material Preset...)</td></tr>
+<tr><td><b>ext:fbx</b></td><td>has a file of this format</td></tr>
+<tr><td><b>res:4k</b></td><td>texture resolution</td></tr>
+<tr><td><b>has:normal</b> has:height has:ao</td><td>has this texture map</td></tr>
+<tr><td><b>tag:hero</b></td><td>tagged</td></tr>
+<tr><td><b>author:"DAZ 3D"</b></td><td>DAZ content author</td></tr>
+<tr><td><b>in:Downloads</b></td><td>folder path contains</td></tr>
+<tr><td><b>coll:"Client X"</b></td><td>in a collection</td></tr>
+<tr><td><b>color:red</b> or color:#a05030</td><td>dominant colour</td></tr>
+<tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
+<tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
+<tr><td><b>is:fav</b></td><td>favorites</td></tr>
+<tr><td><b>"red brick"</b></td><td>exact phrase</td></tr>
+<tr><td><b>-dirty</b></td><td>exclude a word</td></tr>
+</table>
+<p>Example: <code>oak type:material res:4k has:height -dirty</code></p>
+<p>Save any search with the star button to reuse it from the sidebar.</p>
+"""
+
+
+class SearchHelpDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Pro Search")
+        self.resize(520, 560)
+        lay = QVBoxLayout(self)
+        t = QTextBrowser()
+        t.setHtml(SEARCH_HELP)
+        lay.addWidget(t)
+        b = QPushButton("Close")
+        b.clicked.connect(self.accept)
+        lay.addWidget(b)

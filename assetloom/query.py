@@ -1,0 +1,178 @@
+"""Pro Search: a small query language on top of plain-text search.
+
+Examples
+    oak floor type:material res:4k
+    type:daz cat:pose author:"DAZ 3D" -sitting
+    has:normal has:height ext:exr size>50mb
+    tag:hero is:fav newer:7d color:#a05030
+    coll:"Client X" in:Downloads
+
+Free words are AND-ed and prefix-matched; "quoted words" match as a phrase;
+-word excludes. Unknown key:value pairs are treated as plain words.
+"""
+from __future__ import annotations
+
+import re
+import shlex
+from dataclasses import dataclass, field
+
+TYPE_ALIASES = {
+    "material": "material", "materials": "material", "mat": "material", "tex": "material",
+    "texture": "material", "textures": "material", "pbr": "material",
+    "model": "model", "models": "model", "mesh": "model", "3d": "model",
+    "hdri": "hdri", "hdr": "hdri", "hdris": "hdri", "env": "hdri",
+    "daz": "daz", "duf": "daz", "poser": "poser",
+}
+NAMED_COLORS = {
+    "red": (200, 40, 40), "orange": (230, 130, 40), "yellow": (230, 210, 60),
+    "green": (60, 160, 60), "teal": (40, 150, 150), "blue": (50, 90, 200),
+    "purple": (130, 60, 170), "pink": (230, 120, 170), "brown": (120, 80, 50),
+    "beige": (210, 190, 150), "white": (235, 235, 235), "grey": (128, 128, 128),
+    "gray": (128, 128, 128), "black": (20, 20, 20),
+}
+_SIZE_RE = re.compile(r"^size([<>]=?)(\d+(?:\.\d+)?)(b|kb|mb|gb|tb)?$", re.I)
+_UNITS = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
+_AGE_RE = re.compile(r"^(\d+)([hdwmy])$")
+_AGE_S = {"h": 3600, "d": 86400, "w": 7 * 86400, "m": 30 * 86400, "y": 365 * 86400}
+
+
+@dataclass
+class Query:
+    words: list[str] = field(default_factory=list)
+    phrases: list[str] = field(default_factory=list)
+    exclude: list[str] = field(default_factory=list)
+    types: list[str] = field(default_factory=list)
+    subtypes: list[str] = field(default_factory=list)
+    exts: list[str] = field(default_factory=list)
+    resolutions: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    authors: list[str] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
+    has_maps: list[str] = field(default_factory=list)
+    collections: list[str] = field(default_factory=list)
+    min_size: int | None = None
+    max_size: int | None = None
+    newer_than: int | None = None      # seconds
+    older_than: int | None = None
+    favorite: bool = False
+    color: tuple[int, int, int] | None = None
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return self == Query()
+
+
+def parse_color(v: str) -> tuple[int, int, int] | None:
+    v = v.strip().lower()
+    if v in NAMED_COLORS:
+        return NAMED_COLORS[v]
+    m = re.fullmatch(r"#?([0-9a-f]{6}|[0-9a-f]{3})", v)
+    if not m:
+        return None
+    h = m.group(1)
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def parse(text: str) -> Query:
+    q = Query()
+    text = (text or "").strip()
+    if not text:
+        return q
+    try:
+        lex = shlex.shlex(text, posix=True)
+        lex.whitespace_split = True
+        lex.quotes = '"'
+        lex.commenters = ""
+        parts = list(lex)
+    except ValueError:            # unbalanced quote
+        parts = text.replace('"', " ").split()
+    # shlex drops the quotes; find which parts were quoted to treat them as phrases
+    quoted = set(re.findall(r'(?<![:\w])"([^"]+)"', text))
+    for raw in parts:
+        tok = raw.strip()
+        if not tok:
+            continue
+        low = tok.lower()
+        if tok in quoted and " " in tok:
+            q.phrases.append(tok)
+            continue
+        if low in ("is:fav", "is:favorite", "fav", "is:favourite"):
+            q.favorite = True
+            continue
+        m = _SIZE_RE.match(low)
+        if m:
+            n = float(m.group(2)) * _UNITS[(m.group(3) or "mb")]
+            if m.group(1).startswith(">"):
+                q.min_size = int(n)
+            else:
+                q.max_size = int(n)
+            continue
+        if low.startswith("-") and len(low) > 1:
+            q.exclude.append(tok[1:])
+            continue
+        if ":" in tok and not tok.startswith(":"):
+            key, _, val = tok.partition(":")
+            key = key.lower()
+            if not val:
+                q.words.append(key)
+                continue
+            if key in ("type", "t"):
+                t = TYPE_ALIASES.get(val.lower())
+                if t:
+                    q.types.append(t)
+                else:
+                    q.errors.append("unknown type '%s'" % val)
+            elif key in ("cat", "category", "kind"):
+                q.subtypes.append(val)
+            elif key in ("ext", "format", "fmt"):
+                q.exts.append(val.lower() if val.startswith(".") else "." + val.lower())
+            elif key in ("res", "resolution"):
+                q.resolutions.append(val.upper())
+            elif key == "tag":
+                q.tags.append(val)
+            elif key in ("author", "by"):
+                q.authors.append(val)
+            elif key in ("in", "path", "folder"):
+                q.paths.append(val)
+            elif key in ("has", "map"):
+                q.has_maps.append(_canonical_map(val))
+            elif key in ("coll", "collection"):
+                q.collections.append(val)
+            elif key in ("newer", "older"):
+                am = _AGE_RE.match(val.lower())
+                if am:
+                    secs = int(am.group(1)) * _AGE_S[am.group(2)]
+                    if key == "newer":
+                        q.newer_than = secs
+                    else:
+                        q.older_than = secs
+                else:
+                    q.errors.append("use e.g. newer:7d")
+            elif key in ("color", "colour"):
+                c = parse_color(val)
+                if c:
+                    q.color = c
+                else:
+                    q.errors.append("unknown color '%s'" % val)
+            else:
+                q.words.append(tok)
+            continue
+        q.words.append(tok)
+    return q
+
+
+def _canonical_map(v: str) -> str:
+    from .classify import _TOKEN_TO_MAP
+    return _TOKEN_TO_MAP.get(v.lower().replace("_", ""), v.lower())
+
+
+def fts_terms(words: list[str]) -> list[str]:
+    out = []
+    for w in words:
+        for t in re.split(r"[^\w]+", w, flags=re.U):
+            if t:
+                out.append('"%s"*' % t.replace('"', ""))
+    return out

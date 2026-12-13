@@ -1,0 +1,141 @@
+"""Folder management: create, rename, move and delete assets and folders.
+
+Deletes go to the Recycle Bin / Trash (send2trash), never straight to oblivion.
+DAZ content is moved carefully: only the user-facing .duf and its thumbnails
+move, because DAZ scenes reference support files in data/ by path.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+
+try:
+    from send2trash import send2trash
+except ImportError:  # pragma: no cover
+    send2trash = None
+
+_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+class FileOpError(Exception):
+    pass
+
+
+def safe_name(name: str) -> str:
+    name = _BAD.sub("_", name).strip().rstrip(".")
+    if not name:
+        raise FileOpError("Please enter a name.")
+    return name
+
+
+def new_folder(parent: str, name: str) -> str:
+    path = os.path.join(parent, safe_name(name))
+    if os.path.exists(path):
+        raise FileOpError("'%s' already exists." % name)
+    os.makedirs(path)
+    return path
+
+
+def rename_folder(path: str, new_name: str) -> str:
+    dest = os.path.join(os.path.dirname(path), safe_name(new_name))
+    if os.path.exists(dest):
+        raise FileOpError("'%s' already exists." % new_name)
+    os.rename(path, dest)
+    return dest
+
+
+def trash(paths: list[str]) -> None:
+    if send2trash is None:
+        raise FileOpError("Install the send2trash package to delete files safely.")
+    for p in paths:
+        if os.path.exists(p):
+            send2trash(os.path.normpath(p))
+
+
+def _common_stem(files: list[str]) -> str:
+    stems = [os.path.basename(f) for f in files]
+    if len(stems) == 1:
+        s = stems[0]
+        return s[:-len(".duf.png")] if s.lower().endswith(".duf.png") else os.path.splitext(s)[0]
+    prefix = os.path.commonprefix(stems)
+    return prefix.rstrip("_- .")
+
+
+def plan_rename(row, new_name: str) -> list[tuple[str, str]]:
+    """Return [(old, new)] renames. Files that start with the asset's common
+    filename stem get the new name; others are left alone."""
+    new_name = safe_name(new_name)
+    files = [f for f in row.files if os.path.dirname(f) == row.dir] or row.files
+    stem = _common_stem([row.primary_path] if row.type in ("daz", "poser", "hdri") else files)
+    if not stem:
+        raise FileOpError("Can't work out a common file name for this asset.")
+    plan = []
+    for f in row.files:
+        base = os.path.basename(f)
+        if base.startswith(stem):
+            plan.append((f, os.path.join(os.path.dirname(f), new_name + base[len(stem):])))
+    for _, new in plan:
+        if os.path.exists(new):
+            raise FileOpError("%s already exists." % os.path.basename(new))
+    return plan
+
+
+def rename_asset(row, new_name: str) -> list[tuple[str, str]]:
+    plan = plan_rename(row, new_name)
+    done = []
+    try:
+        for old, new in plan:
+            os.rename(old, new)
+            done.append((old, new))
+    except OSError as exc:
+        for old, new in reversed(done):   # roll back
+            try:
+                os.rename(new, old)
+            except OSError:
+                pass
+        raise FileOpError(str(exc))
+    return plan
+
+
+def plan_move(row, dest_dir: str) -> list[tuple[str, str]]:
+    plan = []
+    for f in dict.fromkeys(row.files):
+        try:
+            rel = os.path.relpath(f, row.dir)
+        except ValueError:            # different drive
+            rel = os.path.basename(f)
+        if rel.startswith(".."):
+            rel = os.path.basename(f)
+        plan.append((f, os.path.join(dest_dir, rel)))
+    for old, new in plan:
+        if os.path.normcase(os.path.abspath(old)) == os.path.normcase(os.path.abspath(new)):
+            raise FileOpError("The asset is already in that folder.")
+        if os.path.exists(new):
+            raise FileOpError("%s already exists in the destination." % os.path.basename(new))
+    return plan
+
+
+def move_asset(row, dest_dir: str, copy: bool = False) -> list[tuple[str, str]]:
+    plan = plan_move(row, dest_dir)
+    for old, new in plan:
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        if copy:
+            shutil.copy2(old, new)
+        else:
+            shutil.move(old, new)
+    # remove empty texture subfolders left behind
+    if not copy:
+        for old, _ in plan:
+            d = os.path.dirname(old)
+            if d != row.dir:
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    pass
+    return plan
+
+
+def delete_asset(row) -> list[str]:
+    trash(list(row.files))
+    return list(row.files)

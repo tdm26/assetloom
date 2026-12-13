@@ -10,7 +10,17 @@ THUMB_DIR = os.path.join(HOME, "thumbs")
 QUEUE_DIR = os.path.join(HOME, "queue")
 SETTINGS_PATH = os.path.join(HOME, "settings.json")
 
+DOCS = os.path.join(os.path.expanduser("~"), "Documents", "AssetLoom")
+
 DEFAULTS = {
+    "created_dir": os.path.join(DOCS, "Created"),
+    "downloads_dir": os.path.join(DOCS, "Online Downloads"),
+    "sync_dir": "",          # a OneDrive / Dropbox / Google Drive folder
+    "team_dir": "",          # shared team folder (NAS, network drive, shared Dropbox)
+    "user_name": os.environ.get("USERNAME") or os.environ.get("USER") or "me",
+    "render_engine": "auto",
+    "render_size": 384,
+    "auto_sync": True,
     "thumb_size": 160,
     "include_dsf": False,
     "daz_exe": "",
