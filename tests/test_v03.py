@@ -111,3 +111,45 @@ def test_model_preview(tmp_path):
     assert im.size == (128, 128)
     arr = np.asarray(im)
     assert (arr.reshape(-1, 3).max(axis=1) > 120).sum() > 500     # the box is drawn
+
+
+def test_works_with_filter_and_daz_index(tmp_path):
+    import json as _json
+    from assetloom import services
+    root = tmp_path / "lib"
+    (root / "m").mkdir(parents=True)
+    (root / "m" / "Chair.glb").write_bytes(b"x")          # Blender only
+    (root / "m2").mkdir()
+    (root / "m2" / "Table.obj").write_text("v 0 0 0\n")  # both
+    (root / "People").mkdir()
+    (root / "People" / "Hero.duf").write_text("{}")        # DAZ only
+    _img(str(root / "Bricks" / "Bricks_2K_Color.jpg"))
+    _img(str(root / "Bricks" / "Bricks_2K_Normal.png"), (128, 128, 255))
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lib = idx.add_library(str(root))
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    names = lambda **k: sorted(r.name for r in idx.search(**k))   # noqa: E731
+    assert names(works_with="blender") == ["Bricks", "Chair", "Table"]
+    assert names(works_with="daz") == ["Bricks", "Hero", "Table"]
+    assert names(works_with="blender_only") == ["Chair"]
+    assert names(works_with="daz_only") == ["Hero"]
+    assert sorted(r.name for r in idx.search("for:daz-only")) == ["Hero"]
+    p = services.export_daz_index(idx, str(tmp_path / "daz_index.json"), str(tmp_path / "th"))
+    data = _json.load(open(p))
+    assert sorted(a["name"] for a in data["assets"]) == ["Bricks", "Hero", "Table"]
+    assert data["libraries"] == ["lib"]
+
+
+def test_build_daz_scripts(tmp_path):
+    from assetloom import services
+    src = os.path.join(os.path.dirname(__file__), "..", "hosts", "daz")
+    files = services.build_daz_scripts(src, str(tmp_path / "Scripts" / "AssetLoom"),
+                                       home="C:/Users/me/.assetloom")
+    names = sorted(os.path.basename(f) for f in files)
+    assert names == ["AssetLoom Browser.dsa", "AssetLoom Import Queue.dsa",
+                     "AssetLoom Listener.dsa"]
+    for f in files:
+        text = open(f, encoding="utf-8").read()
+        assert "%%ASSETLOOM_CORE%%" not in text and "function alApply(" in text
+        assert 'var ASSETLOOM_HOME = "C:/Users/me/.assetloom";' in text
+        assert os.path.exists(os.path.splitext(f)[0] + ".png")

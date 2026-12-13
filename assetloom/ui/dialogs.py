@@ -109,6 +109,39 @@ class SettingsDialog(QDialog):
                               value=int(self.s.get("render_size", 384)))
         f.addRow("Thumbnail render size", self.rsize)
         tabs.addTab(a, "Blender")
+        # DAZ Studio
+        dz = QWidget()
+        f = QFormLayout(dz)
+        self.dz_target = QComboBox()
+        for k, label in (("selected", "Selected surfaces (all if none selected)"),
+                         ("all", "All surfaces of the selected item")):
+            self.dz_target.addItem(label, k)
+        self.dz_target.setCurrentIndex(max(0, self.dz_target.findData(self.s.get("daz_target"))))
+        f.addRow("Materials go on", self.dz_target)
+        self.dz_uber = QCheckBox("Convert surfaces to Iray Uber before applying maps")
+        self.dz_uber.setChecked(bool(self.s.get("daz_convert_uber", True)))
+        f.addRow("", self.dz_uber)
+        self.dz_height = QComboBox()
+        for k, label in (("bump", "Bump"), ("displacement", "Displacement"), ("none", "Ignore")):
+            self.dz_height.addItem(label, k)
+        self.dz_height.setCurrentIndex(max(0, self.dz_height.findData(self.s.get("daz_height"))))
+        f.addRow("Height maps as", self.dz_height)
+        from PySide6.QtWidgets import QDoubleSpinBox
+        self.dz_tiles = QDoubleSpinBox(minimum=0.01, maximum=1000, decimals=2, singleStep=0.5,
+                                       value=float(self.s.get("daz_tiles", 1.0)))
+        f.addRow("Texture tiles", self.dz_tiles)
+        self.dz_units = QComboBox()
+        for k, label in (("m", "Meters (Blender, most downloads)"), ("cm", "Centimeters (DAZ)"),
+                         ("in", "Poser units")):
+            self.dz_units.addItem(label, k)
+        self.dz_units.setCurrentIndex(max(0, self.dz_units.findData(self.s.get("daz_units"))))
+        f.addRow("OBJ model units", self.dz_units)
+        self.dz_place = QCheckBox("Place imported models where the selected item is")
+        self.dz_place.setChecked(bool(self.s.get("daz_place_at_selection", False)))
+        f.addRow("", self.dz_place)
+        f.addRow("", QLabel("The AssetLoom Browser inside DAZ Studio has the same options "
+                            "and remembers its own choices."))
+        tabs.addTab(dz, "DAZ Studio")
         # sync
         sy = QWidget()
         f = QFormLayout(sy)
@@ -138,7 +171,10 @@ class SettingsDialog(QDialog):
                  downloads_dir=self.downloads.text(), blender_material_assign=self.assign.currentData(),
                  blender_exe=self.blender.text(), render_engine=self.engine.currentText(),
                  render_size=self.rsize.value(), sync_dir=self.sync.text(), team_dir=self.team.text(),
-                 auto_sync=self.auto_sync.isChecked())
+                 auto_sync=self.auto_sync.isChecked(), daz_target=self.dz_target.currentData(),
+                 daz_convert_uber=self.dz_uber.isChecked(), daz_height=self.dz_height.currentData(),
+                 daz_tiles=self.dz_tiles.value(), daz_units=self.dz_units.currentData(),
+                 daz_place_at_selection=self.dz_place.isChecked())
         return s
 
 
@@ -520,6 +556,10 @@ SEARCH_HELP = """
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
 <tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
 <tr><td><b>is:fav</b></td><td>favorites</td></tr>
+<tr><td><b>for:blender</b> / <b>for:daz</b></td><td>what Blender or DAZ Studio can load
+(<b>for:blender-only</b>, <b>for:daz-only</b> for what only one of them can)</td></tr>
+<tr><td><b>is:tileable</b></td><td>seamless textures</td></tr>
+<tr><td><b>type:image</b></td><td>loose images and single maps</td></tr>
 <tr><td><b>"red brick"</b></td><td>exact phrase</td></tr>
 <tr><td><b>-dirty</b></td><td>exclude a word</td></tr>
 </table>

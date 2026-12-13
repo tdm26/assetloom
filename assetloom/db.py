@@ -75,6 +75,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 """
 
 
+def _fmt_any(exts) -> str:
+    return "(" + " OR ".join("a.formats LIKE '%%\"%s\"%%'" % e for e in exts) + ")"
+
+
+BLENDER_MODEL_EXTS = (".blend", ".fbx", ".obj", ".glb", ".gltf", ".usd", ".usda", ".usdc",
+                      ".usdz", ".abc", ".dae", ".stl", ".ply", ".x3d")
+DAZ_MODEL_EXTS = (".obj", ".fbx", ".dae", ".abc", ".duf")
+_BL = "(a.type IN ('material','hdri','image') OR (a.type = 'model' AND %s))" % _fmt_any(BLENDER_MODEL_EXTS)
+_DZ = "(a.type IN ('daz','poser','material','hdri','image') OR (a.type = 'model' AND %s))" % \
+    _fmt_any(DAZ_MODEL_EXTS)
+# "Works with" filter: what each app can load. "only" = can't go to the other app.
+WORKS_WITH_SQL = {
+    "blender": _BL,
+    "daz": _DZ,
+    "blender_only": "(%s AND NOT %s)" % (_BL, _DZ),
+    "daz_only": "(%s AND NOT %s)" % (_DZ, _BL),
+}
+
+
 @dataclass
 class Row:
     id: str
@@ -172,7 +191,8 @@ class Index:
                subtype: str | None = None, ext: str | None = None,
                library_id: int | None = None, favorites: bool = False,
                sort: str = "name", limit: int = 20000, collection_id: int | None = None,
-               dir_prefix: str | None = None, tileable: bool | None = None) -> list[Row]:
+               dir_prefix: str | None = None, tileable: bool | None = None,
+               works_with: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
         q = parse_query(text)
         sql = ["SELECT a.*, u.favorite, u.tags FROM assets a "
@@ -203,6 +223,9 @@ class Index:
                 "(',' || REPLACE(UPPER(a.resolution), ' ', '') || ',') LIKE ?"
                 for _ in q.resolutions) + ")")
             args += ["%," + r.upper() + ",%" for r in q.resolutions]
+        ww = q.works_with or works_with
+        if ww:
+            where.append(WORKS_WITH_SQL[ww])
         tile = q.tileable if q.tileable is not None else tileable
         if tile is not None:
             where.append("a.id IN (SELECT asset_id FROM asset_props WHERE tileable = ?)")

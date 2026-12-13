@@ -57,6 +57,7 @@ class Query:
     older_than: int | None = None
     favorite: bool = False
     tileable: bool | None = None
+    works_with: str | None = None
     color: tuple[int, int, int] | None = None
     errors: list[str] = field(default_factory=list)
 
@@ -133,6 +134,13 @@ def parse(text: str) -> Query:
                     q.types.append(t)
                 else:
                     q.errors.append("unknown type '%s'" % val)
+            elif key in ("for", "app", "works"):
+                v = val.lower().replace("-", "_")
+                v = {"b": "blender", "d": "daz", "dazstudio": "daz"}.get(v, v)
+                if v in ("blender", "daz", "blender_only", "daz_only"):
+                    q.works_with = v
+                else:
+                    q.errors.append("for: takes blender, daz, blender-only or daz-only")
             elif key in ("cat", "category", "kind"):
                 q.subtypes.append(val)
             elif key in ("ext", "format", "fmt"):

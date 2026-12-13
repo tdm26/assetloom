@@ -1,0 +1,208 @@
+// DAZ Script
+// AssetLoom Browser: search your AssetLoom library inside DAZ Studio and load or apply
+// assets with the options you pick (resolution, surfaces, Iray Uber, tiling, bump or
+// displacement, model units). The window stays open, so you can apply several assets.
+// Reads ~/.assetloom/daz_index.json, which the AssetLoom app refreshes after each scan.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	var index = alReadJson(alHome() + "/daz_index.json");
+	if (!index || !index.assets) {
+		MessageBox.information("AssetLoom's library list was not found:\n" + alHome()
+			+ "/daz_index.json\n\nOpen the AssetLoom app and add a folder (or click Rescan) "
+			+ "first.", "AssetLoom", "&OK");
+		return;
+	}
+	var all = index.assets;
+	var cfg = new DzAppSettings("AssetLoom/Browser");
+	var TYPES = [["", "All types"], ["daz", "DAZ content"], ["material", "Materials"],
+		["model", "Models"], ["hdri", "HDRIs"], ["image", "Images"], ["poser", "Poser"]];
+	var HEIGHT = [["bump", "Height as bump"], ["displacement", "Height as displacement"],
+		["none", "Ignore height map"]];
+	var UNITS = [["m", "Model units: meters (Blender)"], ["cm", "Model units: cm (DAZ)"],
+		["in", "Model units: Poser"]];
+
+	var dlg = new DzBasicDialog();
+	dlg.caption = "AssetLoom (" + all.length + " assets)";
+	dlg.setAcceptButtonText("Close");
+	dlg.showCancelButton(false);
+
+	var top = new DzHGroupBox(dlg);
+	top.flat = true;
+	var search = new DzLineEdit(top);
+	search.placeholderText = "Search name, folder or tag";
+	var typeBox = new DzComboBox(top);
+	for (var t = 0; t < TYPES.length; t++) { typeBox.insertItem(TYPES[t][1]); }
+	var libBox = new DzComboBox(top);
+	libBox.insertItem("All libraries");
+	var libs = index.libraries || [];
+	for (var l = 0; l < libs.length; l++) { libBox.insertItem(libs[l]); }
+	var favBox = new DzCheckBox(top);
+	favBox.text = "Favorites";
+	dlg.addWidget(top);
+
+	var mid = new DzHGroupBox(dlg);
+	mid.flat = true;
+	var list = new DzListBox(mid);
+	list.minWidth = 380;
+	list.minHeight = 420;
+	var right = new DzVGroupBox(mid);
+	right.flat = true;
+	var preview = new DzLabel(right);
+	preview.minWidth = 256;
+	preview.minHeight = 256;
+	preview.alignment = DzWidget.AlignCenter;
+	var info = new DzLabel(right);
+	info.wordWrap = true;
+	var resBox = new DzComboBox(right);
+	var targetBox = new DzComboBox(right);
+	targetBox.insertItem("Selected surfaces (or all)");
+	targetBox.insertItem("All surfaces of the selected item");
+	var uberBox = new DzCheckBox(right);
+	uberBox.text = "Convert surfaces to Iray Uber first";
+	var heightBox = new DzComboBox(right);
+	for (var h = 0; h < HEIGHT.length; h++) { heightBox.insertItem(HEIGHT[h][1]); }
+	var tilesRow = new DzHGroupBox(right);
+	tilesRow.flat = true;
+	var tl = new DzLabel(tilesRow);
+	tl.text = "Tiles";
+	var tilesEdit = new DzLineEdit(tilesRow);
+	tilesEdit.text = cfg.getStringValue("tiles", "1");
+	var unitsBox = new DzComboBox(right);
+	for (var u = 0; u < UNITS.length; u++) { unitsBox.insertItem(UNITS[u][1]); }
+	var placeBox = new DzCheckBox(right);
+	placeBox.text = "Place models at the selected item";
+	var applyBtn = new DzPushButton(right);
+	applyBtn.text = "Apply / Load";
+	var status = new DzLabel(right);
+	status.wordWrap = true;
+	dlg.addWidget(mid);
+
+	// restore last choices
+	targetBox.currentItem = cfg.getIntValue("target", 0);
+	uberBox.checked = cfg.getBoolValue("uber", true);
+	heightBox.currentItem = cfg.getIntValue("height", 0);
+	unitsBox.currentItem = cfg.getIntValue("units", 0);
+	placeBox.checked = cfg.getBoolValue("place", false);
+	typeBox.currentItem = cfg.getIntValue("type", 0);
+
+	var shown = [];
+	var LIMIT = 500;
+
+	function matches(a, words, type, lib, fav) {
+		if (type && a.type != type) { return false; }
+		if (lib && a.lib != lib) { return false; }
+		if (fav && !a.fav) { return false; }
+		var hay = (a.name + " " + (a.subtype || "") + " " + (a.dir || "") + " " + (a.tags || "")).toLowerCase();
+		for (var w = 0; w < words.length; w++) {
+			if (words[w] && hay.indexOf(words[w]) < 0) { return false; }
+		}
+		return true;
+	}
+
+	function refresh() {
+		var words = search.text.toLowerCase().split(" ");
+		var type = TYPES[typeBox.currentItem][0];
+		var lib = libBox.currentItem > 0 ? libs[libBox.currentItem - 1] : "";
+		var fav = favBox.checked;
+		shown = [];
+		list.clear();
+		for (var i = 0; i < all.length && shown.length < LIMIT; i++) {
+			if (matches(all[i], words, type, lib, fav)) {
+				shown.push(all[i]);
+				var a = all[i];
+				list.insertItem((a.fav ? "★ " : "") + a.name + "   · " + (a.subtype || a.type));
+			}
+		}
+		status.text = shown.length >= LIMIT ? "Showing the first " + LIMIT + ". Type to narrow down." :
+			shown.length + " asset(s)";
+		if (shown.length) { list.currentItem = 0; showItem(0); } else { showItem(-1); }
+	}
+
+	function showItem(i) {
+		resBox.clear();
+		if (i < 0 || i >= shown.length) {
+			preview.text = "";
+			info.text = "";
+			return;
+		}
+		var a = shown[i];
+		var thumb = a.thumb || "";
+		if (thumb && new DzFile(thumb).exists()) {
+			var pm = new Pixmap(thumb);
+			preview.pixmap = pm;
+		} else {
+			preview.text = "(no preview)";
+		}
+		info.text = a.name + "\n" + (a.subtype || a.type) + "\n" + (a.dir || "");
+		var res = [];
+		if (a.res_maps) { for (var r in a.res_maps) { if (r != "default") { res.push(r); } } }
+		if (res.length == 0) { resBox.insertItem("Default resolution"); }
+		for (var k = 0; k < res.length; k++) { resBox.insertItem(res[k]); }
+		var def = a.default_res || "";
+		for (var k2 = 0; k2 < res.length; k2++) { if (res[k2] == def) { resBox.currentItem = k2; } }
+		resBox.enabled = res.length > 1;
+		var isMat = a.type == "material" || a.type == "image";
+		targetBox.enabled = isMat;
+		uberBox.enabled = isMat;
+		heightBox.enabled = isMat;
+		tilesEdit.enabled = isMat;
+		unitsBox.enabled = a.type == "model";
+		placeBox.enabled = a.type == "model";
+		applyBtn.text = { "material": "Apply to selection", "image": "Apply to selection",
+			"model": "Import model", "hdri": "Set as environment" }[a.type] || "Load";
+	}
+
+	function options(a) {
+		var res = "";
+		if (a.res_maps && resBox.count > 0 && resBox.currentText != "Default resolution") {
+			res = resBox.currentText;
+		}
+		return {
+			resolution: res,
+			target: targetBox.currentItem == 1 ? "all" : "selected",
+			convertUber: uberBox.checked,
+			height: HEIGHT[heightBox.currentItem][0],
+			tiles: parseFloat(tilesEdit.text) || 1.0,
+			units: UNITS[unitsBox.currentItem][0],
+			placeAtSelection: placeBox.checked
+		};
+	}
+
+	function apply() {
+		var i = list.currentItem;
+		if (i < 0 || i >= shown.length) { return; }
+		var a = shown[i];
+		var msg;
+		beginUndo();
+		try {
+			msg = alApply(a, options(a));
+			acceptUndo("AssetLoom: " + a.name);
+		} catch (e) {
+			cancelUndo();
+			msg = "Failed: " + e;
+		}
+		status.text = msg;
+		print("AssetLoom: " + msg);
+	}
+
+	connect(search, "textChanged(const QString&)", refresh);
+	connect(typeBox, "activated(int)", refresh);
+	connect(libBox, "activated(int)", refresh);
+	connect(favBox, "toggled(bool)", refresh);
+	connect(list, "highlighted(int)", showItem);
+	connect(list, "selected(int)", function () { apply(); });
+	connect(applyBtn, "clicked()", apply);
+
+	refresh();
+	dlg.exec();
+
+	cfg.setIntValue("target", targetBox.currentItem);
+	cfg.setBoolValue("uber", uberBox.checked);
+	cfg.setIntValue("height", heightBox.currentItem);
+	cfg.setIntValue("units", unitsBox.currentItem);
+	cfg.setBoolValue("place", placeBox.checked);
+	cfg.setIntValue("type", typeBox.currentItem);
+	cfg.setStringValue("tiles", tilesEdit.text);
+})();

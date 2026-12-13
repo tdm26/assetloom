@@ -1,0 +1,329 @@
+// ---- AssetLoom DAZ bridge core (pasted into every AssetLoom script by the app) ----
+var ASSETLOOM_HOME = "%%ASSETLOOM_HOME%%";
+
+function alHome() {
+	if (ASSETLOOM_HOME.indexOf("%%") != 0) {
+		return ASSETLOOM_HOME;
+	}
+	var home = "";
+	try { home = DzDir.homePath(); } catch (e) { home = ""; }
+	if (!home) {
+		try { home = App.getDocumentsPath() + "/.."; } catch (e2) { home = ""; }
+	}
+	return home + "/.assetloom";
+}
+
+function alQueueDir() { return alHome() + "/queue/daz"; }
+
+function alExt(path) {
+	var i = path.lastIndexOf(".");
+	return i < 0 ? "" : path.substring(i).toLowerCase();
+}
+
+function alReadJson(path) {
+	var f = new DzFile(path);
+	if (!f.exists() || !f.open(DzFile.ReadOnly)) {
+		return null;
+	}
+	var txt = f.read();
+	f.close();
+	return JSON.parse(txt);
+}
+
+// ------------------------------------------------------------------ options
+// Defaults; the app sends its own (Settings > DAZ Studio) with every job, and the
+// in-DAZ browser keeps the user's last choices.
+var AL_DEFAULTS = {
+	resolution: "",          // "1K", "2K"... when the material has several sets
+	target: "selected",      // selected surfaces (or all if none) | all
+	convertUber: true,       // switch the surfaces to Iray Uber before applying maps
+	height: "bump",          // bump | displacement | none
+	tiles: 1.0,              // Horizontal / Vertical Tiles
+	units: "m",              // OBJ/FBX units: m (Blender) | cm (DAZ) | in
+	placeAtSelection: false  // put imported models where the selected item is
+};
+
+function alOpts(o) {
+	var out = {};
+	for (var k in AL_DEFAULTS) { out[k] = AL_DEFAULTS[k]; }
+	if (o) {
+		for (var k2 in o) { out[k2] = o[k2]; }
+	}
+	return out;
+}
+
+function alMapsFor(asset, res) {
+	if (res && asset.res_maps && asset.res_maps[res]) {
+		return asset.res_maps[res];
+	}
+	return asset.maps || {};
+}
+
+// ------------------------------------------------------------------ materials
+function alProp(mat, names) {
+	for (var i = 0; i < names.length; i++) {
+		var p = mat.findProperty(names[i]);
+		if (p) { return p; }
+	}
+	return null;
+}
+
+function alSetValue(prop, v) {
+	if (!prop) { return; }
+	try { prop.setValue(v); } catch (e) { print("AssetLoom: " + prop.getLabel() + ": " + e); }
+}
+
+function alSetMap(prop, path, value) {
+	if (!prop || !path) { return false; }
+	try {
+		var tex = App.getImageMgr().getImage(path);
+		prop.setMap(tex);
+		if (value !== undefined) {
+			if (prop.setColorValue && typeof value == "object") {
+				prop.setColorValue(value);
+			} else {
+				prop.setValue(value);
+			}
+		}
+		return true;
+	} catch (e) {
+		print("AssetLoom: could not set " + prop.getLabel() + ": " + e);
+		return false;
+	}
+}
+
+function alTargetMaterials(node, target) {
+	var obj = node.getObject();
+	if (!obj) { return []; }
+	var shape = obj.getCurrentShape();
+	var mats = [], i, n = shape.getNumMaterials();
+	if (target != "all") {
+		for (i = 0; i < n; i++) {
+			if (shape.getMaterial(i).isSelected()) { mats.push(shape.getMaterial(i)); }
+		}
+	}
+	if (mats.length == 0) {
+		for (i = 0; i < n; i++) { mats.push(shape.getMaterial(i)); }
+	}
+	return mats;
+}
+
+function alConvertToUber(node, mats) {
+	// Applying a shader preset changes the selected surfaces of the selected node,
+	// so select exactly our targets, apply, then restore the surface selection.
+	var mgr = App.getContentMgr();
+	var preset = mgr.findFile("Shader Presets/Iray/DAZ Uber/!Iray Uber Base.duf");
+	if (!preset) { return false; }
+	var obj = node.getObject();
+	var shape = obj.getCurrentShape();
+	var was = [], i, n = shape.getNumMaterials();
+	for (i = 0; i < n; i++) {
+		var m = shape.getMaterial(i);
+		was.push(m.isSelected());
+		m.select(mats.indexOf(m) >= 0);
+	}
+	var ok = mgr.openFile(preset, true);
+	for (i = 0; i < n; i++) { shape.getMaterial(i).select(was[i]); }
+	return ok;
+}
+
+function alApplyMaterial(asset, o) {
+	var node = Scene.getPrimarySelection();
+	if (!node) {
+		return "Select a figure or prop first (and its surfaces in the Surfaces pane if you "
+			+ "only want some), then apply " + asset.name + " again.";
+	}
+	var mats = alTargetMaterials(node, o.target);
+	if (mats.length == 0) {
+		return node.getLabel() + " has no surfaces.";
+	}
+	var maps = alMapsFor(asset, o.resolution);
+	if (o.convertUber) { alConvertToUber(node, mats); }
+	var white = new Color(255, 255, 255);
+	var applied = 0;
+	for (var mi = 0; mi < mats.length; mi++) {
+		var mat = mats[mi];
+		// Iray Uber in metal/rough mode
+		alSetValue(mat.findProperty("Base Mixing"), 0);
+		if (alSetMap(alProp(mat, ["Base Color", "Diffuse Color"]), maps.basecolor, white)) { applied++; }
+		if (maps.metallic && alSetMap(alProp(mat, ["Metallic Weight"]), maps.metallic, 1.0)) { applied++; }
+		if (maps.roughness) {
+			alSetValue(mat.findProperty("Glossy Layered Weight"), 1.0);
+			if (alSetMap(alProp(mat, ["Glossy Roughness", "Specular Lobe 1 Roughness"]), maps.roughness, 1.0)) { applied++; }
+		}
+		if (alSetMap(alProp(mat, ["Normal Map"]), maps.normal, 1.0)) { applied++; }
+		if (maps.height && o.height == "bump") {
+			if (alSetMap(alProp(mat, ["Bump Strength"]), maps.height, 1.0)) { applied++; }
+		} else if (maps.height && o.height == "displacement") {
+			if (alSetMap(alProp(mat, ["Displacement Strength"]), maps.height, 1.0)) {
+				alSetValue(mat.findProperty("Minimum Displacement"), -0.1);
+				alSetValue(mat.findProperty("Maximum Displacement"), 0.1);
+				alSetValue(mat.findProperty("SubD Displacement Level"), 2);
+				applied++;
+			}
+		}
+		if (alSetMap(alProp(mat, ["Cutout Opacity"]), maps.opacity, 1.0)) { applied++; }
+		if (alSetMap(alProp(mat, ["Emission Color"]), maps.emission, white)) { applied++; }
+		if (alSetMap(alProp(mat, ["Translucency Weight"]), maps.translucency, 1.0)) { applied++; }
+		if (maps.specular && !maps.metallic) {
+			if (alSetMap(alProp(mat, ["Glossy Reflectivity", "Dual Lobe Specular Reflectivity"]), maps.specular)) { applied++; }
+		}
+		var t = parseFloat(o.tiles) || 1.0;
+		alSetValue(mat.findProperty("Horizontal Tiles"), t);
+		alSetValue(mat.findProperty("Vertical Tiles"), t);
+	}
+	return "Applied " + asset.name + (o.resolution ? " " + o.resolution : "") + " to "
+		+ mats.length + " surface(s) of " + node.getLabel() + " (" + applied + " maps)";
+}
+
+// ------------------------------------------------------------------ models
+var AL_UNIT_PRESETS = {
+	"m": ["Blender (1 unit = 1m)", 100.0],
+	"cm": ["DAZ Studio (1 unit = 1cm)", 1.0],
+	"in": ["Poser (1 unit = 8ft 4in)", 2.54]
+};
+
+function alNodeSet() {
+	var set = {}, nodes = Scene.getNodeList();
+	for (var i = 0; i < nodes.length; i++) { set[nodes[i].elementID] = true; }
+	return set;
+}
+
+function alImportObj(path, units) {
+	var imp = null;
+	try { imp = App.getImportMgr().findImporterByClassName("DzObjImporter"); } catch (e) { imp = null; }
+	if (!imp) { return App.getContentMgr().importFile(path); }
+	var s = new DzFileIOSettings();
+	imp.getDefaultOptions(s);
+	var pr = AL_UNIT_PRESETS[units] || AL_UNIT_PRESETS.m;
+	s.setStringValue("Preset", pr[0]);
+	s.setFloatValue("Scale", pr[1]);
+	s.setIntValue("RunSilent", 1);
+	imp.readFile(path, s);
+	return true;
+}
+
+function alLoadModel(asset, o) {
+	var mgr = App.getContentMgr();
+	var pick = null, order = [".duf", ".obj", ".fbx", ".dae", ".abc"];
+	for (var oi = 0; oi < order.length && !pick; oi++) {
+		for (var i = 0; i < asset.files.length; i++) {
+			if (alExt(asset.files[i]) == order[oi]) { pick = asset.files[i]; break; }
+		}
+	}
+	if (!pick) {
+		return "DAZ Studio can't import " + alExt(asset.primary) + " files. Export the model as "
+			+ "OBJ or FBX (Blender: File > Export) and add that to the library.";
+	}
+	var before = alNodeSet();
+	var sel = Scene.getPrimarySelection();
+	var ext = alExt(pick);
+	if (ext == ".duf") {
+		mgr.openFile(pick, true);
+	} else if (ext == ".obj") {
+		alImportObj(pick, o.units);
+	} else {
+		mgr.importFile(pick);
+	}
+	var added = [], nodes = Scene.getNodeList();
+	for (var n = 0; n < nodes.length; n++) {
+		if (!before[nodes[n].elementID] && !nodes[n].getNodeParent()) { added.push(nodes[n]); }
+	}
+	if (o.placeAtSelection && sel && added.length) {
+		var pos = sel.getWSPos();
+		for (var a = 0; a < added.length; a++) { added[a].setWSPos(pos); }
+	}
+	// untextured OBJ: give it the textures that shipped with the model
+	if (ext == ".obj" && asset.maps && added.length) {
+		for (var b = 0; b < added.length; b++) {
+			if (added[b].getObject()) {
+				Scene.setPrimarySelection(added[b]);
+				alApplyMaterial({ name: asset.name, maps: asset.maps }, alOpts({ target: "all", convertUber: true }));
+			}
+		}
+	}
+	return "Imported " + pick.substring(pick.lastIndexOf("/") + 1) + " (" + added.length + " item(s))";
+}
+
+// ------------------------------------------------------------------ hdri
+function alEnvironmentElements() {
+	var out = [], i;
+	var nodes = Scene.getNodeList();
+	for (i = 0; i < nodes.length; i++) {
+		if (nodes[i].findProperty("Environment Map")) { out.push(nodes[i]); }
+	}
+	try {
+		var els = App.getRenderMgr().getRenderElementObjects();
+		for (i = 0; i < els.length; i++) {
+			if (els[i].findProperty && els[i].findProperty("Environment Map")) { out.push(els[i]); }
+		}
+	} catch (e) { }
+	return out;
+}
+
+function alSetHdri(asset) {
+	var els = alEnvironmentElements();
+	if (els.length == 0) {
+		return "Couldn't find the Iray environment settings. Open Render Settings > Environment "
+			+ "once, then send the HDRI again.";
+	}
+	var tex = App.getImageMgr().getImage(asset.primary);
+	for (var i = 0; i < els.length; i++) {
+		var p = els[i].findProperty("Environment Map");
+		try { p.setValue(tex); } catch (e) { try { p.setMap(tex); } catch (e2) { } }
+		var mode = els[i].findProperty("Environment Mode");
+		if (mode) { alSetValue(mode, 0); }   // Dome and Scene
+		alSetValue(els[i].findProperty("Draw Dome"), true);
+	}
+	return "Environment set to " + asset.name;
+}
+
+// ------------------------------------------------------------------ jobs
+function alApply(asset, opts) {
+	var o = alOpts(opts);
+	if (asset.type == "daz" || asset.type == "poser") {
+		// merge=true adds to the scene; presets apply to the current selection
+		var ok = App.getContentMgr().openFile(asset.primary, true);
+		return (ok ? "Loaded " : "Could not load ") + asset.name;
+	}
+	if (asset.type == "model") { return alLoadModel(asset, o); }
+	if (asset.type == "material") { return alApplyMaterial(asset, o); }
+	if (asset.type == "hdri") { return alSetHdri(asset); }
+	if (asset.type == "image") {
+		return alApplyMaterial({ name: asset.name, maps: { basecolor: asset.primary } }, o);
+	}
+	return "DAZ Studio can't use " + asset.type + " assets";
+}
+
+function alProcessQueue() {
+	var qdir = alQueueDir();
+	var dir = new DzDir(qdir);
+	if (!dir.exists()) {
+		return 0;
+	}
+	var files = dir.entryList(["*.json"], DzDir.Files, DzDir.Name);
+	var done = 0;
+	for (var i = 0; i < files.length; i++) {
+		var msg = "";
+		var failed = false;
+		try {
+			var job = alReadJson(qdir + "/" + files[i]);
+			if (!job) { continue; }
+			msg = alApply(job.asset, job.options);
+		} catch (e) {
+			msg = "Failed " + files[i] + ": " + e;
+			failed = true;
+		}
+		print("AssetLoom: " + msg);
+		try { App.statusLine("AssetLoom: " + msg); } catch (e3) { }
+		if (failed) {
+			dir.mkdir("failed");
+			dir.rename(files[i], "failed/" + files[i]);
+		} else {
+			dir.remove(files[i]);
+			done++;
+		}
+	}
+	return done;
+}
+// ---- end core ----

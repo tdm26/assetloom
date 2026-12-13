@@ -38,7 +38,7 @@ MAP_LABELS = {"basecolor": "Color", "normal": "Normal", "roughness": "Roughness"
               "translucency": "Translucency"}
 SUBTITLE_ROLE = Qt.UserRole + 1
 BLENDER_TYPES = {"material", "model", "hdri"}
-DAZ_TYPES = {"daz", "poser", "model", "material"}
+DAZ_TYPES = {"daz", "poser", "model", "material", "hdri", "image"}
 ASSET_MIME = "application/x-assetloom-ids"
 STATUS_STICKY = ("Sent", "Cloud", "Team", "Rendered", "Moved", "Published", "Exported", "Copied",
                  "Added", "Building", "Search", "Created", "Indexed")
@@ -178,6 +178,7 @@ class AssetModel(QAbstractListModel):
         blank.fill(QColor(45, 45, 45))
         self.blank = QIcon(blank)
         self.drag_resolution = ""
+        self.drag_target = "blender"
 
     def set_rows(self, rows: list[Row]):
         self.beginResetModel()
@@ -248,9 +249,16 @@ class AssetModel(QAbstractListModel):
         md = QMimeData()
         urls, ids = [], []
         raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
+        daz = self.drag_target == "daz"
         for ix in indexes:
             r = self.rows[ix.row()]
             ids.append(r.id)
+            if daz and not raw:
+                # DAZ loads .duf / Poser files dropped on it by itself; everything else
+                # goes through the AssetLoom Listener when the drop lands outside AssetLoom
+                if r.type in ("daz", "poser"):
+                    urls.append(QUrl.fromLocalFile(r.primary_path))
+                continue
             if not raw and r.type in BLENDER_TYPES:
                 try:
                     res = self.drag_resolution if (self.drag_resolution and
@@ -262,9 +270,44 @@ class AssetModel(QAbstractListModel):
                     pass
             paths = list(r.maps.values()) if r.type == "material" else [r.primary_path]
             urls += [QUrl.fromLocalFile(p) for p in paths]
-        md.setUrls(urls)
+        if urls:
+            md.setUrls(urls)
+        md.setText("\n".join(self.rows[ix.row()].name for ix in indexes))
         md.setData(ASSET_MIME, "\n".join(ids).encode())
         return md
+
+
+class AssetView(QListView):
+    """The grid. Knows where drags go: with 'Drag to: DAZ Studio', a tile dropped outside
+    AssetLoom (on the DAZ window) is sent to DAZ through the Listener, unless DAZ already
+    took the dropped .duf itself."""
+
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+
+    def startDrag(self, actions):
+        indexes = [ix for ix in self.selectedIndexes() if ix.isValid()]
+        if not indexes:
+            return
+        model = self.model()
+        model.drag_target = self.main.settings.get("drag_target", "blender")
+        md = model.mimeData(indexes)
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        icon = indexes[0].data(Qt.DecorationRole)
+        if isinstance(icon, QIcon):
+            drag.setPixmap(icon.pixmap(96, 96))
+        result = drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.CopyAction)
+        if model.drag_target != "daz" or result != Qt.IgnoreAction:
+            return
+        from PySide6.QtGui import QCursor
+        pos = QCursor.pos()
+        widget = QApplication.widgetAt(pos)
+        if widget is not None and widget.window() is self.window():
+            return                      # dropped back inside AssetLoom: nothing to do
+        rows = [ix.data(Qt.UserRole) for ix in indexes]
+        self.main.send_rows(rows, "daz")
 
 
 def card_subtitle(r) -> str:
@@ -416,6 +459,71 @@ class AddonInstallDialog(QDialog):
             shutil.copyfile(zip_path, dest)
 
 
+class DazInstallDialog(QDialog):
+    """Puts the AssetLoom scripts into <DAZ library>/Scripts/AssetLoom, where DAZ Studio's
+    Content Library shows them (with icons)."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setWindowTitle("Install the DAZ Studio scripts")
+        lay = QVBoxLayout(self)
+        t = QLabel("Install AssetLoom into DAZ Studio")
+        t.setStyleSheet("font-size:16px;font-weight:600")
+        lay.addWidget(t)
+        lay.addWidget(QLabel(
+            "The scripts go into your DAZ library's Scripts > AssetLoom folder, so they show up "
+            "in DAZ Studio's Content Library (Scripts > AssetLoom):\n\n"
+            "\u2022 AssetLoom Browser: search your whole AssetLoom library inside DAZ and apply "
+            "materials (pick 1K/2K/4K, surfaces, Iray Uber, tiling, bump or displacement), load "
+            ".duf content, import models with the right scale, set HDRIs as the environment.\n"
+            "\u2022 AssetLoom Listener: double-click once per DAZ session. Then Send to DAZ and "
+            "dragging tiles onto the DAZ window load straight into your scene.\n"
+            "\u2022 AssetLoom Import Queue: loads whatever is waiting, on demand.", wordWrap=True))
+        self.roots = QComboBox()
+        for r in main.daz_library_roots():
+            self.roots.addItem(r, r)
+        self.roots.addItem("Choose another folder...", "")
+        lay.addWidget(QLabel("DAZ content library"))
+        lay.addWidget(self.roots)
+        tip = QLabel("Tip: in DAZ, right-click a script in the Content Library and pick "
+                     "'Create Custom Action' to get a menu item or toolbar button for it.",
+                     wordWrap=True)
+        tip.setStyleSheet("color:#999")
+        lay.addWidget(tip)
+        row = QHBoxLayout()
+        go = QPushButton("Install")
+        go.setDefault(True)
+        go.clicked.connect(self.install)
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        row.addStretch(1)
+        row.addWidget(close)
+        row.addWidget(go)
+        lay.addLayout(row)
+        self.resize(560, 380)
+
+    def install(self):
+        root = self.roots.currentData()
+        if not root:
+            root = QFileDialog.getExistingDirectory(self, "Pick your DAZ content library (the "
+                                                          "folder that has People, Props...)")
+            if not root:
+                return
+        dest = os.path.join(root, "Scripts", "AssetLoom")
+        try:
+            files = self.main.install_daz_scripts(dest)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_NAME, "Couldn't write to %s:\n%s" % (dest, exc))
+            return
+        QMessageBox.information(self, APP_NAME, "Installed %d scripts in\n%s\n\nIn DAZ Studio: "
+                                "Content Library > (your library) > Scripts > AssetLoom. "
+                                "Double-click AssetLoom Listener once per session, and open "
+                                "AssetLoom Browser whenever you want to pick assets inside DAZ."
+                                % (len(files), dest))
+        self.accept()
+
+
 # ---------------------------------------------------------------- window
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -503,7 +611,7 @@ class MainWindow(QMainWindow):
         t.addSeparator()
         self._act(t, "Connect AI assistants (MCP)...", lambda: MCPDialog(resource_dir(), self).exec())
         self._act(t, "Install Blender add-on...", self.export_blender_addon)
-        self._act(t, "Save DAZ Studio scripts...", self.export_daz_scripts)
+        self._act(t, "Install DAZ Studio scripts...", self.export_daz_scripts)
         self._act(t, "Open job queue folder", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(config.QUEUE_DIR)))
         self._act(t, "Clear thumbnail cache", self.clear_thumbs)
@@ -587,6 +695,24 @@ class MainWindow(QMainWindow):
         self.size_slider.setFixedWidth(110)
         self.size_slider.valueChanged.connect(self._set_icon_size)
         tb.addWidget(self.size_slider)
+        tb.addWidget(QLabel(" Drag to "))
+        self.drag_combo = QComboBox()
+        self.drag_combo.addItem("Blender", "blender")
+        self.drag_combo.addItem("DAZ Studio", "daz")
+        self.drag_combo.setToolTip(
+            "Blender: drop tiles onto objects in the viewport.\n"
+            "DAZ Studio: drop tiles anywhere on the DAZ window; materials go on the selected "
+            "item's surfaces, models and HDRIs load into the scene (needs the AssetLoom "
+            "Listener running in DAZ). DAZ content (.duf) always drags straight into DAZ.")
+        self.drag_combo.setCurrentIndex(max(0, self.drag_combo.findData(
+            self.settings.get("drag_target", "blender"))))
+        self.drag_combo.currentIndexChanged.connect(
+            lambda: self.settings.__setitem__("drag_target", self.drag_combo.currentData()))
+        tb.addWidget(self.drag_combo)
+        dz = QToolButton(text=" DAZ scripts ")
+        dz.setToolTip("Install the AssetLoom scripts into your DAZ library")
+        dz.clicked.connect(self.export_daz_scripts)
+        tb.addWidget(dz)
         bl = QToolButton(text=" Blender add-on ")
         bl.setToolTip("Install the Blender add-on (drag and drop the zip into Blender)")
         bl.clicked.connect(self.export_blender_addon)
@@ -622,6 +748,13 @@ class MainWindow(QMainWindow):
         self.type_combo.currentIndexChanged.connect(self.refresh)
         self.ext_combo = QComboBox()
         self.ext_combo.currentIndexChanged.connect(self.refresh)
+        self.app_combo = QComboBox()
+        for key, label in ((None, "Works with: Any"), ("blender", "Blender"), ("daz", "DAZ Studio"),
+                           ("blender_only", "Blender only"), ("daz_only", "DAZ only")):
+            self.app_combo.addItem(label, key)
+        self.app_combo.setToolTip("Assets each app can load. 'Only' hides what the other app "
+                                  "can load too (e.g. DAZ only = .duf/Poser content).")
+        self.app_combo.currentIndexChanged.connect(self.refresh)
         self.tile_combo = QComboBox()
         for key, label in ((None, "Tiling: Any"), (True, "Tileable"), (False, "Not tileable")):
             self.tile_combo.addItem(label, key)
@@ -630,7 +763,7 @@ class MainWindow(QMainWindow):
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
         self.reset_btn.clicked.connect(self.reset_filters)
-        for w in (self.type_combo, self.ext_combo, self.tile_combo, self.reset_btn):
+        for w in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.reset_btn):
             row.addWidget(w)
         row.addStretch(1)
         self.sort_combo = QComboBox()
@@ -644,7 +777,7 @@ class MainWindow(QMainWindow):
         return bar
 
     def reset_filters(self):
-        for c in (self.type_combo, self.ext_combo, self.tile_combo):
+        for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo):
             c.blockSignals(True)
             c.setCurrentIndex(0)
             c.blockSignals(False)
@@ -663,7 +796,7 @@ class MainWindow(QMainWindow):
         self.tree.assets_dropped.connect(self._assets_dropped)
         split.addWidget(self.tree)
         self.model = AssetModel(self)
-        self.view = QListView()
+        self.view = AssetView(self)
         self.view.setModel(self.model)
         self.view.setItemDelegate(CardDelegate(self.view))
         self.view.setMouseTracking(True)
@@ -891,7 +1024,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(self.b_blender)
         btns.addWidget(self.b_daz)
         lay.addLayout(btns)
-        hint = QLabel("Tip: drag the tile onto an object in Blender.")
+        hint = QLabel("Tip: drag tiles onto objects in Blender, or onto the DAZ window "
+                      "(pick the app under 'Drag to').", wordWrap=True)
         hint.setStyleSheet("color:#777;font-size:11px")
         lay.addWidget(hint)
         row = QHBoxLayout()
@@ -1245,7 +1379,7 @@ class MainWindow(QMainWindow):
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
-            tileable=self.tile_combo.currentData())
+            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData())
         keep = self.current.id if self.current else None
         self.model.set_rows(rows)
         if keep and keep in self.model.pos:
@@ -1539,16 +1673,25 @@ class MainWindow(QMainWindow):
         if self.current:
             self.index.set_favorite(self.current.id, on)
             self.current.favorite = on
+            self._schedule_daz_index()
+
+    def _schedule_daz_index(self):
+        if not hasattr(self, "_daz_idx_timer"):
+            self._daz_idx_timer = QTimer(self, singleShot=True, interval=3000)
+            self._daz_idx_timer.timeout.connect(self.export_daz_index)
+        self._daz_idx_timer.start()
 
     def _set_fav_rows(self, rows, on):
         for r in rows:
             self.index.set_favorite(r.id, on)
         self.refresh()
+        self._schedule_daz_index()
 
     def _save_tags(self):
         if self.current:
             self.index.set_tags(self.current.id, self.d_tags.text())
             self.current.tags = self.d_tags.text()
+            self._schedule_daz_index()
 
     def _convert_for_viewer(self, row):
         exe = render.find_blender(self.settings.get("blender_exe", ""))
@@ -1567,11 +1710,12 @@ class MainWindow(QMainWindow):
                            "export with the Daz to Blender Bridge.",
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
             return
-        opts = {"assign": self.settings.get("blender_material_assign", "selected")} if host == "blender" else {}
+        opts = {"assign": self.settings.get("blender_material_assign", "selected")} \
+            if host == "blender" else self.daz_options()
         for r in ok:
             o = dict(opts)
             res = self.model.drag_resolution
-            if host == "blender" and res and res in (r.meta.get("res_maps") or {}):
+            if res and res in (r.meta.get("res_maps") or {}):
                 o["resolution"] = res
             bridge.send(r, host, o)
             self.index.touch(r.id)
@@ -1579,6 +1723,14 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 len(ok), "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+
+    def daz_options(self) -> dict:
+        st = self.settings
+        return {"target": st.get("daz_target", "selected"),
+                "convertUber": bool(st.get("daz_convert_uber", True)),
+                "height": st.get("daz_height", "bump"), "tiles": float(st.get("daz_tiles", 1.0)),
+                "units": st.get("daz_units", "m"),
+                "placeAtSelection": bool(st.get("daz_place_at_selection", False))}
 
     # ------------------------------------------------------------ search
     def save_search(self):
@@ -1800,7 +1952,8 @@ class MainWindow(QMainWindow):
             self.analyze_worker.wait(2000)
         self.analyze_worker = AnalyzeWorker()
         self.analyze_worker.progress.connect(self._analyze_progress)
-        self.analyze_worker.finished.connect(lambda: self._set_progress(None))
+        self.analyze_worker.finished.connect(lambda: (self._set_progress(None),
+                                                      self.export_daz_index()))
         self._set_progress(0, "Generating previews 0%")
         self.analyze_worker.start()
 
@@ -2030,23 +2183,47 @@ class MainWindow(QMainWindow):
         path = self.build_blender_zip(os.path.join(config.HOME, "addon", "assetloom_bridge.zip"))
         AddonInstallDialog(path, self).exec()
 
+    def daz_library_roots(self) -> list[str]:
+        home = os.path.expanduser("~")
+        from .. import classify as C
+        cands = [r["path"] for r in self.index.libraries() if r["kind"] == "daz"]
+        for (pp,) in self.index.conn.execute(
+                "SELECT primary_path FROM assets WHERE type='daz' GROUP BY dir LIMIT 300"):
+            root = C.daz_library_root(pp)
+            if root:
+                cands.append(root)
+        cands += [
+            os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Documents", "My DAZ 3D Library"),
+            os.path.join(home, "Documents", "DAZ 3D", "Studio", "My Library"),
+            os.path.join(home, "Documents", "My DAZ 3D Library"),
+            "/Users/Shared/My DAZ 3D Library",
+        ]
+        out = []
+        for c in cands:
+            if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
+                out.append(c)
+        return out
+
     def export_daz_scripts(self):
+        DazInstallDialog(self).exec()
+
+    def install_daz_scripts(self, dest_dir: str) -> list[str]:
         src = os.path.join(resource_dir(), "hosts", "daz")
-        dest = QFileDialog.getExistingDirectory(
-            self, "Choose where to save the DAZ scripts (e.g. your DAZ library's Scripts folder)")
-        if not dest:
-            return
-        qdir = os.path.join(config.QUEUE_DIR, "daz").replace("\\", "/")
-        for name in os.listdir(src):
-            if name.endswith(".dsa"):
-                with open(os.path.join(src, name), encoding="utf-8") as fh:
-                    text = fh.read().replace("%%ASSETLOOM_QUEUE%%", qdir)
-                with open(os.path.join(dest, name), "w", encoding="utf-8") as fh:
-                    fh.write(text)
-        QMessageBox.information(self, APP_NAME, "Saved the DAZ scripts to %s.\n\nIn DAZ Studio "
-                                "run 'AssetLoom Listener.dsa' once per session. Assets you send will "
-                                "load automatically. 'AssetLoom Import Queue.dsa' imports pending "
-                                "jobs on demand." % dest)
+        files = services.build_daz_scripts(src, dest_dir)
+        self.export_daz_index()
+        return files
+
+    def export_daz_index(self):
+        """Refresh the list the in-DAZ browser reads (in the background)."""
+        class _Job(QRunnable):
+            def run(self_inner):
+                try:
+                    idx = Index(config.DB_PATH)
+                    services.export_daz_index(idx)
+                    idx.conn.close()
+                except Exception as exc:   # never bother the user with this
+                    print("daz index:", exc)
+        QThreadPool.globalInstance().start(_Job())
 
     def show_help(self):
         QMessageBox.information(self, APP_NAME, (
@@ -2057,7 +2234,10 @@ class MainWindow(QMainWindow):
             "displacement and scale in the panel that appears bottom left.\n"
             "3. Or browse your library inside Blender: 3D View sidebar (N) > AssetLoom.\n\n"
             "DAZ Studio\n"
-            "1. Tools > Save DAZ Studio scripts into a folder in your DAZ library.\n"
+            "1. Click 'DAZ scripts' in the toolbar and install them into your DAZ library. They "
+            "appear in DAZ's Content Library under Scripts > AssetLoom.\n"
+            "   AssetLoom Browser: search and apply your library inside DAZ.\n"
+            "   AssetLoom Listener: run once per session so Send to DAZ and drag and drop work.\n"
             "2. In DAZ Studio, run 'AssetLoom Listener.dsa'. Sent .duf files merge into the scene.\n\n"
             "Drag tiles into the DAZ viewport to load .duf files. Hold Shift while dragging to "
             "drag the original files instead (for Explorer or other apps)."))

@@ -27,6 +27,14 @@ DEFAULTS = {
     "blender_exe": "",
     "sort": "name",
     "blender_material_assign": "selected",   # selected | new_plane | none
+    # DAZ Studio material / model options (sent with every DAZ job)
+    "daz_target": "selected",        # selected surfaces (or all) | all
+    "daz_convert_uber": True,
+    "daz_height": "bump",            # bump | displacement | none
+    "daz_tiles": 1.0,
+    "daz_units": "m",                # OBJ units: m (Blender) | cm (DAZ) | in (Poser)
+    "daz_place_at_selection": False,
+    "drag_target": "blender",        # where dragged tiles go: blender | daz
 }
 
 

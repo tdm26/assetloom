@@ -46,3 +46,65 @@ def row_dict(r) -> dict:
             "folder": r.dir, "main_file": r.primary_path, "size_mb": round(r.size / 1048576, 2),
             "tags": r.tags, "favorite": r.favorite,
             "author": r.meta.get("author", "")}
+
+
+def export_daz_index(index, path: str | None = None, thumb_dir: str | None = None) -> str:
+    """Write the library list the in-DAZ AssetLoom Browser reads (DAZ Script can't open
+    SQLite). Only assets DAZ Studio can use are listed."""
+    import json as _json
+    from . import config as _config
+    from .db import WORKS_WITH_SQL
+    path = path or os.path.join(_config.HOME, "daz_index.json")
+    thumb_dir = thumb_dir or _config.THUMB_DIR
+    libs = {r["id"]: r["name"] for r in index.libraries()}
+    out = []
+    for r in index.search(limit=10 ** 7, works_with="daz", sort="name"):
+        thumb = os.path.join(thumb_dir, "rendered", r.id + ".png")
+        if not os.path.exists(thumb):
+            thumb = os.path.join(thumb_dir, "%s_256.jpg" % r.id)
+        if not os.path.exists(thumb):
+            thumb = r.preview or ""
+        res_maps = r.meta.get("res_maps") or {}
+        out.append({
+            "id": r.id, "type": r.type, "subtype": r.subtype, "name": r.name,
+            "primary": r.primary_path.replace("\\", "/"),
+            "files": [f.replace("\\", "/") for f in r.files] if r.type == "model" else [],
+            "maps": {k: v.replace("\\", "/") for k, v in r.maps.items()},
+            "res_maps": {res: {k: v.replace("\\", "/") for k, v in mm.items()}
+                         for res, mm in res_maps.items()},
+            "default_res": next((k for k, mm in res_maps.items() if mm == r.maps), ""),
+            "thumb": thumb.replace("\\", "/"), "fav": bool(r.favorite), "tags": r.tags,
+            "lib": libs.get(r.library_id, ""), "dir": r.dir.replace("\\", "/"),
+        })
+    data = {"version": 1, "libraries": sorted(set(libs.values())), "assets": out}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+    return path
+
+
+def build_daz_scripts(src_dir: str, dest_dir: str, home: str | None = None) -> list[str]:
+    """Write the DAZ scripts with the shared core pasted in and the AssetLoom data folder
+    filled in. Returns the files written."""
+    from . import config as _config
+    home = (home or _config.HOME).replace("\\", "/")
+    with open(os.path.join(src_dir, "assetloom_core.dsi"), encoding="utf-8") as fh:
+        core = fh.read().replace("%%ASSETLOOM_HOME%%", home)
+    os.makedirs(dest_dir, exist_ok=True)
+    written = []
+    for name in sorted(os.listdir(src_dir)):
+        if not name.endswith(".dsa"):
+            continue
+        with open(os.path.join(src_dir, name), encoding="utf-8") as fh:
+            text = fh.read().replace("// %%ASSETLOOM_CORE%%", core)
+        out = os.path.join(dest_dir, name)
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        written.append(out)
+        icon = os.path.join(src_dir, os.path.splitext(name)[0] + ".png")
+        if os.path.exists(icon):
+            import shutil as _sh
+            _sh.copyfile(icon, os.path.splitext(out)[0] + ".png")
+    return written

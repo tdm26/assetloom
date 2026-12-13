@@ -394,7 +394,7 @@ def _res_value(tag: str) -> int:
 
 def _is_daz_dir(d: str) -> bool:
     parts = {p.lower() for p in d.replace("\\", "/").split("/")}
-    return bool(parts & {"runtime", "data", "people", "props", "environments"})
+    return bool(parts & ({"runtime", "data", "scripts"} | DAZ_ROOT_MARKERS))
 
 
 def scan_root(root: str, include_dsf: bool = False,

@@ -1,8 +1,21 @@
-# AssetLoom 0.3
+# AssetLoom 0.4
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.4: DAZ Studio gets the same features
+
+- **AssetLoom Browser inside DAZ Studio.** Search your whole library from DAZ (name, folder, tag, type, library, favorites) with thumbnails. Then:
+  - apply materials with the resolution you pick (1K/2K/4K);
+  - choose selected surfaces or all, optionally convert to Iray Uber first, and set tiles and height as bump or displacement;
+  - load .duf content, import OBJ models at the right scale (meters, cm or Poser units), optionally at the selected item;
+  - set HDRIs as the Iray environment.
+  The window stays open so you can apply one asset after another, and every apply can be undone.
+- **Drag into DAZ.** Set **Drag to: DAZ Studio** in the toolbar and drop tiles anywhere on the DAZ window. Materials go on the selected item's surfaces; models and HDRIs load into the scene. .duf content drops straight in. (DAZ Script can't tell which surface is under the mouse, so materials use the selection.)
+- **One-click install.** **DAZ scripts** in the toolbar puts the Browser, Listener and Import Queue (with icons) into your DAZ library's *Scripts > AssetLoom* folder.
+- **DAZ options** in *Settings > DAZ Studio*: target surfaces, Iray Uber conversion, height as bump or displacement, tiles, OBJ units, placement. Send to DAZ and drag and drop use them. HDRIs and loose images can now go to DAZ too.
+- **Works with filter.** Next to Type, Extension and Tiling: **Blender**, **DAZ Studio**, **Blender only** or **DAZ only**. In search: `for:blender`, `for:daz`, `for:daz-only`.
 
 ## New in 0.3
 
@@ -74,9 +87,10 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 
 ## Connect DAZ Studio (4.x)
 
-1. In AssetLoom: **Tools > Save DAZ Studio scripts** and pick a folder. Your DAZ library's `Scripts` folder works well.
-2. In DAZ Studio, run **`AssetLoom Listener.dsa`** once per session. Anything you send then loads automatically.
-3. **`AssetLoom Import Queue.dsa`** imports whatever is waiting, on demand. Give it a keyboard shortcut as a fallback.
+1. In AssetLoom, click **DAZ scripts** in the toolbar and **Install**. The scripts appear in DAZ Studio's Content Library under *Scripts > AssetLoom*.
+2. **AssetLoom Browser**: open it whenever you want to pick assets inside DAZ.
+3. **AssetLoom Listener**: double-click once per session. Then **Send to DAZ** and dragging tiles onto DAZ (with *Drag to: DAZ Studio*) load straight into your scene.
+4. **AssetLoom Import Queue** loads whatever is waiting, on demand. Right-click any of them > *Create Custom Action* for a menu item or toolbar button.
 
 ## How the bridge works
 
@@ -102,6 +116,6 @@ assetloom/
   services.py        shared operations
   ui/                main window, 3D viewer, online browser, dialogs
 hosts/blender/       Blender add-on (extension: drag and drop, sidebar browser), thumbnail renderer, GLB converter
-hosts/daz/           DAZ Studio scripts
+hosts/daz/           DAZ Studio scripts (shared core + Browser, Listener, Import Queue)
 tests/               pytest suite (python -m pytest)
 ```

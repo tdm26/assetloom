@@ -112,13 +112,20 @@ def send_to_blender(asset_id: str, assign_to_selection: bool = True, resolution:
 
 
 @mcp.tool()
-def send_to_daz(asset_id: str) -> str:
-    """Load an asset into the running DAZ Studio (.duf content, OBJ/FBX models,
-    or texture maps onto the selected surfaces)."""
+def send_to_daz(asset_id: str, resolution: str = "", all_surfaces: bool = False,
+                height: str = "bump", tiles: float = 1.0, units: str = "m") -> str:
+    """Load an asset into the running DAZ Studio: .duf/Poser content, OBJ/FBX models,
+    HDRIs as the Iray environment, or PBR materials onto the selected item's surfaces
+    (converted to Iray Uber). resolution: '1K', '2K'... height: bump | displacement | none.
+    units: OBJ units m (Blender) | cm | in."""
     r = _row(asset_id)
-    if r.type not in ("daz", "poser", "model", "material"):
+    if r.type not in ("daz", "poser", "model", "material", "hdri", "image"):
         return "DAZ Studio can't use %s assets." % r.type
-    bridge.send(r, "daz")
+    opts = {"target": "all" if all_surfaces else "selected", "convertUber": True,
+            "height": height, "tiles": tiles, "units": units}
+    if resolution and resolution.upper() in (r.meta.get("res_maps") or {}):
+        opts["resolution"] = resolution.upper()
+    bridge.send(r, "daz", opts)
     idx().touch(r.id)
     return "Queued %s for DAZ Studio." % r.name
 
