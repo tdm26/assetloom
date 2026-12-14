@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -e .[dev] pytest
+      - run: pytest -q tests
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install . pyinstaller
+      - run: pyinstaller packaging/assetloom.spec --noconfirm
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = python -c "import assetloom; print(assetloom.__version__)"
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyVersion=$v" packaging\assetloom.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AssetLoom-Setup
+          path: dist/AssetLoom-Setup-*.exe
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/AssetLoom-Setup-*.exe
+          generate_release_notes: true

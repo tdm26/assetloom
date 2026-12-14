@@ -411,6 +411,9 @@ def scan_root(root: str, include_dsf: bool = False,
         out.extend(group_directory(d, names, root, reader, include_dsf))
     for a in out:
         a.stats = stats
+    if any(a.type == "daz" for a in out):
+        from .dazmeta import enrich
+        enrich(out, root)
     # Models whose textures live in a "textures"/"maps" subfolder
     by_dir: dict[str, list[Asset]] = defaultdict(list)
     for a in out:

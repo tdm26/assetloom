@@ -75,8 +75,10 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
             "default_res": next((k for k, mm in res_maps.items() if mm == r.maps), ""),
             "thumb": thumb.replace("\\", "/"), "fav": bool(r.favorite), "tags": r.tags,
             "lib": libs.get(r.library_id, ""), "dir": r.dir.replace("\\", "/"),
+            "rating": r.rating, "product": r.meta.get("product", ""), "figure": r.meta.get("figure", ""),
         })
-    data = {"version": 1, "libraries": sorted(set(libs.values())), "assets": out}
+    figures = sorted({a["figure"] for a in out if a.get("figure")})
+    data = {"version": 2, "libraries": sorted(set(libs.values())), "figures": figures, "assets": out}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

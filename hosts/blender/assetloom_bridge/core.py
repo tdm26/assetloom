@@ -439,3 +439,59 @@ def ray_hit(context, region, rv3d, coord):
         if t > 0:
             return None, None, origin + direction * t
     return None, None, None
+
+
+# ------------------------------------------------------------------ DAZ -> Blender
+def _diffeo_module():
+    """The Diffeomorphic DAZ Importer module, as an old-style add-on (``import_daz``)
+    or a Blender 4.2+ extension (``bl_ext.<repo>.import_daz``)."""
+    import sys
+    for name, mod in list(sys.modules.items()):
+        if name.split(".")[-1] == "import_daz" and hasattr(mod, "set_selection"):
+            return mod
+    return None
+
+
+def import_daz_file(path, context, mode="easy"):
+    """Import a DAZ .duf (scene, figure or outfit) with Diffeomorphic.
+
+    The importer must be installed and its DAZ content folders set in its
+    Global Settings. The scripted API is ``import_daz.set_selection([...])``
+    followed by the import operator.
+    """
+    import os
+    if not os.path.isfile(path):
+        raise RuntimeError("File not found: " + path)
+    mod = _diffeo_module()
+    if mod is None or not hasattr(bpy.ops, "daz"):
+        raise RuntimeError("Diffeomorphic DAZ Importer is not enabled in Blender. "
+                           "Install it from diffeomorphic.blogspot.com, then try again.")
+    mod.set_selection([path])
+    ops = ["easy_import_daz", "import_daz"] if mode == "easy" else ["import_daz", "easy_import_daz"]
+    last = None
+    for op in ops:
+        fn = getattr(bpy.ops.daz, op, None)
+        if fn is None:
+            continue
+        try:
+            res = fn()
+            if "FINISHED" in res:
+                return "Imported %s with Diffeomorphic (%s)" % (os.path.basename(path), op)
+        except Exception as e:      # wrong context, missing content paths, ...
+            last = e
+    raise RuntimeError("Diffeomorphic could not import %s: %s" % (os.path.basename(path), last or "cancelled"))
+
+
+def find_missing_textures(search_dirs):
+    """Relink missing images in the open .blend by searching folders by file name."""
+    before = [i.name for i in bpy.data.images if i.filepath and not i.packed_file
+              and not __import__("os").path.exists(bpy.path.abspath(i.filepath))]
+    for d in search_dirs:
+        if before:
+            try:
+                bpy.ops.file.find_missing_files(directory=d, find_all=False)
+            except Exception:
+                pass
+    after = [i.name for i in bpy.data.images if i.filepath and not i.packed_file
+             and not __import__("os").path.exists(bpy.path.abspath(i.filepath))]
+    return before, after

@@ -38,6 +38,10 @@
 	libBox.insertItem("All libraries");
 	var libs = index.libraries || [];
 	for (var l = 0; l < libs.length; l++) { libBox.insertItem(libs[l]); }
+	var figBox = new DzComboBox(top);
+	figBox.insertItem("Any figure");
+	var figs = index.figures || [];
+	for (var fg = 0; fg < figs.length; fg++) { figBox.insertItem(figs[fg]); }
 	var favBox = new DzCheckBox(top);
 	favBox.text = "Favorites";
 	dlg.addWidget(top);
@@ -90,11 +94,13 @@
 	var shown = [];
 	var LIMIT = 500;
 
-	function matches(a, words, type, lib, fav) {
+	function matches(a, words, type, lib, fav, fig) {
 		if (type && a.type != type) { return false; }
+		if (fig && a.figure != fig) { return false; }
 		if (lib && a.lib != lib) { return false; }
 		if (fav && !a.fav) { return false; }
-		var hay = (a.name + " " + (a.subtype || "") + " " + (a.dir || "") + " " + (a.tags || "")).toLowerCase();
+		var hay = (a.name + " " + (a.subtype || "") + " " + (a.dir || "") + " " + (a.tags || "") + " " +
+			(a.product || "") + " " + (a.figure || "")).toLowerCase();
 		for (var w = 0; w < words.length; w++) {
 			if (words[w] && hay.indexOf(words[w]) < 0) { return false; }
 		}
@@ -106,13 +112,17 @@
 		var type = TYPES[typeBox.currentItem][0];
 		var lib = libBox.currentItem > 0 ? libs[libBox.currentItem - 1] : "";
 		var fav = favBox.checked;
+		var fig = figBox.currentItem > 0 ? figs[figBox.currentItem - 1] : "";
 		shown = [];
 		list.clear();
 		for (var i = 0; i < all.length && shown.length < LIMIT; i++) {
-			if (matches(all[i], words, type, lib, fav)) {
+			if (matches(all[i], words, type, lib, fav, fig)) {
 				shown.push(all[i]);
 				var a = all[i];
-				list.insertItem((a.fav ? "★ " : "") + a.name + "   · " + (a.subtype || a.type));
+				var st = "";
+				for (var sr = 0; sr < (a.rating || 0); sr++) { st += "★"; }
+				list.insertItem((a.fav ? "♥ " : "") + a.name + "   · " + (a.subtype || a.type) +
+					(st ? "   " + st : ""));
 			}
 		}
 		status.text = shown.length >= LIMIT ? "Showing the first " + LIMIT + ". Type to narrow down." :
@@ -135,7 +145,9 @@
 		} else {
 			preview.text = "(no preview)";
 		}
-		info.text = a.name + "\n" + (a.subtype || a.type) + "\n" + (a.dir || "");
+		info.text = a.name + "\n" + (a.subtype || a.type) +
+			(a.product ? "\nProduct: " + a.product : "") +
+			(a.figure ? "\nFits: " + a.figure : "") + "\n" + (a.dir || "");
 		var res = [];
 		if (a.res_maps) { for (var r in a.res_maps) { if (r != "default") { res.push(r); } } }
 		if (res.length == 0) { resBox.insertItem("Default resolution"); }
@@ -191,6 +203,7 @@
 	connect(typeBox, "activated(int)", refresh);
 	connect(libBox, "activated(int)", refresh);
 	connect(favBox, "toggled(bool)", refresh);
+	connect(figBox, "activated(int)", refresh);
 	connect(list, "highlighted(int)", showItem);
 	connect(list, "selected(int)", function () { apply(); });
 	connect(applyBtn, "clicked()", apply);

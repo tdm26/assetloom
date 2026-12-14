@@ -1,0 +1,42 @@
+// AssetLoom: send the current DAZ scene to Blender.
+// Blender imports it with the Diffeomorphic DAZ Importer (figures, outfits, hair,
+// morphs, rig). The scene must be saved first; this script asks if it isn't.
+// For the best result also run Diffeomorphic's own "Export To Blender" script in
+// DAZ once per scene, which writes the .dbz file Diffeomorphic uses for fitting.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	try {
+		var path = Scene.getFilename();
+		var needSave = !path || Scene.needsSave();
+		if (needSave) {
+			var ans = MessageBox.question("Save the scene so Blender can open it?",
+				"AssetLoom - Send to Blender", "&Save", "&Cancel");
+			if (ans != 0) { return; }
+			var act = MainWindow.getActionMgr().findAction("DzSaveSceneAction");
+			if (act) { act.trigger(); }
+			path = Scene.getFilename();
+		}
+		if (!path) { alLog("Send to Blender: scene not saved"); return; }
+		var dir = new DzDir(alQueueDir().replace(/\/daz$/, "/blender"));
+		if (!dir.exists()) { dir.mkpath(dir.absolutePath()); }
+		var name = (new DzFileInfo(path)).baseName();
+		var job = {
+			version: 1, id: String(Date.now()), created: Date.now() / 1000, host: "blender",
+			action: "import",
+			asset: { id: "daz-scene", type: "daz", subtype: "Scene", name: name,
+				primary: path, files: [path], maps: {}, formats: [".duf"] },
+			options: { diffeo_mode: "easy" }
+		};
+		var f = new DzFile(dir.absolutePath() + "/" + ("00000000000000000000" + Date.now()).slice(-20) + "-daz-scene.json");
+		f.open(DzFile.WriteOnly);
+		f.writeLine(JSON.stringify(job));
+		f.close();
+		alLog("Send to Blender: queued " + path);
+		MessageBox.information("Sent '" + name + "' to Blender.\nBlender imports it with Diffeomorphic when the AssetLoom add-on is running.",
+			"AssetLoom", "&OK");
+	} catch (e) {
+		MessageBox.warning(alErr("Send to Blender", e), "AssetLoom", "&OK", "");
+	}
+})();

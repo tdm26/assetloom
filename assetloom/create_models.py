@@ -14,7 +14,51 @@ import shutil
 import numpy as np
 from PIL import Image
 
-PRIMITIVES = ("plane", "cube", "rounded cube", "sphere", "cylinder", "cone", "torus")
+PRIMITIVES = ("plane", "cube", "rounded cube", "sphere", "cylinder", "cone", "torus", "figure")
+
+# A neutral, genderless mannequin made of overlapping ellipsoids (Y up, 1.8 units
+# tall). Used to preview skin, cloth and DAZ shaders on a body shape instead of
+# a ball. (centre xyz, radii xyz)
+FIGURE_PARTS = [
+    ((0, 1.66, 0), (0.095, 0.12, 0.105)),        # head
+    ((0, 1.50, 0), (0.05, 0.07, 0.05)),          # neck
+    ((0, 1.30, 0), (0.19, 0.17, 0.11)),          # chest
+    ((0, 1.08, 0), (0.15, 0.13, 0.095)),         # waist
+    ((0, 0.93, 0), (0.175, 0.10, 0.11)),         # hips
+    ((-0.215, 1.38, 0), (0.07, 0.065, 0.065)),   # shoulders
+    ((0.215, 1.38, 0), (0.07, 0.065, 0.065)),
+    ((-0.25, 1.20, 0), (0.05, 0.15, 0.05)),      # upper arms
+    ((0.25, 1.20, 0), (0.05, 0.15, 0.05)),
+    ((-0.27, 0.92, 0.02), (0.04, 0.14, 0.04)),   # forearms
+    ((0.27, 0.92, 0.02), (0.04, 0.14, 0.04)),
+    ((-0.28, 0.74, 0.03), (0.035, 0.06, 0.025)), # hands
+    ((0.28, 0.74, 0.03), (0.035, 0.06, 0.025)),
+    ((-0.095, 0.66, 0), (0.08, 0.22, 0.08)),     # thighs
+    ((0.095, 0.66, 0), (0.08, 0.22, 0.08)),
+    ((-0.095, 0.27, 0), (0.055, 0.21, 0.055)),   # shins
+    ((0.095, 0.27, 0), (0.055, 0.21, 0.055)),
+    ((-0.095, 0.035, 0.05), (0.045, 0.035, 0.11)),  # feet
+    ((0.095, 0.035, 0.05), (0.045, 0.035, 0.11)),
+]
+
+
+def figure(height: float = 2.0, detail: int = 32) -> Mesh:
+    m = Mesh()
+    k = height / 1.8
+    for (cx, cy, cz), (rx, ry, rz) in FIGURE_PARTS:
+        uvs = max(rx, ry, rz) * 4         # keep texture scale similar across parts
+
+        def fn(u, v, cx=cx, cy=cy, cz=cz, rx=rx, ry=ry, rz=rz):
+            th, ph = u * 2 * math.pi, (1 - v) * math.pi
+            d = (math.sin(ph) * math.sin(th), math.cos(ph), math.sin(ph) * math.cos(th))
+            p = ((cx + d[0] * rx) * k, (cy - 0.9 + d[1] * ry) * k, (cz + d[2] * rz) * k)
+            return p, (d[0] / rx, d[1] / ry, d[2] / rz)
+        start = len(m.vt)
+        _grid(m, fn, detail, max(8, detail // 2))
+        for i in range(start, len(m.vt)):
+            u, v = m.vt[i]
+            m.vt[i] = (u * uvs * 2, v * uvs)
+    return m
 
 
 class Mesh:
@@ -161,6 +205,8 @@ def primitive(kind: str, size: float = 2.0, detail: int = 48) -> Mesh:
         return cylinder(size / 2, size, detail)
     if kind == "cone":
         return cylinder(size / 2, size, detail, cone=True)
+    if kind == "figure":
+        return figure(size, max(16, detail // 2))
     if kind == "torus":
         return torus(size / 2 * 0.75, size / 2 * 0.25, detail, max(8, detail // 2))
     raise ValueError(kind)

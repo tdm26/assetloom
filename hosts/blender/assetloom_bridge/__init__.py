@@ -89,6 +89,9 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         return core.import_model(asset, context, location=location, reuse=reuse)
     if kind == "hdri":
         return core.set_world_hdri(asset, context)
+    if kind == "daz" or str(asset.get("primary", "")).lower().endswith(".duf"):
+        path = asset.get("primary") or (asset.get("files") or [""])[0]
+        return core.import_daz_file(path, context, asset.get("diffeo_mode", "easy"))
     raise RuntimeError("Blender can't import %s assets" % kind)
 
 
@@ -110,6 +113,10 @@ def run_job(path):
         job = json.load(fh)
     opts = job.get("options", {})
     p = prefs()
+    job["asset"].setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
+    if job.get("action") == "fix_textures":
+        before, after = core.find_missing_textures(opts.get("dirs", []))
+        return "Relinked %d of %d missing images" % (len(before) - len(after), len(before))
     with bpy.context.temp_override(**_context_override()):
         return apply_asset(
             job["asset"], bpy.context, resolution=opts.get("resolution", ""),
@@ -179,7 +186,7 @@ def _timer():
 # ------------------------------------------------------------------ library (read only)
 class Library:
     """Reads the AssetLoom index (SQLite) that the app keeps up to date."""
-    BLENDER_TYPES = ("material", "model", "hdri")
+    BLENDER_TYPES = ("material", "model", "hdri", "daz")
 
     def __init__(self):
         self.results = []
@@ -547,6 +554,9 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
         elif kind == "hdri":
             op = col.operator("assetloom.apply_asset", text="Set World", icon="WORLD")
             op.asset_id = a["id"]
+        elif kind == "daz":
+            op = col.operator("assetloom.apply_asset", text="Import (Diffeomorphic)", icon="ARMATURE_DATA")
+            op.asset_id = a["id"]
 
 
 class ASSETLOOM_PT_status(bpy.types.Panel):
@@ -627,7 +637,7 @@ def register():
                                          options={"TEXTEDIT_UPDATE"})
     wm.assetloom_type = EnumProperty(name="Type", update=_refresh, items=[
         ("ALL", "All", ""), ("material", "Materials", ""), ("model", "Models", ""),
-        ("hdri", "HDRIs", "")])
+        ("hdri", "HDRIs", ""), ("daz", "DAZ (Diffeomorphic)", "")])
     wm.assetloom_library = EnumProperty(name="Library", items=_library_items, update=_refresh)
     wm.assetloom_favorites = BoolProperty(name="Favorites only", update=_refresh)
     wm.assetloom_page = IntProperty(default=0, min=0)

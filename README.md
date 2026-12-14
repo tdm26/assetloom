@@ -1,8 +1,21 @@
-# AssetLoom 0.4
+# AssetLoom 0.5
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.5
+
+- **DAZ product smarts.** AssetLoom reads the `Runtime/Support/*.dsx` files that DAZ Install Manager and DAZ Central leave behind. Each DAZ item shows its product, store, SKU, artists and the figure it fits (Genesis 9, Genesis 8/8.1 Female/Male, Genesis 3, ...). Items installed by hand get the figure from their folder path. The sidebar has a **DAZ content** section that groups items by figure, product and store. Search with `figure:"genesis 9"`, `product:12345` or `store:"daz 3d"`. The in-DAZ Browser has a figure filter too.
+- **DAZ to Blender in one click.** Use **Send to Blender** on a DAZ item, or run the new **AssetLoom Send to Blender** script inside DAZ to send the whole saved scene. Blender imports it with the free [Diffeomorphic DAZ Importer](https://diffeomorphic.blogspot.com/), which must be installed and have your DAZ library folders set in its Global Settings. Settings > AI and updates chooses Easy Import or the manual importer.
+- **Ratings and bulk tags.** Rate tiles 0 to 5 stars with the number keys, the right-click menu or the details panel. Search with `rating>=4` and sort by rating. **Tools > Tag / rate selection** adds or removes tags on many assets at once.
+- **Auto-tags.** Offline tags come from colour, maps, resolution, tiling, DAZ figure, store and the name. They're free and nothing leaves your PC. Optional **AI tags** send each 256 px thumbnail to Claude for 5 to 10 descriptive tags. For AI tags, run `ant auth login` once, or put an Anthropic API key in Settings. Usage is billed to that Anthropic account.
+- **Folder watching.** New downloads appear without a rescan. Local disks report changes instantly. Network drives are checked every 30 seconds.
+- **Duplicate finder** (Tools menu). It finds byte-identical files across all libraries and shows how much space they waste. Ticked copies go to the Recycle Bin, and it never lets you tick every copy.
+- **Missing-texture fixer** (Tools menu or right-click). It finds broken texture paths in DAZ `.duf` files (plain or compressed) and OBJ `.mtl` files, and relinks them to files with the same name in your libraries. It saves a `.bak` copy of each file before changing it. `.blend` files are fixed by background Blender, which keeps `.blend1` backups.
+- **Figure previews.** Settings > AI and updates > *Material thumbnails on: Figure* renders materials on a mannequin instead of a ball, which suits skin and cloth. The 3D viewer has a *figure* shape too.
+- **Easier DAZ debugging.** Everything the DAZ scripts do is logged to `~/.assetloom/logs/daz.log`. The new **AssetLoom Self-Test** script checks your DAZ setup and writes a report. Open both from the **Help** menu.
+- **Installer and updates.** `packaging/` has a PyInstaller spec and an Inno Setup script. The GitHub workflow builds `AssetLoom-Setup-<version>.exe` on every push, and attaches it to a release when a `v*` tag is pushed. The app checks GitHub Releases for new versions on start. This works for a public repo, or a private one when `GITHUB_TOKEN` is set.
 
 ## New in 0.4: DAZ Studio gets the same features
 
@@ -75,7 +88,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 2. Unzip AssetLoom and double-click **`run.bat`**. The first launch installs its requirements into a private `.venv` folder. After an update, run.bat installs any new requirements automatically.
 3. Click **Add folder**, use **File > Find DAZ content libraries**, or click **Online**.
 
-On macOS or Linux, use `./run.sh`. To build a standalone `.exe`, run `run.bat` once, then run `build_exe.bat`.
+On macOS or Linux, use `./run.sh`. To build a standalone `.exe`, run `run.bat` once, then run `build_exe.bat`. The proper Windows installer is built by GitHub Actions: download **AssetLoom-Setup** from the latest run on the repo's *Actions* tab, or from *Releases*.
 
 To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. AssetLoom finds it automatically; if it doesn't, set the path in *Settings > Blender*.
 
@@ -90,7 +103,9 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 1. In AssetLoom, click **DAZ scripts** in the toolbar and **Install**. The scripts appear in DAZ Studio's Content Library under *Scripts > AssetLoom*.
 2. **AssetLoom Browser**: open it whenever you want to pick assets inside DAZ.
 3. **AssetLoom Listener**: double-click once per session. Then **Send to DAZ** and dragging tiles onto DAZ (with *Drag to: DAZ Studio*) load straight into your scene.
-4. **AssetLoom Import Queue** loads whatever is waiting, on demand. Right-click any of them > *Create Custom Action* for a menu item or toolbar button.
+4. **AssetLoom Send to Blender** sends the current (saved) scene to Blender through Diffeomorphic. For the best fit and morphs, also run Diffeomorphic's own *Export To Blender* script in DAZ once per scene.
+5. **AssetLoom Self-Test** checks your setup and writes `~/.assetloom/logs/daz-selftest.txt`. If a script misbehaves, send that file and `~/.assetloom/logs/daz.log`.
+6. **AssetLoom Import Queue** loads whatever is waiting, on demand. Right-click any of them > *Create Custom Action* for a menu item or toolbar button.
 
 ## How the bridge works
 
@@ -113,9 +128,17 @@ assetloom/
   create_textures.py PBR from photo / procedural
   create_models.py   primitives, reliefs, image cards (OBJ writer)
   mcp_server.py      MCP server for AI assistants
+  dazmeta.py         DAZ .dsx product metadata and figure detection
+  autotag.py         offline tags and optional Claude AI tags
+  duplicates.py      duplicate file finder
+  texfix.py          missing texture finder / relinker (.duf, .mtl)
+  watcher.py         folder watching with debounced rescans
+  updates.py         GitHub Releases update check
   services.py        shared operations
   ui/                main window, 3D viewer, online browser, dialogs
 hosts/blender/       Blender add-on (extension: drag and drop, sidebar browser), thumbnail renderer, GLB converter
-hosts/daz/           DAZ Studio scripts (shared core + Browser, Listener, Import Queue)
+hosts/daz/           DAZ Studio scripts (shared core + Browser, Listener, Import Queue, Send to Blender, Self-Test)
+packaging/           PyInstaller spec and Inno Setup installer script
+.github/workflows/   tests + Windows installer build
 tests/               pytest suite (python -m pytest)
 ```

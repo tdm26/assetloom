@@ -158,6 +158,41 @@ class SettingsDialog(QDialog):
         self.auto_sync.setChecked(bool(self.s.get("auto_sync", True)))
         f.addRow("", self.auto_sync)
         tabs.addTab(sy, "Sync and team")
+        # library, AI, updates
+        ai = QWidget()
+        f = QFormLayout(ai)
+        self.watch = QCheckBox("Watch library folders and update automatically")
+        self.watch.setChecked(bool(self.s.get("watch_folders", True)))
+        f.addRow("", self.watch)
+        self.watch_poll = QCheckBox("Check network drives every 30 seconds (they don't report changes)")
+        self.watch_poll.setChecked(bool(self.s.get("watch_poll_network", True)))
+        f.addRow("", self.watch_poll)
+        self.shape = QComboBox()
+        for k, label in (("sphere", "Sphere"), ("figure", "Figure (mannequin), good for skin and cloth")):
+            self.shape.addItem(label, k)
+        self.shape.setCurrentIndex(max(0, self.shape.findData(self.s.get("preview_shape", "sphere"))))
+        f.addRow("Material thumbnails on", self.shape)
+        self.diffeo = QComboBox()
+        for k, label in (("easy", "Easy Import (rig, morphs, materials)"),
+                         ("manual", "Import DAZ (manual, uses Diffeomorphic's current settings)")):
+            self.diffeo.addItem(label, k)
+        self.diffeo.setCurrentIndex(max(0, self.diffeo.findData(self.s.get("diffeomorphic_mode", "easy"))))
+        f.addRow("DAZ to Blender", self.diffeo)
+        self.ai_model = QLineEdit(self.s.get("ai_tags_model", "claude-opus-5-5"))
+        f.addRow("AI tag model", self.ai_model)
+        self.ai_key = QLineEdit(self.s.get("anthropic_api_key", ""))
+        self.ai_key.setEchoMode(QLineEdit.Password)
+        self.ai_key.setPlaceholderText("leave empty to use 'ant auth login' or ANTHROPIC_API_KEY")
+        f.addRow("Anthropic API key", self.ai_key)
+        f.addRow("", QLabel("AI tags are optional and only run from Tools > Auto-tag.\n"
+                            "The key is stored in plain text in ~/.assetloom/settings.json."))
+        self.upd = QCheckBox("Check for new versions when AssetLoom starts")
+        self.upd.setChecked(bool(self.s.get("check_updates", True)))
+        f.addRow("", self.upd)
+        self.upd_repo = QLineEdit(self.s.get("update_repo", ""))
+        self.upd_repo.setPlaceholderText("owner/assetloom")
+        f.addRow("GitHub releases from", self.upd_repo)
+        tabs.addTab(ai, "AI and updates")
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -174,7 +209,12 @@ class SettingsDialog(QDialog):
                  auto_sync=self.auto_sync.isChecked(), daz_target=self.dz_target.currentData(),
                  daz_convert_uber=self.dz_uber.isChecked(), daz_height=self.dz_height.currentData(),
                  daz_tiles=self.dz_tiles.value(), daz_units=self.dz_units.currentData(),
-                 daz_place_at_selection=self.dz_place.isChecked())
+                 daz_place_at_selection=self.dz_place.isChecked(),
+                 watch_folders=self.watch.isChecked(), watch_poll_network=self.watch_poll.isChecked(),
+                 preview_shape=self.shape.currentData(), diffeomorphic_mode=self.diffeo.currentData(),
+                 ai_tags_model=self.ai_model.text().strip() or "claude-opus-5-5",
+                 anthropic_api_key=self.ai_key.text().strip(), check_updates=self.upd.isChecked(),
+                 update_repo=self.upd_repo.text().strip())
         return s
 
 

@@ -45,7 +45,7 @@ def script_path(resource_dir: str) -> str:
 
 
 def render(rows, blender: str, resource_dir: str, size: int = 384, engine: str = "auto",
-           on_line=None, cancelled=None) -> dict[str, bool]:
+           on_line=None, cancelled=None, shape: str = "sphere") -> dict[str, bool]:
     """Render thumbnails for rows (models, materials, HDRIs) in one Blender run."""
     from .bridge import make_job
     jobs = []
@@ -53,7 +53,8 @@ def render(rows, blender: str, resource_dir: str, size: int = 384, engine: str =
         if r.type not in ("model", "material", "hdri"):
             continue
         jobs.append({"asset": make_job(r, "render")["asset"], "out": rendered_path(r.id),
-                     "size": size, "samples": 32})
+                     "size": size, "samples": 32,
+                     "shape": shape if r.type == "material" else "sphere"})
     if not jobs:
         return {}
     fd, jobfile = tempfile.mkstemp(suffix=".json", prefix="assetloom-render-")

@@ -4,7 +4,8 @@ Examples
     oak floor type:material res:4k
     type:daz cat:pose author:"DAZ 3D" -sitting
     has:normal has:height ext:exr size>50mb
-    tag:hero is:fav newer:7d color:#a05030
+    tag:hero is:fav newer:7d color:#a05030 rating>=4
+    figure:"genesis 9" product:"Toon Dino"
     coll:"Client X" in:Downloads
 
 Free words are AND-ed and prefix-matched; "quoted words" match as a phrase;
@@ -56,6 +57,10 @@ class Query:
     newer_than: int | None = None      # seconds
     older_than: int | None = None
     favorite: bool = False
+    min_rating: int = 0
+    figures: list[str] = field(default_factory=list)
+    products: list[str] = field(default_factory=list)
+    stores: list[str] = field(default_factory=list)
     tileable: bool | None = None
     works_with: str | None = None
     color: tuple[int, int, int] | None = None
@@ -111,6 +116,10 @@ def parse(text: str) -> Query:
         if low in ("-is:tileable", "-tileable", "tiling:no", "is:not-tileable"):
             q.tileable = False
             continue
+        rm = re.match(r"^(?:rating|stars?)(?:>=|:|>)([0-5])$", low)
+        if rm:
+            q.min_rating = int(rm.group(1)) + (1 if ">" in low and ">=" not in low else 0)
+            continue
         m = _SIZE_RE.match(low)
         if m:
             n = float(m.group(2)) * _UNITS[(m.group(3) or "mb")]
@@ -141,6 +150,12 @@ def parse(text: str) -> Query:
                     q.works_with = v
                 else:
                     q.errors.append("for: takes blender, daz, blender-only or daz-only")
+            elif key in ("figure", "fig", "fits"):
+                q.figures.append(val)
+            elif key in ("product", "prod", "sku"):
+                q.products.append(val)
+            elif key in ("store", "vendor"):
+                q.stores.append(val)
             elif key in ("cat", "category", "kind"):
                 q.subtypes.append(val)
             elif key in ("ext", "format", "fmt"):

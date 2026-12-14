@@ -35,6 +35,15 @@ DEFAULTS = {
     "daz_units": "m",                # OBJ units: m (Blender) | cm (DAZ) | in (Poser)
     "daz_place_at_selection": False,
     "drag_target": "blender",        # where dragged tiles go: blender | daz
+    # 0.5
+    "watch_folders": True,           # rescan libraries when files change
+    "watch_poll_network": True,      # poll network drives instead of OS events
+    "ai_tags_model": "claude-opus-5-5",
+    "anthropic_api_key": "",         # optional; `ant auth login` also works
+    "diffeomorphic_mode": "easy",    # easy | manual (Diffeomorphic import operator)
+    "check_updates": True,
+    "update_repo": "tdm26/assetloom",  # owner/name on GitHub for release checks
+    "preview_shape": "sphere",       # sphere | cube | plane | figure
 }
 
 

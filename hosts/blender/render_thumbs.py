@@ -129,15 +129,57 @@ def frame_camera(center, radius, direction=(1.0, -1.25, 0.75), lens=50):
     return cam
 
 
-def render_material(asset):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=96, ring_count=48, radius=1)
-    obj = bpy.context.active_object
+# Same mannequin as assetloom/create_models.py (Y-up there, Z-up here).
+FIGURE_PARTS = [
+    ((0, 1.66, 0), (0.095, 0.12, 0.105)), ((0, 1.50, 0), (0.05, 0.07, 0.05)),
+    ((0, 1.30, 0), (0.19, 0.17, 0.11)), ((0, 1.08, 0), (0.15, 0.13, 0.095)),
+    ((0, 0.93, 0), (0.175, 0.10, 0.11)), ((-0.215, 1.38, 0), (0.07, 0.065, 0.065)),
+    ((0.215, 1.38, 0), (0.07, 0.065, 0.065)), ((-0.25, 1.20, 0), (0.05, 0.15, 0.05)),
+    ((0.25, 1.20, 0), (0.05, 0.15, 0.05)), ((-0.27, 0.92, 0.02), (0.04, 0.14, 0.04)),
+    ((0.27, 0.92, 0.02), (0.04, 0.14, 0.04)), ((-0.28, 0.74, 0.03), (0.035, 0.06, 0.025)),
+    ((0.28, 0.74, 0.03), (0.035, 0.06, 0.025)), ((-0.095, 0.66, 0), (0.08, 0.22, 0.08)),
+    ((0.095, 0.66, 0), (0.08, 0.22, 0.08)), ((-0.095, 0.27, 0), (0.055, 0.21, 0.055)),
+    ((0.095, 0.27, 0), (0.055, 0.21, 0.055)), ((-0.095, 0.035, 0.05), (0.045, 0.035, 0.11)),
+    ((0.095, 0.035, 0.05), (0.045, 0.035, 0.11)),
+]
+
+
+def add_figure():
+    objs = []
+    for (x, y, z), (rx, ry, rz) in FIGURE_PARTS:
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1,
+                                             location=(x, -z, y))
+        o = bpy.context.active_object
+        o.scale = (rx, rz, ry)
+        objs.append(o)
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join()
+    bpy.ops.object.transform_apply(scale=True)
     bpy.ops.object.shade_smooth()
-    mat = AB.build_material(asset["name"], asset.get("maps", {}), displacement=False)
+    return bpy.context.active_object
+
+
+def render_material(asset, shape="sphere"):
+    if shape == "figure":
+        obj = add_figure()
+        mat = AB.build_material(asset["name"], asset.get("maps", {}), displacement=False,
+                                mapping="BOX", scale=4.0)
+    else:
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=96, ring_count=48, radius=1)
+        obj = bpy.context.active_object
+        bpy.ops.object.shade_smooth()
+        mat = AB.build_material(asset["name"], asset.get("maps", {}), displacement=False)
     obj.data.materials.append(mat)
     studio_world(bpy.context.scene)
-    studio_lights(1.0)
-    frame_camera(Vector((0, 0, 0)), 1.0, direction=(0, -1, 0.25))
+    if shape == "figure":
+        studio_lights(1.0)
+        frame_camera(Vector((0, 0, 0.9)), 0.95, direction=(0.35, -1, 0.15), lens=70)
+    else:
+        studio_lights(1.0)
+        frame_camera(Vector((0, 0, 0)), 1.0, direction=(0, -1, 0.25))
 
 
 def render_model(asset):
@@ -194,7 +236,10 @@ def render_jobs(jobs, engine="auto"):
             size = int(job.get("size", 256))
             scene.render.resolution_x = scene.render.resolution_y = size
             scene.render.resolution_percentage = 100
-            fn(a)
+            if a["type"] == "material":
+                fn(a, job.get("shape", "sphere"))
+            else:
+                fn(a)
             scene.render.filepath = job["out"]
             os.makedirs(os.path.dirname(job["out"]), exist_ok=True)
             try:

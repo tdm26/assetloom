@@ -594,7 +594,7 @@ class ViewerPanel(QWidget):
         lay.addWidget(self.view, 1)
         bar = QHBoxLayout()
         self.shape = QComboBox()
-        self.shape.addItems(["sphere", "cube", "rounded cube", "plane", "cylinder", "torus"])
+        self.shape.addItems(["sphere", "cube", "rounded cube", "plane", "cylinder", "torus", "figure"])
         self.shape.currentTextChanged.connect(self._shape_changed)
         self.shape.setToolTip("Preview shape for materials")
         bar.addWidget(self.shape)

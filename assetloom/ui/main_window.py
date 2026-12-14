@@ -25,6 +25,7 @@ from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchHelpDialog,
                       SettingsDialog)
+from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .viewer import ViewerPanel
 
 TYPE_LABELS = {"material": "Materials", "model": "Models", "hdri": "HDRIs",
@@ -37,11 +38,16 @@ MAP_LABELS = {"basecolor": "Color", "normal": "Normal", "roughness": "Roughness"
               "arm": "Pack Map (ORM/ARM)", "emission": "Emission",
               "translucency": "Translucency"}
 SUBTITLE_ROLE = Qt.UserRole + 1
-BLENDER_TYPES = {"material", "model", "hdri"}
+BLENDER_TYPES = {"material", "model", "hdri", "daz"}   # daz: through Diffeomorphic
 DAZ_TYPES = {"daz", "poser", "model", "material", "hdri", "image"}
 ASSET_MIME = "application/x-assetloom-ids"
 STATUS_STICKY = ("Sent", "Cloud", "Team", "Rendered", "Moved", "Published", "Exported", "Copied",
-                 "Added", "Building", "Search", "Created", "Indexed")
+                 "Added", "Building", "Search", "Created", "Indexed", "Rated", "Tagged",
+                 "Watching", "Update")
+
+
+def stars(n: int) -> str:
+    return "\u2605" * n if n else ""
 
 
 def resource_dir() -> str:
@@ -133,15 +139,17 @@ class AnalyzeWorker(QThread):
 class RenderWorker(QThread):
     line = Signal(str)
 
-    def __init__(self, rows, blender, size, engine):
+    def __init__(self, rows, blender, size, engine, shape="sphere"):
         super().__init__()
         self.rows, self.blender, self.size, self.engine = rows, blender, size, engine
+        self.shape = shape
         self.result = {}
         self._stop = False
 
     def run(self):
         self.result = render.render(self.rows, self.blender, resource_dir(), self.size, self.engine,
-                                    on_line=self.line.emit, cancelled=lambda: self._stop)
+                                    on_line=self.line.emit, cancelled=lambda: self._stop,
+                                    shape=self.shape)
 
 
 class _ThumbSignals(QObject):
@@ -311,9 +319,16 @@ class AssetView(QListView):
 
 
 def card_subtitle(r) -> str:
+    s = _card_subtitle(r)
+    return ("%s  %s" % (stars(r.rating), s)) if getattr(r, "rating", 0) else s
+
+
+def _card_subtitle(r) -> str:
     noun = TYPE_NOUN.get(r.type, r.type)
     if r.type in ("daz", "poser"):
-        return r.subtype or noun
+        fig = (r.meta or {}).get("figure")
+        short = fig.replace("Genesis ", "G").replace(" Female", "F").replace(" Male", "M") if fig else ""
+        return ("%s \u00b7 %s" % (r.subtype or noun, short)) if short else (r.subtype or noun)
     if r.type in ("material",):
         return "%s \u00b7 %d Files" % (noun, len(r.files))
     fmt = (r.formats[0][1:].upper() if r.formats else "")
@@ -525,6 +540,14 @@ class DazInstallDialog(QDialog):
 
 
 # ---------------------------------------------------------------- window
+class _WatchSignal(QObject):
+    changed = Signal(int)
+
+
+class _UpdateSignal(QObject):
+    found = Signal(object)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -540,6 +563,11 @@ class MainWindow(QMainWindow):
         self.pending_after_scan = []
         self.scan_queue: set[int] = set()
         self.clipboard = None
+        self.watcher = None
+        self._watch_sig = _WatchSignal()
+        self._watch_sig.changed.connect(self._library_changed)
+        self._update_sig = _UpdateSignal()
+        self._update_sig.found.connect(self._update_found)
 
         self.setWindowTitle("%s %s" % (APP_NAME, __version__))
         self.resize(1500, 900)
@@ -565,11 +593,15 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, self.first_run)
         elif self.settings.get("auto_sync"):
             QTimer.singleShot(1500, lambda: self.sync_now(quiet=True))
+        self._add_rating_keys()
+        QTimer.singleShot(2500, self.start_watching)
+        if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
+            QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
 
     @staticmethod
     def _blank_filter():
         return {"types": [], "subtype": None, "library_id": None, "favorites": False,
-                "collection_id": None, "dir_prefix": None}
+                "collection_id": None, "dir_prefix": None, "extra": ""}
 
     def _ensure_special_libraries(self):
         for key in ("created_dir", "downloads_dir"):
@@ -606,6 +638,15 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
         t.addSeparator()
+        self._act(t, "Tag / rate selection...", self.bulk_tag, QKeySequence("Ctrl+Shift+T"))
+        self._act(t, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
+        self._act(t, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
+        self._act(t, "Find missing textures...", self.missing_textures)
+        self.watch_action = QAction("Watch library folders for changes", self, checkable=True,
+                                    checked=bool(self.settings.get("watch_folders", True)))
+        self.watch_action.toggled.connect(self._toggle_watch)
+        t.addAction(self.watch_action)
+        t.addSeparator()
         self._act(t, "Sync now (cloud and team)", lambda: self.sync_now(quiet=False))
         self._act(t, "Set up team folder...", self.setup_team)
         t.addSeparator()
@@ -622,6 +663,9 @@ class MainWindow(QMainWindow):
         h = self.menuBar().addMenu("&Help")
         self._act(h, "Pro Search syntax", lambda: SearchHelpDialog(self).show())
         self._act(h, "How to connect Blender and DAZ", self.show_help)
+        self._act(h, "Open DAZ log", lambda: self._open_home_file("logs/daz.log"))
+        self._act(h, "Open DAZ self-test report", lambda: self._open_home_file("logs/daz-selftest.txt"))
+        self._act(h, "Check for updates", lambda: self.check_updates(quiet=False))
         self._act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, "%s %s\nA local 3D asset library for Blender and DAZ Studio.\n\n"
             "Online assets: Poly Haven (CC0, Powered by Poly Haven) and ambientCG (CC0)." %
@@ -768,7 +812,8 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
-                           ("type", "Type"), ("recent", "Recently used")):
+                           ("type", "Type"), ("recent", "Recently used"), ("rating", "Rating"),
+                           ("product", "DAZ product")):
             self.sort_combo.addItem(label, key)
         self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
         self.sort_combo.currentIndexChanged.connect(self.refresh)
@@ -1032,6 +1077,14 @@ class MainWindow(QMainWindow):
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)
         row.addWidget(self.d_fav)
+        self.d_rating = QComboBox()
+        self.d_rating.addItem("No rating", 0)
+        for n in range(1, 6):
+            self.d_rating.addItem("\u2605" * n + "\u2606" * (5 - n), n)
+        self.d_rating.setToolTip("Rating (keys 0-5 in the grid)")
+        self.d_rating.currentIndexChanged.connect(
+            lambda _i: self.current and self.rate_rows([self.current], self.d_rating.currentData()))
+        row.addWidget(self.d_rating)
         self.b_light = QPushButton("Use as 3D lighting")
         self.b_light.setToolTip("Light the 3D viewer with this HDRI")
         self.b_light.clicked.connect(lambda: self.current and self.viewer.set_environment(
@@ -1053,13 +1106,16 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
             QLabel(wordWrap=True) for _ in range(6))
+        self.d_product, self.d_figure = QLabel(wordWrap=True), QLabel(wordWrap=True)
         self.d_loc.setTextFormat(Qt.RichText)
         self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
         self.d_src.setOpenExternalLinks(True)
         for label, wid in (("Location", self.d_loc), ("Maps", self.d_maps), ("Size", self.d_size),
                            ("Formats", self.d_formats), ("Tiling", self.d_tile),
-                           ("Source", self.d_src)):
+                           ("Source", self.d_src), ("Product", self.d_product),
+                           ("Fits", self.d_figure)):
             form.addRow(label, wid)
+        self.d_form = form
         self.d_tags = QLineEdit(placeholderText="tags, comma separated")
         self.d_tags.editingFinished.connect(self._save_tags)
         form.addRow("Tags", self.d_tags)
@@ -1156,6 +1212,27 @@ class MainWindow(QMainWindow):
             if t in ("daz", "poser"):
                 for sub, n in self.index.subtypes(t):
                     QTreeWidgetItem(it, ["%s  (%d)" % (sub, n)]).setData(0, Qt.UserRole, ("sub", (t, sub)))
+        daz_top = None
+        figs = self.index.daz_groups("figure")
+        prods = self.index.daz_groups("product")
+        if figs or prods:
+            daz_top = self._section("DAZ content")
+            if figs:
+                fi = QTreeWidgetItem(daz_top, ["By figure"])
+                fi.setData(0, Qt.UserRole, ("noop", None))
+                for name, n in figs:
+                    QTreeWidgetItem(fi, ["%s  (%d)" % (name, n)]).setData(
+                        0, Qt.UserRole, ("extra", 'figure:"%s"' % name))
+                self.tree.expandItem(fi)
+            if prods:
+                pi = QTreeWidgetItem(daz_top, ["By product  (%d)" % len(prods)])
+                pi.setData(0, Qt.UserRole, ("noop", None))
+                for name, n in prods:
+                    QTreeWidgetItem(pi, ["%s  (%d)" % (name, n)]).setData(
+                        0, Qt.UserRole, ("extra", 'product:"%s"' % name.replace('"', "")))
+            for st, n in self.index.daz_groups("store"):
+                QTreeWidgetItem(daz_top, ["Store: %s  (%d)" % (st, n)]).setData(
+                    0, Qt.UserRole, ("extra", 'store:"%s"' % st))
         colls = self._section("Collections")
         for c in self.index.collections():
             it = QTreeWidgetItem(colls, ["%s  (%d)" % (c["name"], c["n"])])
@@ -1187,7 +1264,7 @@ class MainWindow(QMainWindow):
             counts_by_dir = self.index.dir_counts(r["id"])
             self._add_dir_nodes(it, r["path"], dirs_by_lib.get(r["id"], set()), counts_by_dir)
             it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())))
-        for top in (lib, colls, folders, ss):
+        for top in (lib, colls, folders, ss, daz_top):
             if top is not None:
                 self.tree.expandItem(top)
         self.tree.blockSignals(False)
@@ -1268,6 +1345,8 @@ class MainWindow(QMainWindow):
         if kind == "newcoll":
             self.new_collection()
             return
+        if kind == "noop":
+            return
         self.filter = self._blank_filter()
         if kind == "fav":
             self.filter["favorites"] = True
@@ -1284,6 +1363,9 @@ class MainWindow(QMainWindow):
             self.filter["dir_prefix"] = val
         elif kind == "coll":
             self.filter["collection_id"] = val
+        elif kind == "extra":
+            self.filter["types"] = ["daz"]
+            self.filter["extra"] = val
         elif kind == "search":
             self.search.blockSignals(True)
             self.search.setText(val[1])
@@ -1374,8 +1456,9 @@ class MainWindow(QMainWindow):
         types = list(f["types"])
         if self.type_combo.currentData():
             types = [self.type_combo.currentData()]
+        query = text_all or (" ".join(x for x in (f.get("extra", ""), text_folder) if x))
         rows = self.index.search(
-            text=text_all or text_folder, types=types, subtype=f["subtype"],
+            text=query, types=types, subtype=f["subtype"],
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
@@ -1437,7 +1520,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Copy asset name", lambda: QApplication.clipboard().setText(
             "\n".join(x.name for x in rows)))
         menu.addSeparator()
-        menu.addAction("Send to Blender", lambda: self.send_selected("blender"))
+        menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
+                       lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         menu.addSeparator()
         cm = menu.addMenu("Add to collection")
@@ -1452,6 +1536,14 @@ class MainWindow(QMainWindow):
                 self.index.remove_from_collection(cid, ids), self.reload_sidebar(), self.refresh()))
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))
+        rm = menu.addMenu("Rating")
+        for n in range(6):
+            rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating  (0)",
+                         lambda n=n: self.rate_rows(rows, n))
+        menu.addAction("Tag / rate... (Ctrl+Shift+T)", self.bulk_tag)
+        menu.addAction("Auto-tag...", self.auto_tag)
+        if any(x.type in ("daz", "material", "model") for x in rows):
+            menu.addAction("Find missing textures", lambda: self.missing_textures(rows))
         menu.addSeparator()
         menu.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
         menu.addAction("Copy (Ctrl+C)", lambda: self.clip_rows(False))
@@ -1524,7 +1616,8 @@ class MainWindow(QMainWindow):
         r = ix.data(Qt.UserRole) if ix and ix.isValid() else None
         self.current = r
         has = r is not None
-        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.d_fav, self.d_tags):
+        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.d_fav, self.d_tags,
+                    self.d_rating):
             wdg.setEnabled(has)
         self.b_light.setVisible(bool(has and r.type == "hdri"))
         self.d_files.clear()
@@ -1534,7 +1627,8 @@ class MainWindow(QMainWindow):
             self.d_preview.setText("Select an item in the grid\nto see more detailed information")
             self.d_name.setText("")
             self.d_sub.setText("")
-            for l in (self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src):
+            for l in (self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src,
+                      self.d_product, self.d_figure):
                 l.setText("")
             self.d_prev_btn.hide()
             self.d_next_btn.hide()
@@ -1577,6 +1671,23 @@ class MainWindow(QMainWindow):
         self.d_fav.blockSignals(True)
         self.d_fav.setChecked(r.favorite)
         self.d_fav.blockSignals(False)
+        self.d_rating.blockSignals(True)
+        self.d_rating.setCurrentIndex(max(0, self.d_rating.findData(r.rating)))
+        self.d_rating.blockSignals(False)
+        m = r.meta or {}
+        prod = m.get("product", "")
+        if prod:
+            bits = [prod] + ([m["store"]] if m.get("store") else []) + (["SKU " + m["sku"]] if m.get("sku") else [])
+            prod = " \u00b7 ".join(bits)
+            if m.get("artists"):
+                prod += "<br>by " + ", ".join(m["artists"])
+        self.d_product.setText(prod or ("-" if r.type == "daz" else ""))
+        self.d_figure.setText(m.get("figure") or ("unknown" if r.type == "daz" else ""))
+        for w in (self.d_product, self.d_figure):
+            w.setVisible(r.type == "daz")
+            lab = self.d_form.labelForField(w)
+            if lab:
+                lab.setVisible(r.type == "daz")
         self._fill_files(r)
         rel = self.index.related(r)
         self.d_rel_head.setText("Related assets (%d)" % len(rel))
@@ -1706,11 +1817,11 @@ class MainWindow(QMainWindow):
         ok = [r for r in rows if r and r.type in allowed]
         if not ok:
             QMessageBox.information(self, APP_NAME, {
-                "blender": "Blender can't open DAZ .duf files directly.\nUse 'Send to DAZ' or "
-                           "export with the Daz to Blender Bridge.",
+                "blender": "Blender can't open this asset type.",
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
             return
-        opts = {"assign": self.settings.get("blender_material_assign", "selected")} \
+        opts = {"assign": self.settings.get("blender_material_assign", "selected"),
+                "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \
             if host == "blender" else self.daz_options()
         for r in ok:
             o = dict(opts)
@@ -1880,7 +1991,7 @@ class MainWindow(QMainWindow):
             return
         lib_id = self.index.add_library(path, kind=kind)
         self.reload_sidebar()
-        self.rescan(only=lib_id)
+        self.rescan(only=lib_id, then=self.restart_watching)
 
     def remove_library(self, lib_id: int):
         if QMessageBox.question(self, APP_NAME, "Remove this folder from the library?\n"
@@ -2043,7 +2154,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "A render is already running.")
             return
         self.render_worker = RenderWorker(rows, exe, int(self.settings.get("render_size", 384)),
-                                          self.settings.get("render_engine", "auto"))
+                                          self.settings.get("render_engine", "auto"),
+                                          self.settings.get("preview_shape", "sphere"))
         total = len(rows)
         done = [0]
 
@@ -2164,6 +2276,8 @@ class MainWindow(QMainWindow):
                 sync.team_init(self.settings["team_dir"], os.path.basename(self.settings["team_dir"]))
             self._ensure_special_libraries()
             self.reload_sidebar()
+            self.restart_watching() if self.settings.get("watch_folders", True) else self.stop_watching()
+            self.watch_action.setChecked(bool(self.settings.get("watch_folders", True)))
             if self.online_win:
                 self.online_win.settings = self.settings
 
@@ -2260,6 +2374,137 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is onl:
             self.open_online()
 
+    # ------------------------------------------------------------ 0.5 tools
+    def rate_rows(self, rows, n: int):
+        if not rows:
+            return
+        self.index.set_rating([r.id for r in rows], n)
+        self.model.invalidate([r.id for r in rows])
+        self.statusBar().showMessage("Rated %d asset(s) %s" % (len(rows), stars(n) or "0"), 3000)
+        self._schedule_daz_index()
+        self.refresh()
+
+    def _add_rating_keys(self):
+        """Keys 0-5 rate the selected tiles while the grid has focus."""
+        self.rating_actions = []
+        for n in range(6):
+            a = QAction("Rate %d" % n, self.view)
+            a.setShortcut(QKeySequence(str(n)))
+            a.setShortcutContext(Qt.WidgetShortcut)
+            a.triggered.connect(lambda _=False, n=n: self.rate_rows(self.selected_rows(), n))
+            self.view.addAction(a)
+            self.rating_actions.append(a)
+
+    def _run_tool(self, dlg):
+        dlg.exec()
+        if getattr(dlg, "removed", None):
+            self.rescan()
+
+    def bulk_tag(self):
+        rows = self.selected_rows()
+        if not rows:
+            QMessageBox.information(self, APP_NAME, "Select some assets first.")
+            return
+        dlg = BulkTagDialog(self.index, rows, self)
+        if dlg.exec():
+            n = dlg.apply()
+            self.statusBar().showMessage("Tagged %d asset(s)" % n, 4000)
+            self.model.invalidate([r.id for r in rows])
+            self._schedule_daz_index()
+            self.refresh()
+
+    def auto_tag(self):
+        rows = self.selected_rows()
+        if not rows:
+            if QMessageBox.question(self, APP_NAME, "Nothing selected. Auto-tag every asset shown "
+                                    "(%d)?" % self.model.rowCount()) != QMessageBox.Yes:
+                return
+            rows = list(self.model.rows)
+        dlg = AutoTagDialog(self.index, rows, self.settings, self)
+        dlg.exec()
+        if dlg.changed:
+            self.model.invalidate([r.id for r in rows])
+            self._schedule_daz_index()
+            self.refresh()
+
+    def missing_textures(self, rows=None):
+        rows = rows if isinstance(rows, list) else None
+        MissingTexturesDialog(self.index, self.daz_library_roots(), self.settings, rows, self).exec()
+
+    def _open_home_file(self, rel):
+        p = os.path.join(config.HOME, rel)
+        if not os.path.exists(p):
+            QMessageBox.information(self, APP_NAME, "%s doesn't exist yet.\nRun one of the AssetLoom "
+                                    "scripts in DAZ Studio first (Self-Test writes the report)." % p)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    # folder watching
+    def start_watching(self):
+        if not self.settings.get("watch_folders", True) or self.watcher:
+            return
+        from ..watcher import LibraryWatcher
+        w = LibraryWatcher(lambda lib_id: self._watch_sig.changed.emit(lib_id),
+                           poll_network=bool(self.settings.get("watch_poll_network", True)))
+        if not w.available:
+            return
+        n = w.start([(r["id"], r["path"]) for r in self.index.libraries()])
+        self.watcher = w
+        self.statusBar().showMessage("Watching %d library folders for new files" % n, 4000)
+
+    def stop_watching(self):
+        if self.watcher:
+            self.watcher.stop()
+            self.watcher = None
+
+    def restart_watching(self):
+        self.stop_watching()
+        self.start_watching()
+
+    def _toggle_watch(self, on):
+        self.settings["watch_folders"] = on
+        config.save(self.settings)
+        self.start_watching() if on else self.stop_watching()
+
+    def _library_changed(self, lib_id):
+        self.statusBar().showMessage("Files changed, updating library...", 3000)
+        self.rescan(lib_id)
+
+    # updates
+    def check_updates(self, quiet=True):
+        repo = self.settings.get("update_repo", "")
+        if not repo:
+            if not quiet:
+                QMessageBox.information(self, APP_NAME, "Set the GitHub repository (owner/name) in "
+                                        "Settings > AI and updates to check for new versions.")
+            return
+        from .. import updates
+        sig = self._update_sig
+
+        class J(QRunnable):
+            def run(self_inner):
+                try:
+                    sig.found.emit((updates.check(repo), quiet))
+                except RuntimeError:
+                    pass
+        QThreadPool.globalInstance().start(J())
+
+    def _update_found(self, res):
+        rel, quiet = res
+        if not rel:
+            if not quiet:
+                QMessageBox.information(self, APP_NAME, "You have the latest version (%s)." % __version__)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Update available")
+        box.setText("AssetLoom %s is available (you have %s)." % (rel["version"], __version__))
+        box.setDetailedText(rel.get("notes") or "")
+        dl = box.addButton("Open download page", QMessageBox.AcceptRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is dl:
+            QDesktopServices.openUrl(QUrl(rel.get("installer") or rel["url"]))
+
     def _update_status(self):
         if (self.scan_worker and self.scan_worker.isRunning()) or \
                 (self.render_worker and self.render_worker.isRunning()):
@@ -2272,6 +2517,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
+        if self.watcher:
+            self.watcher.stop()
         self.settings["sort"] = self.sort_combo.currentData()
         config.save(self.settings)
         for w in (self.scan_worker, self.analyze_worker):

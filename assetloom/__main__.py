@@ -23,7 +23,10 @@ def main() -> int:
         pal.setColor(role, QColor(col))
     app.setPalette(pal)
     w = MainWindow()
-    w.show()
+    if "--minimized" in sys.argv:
+        w.showMinimized()
+    else:
+        w.show()
     return app.exec()
 
 

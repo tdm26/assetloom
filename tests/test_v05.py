@@ -1,0 +1,114 @@
+import gzip, json, os, time
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+from assetloom import dazmeta, duplicates, texfix, autotag
+from assetloom.query import parse
+
+
+def _daz_lib(tmp):
+    root = tmp / "DAZ"
+    (root / "People/Genesis 9/Clothing/Vendor/Coat").mkdir(parents=True)
+    (root / "People/Genesis 8 Female/Poses/Sit").mkdir(parents=True)
+    (root / "Runtime/Support").mkdir(parents=True)
+    (root / "Runtime/Textures/Vendor/Coat").mkdir(parents=True)
+    coat = root / "People/Genesis 9/Clothing/Vendor/Coat/Coat.duf"
+    coat.write_text(json.dumps({"asset_info": {"type": "wearable"},
+        "image_library": [{"map": [{"url": "/Runtime/Textures/Vendor/Coat/coat_d.jpg"},
+                                   {"url": "/Runtime/Textures/Vendor/Coat/gone_n.jpg"}]}]}))
+    (root / "Runtime/Textures/Vendor/Coat/coat_d.jpg").write_bytes(b"x" * 100)
+    (root / "People/Genesis 8 Female/Poses/Sit/Sit 01.duf").write_text('{"asset_info":{"type":"preset_pose"}}')
+    (root / "Runtime/Support/DAZ_3D_12345_Winter_Coat.dsx").write_text('''<?xml version="1.0"?>
+<ProductSupport VERSION="0.1"><ProductName VALUE="Winter Coat for Genesis 9"/>
+<ProductToken VALUE="12345"/><Artists><Artist VALUE="Jane Artist"/></Artists>
+<Assets><Asset VALUE="People/Genesis 9/Clothing/Vendor/Coat/Coat.duf">
+<ContentType VALUE="Follower/Wardrobe/Outerwear"/>
+<Compatibilities><Compatibility VALUE="/Genesis 9"/></Compatibilities></Asset></Assets>
+</ProductSupport>''')
+    return root
+
+
+def test_dsx_and_figures(tmp_path):
+    root = _daz_lib(tmp_path)
+    assets = {a.name: a for a in scan_root(str(root)) if a.type == "daz"}
+    coat = assets["Coat"]
+    assert coat.meta["product"] == "Winter Coat for Genesis 9"
+    assert coat.meta["sku"] == "12345" and coat.meta["store"] == "DAZ 3D"
+    assert coat.meta["figure"] == "Genesis 9" and coat.meta["author"] == "Jane Artist"
+    assert assets["Sit 01"].meta["figure"] == "Genesis 8 Female"   # from path
+    assert dazmeta.figure_from_text("G8.1F hair") == "Genesis 8.1 Female"
+
+
+def test_ratings_tags_figure_query(tmp_path):
+    root = _daz_lib(tmp_path)
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lib = idx.add_library(str(root), kind="daz")
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    ids = [r.id for r in idx.search(types=["daz"])]
+    idx.set_rating(ids[0], 5)
+    assert [r.id for r in idx.search("rating>=4")] == [ids[0]]
+    assert idx.search(sort="rating")[0].rating == 5
+    assert idx.bulk_tags(ids, add=["winter", "hero"]) == 2
+    assert idx.bulk_tags(ids, remove=["hero"]) == 2
+    assert all(r.tags == "winter" for r in idx.search(types=["daz"]))
+    assert [r.name for r in idx.search("figure:\"genesis 9\"")] == ["Coat"]
+    assert [r.name for r in idx.search("figure:genesis9")] == ["Coat"]
+    assert [r.name for r in idx.search("product:12345")] == ["Coat"]
+    assert ("Genesis 9", 1) in idx.daz_groups("figure")
+    assert parse("stars>3").min_rating == 4
+
+
+def test_duplicates(tmp_path):
+    a = tmp_path / "a"; b = tmp_path / "Downloads"; a.mkdir(); b.mkdir()
+    data = os.urandom(300 * 1024)
+    (a / "wood.png").write_bytes(data)
+    (b / "wood.png").write_bytes(data)
+    (b / "other.png").write_bytes(data[:-1] + b"\0")
+    groups = duplicates.find_duplicates([str(p) for p in (a / "wood.png", b / "wood.png", b / "other.png")])
+    assert len(groups) == 1 and groups[0].wasted == len(data)
+    assert duplicates.suggest_keep(groups[0]) == str(a / "wood.png")
+
+
+def test_texfix_duf_and_mtl(tmp_path):
+    root = _daz_lib(tmp_path)
+    moved = tmp_path / "stash"; moved.mkdir()
+    (moved / "gone_n.jpg").write_bytes(b"n")
+    coat = str(root / "People/Genesis 9/Clothing/Vendor/Coat/Coat.duf")
+    # gzip the duf to cover compressed files
+    raw = open(coat, "rb").read(); open(coat, "wb").write(gzip.compress(raw))
+    mtl = tmp_path / "m.mtl"
+    mtl.write_text("newmtl a\nmap_Kd -s 1 1 1 tex/old.png\nmap_Bump missing.png\n")
+    (moved / "old.png").write_bytes(b"o")
+    refs = texfix.scan_files([coat, str(mtl)], [str(root)], texfix.FileFinder([str(moved)]))
+    missing = [r for r in refs if r.missing]
+    assert {os.path.basename(r.ref) for r in missing} == {"gone_n.jpg", "old.png", "missing.png"}
+    done = texfix.apply_fixes(refs, [str(root)])
+    assert done[coat] == 1 and done[str(mtl)] == 1
+    assert os.path.exists(coat + ".bak")
+    again = [r for r in texfix.scan_files([coat, str(mtl)], [str(root)]) if r.missing]
+    assert [os.path.basename(r.ref) for r in again] == ["missing.png"]
+
+
+def test_offline_tags(tmp_path):
+    root = _daz_lib(tmp_path)
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lib = idx.add_library(str(root), kind="daz")
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    coat = idx.search("Coat", types=["daz"])[0]
+    tags = autotag.offline_tags(coat, rgb=(200, 40, 40))
+    assert "Genesis 9" in tags and "red" in tags and "coat" in tags
+
+
+def test_watcher(tmp_path):
+    from assetloom.watcher import LibraryWatcher
+    hits = []
+    w = LibraryWatcher(hits.append, quiet=0.5)
+    assert w.start([(7, str(tmp_path))]) == 1
+    time.sleep(0.3)
+    (tmp_path / "new.png").write_bytes(b"1")
+    (tmp_path / "skip.part").write_bytes(b"1")
+    for _ in range(40):
+        if hits:
+            break
+        time.sleep(0.1)
+    w.stop()
+    assert hits == [7]

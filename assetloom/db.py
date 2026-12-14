@@ -114,6 +114,7 @@ class Row:
     meta: dict
     favorite: bool
     tags: str
+    rating: int = 0
 
 
 class Index:
@@ -125,6 +126,9 @@ class Index:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(user_data)")}
+        if "rating" not in cols:      # added in 0.5
+            self.conn.execute("ALTER TABLE user_data ADD COLUMN rating INTEGER DEFAULT 0")
         self.conn.commit()
 
     # ------------------------------------------------------------ libraries
@@ -185,7 +189,8 @@ class Index:
             formats=json.loads(r["formats"] or "[]"), exts=(r["exts"] or "").split(),
             preview=r["preview"], resolution=r["resolution"] or "", size=r["size"] or 0,
             mtime=r["mtime"] or 0, meta=json.loads(r["meta"] or "{}"),
-            favorite=bool(r["favorite"]), tags=r["tags"] or "")
+            favorite=bool(r["favorite"]), tags=r["tags"] or "",
+            rating=(r["rating"] if "rating" in r.keys() else 0) or 0)
 
     def search(self, text: str = "", types: Iterable[str] | None = None,
                subtype: str | None = None, ext: str | None = None,
@@ -195,7 +200,7 @@ class Index:
                works_with: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
         q = parse_query(text)
-        sql = ["SELECT a.*, u.favorite, u.tags FROM assets a "
+        sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
         terms = fts_terms(q.words) + ['"%s"' % p.replace('"', "") for p in q.phrases]
@@ -267,13 +272,28 @@ class Index:
         if collection_id:
             where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
             args.append(collection_id)
+        if q.min_rating:
+            where.append("COALESCE(u.rating, 0) >= ?")
+            args.append(q.min_rating)
+        for f in q.figures:
+            where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
+            args.append("%" + f.lower().replace("genesis", "genesis ").replace("  ", " ").strip() + "%")
+        for pr in q.products:
+            where.append("(LOWER(json_extract(a.meta, '$.product')) LIKE ? OR json_extract(a.meta, '$.sku') = ?)")
+            args += ["%" + pr.lower() + "%", pr]
+        for st in q.stores:
+            where.append("LOWER(json_extract(a.meta, '$.store')) LIKE ?")
+            args.append("%" + st.lower() + "%")
         if favorites or q.favorite:
             where.append("u.favorite = 1")
         order = {"name": "a.name COLLATE NOCASE", "newest": "a.mtime DESC",
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
-                 "recent": "u.last_used DESC NULLS LAST, a.name"}.get(sort, "a.name")
+                 "recent": "u.last_used DESC NULLS LAST, a.name",
+                 "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
+                 "product": "json_extract(a.meta, '$.product') IS NULL, "
+                            "json_extract(a.meta, '$.product') COLLATE NOCASE, a.name COLLATE NOCASE"}.get(sort, "a.name")
         if q.color:
-            sql = ["SELECT a.*, u.favorite, u.tags, "
+            sql = ["SELECT a.*, u.favorite, u.tags, u.rating, "
                    "((c.r-?)*(c.r-?)*2 + (c.g-?)*(c.g-?)*4 + (c.b-?)*(c.b-?)*3) AS cdist "
                    "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
                    "JOIN asset_colors c ON c.asset_id = a.id"]
@@ -288,7 +308,7 @@ class Index:
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
 
     def get(self, asset_id: str) -> Row | None:
-        r = self.conn.execute("SELECT a.*, u.favorite, u.tags FROM assets a LEFT JOIN user_data u "
+        r = self.conn.execute("SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                               "ON u.asset_id=a.id WHERE a.id=?", (asset_id,)).fetchone()
         return self._row(r) if r else None
 
@@ -321,6 +341,49 @@ class Index:
             self._ensure_user(asset_id)
             self.conn.execute("UPDATE user_data SET tags=? WHERE asset_id=?", (tags, asset_id))
             self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (tags, asset_id))
+
+    def set_rating(self, asset_ids, rating: int) -> None:
+        if isinstance(asset_ids, str):
+            asset_ids = [asset_ids]
+        rating = max(0, min(5, int(rating)))
+        with self.conn:
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET rating=? WHERE asset_id=?", (rating, aid))
+
+    def bulk_tags(self, asset_ids, add=(), remove=()) -> int:
+        """Add and/or remove tags on many assets at once. Returns how many changed."""
+        add = [t.strip() for t in add if t.strip()]
+        rem = {t.strip().lower() for t in remove if t.strip()}
+        n = 0
+        for aid in asset_ids:
+            r = self.conn.execute("SELECT tags FROM user_data WHERE asset_id=?", (aid,)).fetchone()
+            cur = [t.strip() for t in ((r[0] if r else "") or "").split(",") if t.strip()]
+            new = [t for t in cur if t.lower() not in rem]
+            low = {t.lower() for t in new}
+            for t in add:
+                if t.lower() not in low:
+                    new.append(t)
+                    low.add(t.lower())
+            if new != cur:
+                self.set_tags(aid, ", ".join(new))
+                n += 1
+        return n
+
+    def all_tags(self) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for (t,) in self.conn.execute("SELECT tags FROM user_data WHERE tags != ''"):
+            for x in t.split(","):
+                x = x.strip()
+                if x:
+                    counts[x] = counts.get(x, 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+
+    def daz_groups(self, key: str) -> list[tuple[str, int]]:
+        """Counts of DAZ items by 'figure', 'product' or 'store'."""
+        return [(r[0], r[1]) for r in self.conn.execute(
+            "SELECT json_extract(meta, '$.%s') AS k, COUNT(*) FROM assets "
+            "WHERE k IS NOT NULL AND k != '' GROUP BY k ORDER BY k COLLATE NOCASE" % key)]
 
     def touch(self, asset_id: str) -> None:
         with self.conn:
@@ -410,7 +473,7 @@ class Index:
             stem = " ".join(base[:2])
         out = []
         for r in self.conn.execute(
-                "SELECT a.*, u.favorite, u.tags FROM assets a LEFT JOIN user_data u "
+                "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                 "ON u.asset_id=a.id WHERE a.id != ? AND (a.name LIKE ? OR a.dir = ?) "
                 "ORDER BY (a.dir = ?) DESC, a.name LIMIT ?",
                 (row.id, stem + "%", row.dir, row.dir, limit * 4)):
