@@ -19,12 +19,12 @@
 	connect(timer, "timeout()", function () {
 		if (busy) { return; }
 		busy = true;
-		try { alProcessQueue(); } catch (e) { print("AssetLoom: " + e); }
+		try { alProcessQueue(); } catch (e) { alErr("listener", e); }
 		busy = false;
 	});
 	timer.start();
 	alProcessQueue();
-	print("AssetLoom listener started, watching " + alQueueDir());
+	alLog("Listener " + AL_VERSION + " started, watching " + alQueueDir());
 	MessageBox.information("AssetLoom is now listening.\nAssets you send with 'Send to DAZ' "
 		+ "will load into this scene.\n\nQueue: " + alQueueDir(), "AssetLoom", "&OK");
 })();

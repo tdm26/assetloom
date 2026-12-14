@@ -181,10 +181,10 @@
 			acceptUndo("AssetLoom: " + a.name);
 		} catch (e) {
 			cancelUndo();
-			msg = "Failed: " + e;
+			msg = alErr("apply " + a.name, e);
 		}
 		status.text = msg;
-		print("AssetLoom: " + msg);
+		alLog(msg);
 	}
 
 	connect(search, "textChanged(const QString&)", refresh);

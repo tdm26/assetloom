@@ -15,6 +15,31 @@ function alHome() {
 
 function alQueueDir() { return alHome() + "/queue/daz"; }
 
+var AL_VERSION = "%%ASSETLOOM_VERSION%%";
+
+// Everything AssetLoom does in DAZ is written to ~/.assetloom/logs/daz.log, so
+// problems can be sent back without digging through DAZ's own log.
+function alLog(msg) {
+	var line = (new Date()).toISOString() + "  " + msg;
+	print("AssetLoom: " + msg);
+	try {
+		var dir = new DzDir(alHome());
+		dir.mkpath("logs");
+		var f = new DzFile(alHome() + "/logs/daz.log");
+		if (f.open(DzFile.WriteOnly | DzFile.Append)) {
+			f.writeLine(line);
+			f.close();
+		}
+	} catch (e) { }
+}
+
+function alErr(where, e) {
+	var detail = String(e);
+	try { if (e.lineNumber) { detail += " (line " + e.lineNumber + ")"; } } catch (e2) { }
+	alLog("ERROR in " + where + ": " + detail);
+	return "Failed (" + where + "): " + detail + ". Details in " + alHome() + "/logs/daz.log";
+}
+
 function alExt(path) {
 	var i = path.lastIndexOf(".");
 	return i < 0 ? "" : path.substring(i).toLowerCase();
@@ -70,7 +95,7 @@ function alProp(mat, names) {
 
 function alSetValue(prop, v) {
 	if (!prop) { return; }
-	try { prop.setValue(v); } catch (e) { print("AssetLoom: " + prop.getLabel() + ": " + e); }
+	try { prop.setValue(v); } catch (e) { alLog("could not set " + prop.getLabel() + ": " + e); }
 }
 
 function alSetMap(prop, path, value) {
@@ -87,7 +112,7 @@ function alSetMap(prop, path, value) {
 		}
 		return true;
 	} catch (e) {
-		print("AssetLoom: could not set " + prop.getLabel() + ": " + e);
+		alLog("could not set " + prop.getLabel() + " to " + path + ": " + e);
 		return false;
 	}
 }
@@ -113,7 +138,10 @@ function alConvertToUber(node, mats) {
 	// so select exactly our targets, apply, then restore the surface selection.
 	var mgr = App.getContentMgr();
 	var preset = mgr.findFile("Shader Presets/Iray/DAZ Uber/!Iray Uber Base.duf");
-	if (!preset) { return false; }
+	if (!preset) {
+		alLog("Iray Uber Base preset not found (Shader Presets/Iray/DAZ Uber); surfaces keep their shader");
+		return false;
+	}
 	var obj = node.getObject();
 	var shape = obj.getCurrentShape();
 	var was = [], i, n = shape.getNumMaterials();
@@ -311,10 +339,10 @@ function alProcessQueue() {
 			if (!job) { continue; }
 			msg = alApply(job.asset, job.options);
 		} catch (e) {
-			msg = "Failed " + files[i] + ": " + e;
+			msg = alErr("job " + files[i], e);
 			failed = true;
 		}
-		print("AssetLoom: " + msg);
+		alLog(msg);
 		try { App.statusLine("AssetLoom: " + msg); } catch (e3) { }
 		if (failed) {
 			dir.mkdir("failed");

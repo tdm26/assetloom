@@ -147,7 +147,7 @@ def test_build_daz_scripts(tmp_path):
                                        home="C:/Users/me/.assetloom")
     names = sorted(os.path.basename(f) for f in files)
     assert names == ["AssetLoom Browser.dsa", "AssetLoom Import Queue.dsa",
-                     "AssetLoom Listener.dsa"]
+                     "AssetLoom Listener.dsa", "AssetLoom Self-Test.dsa"]
     for f in files:
         text = open(f, encoding="utf-8").read()
         assert "%%ASSETLOOM_CORE%%" not in text and "function alApply(" in text

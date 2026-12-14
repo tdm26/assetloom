@@ -91,7 +91,8 @@ def build_daz_scripts(src_dir: str, dest_dir: str, home: str | None = None) -> l
     from . import config as _config
     home = (home or _config.HOME).replace("\\", "/")
     with open(os.path.join(src_dir, "assetloom_core.dsi"), encoding="utf-8") as fh:
-        core = fh.read().replace("%%ASSETLOOM_HOME%%", home)
+        from . import __version__ as _v
+        core = fh.read().replace("%%ASSETLOOM_HOME%%", home).replace("%%ASSETLOOM_VERSION%%", _v)
     os.makedirs(dest_dir, exist_ok=True)
     written = []
     for name in sorted(os.listdir(src_dir)):

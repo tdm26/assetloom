@@ -1,0 +1,85 @@
+// DAZ Script
+// AssetLoom Self-Test: checks everything the AssetLoom scripts rely on and writes a
+// report to ~/.assetloom/logs/daz-selftest.txt. Send that file back if anything fails.
+// Select a figure or prop first to also test the surface checks. Nothing in your scene
+// is changed.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	var lines = [], fails = 0;
+	function check(name, fn) {
+		var ok = false, info = "";
+		try {
+			var r = fn();
+			ok = r === true || (r && r.ok);
+			info = (r && r.info) ? r.info : "";
+		} catch (e) {
+			info = String(e) + (e.lineNumber ? " (line " + e.lineNumber + ")" : "");
+		}
+		if (!ok) { fails++; }
+		lines.push((ok ? "PASS  " : "FAIL  ") + name + (info ? "  -  " + info : ""));
+	}
+	lines.push("AssetLoom DAZ self-test, scripts " + AL_VERSION);
+	check("DAZ Studio version", function () { return { ok: true, info: App.longVersionString }; });
+	check("AssetLoom data folder exists", function () {
+		return { ok: new DzDir(alHome()).exists(), info: alHome() };
+	});
+	check("Job queue folder", function () {
+		var d = new DzDir(alQueueDir());
+		if (!d.exists()) { new DzDir(alHome()).mkpath("queue/daz"); }
+		var n = new DzDir(alQueueDir()).entryList(["*.json"], DzDir.Files, DzDir.Name).length;
+		return { ok: new DzDir(alQueueDir()).exists(), info: alQueueDir() + " (" + n + " waiting)" };
+	});
+	check("Library list for the Browser (daz_index.json)", function () {
+		var idx = alReadJson(alHome() + "/daz_index.json");
+		return { ok: !!(idx && idx.assets), info: idx ? idx.assets.length + " assets" : "missing: rescan in the app" };
+	});
+	check("JSON parsing", function () { return JSON.parse('{"a":[1]}').a[0] == 1; });
+	check("Log file is writable", function () {
+		alLog("self-test");
+		return { ok: new DzFile(alHome() + "/logs/daz.log").exists(), info: alHome() + "/logs/daz.log" };
+	});
+	check("Iray Uber Base shader preset", function () {
+		var p = App.getContentMgr().findFile("Shader Presets/Iray/DAZ Uber/!Iray Uber Base.duf");
+		return { ok: !!p, info: p || "not found: materials keep their current shader" };
+	});
+	check("OBJ importer", function () {
+		var imp = App.getImportMgr().findImporterByClassName("DzObjImporter");
+		return { ok: !!imp, info: imp ? "found" : "missing" };
+	});
+	check("Image manager", function () { return !!App.getImageMgr(); });
+	check("Iray environment settings", function () {
+		var els = alEnvironmentElements();
+		return { ok: els.length > 0, info: els.length ? els.length + " found" :
+			"not found: open Render Settings > Environment once" };
+	});
+	var node = Scene.getPrimarySelection();
+	if (node) {
+		check("Selected item has surfaces", function () {
+			var mats = alTargetMaterials(node, "all");
+			return { ok: mats.length > 0, info: node.getLabel() + ": " + mats.length + " surface(s)" };
+		});
+		check("Surface has Iray Uber channels", function () {
+			var m = alTargetMaterials(node, "all")[0];
+			var need = ["Base Color", "Normal Map", "Glossy Roughness", "Metallic Weight",
+				"Bump Strength", "Horizontal Tiles"];
+			var missing = [];
+			for (var i = 0; i < need.length; i++) { if (!m.findProperty(need[i])) { missing.push(need[i]); } }
+			return { ok: missing.length == 0, info: missing.length ? "missing: " + missing.join(", ")
+				+ " (the surface isn't Iray Uber yet; AssetLoom converts it)" : m.getName() };
+		});
+	} else {
+		lines.push("SKIP  Surface checks (select a figure or prop and run again)");
+	}
+	lines.push("");
+	lines.push(fails == 0 ? "All checks passed." : fails + " check(s) failed.");
+	var report = alHome() + "/logs/daz-selftest.txt";
+	try {
+		new DzDir(alHome()).mkpath("logs");
+		var f = new DzFile(report);
+		if (f.open(DzFile.WriteOnly | DzFile.Truncate)) { f.write(lines.join("\n") + "\n"); f.close(); }
+	} catch (e) { }
+	alLog("self-test: " + (fails == 0 ? "all passed" : fails + " failed"));
+	MessageBox.information(lines.join("\n") + "\n\nSaved to " + report, "AssetLoom self-test", "&OK");
+})();
