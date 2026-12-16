@@ -42,6 +42,9 @@
 	figBox.insertItem("Any figure");
 	var figs = index.figures || [];
 	for (var fg = 0; fg < figs.length; fg++) { figBox.insertItem(figs[fg]); }
+	var ctxBox = new DzCheckBox(top);
+	ctxBox.text = "Fits selected figure";
+	ctxBox.toolTip = "Only show content made for the figure selected in the scene";
 	var favBox = new DzCheckBox(top);
 	favBox.text = "Favorites";
 	dlg.addWidget(top);
@@ -113,6 +116,10 @@
 		var lib = libBox.currentItem > 0 ? libs[libBox.currentItem - 1] : "";
 		var fav = favBox.checked;
 		var fig = figBox.currentItem > 0 ? figs[figBox.currentItem - 1] : "";
+		if (ctxBox.checked) {
+			fig = alFigureOfSelection();
+			if (!fig) { status.text = "Select a Genesis figure in the scene."; }
+		}
 		shown = [];
 		list.clear();
 		for (var i = 0; i < all.length && shown.length < LIMIT; i++) {
@@ -204,6 +211,8 @@
 	connect(libBox, "activated(int)", refresh);
 	connect(favBox, "toggled(bool)", refresh);
 	connect(figBox, "activated(int)", refresh);
+	connect(ctxBox, "toggled(bool)", refresh);
+	try { connect(Scene, "primarySelectionChanged(DzNode*)", function () { if (ctxBox.checked) { refresh(); } }); } catch (e) { }
 	connect(list, "highlighted(int)", showItem);
 	connect(list, "selected(int)", function () { apply(); });
 	connect(applyBtn, "clicked()", apply);

@@ -40,6 +40,35 @@ function alErr(where, e) {
 	return "Failed (" + where + "): " + detail + ". Details in " + alHome() + "/logs/daz.log";
 }
 
+// The Genesis figure of the current selection (a bone, the figure, or something
+// conformed to it), as the same names AssetLoom uses: "Genesis 9", "Genesis 8.1 Female".
+function alFigureOfSelection() {
+	try {
+		var node = Scene.getPrimarySelection();
+		if (!node) { return ""; }
+		if (node.inherits("DzBone")) { node = node.getSkeleton(); }
+		for (var hop = 0; hop < 4 && node; hop++) {
+			if (node.inherits("DzSkeleton") && node.getFollowTarget && node.getFollowTarget()) {
+				node = node.getFollowTarget();
+				continue;
+			}
+			break;
+		}
+		if (!node) { return ""; }
+		var n = String(node.name).toLowerCase().replace(/[\s_]/g, "");
+		var m = n.match(/genesis(\d)(\.?1)?(female|male)?/);
+		if (!m) { return ""; }
+		var gen = m[1];
+		if (gen == "9") { return "Genesis 9"; }
+		var out = "Genesis " + gen + ((m[2] && gen == "8") ? ".1" : "");
+		if (m[3]) { out += m[3] == "female" ? " Female" : " Male"; }
+		return out;
+	} catch (e) {
+		alLog("figure of selection: " + e);
+		return "";
+	}
+}
+
 function alExt(path) {
 	var i = path.lastIndexOf(".");
 	return i < 0 ? "" : path.substring(i).toLowerCase();

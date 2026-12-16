@@ -184,6 +184,10 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         img = placeholder(row.type, label, size)
     img = img.convert("RGBA") if img.mode != "RGBA" else img
     canvas = Image.new("RGB", (size, size), (40, 40, 40))
+    if row.type in ("daz", "poser") and max(img.size) < size:
+        # DAZ icons are 91x91 (tooltips 256): fill the tile instead of a postage stamp
+        k = size / max(img.size)
+        img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
     img.thumbnail((size, size), Image.LANCZOS)
     canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2), img)
     os.makedirs(thumb_dir, exist_ok=True)

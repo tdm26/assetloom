@@ -38,6 +38,7 @@ MAP_LABELS = {"basecolor": "Color", "normal": "Normal", "roughness": "Roughness"
               "arm": "Pack Map (ORM/ARM)", "emission": "Emission",
               "translucency": "Translucency"}
 SUBTITLE_ROLE = Qt.UserRole + 1
+BADGE_ROLE = Qt.UserRole + 2
 BLENDER_TYPES = {"material", "model", "hdri", "daz"}   # daz: through Diffeomorphic
 DAZ_TYPES = {"daz", "poser", "model", "material", "hdri", "image"}
 ASSET_MIME = "application/x-assetloom-ids"
@@ -55,6 +56,25 @@ def resource_dir() -> str:
     if base:
         return base
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def apply_theme(app) -> None:
+    """Dark theme used everywhere (tiles draw light text, so the palette must be dark)."""
+    from PySide6.QtGui import QPalette
+    app.setStyle("Fusion")
+    pal = QPalette()
+    for role, col in ((QPalette.Window, "#2b2b2b"), (QPalette.WindowText, "#e6e6e6"),
+                      (QPalette.Base, "#1f1f1f"), (QPalette.AlternateBase, "#2b2b2b"),
+                      (QPalette.Text, "#e6e6e6"), (QPalette.Button, "#3a3a3a"),
+                      (QPalette.ButtonText, "#e6e6e6"), (QPalette.Highlight, "#d9822b"),
+                      (QPalette.HighlightedText, "#ffffff"), (QPalette.ToolTipBase, "#333333"),
+                      (QPalette.ToolTipText, "#e6e6e6"), (QPalette.PlaceholderText, "#8a8a8a"),
+                      (QPalette.Link, "#d9822b")):
+        pal.setColor(role, QColor(col))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, QColor("#777777"))
+    app.setPalette(pal)
+    app.setStyleSheet("QToolTip { color:#e6e6e6; background:#333; border:1px solid #555; }")
 
 
 def human_size(n: int) -> str:
@@ -212,10 +232,23 @@ class AssetModel(QAbstractListModel):
                 return self.blank
             return icon
         if role == Qt.ToolTipRole:
+            import html as _h
             sub = (" / " + r.subtype) if r.subtype else ""
-            tags = ("\nTags: " + r.tags) if r.tags else ""
-            return "%s\n%s%s  %s\n%s%s" % (r.name, TYPE_LABELS.get(r.type, r.type), sub,
-                                           human_size(r.size), r.dir, tags)
+            m = r.meta or {}
+            lines = ["<b>%s</b>" % _h.escape(r.name),
+                     _h.escape("%s%s  %s" % (TYPE_LABELS.get(r.type, r.type), sub, human_size(r.size)))]
+            if m.get("product"):
+                lines.append(_h.escape("Product: " + m["product"]))
+            if m.get("figure"):
+                lines.append(_h.escape("Fits: " + m["figure"]))
+            if r.tags:
+                lines.append(_h.escape("Tags: " + r.tags))
+            img = big_preview(r)
+            pic = ('<img src="%s" width="256"><br>' % QUrl.fromLocalFile(img).toString()) \
+                if img and os.path.isfile(img) else ""
+            return "<div>%s%s</div>" % (pic, "<br>".join(lines))
+        if role == BADGE_ROLE:
+            return short_figure((r.meta or {}).get("figure", "")) if r.type == "daz" else ""
         if role == Qt.UserRole:
             return r
         if role == SUBTITLE_ROLE:
@@ -318,6 +351,26 @@ class AssetView(QListView):
         self.main.send_rows(rows, "daz")
 
 
+def short_figure(fig: str) -> str:
+    """'Genesis 8.1 Female' -> 'G8.1F'."""
+    if not fig:
+        return ""
+    return (fig.replace("Genesis ", "G").replace(" Female", "F").replace(" Male", "M")
+            .replace("Victoria ", "V").replace("Michael ", "M"))
+
+
+def big_preview(r) -> str:
+    """The largest picture we have for a hover tooltip (DAZ .tip.png first)."""
+    base = os.path.splitext(r.primary_path)[0]
+    for cand in (base + ".tip.png", r.primary_path + ".tip.png"):
+        if os.path.isfile(cand):
+            return cand
+    rendered = render.rendered_path(r.id)
+    if os.path.isfile(rendered):
+        return rendered
+    return thumbs.thumb_path(config.THUMB_DIR, r.id, 256)
+
+
 def card_subtitle(r) -> str:
     s = _card_subtitle(r)
     return ("%s  %s" % (stars(r.rating), s)) if getattr(r, "rating", 0) else s
@@ -326,9 +379,8 @@ def card_subtitle(r) -> str:
 def _card_subtitle(r) -> str:
     noun = TYPE_NOUN.get(r.type, r.type)
     if r.type in ("daz", "poser"):
-        fig = (r.meta or {}).get("figure")
-        short = fig.replace("Genesis ", "G").replace(" Female", "F").replace(" Male", "M") if fig else ""
-        return ("%s \u00b7 %s" % (r.subtype or noun, short)) if short else (r.subtype or noun)
+        prod = (r.meta or {}).get("product")
+        return ("%s \u00b7 %s" % (r.subtype or noun, prod)) if prod else (r.subtype or noun)
     if r.type in ("material",):
         return "%s \u00b7 %d Files" % (noun, len(r.files))
     fmt = (r.formats[0][1:].upper() if r.formats else "")
@@ -358,6 +410,19 @@ class CardDelegate(QStyledItemDelegate):
             painter.setClipPath(path)
             icon.paint(painter, img_rect, Qt.AlignCenter, QIcon.Normal)
             painter.setClipping(False)
+        badge = index.data(BADGE_ROLE)
+        if badge and icon_size >= 72:
+            bf = QFont(option.font)
+            bf.setPointSizeF(max(7.0, option.font.pointSizeF() - 2))
+            bf.setBold(True)
+            painter.setFont(bf)
+            bw = painter.fontMetrics().horizontalAdvance(badge) + 10
+            br = QRect(img_rect.right() - bw - 4, img_rect.y() + 4, bw, 16)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(20, 20, 20, 190))
+            painter.drawRoundedRect(br, 4, 4)
+            painter.setPen(QColor("#f0b060"))
+            painter.drawText(br, Qt.AlignCenter, badge)
         name = index.data(Qt.DisplayRole) or ""
         sub = index.data(SUBTITLE_ROLE) or ""
         tx = QRect(rect.x() + 4, img_rect.bottom() + 4, rect.width() - 8, 18)
@@ -656,7 +721,7 @@ class MainWindow(QMainWindow):
         self._act(t, "Open job queue folder", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(config.QUEUE_DIR)))
         self._act(t, "Clear thumbnail cache", self.clear_thumbs)
-        self.dsf_action = QAction("Show DAZ .dsf support files", self, checkable=True,
+        self.dsf_action = QAction("Show DAZ support files (data/ .dsf, Runtime/Textures)", self, checkable=True,
                                   checked=bool(self.settings.get("include_dsf")))
         self.dsf_action.toggled.connect(self._toggle_dsf)
         t.addAction(self.dsf_action)
@@ -804,10 +869,17 @@ class MainWindow(QMainWindow):
             self.tile_combo.addItem(label, key)
         self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
+        self.fit_combo = QComboBox()
+        self.fit_combo.setToolTip("DAZ content made for a figure (from product data or folder names)")
+        self.fit_combo.currentIndexChanged.connect(self.refresh)
+        self.cat_combo = QComboBox()
+        self.cat_combo.setToolTip("DAZ category: wardrobe, hair, poses, characters, props...")
+        self.cat_combo.currentIndexChanged.connect(self.refresh)
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
         self.reset_btn.clicked.connect(self.reset_filters)
-        for w in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.reset_btn):
+        for w in (self.app_combo, self.type_combo, self.fit_combo, self.cat_combo, self.ext_combo,
+                  self.tile_combo, self.reset_btn):
             row.addWidget(w)
         row.addStretch(1)
         self.sort_combo = QComboBox()
@@ -822,7 +894,8 @@ class MainWindow(QMainWindow):
         return bar
 
     def reset_filters(self):
-        for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo):
+        for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.fit_combo,
+                  self.cat_combo):
             c.blockSignals(True)
             c.setCurrentIndex(0)
             c.blockSignals(False)
@@ -1107,6 +1180,8 @@ class MainWindow(QMainWindow):
         self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
             QLabel(wordWrap=True) for _ in range(6))
         self.d_product, self.d_figure = QLabel(wordWrap=True), QLabel(wordWrap=True)
+        self.d_product.setTextFormat(Qt.RichText)
+        self.d_product.linkActivated.connect(self._product_link)
         self.d_loc.setTextFormat(Qt.RichText)
         self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
         self.d_src.setOpenExternalLinks(True)
@@ -1290,6 +1365,28 @@ class MainWindow(QMainWindow):
             self.ext_combo.addItem(e, e)
         self.ext_combo.setCurrentIndex(max(0, self.ext_combo.findData(cur)))
         self.ext_combo.blockSignals(False)
+        cur = self.fit_combo.currentData()
+        self.fit_combo.blockSignals(True)
+        self.fit_combo.clear()
+        self.fit_combo.addItem("Fits: Any", None)
+        genders = {g for g, _ in self.index.daz_groups("gender")}
+        for g in ("Female", "Male"):
+            if g in genders:
+                self.fit_combo.addItem("Any %s figure" % g.lower(), "gender:" + g)
+        for name, n in figs:
+            self.fit_combo.addItem("%s  (%d)" % (name, n), name)
+        self.fit_combo.setCurrentIndex(max(0, self.fit_combo.findData(cur)))
+        self.fit_combo.setVisible(self.fit_combo.count() > 1)
+        self.fit_combo.blockSignals(False)
+        cur = self.cat_combo.currentData()
+        self.cat_combo.blockSignals(True)
+        self.cat_combo.clear()
+        self.cat_combo.addItem("DAZ category: Any", None)
+        for sub, n in self.index.subtypes("daz"):
+            self.cat_combo.addItem("%s  (%d)" % (sub, n), sub)
+        self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findData(cur)))
+        self.cat_combo.setVisible(self.cat_combo.count() > 1)
+        self.cat_combo.blockSignals(False)
 
     def _section(self, title):
         it = QTreeWidgetItem(self.tree, [title])
@@ -1457,8 +1554,12 @@ class MainWindow(QMainWindow):
         if self.type_combo.currentData():
             types = [self.type_combo.currentData()]
         query = text_all or (" ".join(x for x in (f.get("extra", ""), text_folder) if x))
+        subtype = f["subtype"]
+        if self.cat_combo.currentData():
+            subtype = self.cat_combo.currentData()
+            types = ["daz"]
         rows = self.index.search(
-            text=query, types=types, subtype=f["subtype"],
+            text=query, types=types, subtype=subtype, figure=self.fit_combo.currentData(),
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
@@ -1635,6 +1736,11 @@ class MainWindow(QMainWindow):
             self.d_prev_label.setText("")
             self.d_files_head.setText("Files")
             self.d_rel_head.setText("Related assets")
+            for wdg in (self.d_product, self.d_figure):
+                wdg.setVisible(False)
+                lab = self.d_form.labelForField(wdg)
+                if lab:
+                    lab.setVisible(False)
             self.viewer.clear()
             return
         self.b_blender.setEnabled(r.type in BLENDER_TYPES)
@@ -1681,6 +1787,11 @@ class MainWindow(QMainWindow):
             prod = " \u00b7 ".join(bits)
             if m.get("artists"):
                 prod += "<br>by " + ", ".join(m["artists"])
+        if m.get("product"):
+            img = m.get("product_image")
+            pic = ('<img src="%s" width="160"><br>' % QUrl.fromLocalFile(img).toString()) \
+                if img and os.path.isfile(img) else ""
+            prod = pic + prod + '<br><a style="color:#d9822b" href="product">Show every item in this product</a>'
         self.d_product.setText(prod or ("-" if r.type == "daz" else ""))
         self.d_figure.setText(m.get("figure") or ("unknown" if r.type == "daz" else ""))
         for w in (self.d_product, self.d_figure):
@@ -2374,6 +2485,11 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is onl:
             self.open_online()
 
+    def _product_link(self, _href):
+        if not self.current or not self.current.meta.get("product"):
+            return
+        self.search.setText('product:"%s"' % self.current.meta["product"].replace('"', ""))
+
     # ------------------------------------------------------------ 0.5 tools
     def rate_rows(self, rows, n: int):
         if not rows:
@@ -2484,16 +2600,22 @@ class MainWindow(QMainWindow):
         class J(QRunnable):
             def run(self_inner):
                 try:
-                    sig.found.emit((updates.check(repo), quiet))
+                    rel = updates.latest_release(repo)
+                    newer = rel if rel and updates.is_newer(rel["version"]) else None
+                    sig.found.emit((newer, quiet, rel is not None))
                 except RuntimeError:
                     pass
         QThreadPool.globalInstance().start(J())
 
     def _update_found(self, res):
-        rel, quiet = res
+        rel, quiet, reached = res
         if not rel:
             if not quiet:
-                QMessageBox.information(self, APP_NAME, "You have the latest version (%s)." % __version__)
+                QMessageBox.information(self, APP_NAME, (
+                    "You have the latest version (%s)." % __version__) if reached else (
+                    "Couldn't reach GitHub releases for %s.\nA private repository needs a "
+                    "GITHUB_TOKEN environment variable; or there are no releases yet." %
+                    self.settings.get("update_repo", "")))
             return
         box = QMessageBox(self)
         box.setWindowTitle("Update available")

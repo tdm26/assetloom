@@ -121,6 +121,7 @@ class Index:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
+        self._json_cache: dict = {}
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -181,14 +182,26 @@ class Index:
             self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
         return len(rows)
 
+    def _parsed(self, r: sqlite3.Row):
+        """JSON columns, decoded once per asset version (refreshes re-use them)."""
+        key = (r["files"], r["maps"], r["formats"], r["meta"])
+        hit = self._json_cache.get(r["id"])
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        val = (json.loads(key[0] or "[]"), json.loads(key[1] or "{}"),
+               json.loads(key[2] or "[]"), json.loads(key[3] or "{}"))
+        self._json_cache[r["id"]] = (key, val)
+        return val
+
     def _row(self, r: sqlite3.Row) -> Row:
+        files, maps, formats, meta = self._parsed(r)
         return Row(
             id=r["id"], library_id=r["library_id"], type=r["type"], subtype=r["subtype"] or "",
             name=r["name"], dir=r["dir"], primary_path=r["primary_path"],
-            files=json.loads(r["files"] or "[]"), maps=json.loads(r["maps"] or "{}"),
-            formats=json.loads(r["formats"] or "[]"), exts=(r["exts"] or "").split(),
+            files=files, maps=maps,
+            formats=formats, exts=(r["exts"] or "").split(),
             preview=r["preview"], resolution=r["resolution"] or "", size=r["size"] or 0,
-            mtime=r["mtime"] or 0, meta=json.loads(r["meta"] or "{}"),
+            mtime=r["mtime"] or 0, meta=meta,
             favorite=bool(r["favorite"]), tags=r["tags"] or "",
             rating=(r["rating"] if "rating" in r.keys() else 0) or 0)
 
@@ -197,7 +210,7 @@ class Index:
                library_id: int | None = None, favorites: bool = False,
                sort: str = "name", limit: int = 20000, collection_id: int | None = None,
                dir_prefix: str | None = None, tileable: bool | None = None,
-               works_with: str | None = None) -> list[Row]:
+               works_with: str | None = None, figure: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
         q = parse_query(text)
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
@@ -275,7 +288,16 @@ class Index:
         if q.min_rating:
             where.append("COALESCE(u.rating, 0) >= ?")
             args.append(q.min_rating)
-        for f in q.figures:
+        figs = list(q.figures)
+        if figure and figure.startswith("gender:"):
+            q.genders.append(figure[7:])
+        elif figure:
+            where.append("json_extract(a.meta, '$.figure') = ?")
+            args.append(figure)
+        for gd in q.genders:
+            where.append("LOWER(json_extract(a.meta, '$.gender')) = ?")
+            args.append(gd.lower())
+        for f in figs:
             where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
             args.append("%" + f.lower().replace("genesis", "genesis ").replace("  ", " ").strip() + "%")
         for pr in q.products:
@@ -472,12 +494,24 @@ class Index:
         if len(stem) < 4 and len(base) > 1:
             stem = " ".join(base[:2])
         out = []
+        prod = (row.meta or {}).get("product")
+        if prod:     # DAZ: everything else in the same product comes first
+            for r in self.conn.execute(
+                    "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
+                    "ON u.asset_id=a.id WHERE a.id != ? AND json_extract(a.meta, '$.product') = ? "
+                    "ORDER BY a.subtype, a.name LIMIT ?", (row.id, prod, limit)):
+                out.append(self._row(r))
+            if len(out) >= limit:
+                return out
+        seen = {x.id for x in out}
         for r in self.conn.execute(
                 "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                 "ON u.asset_id=a.id WHERE a.id != ? AND (a.name LIKE ? OR a.dir = ?) "
                 "ORDER BY (a.dir = ?) DESC, a.name LIMIT ?",
                 (row.id, stem + "%", row.dir, row.dir, limit * 4)):
             rr = self._row(r)
+            if rr.id in seen:
+                continue
             if rr.dir == row.dir and not rr.name.lower().startswith(stem.lower()):
                 # same folder, different name: only related in small folders
                 continue

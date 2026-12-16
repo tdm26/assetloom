@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 
 FIGURE_PATTERNS = [   # most specific first
     (r"genesis\s*9", "Genesis 9"),
+    (r"genesis\s*8\s*female\s*8[\._]1", "Genesis 8.1 Female"),
+    (r"genesis\s*8\s*male\s*8[\._]1", "Genesis 8.1 Male"),
     (r"genesis\s*8[\.\s_]?1\s*female|g8\.?1f", "Genesis 8.1 Female"),
     (r"genesis\s*8[\.\s_]?1\s*male|g8\.?1m", "Genesis 8.1 Male"),
     (r"genesis\s*8\s*female|g8f\b", "Genesis 8 Female"),
@@ -54,6 +56,43 @@ def figure_from_compat(values: list[str]) -> str | None:
     return None
 
 
+# DSX ContentType -> AssetLoom category
+CONTENT_TYPES = [
+    ("follower/wardrobe", "Wardrobe"), ("follower/hair", "Hair"), ("follower/attachment", "Wardrobe"),
+    ("follower", "Wardrobe"), ("actor/character", "Character"), ("actor", "Figure"),
+    ("preset/pose", "Pose"), ("preset/animation", "Pose"), ("preset/materials", "Material Preset"),
+    ("preset/material", "Material Preset"), ("preset/shader", "Shader Preset"),
+    ("preset/morph", "Morph"), ("preset/shape", "Shape Preset"), ("preset/character", "Character"),
+    ("preset/light", "Light"), ("preset/camera", "Camera"), ("preset/render-settings", "Render Settings"),
+    ("preset/environment", "Environment"), ("preset/layered-image", "Layered Image"),
+    ("preset/dforce", "dForce"), ("preset/simulation", "dForce"), ("preset/visibility", "Visibility Preset"),
+    ("preset/properties", "Properties Preset"), ("preset/deformer", "Morph"),
+    ("preset/puppeteer", "Pose"), ("preset/script", "Script"), ("preset", "Preset"),
+    ("prop", "Prop"), ("set", "Environment"), ("scene", "Scene"), ("camera", "Camera"),
+    ("light", "Light"), ("modifier", "Morph"), ("script", "Script"),
+]
+
+
+def category_from_content_type(ct: str) -> tuple[str, str]:
+    """'Follower/Wardrobe/Outerwear' -> ('Wardrobe', 'Wardrobe/Outerwear')."""
+    low = (ct or "").strip().lower().replace(" ", "-")
+    for prefix, cat in CONTENT_TYPES:
+        if low == prefix or low.startswith(prefix + "/"):
+            rest = (ct or "")[len(prefix):].strip("/ ")
+            detail = cat + ("/" + rest.split("/")[-1] if rest else "")
+            return cat, detail
+    return "", ""
+
+
+def gender_of(figure: str | None, path: str = "") -> str:
+    t = ((figure or "") + " " + path).lower()
+    if "female" in t or "g8f" in t or "g8.1f" in t or "g3f" in t or "victoria" in t:
+        return "Female"
+    if re.search(r"(?<!fe)male\b", t) or "g8m" in t or "g3m" in t or "michael" in t:
+        return "Male"
+    return ""
+
+
 def _val(el, tag):
     x = el.find(tag)
     return (x.get("VALUE") or "").strip() if x is not None else ""
@@ -74,6 +113,11 @@ def parse_dsx(path: str) -> dict | None:
         "artists": [a.get("VALUE", "") for a in root.iter("Artist") if a.get("VALUE")],
         "assets": {},
     }
+    for ext in (".jpg", ".png", ".jpeg"):
+        img = os.path.splitext(path)[0] + ext
+        if os.path.isfile(img):
+            info["image"] = img
+            break
     for a in root.iter("Asset"):
         rel = (a.get("VALUE") or "").replace("\\", "/").lstrip("/").lower()
         if not rel:
@@ -112,6 +156,8 @@ class ProductIndex:
                     continue
                 self.products += 1
                 prod = {k: info[k] for k in ("product", "sku", "store", "artists")}
+                if info.get("image"):
+                    prod["product_image"] = info["image"]
                 for rel, ai in info["assets"].items():
                     table[rel] = dict(prod, **ai)
         self.by_root[root] = table
@@ -148,12 +194,24 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
             if hit.get("artists"):
                 a.meta["artists"] = hit["artists"]
                 a.meta.setdefault("author", hit["artists"][0])
+            if hit.get("product_image"):
+                a.meta["product_image"] = hit["product_image"]
             if hit.get("content_type"):
                 a.meta["content_type"] = hit["content_type"]
+                cat, detail = category_from_content_type(hit["content_type"])
+                if cat:
+                    a.subtype = cat
+                    a.meta["category"] = detail
             if hit.get("figure"):
                 a.meta["figure"] = hit["figure"]
+        rel_path = os.path.relpath(a.primary, root)
         if not a.meta.get("figure"):
-            f = figure_from_text(os.path.relpath(a.primary, root))
+            f = figure_from_text(rel_path)
             if f:
                 a.meta["figure"] = f
+        if a.subtype == "Wardrobe" and re.search(r"[\\/]hair[\\/]", rel_path, re.I):
+            a.subtype = "Hair"
+        g = gender_of(a.meta.get("figure"), rel_path)
+        if g:
+            a.meta["gender"] = g
     return products

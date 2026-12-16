@@ -112,3 +112,28 @@ def test_watcher(tmp_path):
         time.sleep(0.1)
     w.stop()
     assert hits == [7]
+
+
+def test_daz_categories_gender_and_runtime_skip(tmp_path):
+    from assetloom.dazmeta import category_from_content_type, gender_of, figure_from_compat
+    assert category_from_content_type("Follower/Wardrobe/Outerwear") == ("Wardrobe", "Wardrobe/Outerwear")
+    assert category_from_content_type("Follower/Hair")[0] == "Hair"
+    assert figure_from_compat(["/Genesis 8/Female 8_1"]) == "Genesis 8.1 Female"
+    assert gender_of("Genesis 8 Male") == "Male" and gender_of("Genesis 9") == ""
+    root = _daz_lib(tmp_path)
+    (root / "People/Genesis 9/Hair/V/Bob").mkdir(parents=True)
+    (root / "People/Genesis 9/Hair/V/Bob/Bob.duf").write_text('{"asset_info":{"type":"wearable"}}')
+    (root / "Runtime/Support/DAZ_3D_12345_Winter_Coat.jpg").write_bytes(b"jpg")
+    assets = {a.name: a for a in scan_root(str(root))}
+    assert assets["Bob"].subtype == "Hair"
+    assert assets["Coat"].subtype == "Wardrobe" and assets["Coat"].meta["category"] == "Wardrobe/Outerwear"
+    assert assets["Coat"].meta["product_image"].endswith(".jpg")
+    assert assets["Sit 01"].meta["gender"] == "Female"
+    # Runtime/Textures images are part of DAZ products, not separate materials
+    assert not any(a.type == "material" for a in assets.values())
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lib = idx.add_library(str(root), kind="daz")
+    idx.replace_library_assets(lib, list(assets.values()))
+    assert [r.name for r in idx.search("gender:female")] == ["Sit 01"]
+    assert [r.name for r in idx.search(figure="gender:Female")] == ["Sit 01"]
+    assert sorted(r.name for r in idx.search(figure="Genesis 9")) == ["Bob", "Coat"]

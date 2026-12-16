@@ -61,6 +61,7 @@ class Query:
     figures: list[str] = field(default_factory=list)
     products: list[str] = field(default_factory=list)
     stores: list[str] = field(default_factory=list)
+    genders: list[str] = field(default_factory=list)
     tileable: bool | None = None
     works_with: str | None = None
     color: tuple[int, int, int] | None = None
@@ -154,6 +155,9 @@ def parse(text: str) -> Query:
                 q.figures.append(val)
             elif key in ("product", "prod", "sku"):
                 q.products.append(val)
+            elif key in ("gender", "sex"):
+                v = val.lower()
+                q.genders.append({"f": "female", "m": "male", "woman": "female", "man": "male"}.get(v, v))
             elif key in ("store", "vendor"):
                 q.stores.append(val)
             elif key in ("cat", "category", "kind"):

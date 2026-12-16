@@ -18,6 +18,7 @@ SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", "$recycle.bin", ".tr
              "system volume information", ".assetloom"}
 DAZ_ROOT_MARKERS = {"runtime", "people", "props", "environments", "light presets",
                     "render presets", "scenes", "camera presets", "shader presets"}
+RUNTIME_SUPPORT = {"textures", "support", "geometries", "weblinks", "templates"}
 TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", "sourceimages"}
 
 
@@ -107,6 +108,9 @@ def _list_dir(d: str, include_dsf: bool):
                         daz_root = bool(names & DAZ_ROOT_MARKERS)
                     if daz_root:
                         continue
+                if not include_dsf and low in RUNTIME_SUPPORT and \
+                        os.path.basename(d).lower() == "runtime":
+                    continue       # textures etc. belong to the .duf files; Poser Libraries stay
                 subdirs.append(e.path)
             elif e.is_file():
                 files.append(e.name)
