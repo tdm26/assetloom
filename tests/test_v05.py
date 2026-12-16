@@ -137,3 +137,17 @@ def test_daz_categories_gender_and_runtime_skip(tmp_path):
     assert [r.name for r in idx.search("gender:female")] == ["Sit 01"]
     assert [r.name for r in idx.search(figure="gender:Female")] == ["Sit 01"]
     assert sorted(r.name for r in idx.search(figure="Genesis 9")) == ["Bob", "Coat"]
+
+
+def test_daz_connect_cloud_products(tmp_path):
+    root = _daz_lib(tmp_path)
+    prod = root / "data/cloud/1_47939/people/genesis 8 female/clothing/vendor/dress"
+    prod.mkdir(parents=True)
+    (prod / "Dress.duf").write_text('{"asset_info":{"type":"wearable"}}')
+    (root / "data/Vendor/x").mkdir(parents=True)
+    (root / "data/Vendor/x/mesh.duf").write_text("{}")     # plain data/ stays hidden
+    assets = {a.name: a for a in scan_root(str(root)) if a.type == "daz"}
+    d = assets["Dress"]
+    assert d.meta["sku"] == "47939" and d.meta["figure"] == "Genesis 8 Female"
+    assert "Daz Connect" in d.meta["product"]
+    assert "Mesh" not in assets

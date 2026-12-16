@@ -164,9 +164,24 @@ class ProductIndex:
         return table
 
 
+CLOUD_RE = re.compile(r"[\\/]data[\\/]cloud[\\/](\d+)_(\d+)[\\/]", re.I)
+
+
+def connect_product(path: str) -> tuple[str, str] | None:
+    """Daz Connect installs each product in data/cloud/<n>_<sku>/: returns (folder, sku)."""
+    m = CLOUD_RE.search(path)
+    if not m:
+        return None
+    return path[:m.end() - 1], m.group(2)
+
+
 def daz_root_of(path: str, scan_root: str) -> str:
     """The DAZ library folder for a file: the parent of the first 'People',
-    'Props', 'data', 'Runtime' ... folder in its path, else the scan root."""
+    'Props', 'data', 'Runtime' ... folder in its path, else the scan root.
+    Daz Connect products (data/cloud/1_<sku>/) are their own root."""
+    cp = connect_product(path)
+    if cp:
+        return cp[0]
     rel = os.path.relpath(path, scan_root).replace("\\", "/").split("/")
     markers = {"people", "props", "environments", "light presets", "render presets",
                "scenes", "data", "runtime", "camera presets", "shader presets", "scripts",
@@ -204,6 +219,11 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
                     a.meta["category"] = detail
             if hit.get("figure"):
                 a.meta["figure"] = hit["figure"]
+        cp = connect_product(a.primary)
+        if cp and not a.meta.get("product"):
+            a.meta["sku"] = cp[1]
+            a.meta["store"] = "DAZ 3D (Connect)"
+            a.meta["product"] = "Daz Connect product %s" % cp[1]
         rel_path = os.path.relpath(a.primary, root)
         if not a.meta.get("figure"):
             f = figure_from_text(rel_path)

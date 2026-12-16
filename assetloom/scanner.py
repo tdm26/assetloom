@@ -107,6 +107,11 @@ def _list_dir(d: str, include_dsf: bool):
                         names = {x.name.lower() for x in entries}
                         daz_root = bool(names & DAZ_ROOT_MARKERS)
                     if daz_root:
+                        # data/ holds .dsf support files, except data/cloud/ where
+                        # Daz Connect installs whole products (data/cloud/1_<sku>/People/...)
+                        cloud = os.path.join(e.path, "cloud")
+                        if os.path.isdir(cloud):
+                            subdirs.append(cloud)
                         continue
                 if not include_dsf and low in RUNTIME_SUPPORT and \
                         os.path.basename(d).lower() == "runtime":
