@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS assets (
 );
 CREATE INDEX IF NOT EXISTS ix_assets_type ON assets(type);
 CREATE INDEX IF NOT EXISTS ix_assets_lib ON assets(library_id);
+CREATE INDEX IF NOT EXISTS ix_assets_name ON assets(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS ix_assets_mtime ON assets(mtime);
 CREATE TABLE IF NOT EXISTS user_data (       -- survives rescans
     asset_id TEXT PRIMARY KEY,
     favorite INTEGER DEFAULT 0,
@@ -144,8 +146,8 @@ class Index:
         return self.conn.execute("SELECT id FROM libraries WHERE path=?", (path,)).fetchone()[0]
 
     def remove_library(self, lib_id: int) -> None:
-        ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE library_id=?", (lib_id,))]
-        self.conn.executemany("DELETE FROM assets_fts WHERE id=?", [(i,) for i in ids])
+        self.conn.execute("DELETE FROM assets_fts WHERE id IN "
+                          "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
         self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
         self.conn.execute("DELETE FROM libraries WHERE id=?", (lib_id,))
         self.conn.commit()
@@ -173,8 +175,9 @@ class Index:
                          json.dumps(a.meta), old_added.get(aid, now)))
             fts.append((aid, a.name, a.subtype, a.dir, tags.get(aid, "")))
         with self.conn:
-            old_ids = list(old_added)
-            self.conn.executemany("DELETE FROM assets_fts WHERE id=?", [(i,) for i in old_ids])
+            # one pass over the FTS table (a per-id DELETE scans it once per asset)
+            self.conn.execute("DELETE FROM assets_fts WHERE id IN "
+                              "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
             self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
             self.conn.executemany(
                 "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
@@ -208,7 +211,7 @@ class Index:
     def search(self, text: str = "", types: Iterable[str] | None = None,
                subtype: str | None = None, ext: str | None = None,
                library_id: int | None = None, favorites: bool = False,
-               sort: str = "name", limit: int = 20000, collection_id: int | None = None,
+               sort: str = "name", limit: int = 1000000, collection_id: int | None = None,
                dir_prefix: str | None = None, tileable: bool | None = None,
                works_with: str | None = None, figure: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
