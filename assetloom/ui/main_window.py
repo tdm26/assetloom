@@ -759,6 +759,7 @@ class MainWindow(QMainWindow):
         self._act(t, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
         self._act(t, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
         self._act(t, "Find missing textures...", self.missing_textures)
+        self._act(t, "DAZ library report...", self.daz_report)
         self.watch_action = QAction("Watch library folders for changes", self, checkable=True,
                                     checked=bool(self.settings.get("watch_folders", True)))
         self.watch_action.toggled.connect(self._toggle_watch)
@@ -2733,6 +2734,40 @@ class MainWindow(QMainWindow):
     def missing_textures(self, rows=None):
         rows = rows if isinstance(rows, list) else None
         MissingTexturesDialog(self.index, self.daz_library_roots(), self.settings, rows, self).exec()
+
+    def daz_report(self):
+        roots = [l["path"] for l in self.index.libraries()
+                 if os.path.isdir(l["path"]) and (l["kind"] == "daz" or self.index.conn.execute(
+                     "SELECT 1 FROM assets WHERE library_id=? AND type='daz' LIMIT 1", (l["id"],)).fetchone())]
+        if not roots:
+            QMessageBox.information(self, APP_NAME, "No DAZ libraries yet. Use File > Find DAZ content libraries.")
+            return
+        from PySide6.QtWidgets import QTextBrowser
+        dlg = QDialog(self)
+        dlg.setWindowTitle("DAZ library report")
+        dlg.resize(760, 640)
+        lay = QVBoxLayout(dlg)
+        view = QTextBrowser()
+        view.setPlainText("Checking %d DAZ libraries..." % len(roots))
+        view.setStyleSheet("font-family: Consolas, monospace")
+        lay.addWidget(view)
+        sig = _UpdateSignal()
+        sig.found.connect(lambda text: view.setPlainText(text))
+        dlg._sig = sig
+
+        class J(QRunnable):
+            def run(self_inner):
+                from ..dazreport import report
+                try:
+                    text = report(roots)
+                except Exception as exc:
+                    text = "Report failed: %s" % exc
+                try:
+                    sig.found.emit(text)
+                except RuntimeError:
+                    pass
+        QThreadPool.globalInstance().start(J())
+        dlg.exec()
 
     def _open_home_file(self, rel):
         p = os.path.join(config.HOME, rel)
