@@ -248,7 +248,7 @@ class AssetModel(QAbstractListModel):
                 if img and os.path.isfile(img) else ""
             return "<div>%s%s</div>" % (pic, "<br>".join(lines))
         if role == BADGE_ROLE:
-            return short_figure((r.meta or {}).get("figure", "")) if r.type == "daz" else ""
+            return short_figure((r.meta or {}).get("figure", "")) if r.type in ("daz", "product") else ""
         if role == Qt.UserRole:
             return r
         if role == SUBTITLE_ROLE:
@@ -293,6 +293,8 @@ class AssetModel(QAbstractListModel):
         daz = self.drag_target == "daz"
         for ix in indexes:
             r = self.rows[ix.row()]
+            if r.type == "product":
+                continue
             ids.append(r.id)
             if daz and not raw:
                 # DAZ loads .duf / Poser files dropped on it by itself; everything else
@@ -371,7 +373,54 @@ def big_preview(r) -> str:
     return thumbs.thumb_path(config.THUMB_DIR, r.id, 256)
 
 
+def group_products(rows):
+    """One synthetic card per DAZ product; items without product info are grouped by
+    their folder. Non-DAZ assets pass through unchanged."""
+    from collections import Counter, OrderedDict
+    groups: "OrderedDict[str, list]" = OrderedDict()
+    out = []
+    for r in rows:
+        if r.type not in ("daz", "poser"):
+            out.append(r)
+            continue
+        m0 = r.meta or {}
+        key = (m0.get("product", "") + "\x01" + m0.get("sku", "")) if m0.get("product") else ("\x00" + r.dir)
+        groups.setdefault(key, []).append(r)
+    cards = []
+    for key, items in groups.items():
+        first = items[0]
+        m = first.meta or {}
+        name = m.get("product") or os.path.basename(first.dir) or first.dir
+        figs = Counter((x.meta or {}).get("figure") for x in items if (x.meta or {}).get("figure"))
+        cats = Counter(x.subtype for x in items if x.subtype)
+        img = m.get("product_image") or next((x.preview for x in items if x.preview), None)
+        meta = {"is_product": True, "count": len(items), "product": m.get("product", ""),
+                "store": m.get("store", ""), "artists": m.get("artists", []), "sku": m.get("sku", ""),
+                "figure": figs.most_common(1)[0][0] if figs else "",
+                "categories": [c for c, _ in cats.most_common()], "product_image": m.get("product_image"),
+                "item_ids": [x.id for x in items], "folder": first.dir if not m.get("product") else ""}
+        cards.append(Row(
+            id="product-" + __import__("hashlib").sha1(key.encode("utf-8")).hexdigest()[:16],
+            library_id=first.library_id, type="product",
+            subtype=", ".join(meta["categories"][:2]), name=name, dir=first.dir,
+            primary_path=img or first.primary_path, files=[], maps={}, formats=[], exts=[],
+            preview=img, resolution="", size=sum(x.size for x in items),
+            mtime=max(x.mtime for x in items), meta=meta,
+            favorite=any(x.favorite for x in items), tags="",
+            rating=max((x.rating for x in items), default=0)))
+    cards.sort(key=lambda c: c.name.lower())
+    return cards + out
+
+
 def card_subtitle(r) -> str:
+    if r.type == "product":
+        m = r.meta
+        bits = ["%d item%s" % (m["count"], "" if m["count"] == 1 else "s")]
+        if m.get("categories"):
+            bits.append(m["categories"][0])
+        if m.get("store"):
+            bits.append(m["store"])
+        return " \u00b7 ".join(bits)
     s = _card_subtitle(r)
     return ("%s  %s" % (stars(r.rating), s)) if getattr(r, "rating", 0) else s
 
@@ -869,6 +918,13 @@ class MainWindow(QMainWindow):
             self.tile_combo.addItem(label, key)
         self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
+        self.group_combo = QComboBox()
+        self.group_combo.addItem("Show: Items", "items")
+        self.group_combo.addItem("Show: Products", "products")
+        self.group_combo.setToolTip("Products shows one card per DAZ product (or folder for "
+                                    "content without product info); double-click to open it")
+        self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "items"))))
+        self.group_combo.currentIndexChanged.connect(self.refresh)
         self.fit_combo = QComboBox()
         self.fit_combo.setToolTip("DAZ content made for a figure (from product data or folder names)")
         self.fit_combo.currentIndexChanged.connect(self.refresh)
@@ -878,8 +934,8 @@ class MainWindow(QMainWindow):
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
         self.reset_btn.clicked.connect(self.reset_filters)
-        for w in (self.app_combo, self.type_combo, self.fit_combo, self.cat_combo, self.ext_combo,
-                  self.tile_combo, self.reset_btn):
+        for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo,
+                  self.ext_combo, self.tile_combo, self.reset_btn):
             row.addWidget(w)
         row.addStretch(1)
         self.sort_combo = QComboBox()
@@ -1564,6 +1620,8 @@ class MainWindow(QMainWindow):
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData())
+        if self.group_combo.currentData() == "products":
+            rows = group_products(rows)
         keep = self.current.id if self.current else None
         self.model.set_rows(rows)
         if keep and keep in self.model.pos:
@@ -1605,10 +1663,32 @@ class MainWindow(QMainWindow):
             self._select_sidebar(("dir", href[4:]))
 
     def selected_rows(self) -> list[Row]:
+        """Selected assets; a product card stands for all of its items."""
         rows = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
-        return rows or ([self.current] if self.current else [])
+        rows = rows or ([self.current] if self.current else [])
+        out = []
+        for r in rows:
+            if r is not None and r.type == "product":
+                out += [x for x in (self.index.get(i) for i in r.meta["item_ids"]) if x]
+            elif r is not None:
+                out.append(r)
+        return out
 
     def _grid_menu(self, pos):
+        ix = self.view.indexAt(pos)
+        pr = ix.data(Qt.UserRole) if ix.isValid() else None
+        if pr is not None and pr.type == "product":
+            menu = QMenu(self)
+            menu.addAction("Open product (%d items)" % pr.meta["count"], lambda: self.open_product(pr))
+            menu.addAction("Show in Explorer", lambda: bridge.reveal(pr.dir))
+            rm = menu.addMenu("Rate all items")
+            for n in range(6):
+                rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating",
+                             lambda n=n: self.rate_rows(self.selected_rows(), n))
+            menu.addAction("Tag all items...", self.bulk_tag)
+            menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
+            menu.exec(self.view.viewport().mapToGlobal(pos))
+            return
         rows = self.selected_rows()
         if not rows:
             return
@@ -1708,8 +1788,22 @@ class MainWindow(QMainWindow):
             self.clipboard = None
         self.statusBar().showMessage("Pasted into " + dest, 5000)
 
+    def open_product(self, r):
+        """Products view: show the items of one product."""
+        self.group_combo.setCurrentIndex(self.group_combo.findData("items"))
+        if r.meta.get("product"):
+            self.search.setText('product:"%s"' % r.meta["product"].replace('"', ""))
+        else:
+            self.search.clear()
+            self.filter = self._blank_filter()
+            self.filter["dir_prefix"] = r.meta.get("folder") or r.dir
+            self.refresh()
+
     def _default_action(self, ix):
         r = ix.data(Qt.UserRole)
+        if r.type == "product":
+            self.open_product(r)
+            return
         self.send_rows([r], "daz" if r.type in ("daz", "poser") else "blender")
 
     # ------------------------------------------------------------ details
@@ -1742,6 +1836,9 @@ class MainWindow(QMainWindow):
                 if lab:
                     lab.setVisible(False)
             self.viewer.clear()
+            return
+        if r.type == "product":
+            self._show_product_details(r)
             return
         self.b_blender.setEnabled(r.type in BLENDER_TYPES)
         self.b_daz.setEnabled(r.type in DAZ_TYPES)
@@ -2485,7 +2582,43 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is onl:
             self.open_online()
 
-    def _product_link(self, _href):
+    def _show_product_details(self, r):
+        m = r.meta
+        for wdg in (self.b_blender, self.b_daz, self.d_fav, self.d_tags, self.d_rating):
+            wdg.setEnabled(False)
+        self.d_name.setText(r.name)
+        self.d_sub.setText("DAZ product \u00b7 %d items%s" % (
+            m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
+        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, r.dir))
+        self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
+        self.d_size.setText(human_size(r.size))
+        self.d_formats.setText("DUF")
+        self.d_tile.setText("-")
+        self.d_src.setText(" \u00b7 ".join(x for x in (m.get("store"), ("SKU " + m["sku"]) if m.get("sku") else "") if x) or "Local")
+        self.d_product.setText('<a style="color:#d9822b" href="open">Open this product</a>')
+        self.d_figure.setText(m.get("figure") or "-")
+        for w in (self.d_product, self.d_figure):
+            w.setVisible(True)
+            lab = self.d_form.labelForField(w)
+            if lab:
+                lab.setVisible(True)
+        self.previews = [r.preview] if r.preview else []
+        self.preview_i = 0
+        self._show_preview_image()
+        self.d_rel_head.setVisible(False)
+        self.d_related.setVisible(False)
+        self.d_files_head.setText("Items (%d)" % m["count"])
+        for i in m["item_ids"][:200]:
+            x = self.index.get(i)
+            if x:
+                it = QListWidgetItem("%s   \u00b7 %s" % (x.name, x.subtype))
+                it.setData(Qt.UserRole, x.primary_path)
+                self.d_files.addItem(it)
+
+    def _product_link(self, href):
+        if href == "open" and self.current is not None and self.current.type == "product":
+            self.open_product(self.current)
+            return
         if not self.current or not self.current.meta.get("product"):
             return
         self.search.setText('product:"%s"' % self.current.meta["product"].replace('"', ""))
@@ -2639,6 +2772,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
+        self.settings["group_by"] = self.group_combo.currentData()
         if self.watcher:
             self.watcher.stop()
         self.settings["sort"] = self.sort_combo.currentData()

@@ -1,8 +1,17 @@
-# AssetLoom 0.5
+# AssetLoom 0.5.1
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.5.1 (DAZ first)
+
+- **Products view.** Set *Show: Products* to get one card per DAZ product, with its product picture, item count, main category, store and figure badge. Content without product info is grouped by folder. Double-click a card to open its items. Right-click to rate, tag or favorite every item at once.
+- **Fits and DAZ category filters** in the filter bar: pick a figure (Genesis 9, 8.1 Female, ...) or "Any female/male figure", and a category (Wardrobe, Hair, Pose, Character, Prop, ...). Categories come from DAZ's own product data, so hair is no longer mixed with clothing. Search with `gender:female` too.
+- **Figure badges** (G9, G8F, G8.1F...) on tiles, and **big hover previews** using DAZ's large `.tip.png` images. DAZ's small icons now fill the tile.
+- **Product details.** The product picture, store, SKU and artists, a "Show every item in this product" link, and related assets from the same product first.
+- **In DAZ: Fits selected figure.** The AssetLoom Browser can follow the scene selection and show only content for the selected figure (or the figure a selected outfit is conformed to).
+- DAZ `Runtime/Textures` images no longer show up as separate materials. They belong to their products; *Tools > Show DAZ support files* brings them back.
 
 ## New in 0.5
 
