@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import html
 import os
 from collections import OrderedDict
 import shutil
@@ -416,6 +417,17 @@ class AssetView(QListView):
         super().__init__()
         self.main = main
 
+    def keyPressEvent(self, e):
+        # Space would otherwise toggle the selection; F would jump to an item starting with F
+        if e.modifiers() in (Qt.NoModifier, Qt.KeypadModifier):
+            if e.key() == Qt.Key_Space:
+                self.main.quick_look()
+                return
+            if e.key() == Qt.Key_F:
+                self.main._toggle_fav_selected()
+                return
+        super().keyPressEvent(e)
+
     def startDrag(self, actions):
         indexes = [ix for ix in self.selectedIndexes() if ix.isValid()]
         if not indexes:
@@ -458,6 +470,75 @@ def big_preview(r) -> str:
     if os.path.isfile(rendered):
         return rendered
     return thumbs.thumb_path(config.THUMB_DIR, r.id, 256)
+
+
+def quick_look_image(r) -> str:
+    """Biggest picture for Quick look: DAZ .tip.png, a render, the asset's own image,
+    the DAZ product picture, then the thumbnail."""
+    cands = []
+    if r.type != "product":
+        base = os.path.splitext(r.primary_path)[0]
+        cands += [base + ".tip.png", r.primary_path + ".tip.png", render.rendered_path(r.id)]
+        if r.type in ("hdri", "image"):
+            cands.append(r.primary_path)
+        if r.preview:
+            cands.append(r.preview)
+    if (r.meta or {}).get("product_image"):
+        cands.append(r.meta["product_image"])
+    cands.append(thumbs.thumb_path(config.THUMB_DIR, r.id, 256))
+    for c in cands:
+        if c and os.path.isfile(c) and not c.lower().endswith((".hdr", ".exr")):
+            return c
+    return ""
+
+
+class QuickLook(QDialog):
+    def __init__(self, win):
+        super().__init__(win, Qt.Tool | Qt.FramelessWindowHint)
+        self.win = win
+        self.setStyleSheet("QDialog{background:#1b1b1b;border:1px solid #444}")
+        lay = QVBoxLayout(self)
+        self.img = QLabel(alignment=Qt.AlignCenter)
+        self.cap = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
+        self.cap.setStyleSheet("color:#ccc")
+        lay.addWidget(self.img, 1)
+        lay.addWidget(self.cap)
+
+    def show_row(self, r):
+        scr = self.win.screen().availableGeometry()
+        box = QSize(int(scr.width() * 0.6), int(scr.height() * 0.7))
+        path = quick_look_image(r)
+        pm = QPixmap(path) if path else QPixmap()
+        if pm.isNull():
+            self.img.setText("No preview")
+        else:
+            if pm.width() < 512 and pm.height() < 512:     # small DAZ icons: scale up a bit
+                pm = pm.scaled(pm.size() * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.img.setPixmap(pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                               if pm.width() > box.width() or pm.height() > box.height() else pm)
+        m = r.meta or {}
+        bits = [(m.get("category") or r.subtype or r.type).replace("/", " / "), m.get("figure"), m.get("product")]
+        self.cap.setText("<b>%s</b><br>%s" % (html.escape(r.name),
+                         html.escape("  \u00b7  ".join(b for b in bits if b))))
+        self.adjustSize()
+        g = self.frameGeometry()
+        g.moveCenter(self.win.frameGeometry().center())
+        self.move(g.topLeft())
+        self.show()
+        self.raise_()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key_Space, Qt.Key_Escape):
+            self.hide()
+        elif k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            v = self.win.view
+            QApplication.sendEvent(v, e)
+            ix = v.currentIndex()
+            if ix.isValid():
+                self.show_row(self.win.model.rows[ix.row()])
+        else:
+            super().keyPressEvent(e)
 
 
 def group_products(rows):
@@ -870,6 +951,7 @@ class MainWindow(QMainWindow):
         self._act(h, "How to connect Blender and DAZ", self.show_help)
         self._act(h, "Open DAZ log", lambda: self._open_home_file("logs/daz.log"))
         self._act(h, "Open DAZ self-test report", lambda: self._open_home_file("logs/daz-selftest.txt"))
+        self._act(h, "Keyboard shortcuts", self.show_shortcuts)
         self._act(h, "Check for updates", lambda: self.check_updates(quiet=False))
         self._act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, "%s %s\nA local 3D asset library for Blender and DAZ Studio.\n\n"
@@ -1939,7 +2021,9 @@ class MainWindow(QMainWindow):
         if r.type == "product":
             self.open_product(r)
             return
-        self.send_rows([r], "daz" if r.type in ("daz", "poser") else "blender")
+        # follow the 'Drag to' choice, so DAZ users get materials/HDRIs in DAZ too
+        want_daz = r.type in ("daz", "poser") or (self.model.drag_target == "daz" and r.type in DAZ_TYPES)
+        self.send_rows([r], "daz" if want_daz else "blender")
 
     # ------------------------------------------------------------ details
     def show_details(self, ix):
@@ -2819,6 +2903,31 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, n=n: self.rate_rows(self.selected_rows(), n))
             self.view.addAction(a)
             self.rating_actions.append(a)
+
+    def show_shortcuts(self):
+        rows = [("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
+                ("Space", "Quick look: big preview (arrows step, Space/Esc close)"),
+                ("Enter / double-click", "Send to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
+                ("0 - 5", "Rate the selected items"), ("F", "Favorite / unfavorite"),
+                ("Ctrl+A", "Select everything shown"),
+                ("Drag a tile", "Drop onto Blender or the DAZ window"),
+                ("Shift + drag", "Drag the raw files instead")]
+        QMessageBox.information(self, "Keyboard shortcuts", "<table cellpadding=4>%s</table>" % "".join(
+            "<tr><td><b>%s</b></td><td>%s</td></tr>" % (html.escape(k), html.escape(v)) for k, v in rows))
+
+    def _toggle_fav_selected(self):
+        rows = self.selected_rows()
+        if rows:
+            self._set_fav_rows(rows, not all(r.favorite for r in rows))
+
+    def quick_look(self):
+        """Space: a big preview of the current tile; arrows step through, Space/Esc close."""
+        ix = self.view.currentIndex()
+        if not ix.isValid():
+            return
+        if getattr(self, "_ql", None) is None:
+            self._ql = QuickLook(self)
+        self._ql.show_row(self.model.rows[ix.row()])
 
     def _run_tool(self, dlg):
         dlg.exec()
