@@ -42,6 +42,20 @@
 	figBox.insertItem("Any figure");
 	var figs = index.figures || [];
 	for (var fg = 0; fg < figs.length; fg++) { figBox.insertItem(figs[fg]); }
+	// DAZ category (Smart Content style): "Wardrobe" or "Wardrobe / Shoe"
+	var catBox = new DzComboBox(top);
+	var catKeys = [["", ""]];
+	catBox.insertItem("Any category");
+	var cats = index.categories || [];
+	for (var c1 = 0; c1 < cats.length; c1++) {
+		catBox.insertItem(cats[c1][0]);
+		catKeys.push(["sub", cats[c1][0]]);
+		for (var c2 = 0; c2 < cats[c1][1].length; c2++) {
+			var full = cats[c1][1][c2];
+			catBox.insertItem("    " + full.split("/").join(" / "));
+			catKeys.push(["cat", full]);
+		}
+	}
 	var ctxBox = new DzCheckBox(top);
 	ctxBox.text = "Fits selected figure";
 	ctxBox.toolTip = "Only show content made for the figure selected in the scene";
@@ -97,8 +111,10 @@
 	var shown = [];
 	var LIMIT = 500;
 
-	function matches(a, words, type, lib, fav, fig) {
+	function matches(a, words, type, lib, fav, fig, cat) {
 		if (type && a.type != type) { return false; }
+		if (cat[0] == "sub" && a.subtype != cat[1]) { return false; }
+		if (cat[0] == "cat" && a.category != cat[1]) { return false; }
 		if (fig && a.figure != fig) { return false; }
 		if (lib && a.lib != lib) { return false; }
 		if (fav && !a.fav) { return false; }
@@ -116,24 +132,27 @@
 		var lib = libBox.currentItem > 0 ? libs[libBox.currentItem - 1] : "";
 		var fav = favBox.checked;
 		var fig = figBox.currentItem > 0 ? figs[figBox.currentItem - 1] : "";
+		var cat = catKeys[catBox.currentItem] || ["", ""];
+		var noFigure = false;
 		if (ctxBox.checked) {
 			fig = alFigureOfSelection();
-			if (!fig) { status.text = "Select a Genesis figure in the scene."; }
+			noFigure = !fig;
 		}
 		shown = [];
 		list.clear();
 		for (var i = 0; i < all.length && shown.length < LIMIT; i++) {
-			if (matches(all[i], words, type, lib, fav, fig)) {
+			if (matches(all[i], words, type, lib, fav, fig, cat)) {
 				shown.push(all[i]);
 				var a = all[i];
 				var st = "";
 				for (var sr = 0; sr < (a.rating || 0); sr++) { st += "★"; }
-				list.insertItem((a.fav ? "♥ " : "") + a.name + "   · " + (a.subtype || a.type) +
+				list.insertItem((a.fav ? "♥ " : "") + a.name + "   · " + (a.category ? a.category.split("/").join(" / ") : (a.subtype || a.type)) +
 					(st ? "   " + st : ""));
 			}
 		}
 		status.text = shown.length >= LIMIT ? "Showing the first " + LIMIT + ". Type to narrow down." :
 			shown.length + " asset(s)";
+		if (noFigure) { status.text = "Select a Genesis figure in the scene to use 'Fits selected figure'."; }
 		if (shown.length) { list.currentItem = 0; showItem(0); } else { showItem(-1); }
 	}
 
@@ -152,7 +171,7 @@
 		} else {
 			preview.text = "(no preview)";
 		}
-		info.text = a.name + "\n" + (a.subtype || a.type) +
+		info.text = a.name + "\n" + (a.category ? a.category.split("/").join(" / ") : (a.subtype || a.type)) +
 			(a.product ? "\nProduct: " + a.product : "") +
 			(a.figure ? "\nFits: " + a.figure : "") + "\n" + (a.dir || "");
 		var res = [];
@@ -211,6 +230,7 @@
 	connect(libBox, "activated(int)", refresh);
 	connect(favBox, "toggled(bool)", refresh);
 	connect(figBox, "activated(int)", refresh);
+	connect(catBox, "activated(int)", refresh);
 	connect(ctxBox, "toggled(bool)", refresh);
 	try { connect(Scene, "primarySelectionChanged(DzNode*)", function () { if (ctxBox.checked) { refresh(); } }); } catch (e) { }
 	connect(list, "highlighted(int)", showItem);

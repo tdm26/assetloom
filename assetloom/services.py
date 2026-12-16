@@ -76,11 +76,20 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
             "thumb": thumb.replace("\\", "/"), "fav": bool(r.favorite), "tags": r.tags,
             "lib": libs.get(r.library_id, ""), "dir": r.dir.replace("\\", "/"),
             "rating": r.rating, "product": r.meta.get("product", ""), "figure": r.meta.get("figure", ""),
+            "category": r.meta.get("category", ""),
         })
         # big DAZ libraries: leave out empty fields to keep the file small for DAZ Script
         out[-1] = {k: v for k, v in out[-1].items() if v or k in ("id", "type", "name", "primary", "lib")}
     figures = sorted({a["figure"] for a in out if a.get("figure")})
-    data = {"version": 2, "libraries": sorted(set(libs.values())), "figures": figures, "assets": out}
+    cats: dict[str, set] = {}
+    for a in out:
+        if a.get("type") in ("daz", "poser") and a.get("subtype"):
+            cats.setdefault(a["subtype"], set())
+            if "/" in a.get("category", ""):
+                cats[a["subtype"]].add(a["category"])
+    categories = [[sub, sorted(cats[sub], key=str.lower)] for sub in sorted(cats, key=str.lower)]
+    data = {"version": 3, "libraries": sorted(set(libs.values())), "figures": figures,
+            "categories": categories, "assets": out}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
