@@ -235,3 +235,60 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
         if g:
             a.meta["gender"] = g
     return products
+
+
+DEFAULT_DAZ_DIRS = [
+    os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Documents", "My DAZ 3D Library"),
+    os.path.join(os.path.expanduser("~"), "Documents", "DAZ 3D", "Studio", "My Library"),
+    os.path.join(os.path.expanduser("~"), "Documents", "My DAZ 3D Library"),
+    os.path.join(os.path.expanduser("~"), "Documents", "DAZ 3D", "Studio", "My DAZ Connect Library"),
+    "/Users/Shared/My DAZ 3D Library",
+]
+
+
+def registry_content_dirs() -> list[str]:
+    """Content folders DAZ Studio itself uses (Content Directory Manager), read from
+    HKCU\\Software\\DAZ\\Studio4* values ContentDir0, ContentDir1... (Windows only)."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    out: list[str] = []
+    try:
+        daz = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\DAZ")
+    except OSError:
+        return []
+    i = 0
+    while True:
+        try:
+            sub = winreg.EnumKey(daz, i)
+        except OSError:
+            break
+        i += 1
+        if not sub.lower().startswith("studio"):
+            continue
+        try:
+            key = winreg.OpenKey(daz, sub)
+        except OSError:
+            continue
+        j = 0
+        while True:
+            try:
+                name, val, _t = winreg.EnumValue(key, j)
+            except OSError:
+                break
+            j += 1
+            if re.match(r"^(ContentDir|PoserDir)\d+$", name, re.I) and isinstance(val, str) and val:
+                out.append(os.path.normpath(val.replace("/", os.sep)))
+    return out
+
+
+def find_daz_content_dirs() -> list[str]:
+    """DAZ Studio's own content folders first, then the usual default places."""
+    seen, out = set(), []
+    for p in registry_content_dirs() + DEFAULT_DAZ_DIRS:
+        k = os.path.normcase(os.path.normpath(p))
+        if k not in seen and os.path.isdir(p):
+            seen.add(k)
+            out.append(p)
+    return out

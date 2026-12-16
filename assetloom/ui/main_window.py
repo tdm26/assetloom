@@ -2435,23 +2435,21 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def detect_daz_libraries(self):
-        home = os.path.expanduser("~")
-        cands = [
-            os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Documents", "My DAZ 3D Library"),
-            os.path.join(home, "Documents", "DAZ 3D", "Studio", "My Library"),
-            os.path.join(home, "Documents", "My DAZ 3D Library"),
-            "/Users/Shared/My DAZ 3D Library",
-            os.path.join(home, "Documents", "DAZ 3D", "Studio", "My DAZ Connect Library"),
-        ]
-        found = [c for c in cands if os.path.isdir(c)]
+        from .. import dazmeta
+        found = dazmeta.find_daz_content_dirs()
         if not found:
-            QMessageBox.information(self, APP_NAME, "No DAZ content library found in the usual "
-                                    "places.\nUse File > Add library folder to pick it.")
+            QMessageBox.information(self, APP_NAME, "No DAZ content library found. AssetLoom looked in "
+                                    "DAZ Studio's Content Directory Manager list and the usual places.\n"
+                                    "Use File > Add library folder to pick it.")
             return
-        for c in found:
+        known = {os.path.normcase(os.path.normpath(l["path"])) for l in self.index.libraries()}
+        new = [c for c in found if os.path.normcase(os.path.normpath(c)) not in known]
+        for c in new:
             self.index.add_library(c, kind="daz")
         self.reload_sidebar()
-        self.rescan()
+        self.statusBar().showMessage("DAZ libraries: %d found, %d new" % (len(found), len(new)), 8000)
+        if new:
+            self.rescan()
 
     def rescan(self, only: int | None = None, then=None):
         """Scan all libraries, or one. Requests made while a scan runs are queued and
@@ -2732,7 +2730,6 @@ class MainWindow(QMainWindow):
         AddonInstallDialog(path, self).exec()
 
     def daz_library_roots(self) -> list[str]:
-        home = os.path.expanduser("~")
         from .. import classify as C
         cands = [r["path"] for r in self.index.libraries() if r["kind"] == "daz"]
         for (pp,) in self.index.conn.execute(
@@ -2740,12 +2737,8 @@ class MainWindow(QMainWindow):
             root = C.daz_library_root(pp)
             if root:
                 cands.append(root)
-        cands += [
-            os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Documents", "My DAZ 3D Library"),
-            os.path.join(home, "Documents", "DAZ 3D", "Studio", "My Library"),
-            os.path.join(home, "Documents", "My DAZ 3D Library"),
-            "/Users/Shared/My DAZ 3D Library",
-        ]
+        from .. import dazmeta
+        cands += dazmeta.find_daz_content_dirs()
         out = []
         for c in cands:
             if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
@@ -2793,11 +2786,14 @@ class MainWindow(QMainWindow):
     def first_run(self):
         box = QMessageBox(self)
         box.setWindowTitle("Welcome to " + APP_NAME)
-        box.setText("Add a folder with downloaded 3D assets to build your library.\n"
-                    "AssetLoom indexes files in place and never moves them.\n\n"
-                    "You can also grab free CC0 assets from Online, or make your own with Create.")
-        add = box.addButton("Add folder...", QMessageBox.AcceptRole)
-        daz = box.addButton("Find DAZ libraries", QMessageBox.ActionRole)
+        box.setText("Use DAZ Studio? <b>Find DAZ libraries</b> adds every content folder DAZ Studio "
+                    "knows about (its Content Directory Manager list), plus the usual places.<br><br>"
+                    "Or add any folder with downloaded 3D assets. AssetLoom indexes files in place "
+                    "and never moves them. You can also grab free CC0 assets from Online, or make "
+                    "your own with Create.")
+        daz = box.addButton("Find DAZ libraries", QMessageBox.AcceptRole)
+        add = box.addButton("Add folder...", QMessageBox.ActionRole)
+        box.setDefaultButton(daz)
         onl = box.addButton("Browse online", QMessageBox.ActionRole)
         box.addButton("Later", QMessageBox.RejectRole)
         box.exec()

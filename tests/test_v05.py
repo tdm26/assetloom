@@ -171,3 +171,13 @@ def test_category_details_and_cat_query(tmp_path):
     assert [c for c, _ in d["Wardrobe"]] == ["Wardrobe/Outerwear", "Wardrobe/Shoes"]
     assert [r.name for r in ix.search('cat:"Wardrobe/Shoes"')] == ["item1"]
     assert len(ix.search("cat:Wardrobe")) == 2
+
+
+def test_find_daz_content_dirs_uses_registry(monkeypatch, tmp_path):
+    from assetloom import dazmeta
+    a, b = tmp_path / "D_DAZ", tmp_path / "Missing"
+    a.mkdir()
+    monkeypatch.setattr(dazmeta, "registry_content_dirs", lambda: [str(a), str(b), str(a)])
+    monkeypatch.setattr(dazmeta, "DEFAULT_DAZ_DIRS", [])
+    assert dazmeta.find_daz_content_dirs() == [str(a)]
+    assert isinstance(dazmeta.registry_content_dirs.__call__(), list)
