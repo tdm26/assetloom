@@ -859,7 +859,7 @@ class MainWindow(QMainWindow):
         esc.triggered.connect(self.search.clear)
         self.search.addAction(esc)
         self.search.setMinimumWidth(420)
-        self.search.textChanged.connect(lambda: self.search_timer.start())
+        self.search.textChanged.connect(self._search_typed)
         tb.addWidget(self.search)
         star = QToolButton(text="\u2606")
         star.setToolTip("Save this search")
@@ -1143,6 +1143,13 @@ class MainWindow(QMainWindow):
                 pass
             it.setData(Qt.UserRole, r.id)
             self.created_list.addItem(it)
+
+    def _search_typed(self, text):
+        # the toolbar search is for your own library: typing there from Online/Create
+        # jumps back to Local so the results are actually visible
+        if text and self.stack.currentIndex() != 0:
+            self.show_page(0)
+        self.search_timer.start()
 
     def show_page(self, i: int):
         if i == 1 and self.online_win is None:

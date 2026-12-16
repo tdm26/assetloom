@@ -480,6 +480,13 @@ class CreateModelDialog(QDialog):
             self.viewer.setMinimumSize(380, 380)
             lay.addWidget(self.viewer, 1)
         self._mode()
+        # live preview: rebuild the mesh a moment after any change (like Create texture)
+        self.live = QTimer(self, singleShot=True, interval=300, timeout=lambda: self._preview(quiet=True))
+        for sig in (self.mode.currentIndexChanged, self.prim.currentIndexChanged,
+                    self.size.valueChanged, self.depth.valueChanged, self.detail.valueChanged,
+                    self.mat.currentIndexChanged, self.image.edit.textChanged):
+            sig.connect(lambda *_: self.live.start())
+        self.live.start()
 
     def _mode(self):
         m = self.mode.currentIndex()
@@ -516,16 +523,20 @@ class CreateModelDialog(QDialog):
             maps = {"basecolor": self.image.text()}
         return maps
 
-    def _preview(self):
+    def _preview(self, quiet: bool = False):
         if self.viewer is None or self.viewer.view is None:
             return
         from .viewer import Part
         try:
             pos, nor, uv, idx = self._mesh().arrays()
+            maps = self._maps()
         except Exception as exc:
-            QMessageBox.warning(self, "Create model", str(exc))
+            if not quiet:
+                QMessageBox.warning(self, "Create model", str(exc))
             return
-        self.viewer.view.set_content([Part(pos, nor, uv, idx)], self._maps(), None)
+        self.viewer.view.set_content([Part(pos, nor, uv, idx)], maps, None)
+        if hasattr(self.viewer, "info"):
+            self.viewer.info.setText("Preview: %s triangles" % f"{len(idx) // 3:,}")
 
     def _save(self):
         try:

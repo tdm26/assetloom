@@ -170,8 +170,27 @@ class OnlineWindow(QDialog):
         if token != self.token:
             return
         if isinstance(res, Exception):
-            self.status.setText("Couldn't reach the library: %s" % res)
+            name = self._src().name
+            msg = str(res)
+            if "403" in msg or "Forbidden" in msg or "proxy" in msg.lower():
+                why = "Your network or firewall blocked it."
+            elif "timed out" in msg.lower() or "timeout" in msg.lower():
+                why = "It took too long to answer."
+            elif "getaddrinfo" in msg or "Name or service" in msg or "urlopen error" in msg:
+                why = "Check your internet connection."
+            else:
+                why = "The site may be down for a moment."
+            self.status.setText("Couldn't reach %s. %s Press Search to try again." % (name, why))
+            self.status.setToolTip(msg)
+            it = QListWidgetItem("Couldn't reach %s.\n%s" % (name, why))
+            it.setFlags(Qt.NoItemFlags)
+            self.grid.addItem(it)
             return
+        self.status.setToolTip("")
+        if not res:
+            it = QListWidgetItem("Nothing found. Try a shorter word, or another type.")
+            it.setFlags(Qt.NoItemFlags)
+            self.grid.addItem(it)
         self.status.setText("%d results" % len(res))
         ph = QPixmap(150, 150)
         ph.fill(QColor(45, 45, 45))
