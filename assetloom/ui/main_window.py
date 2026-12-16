@@ -12,7 +12,7 @@ from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject,
                             QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
                            QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
@@ -46,6 +46,72 @@ ASSET_MIME = "application/x-assetloom-ids"
 STATUS_STICKY = ("Sent", "Cloud", "Team", "Rendered", "Moved", "Published", "Exported", "Copied",
                  "Added", "Building", "Search", "Created", "Indexed", "Rated", "Tagged",
                  "Watching", "Update")
+
+
+class FlowLayout(QLayout):
+    """Lays widgets out left to right and wraps to a new line when out of room."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._do(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for it in self._items:
+            size = size.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do(self, rect, test):
+        x, y, line = rect.x(), rect.y(), 0
+        sp = self.spacing()
+        for it in self._items:
+            if it.widget() is not None and not it.widget().isVisibleTo(it.widget().parentWidget()):
+                continue
+            hint = it.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line > 0:
+                x, y, line = rect.x(), y + line + sp, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + sp
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
+
+def _breakable(path: str) -> str:
+    """HTML-escape a path and let it wrap after each slash."""
+    import html as _h
+    return _h.escape(path).replace("/", "/\u200b").replace("\\", "\\\u200b")
 
 
 def stars(n: int) -> str:
@@ -927,7 +993,6 @@ class MainWindow(QMainWindow):
         self.folder_search.textChanged.connect(lambda: self.search_timer.start())
         top.addWidget(self.folder_search)
         lay.addLayout(top)
-        row = QHBoxLayout()
         self.type_combo = QComboBox()
         for key, label in ((None, "Type: Any"), ("material", "Texture"), ("model", "Model"),
                            ("hdri", "HDRI"), ("image", "Image"), ("daz", "DAZ"),
@@ -964,10 +1029,11 @@ class MainWindow(QMainWindow):
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
         self.reset_btn.clicked.connect(self.reset_filters)
+        holder = QWidget()
+        row = FlowLayout(holder, spacing=6)   # wraps onto a second line on small screens
         for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo,
                   self.ext_combo, self.tile_combo, self.reset_btn):
             row.addWidget(w)
-        row.addStretch(1)
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
                            ("type", "Type"), ("recent", "Recently used"), ("rating", "Rating"),
@@ -975,8 +1041,9 @@ class MainWindow(QMainWindow):
             self.sort_combo.addItem(label, key)
         self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
         self.sort_combo.currentIndexChanged.connect(self.refresh)
+        self.sort_combo.setToolTip("Sort by")
         row.addWidget(self.sort_combo)
-        lay.addLayout(row)
+        lay.addWidget(holder)
         return bar
 
     def reset_filters(self):
@@ -1290,6 +1357,9 @@ class MainWindow(QMainWindow):
                            ("Formats", self.d_formats), ("Tiling", self.d_tile),
                            ("Source", self.d_src), ("Product", self.d_product),
                            ("Fits", self.d_figure)):
+            # long paths must wrap, not widen the panel and push buttons off screen
+            wid.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            wid.setMinimumWidth(50)
             form.addRow(label, wid)
         self.d_form = form
         self.d_tags = QLineEdit(placeholderText="tags, comma separated")
@@ -1909,7 +1979,8 @@ class MainWindow(QMainWindow):
         self.b_daz.setEnabled(r.type in DAZ_TYPES)
         self.d_name.setText(r.name)
         noun = {"material": "Texture"}.get(r.type, TYPE_NOUN.get(r.type, r.type))
-        bits = [noun + ((" / " + r.subtype) if r.subtype and r.type != "image" else "")]
+        cat = (r.meta or {}).get("category") or r.subtype
+        bits = [noun + ((" / " + cat.replace("/", " / ")) if cat and r.type != "image" else "")]
         if r.resolution:
             bits.append(r.resolution)
         bits.append("%d File%s" % (len(r.files), "" if len(r.files) == 1 else "s"))
@@ -1926,7 +1997,8 @@ class MainWindow(QMainWindow):
         self.d_res_combo.blockSignals(False)
         self.model.drag_resolution = self.d_res_combo.currentData() or ""
         self.d_res_row.setVisible(self.d_res_combo.count() > 1)
-        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.primary_path, r.dir))
+        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (
+            r.primary_path, _breakable(r.dir)))
         self.d_maps.setText(", ".join(MAP_LABELS.get(m, m) for m in sorted(r.maps)) or "-")
         self.d_size.setText(human_size(r.size))
         self.d_formats.setText(", ".join(f[1:].upper() for f in r.formats) or "-")
@@ -2659,7 +2731,7 @@ class MainWindow(QMainWindow):
         self.d_name.setText(r.name)
         self.d_sub.setText("DAZ product \u00b7 %d items%s" % (
             m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
-        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, r.dir))
+        self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, _breakable(r.dir)))
         self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
         self.d_size.setText(human_size(r.size))
         self.d_formats.setText("DUF")
