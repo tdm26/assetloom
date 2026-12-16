@@ -64,7 +64,11 @@ for p in range(nprod):
         png(os.path.join(root, rel) + ".png", 91, col, nm)
         if k % 3 == 0:
             png(os.path.join(root, base, nm + ".tip.png"), 256, col, nm)
-        assets.append((rel, ctype2)); count += 1
+        ct_item = ctype2
+        if ctype2 == "Follower/Wardrobe/Dress":   # real products mix wardrobe kinds
+            ct_item = "Follower/Wardrobe/" + {"Skirt": "Pants", "Top": "Shirt", "Boots": "Shoe",
+                                              "Jacket": "Outerwear"}.get(nm.split()[0], "Dress")
+        assets.append((rel, ct_item)); count += 1
     # a data/ support file
     dd = os.path.join(root, "data", vendor, pname.replace(" ", "")); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, "mesh.dsf"), "w").write("{}")
