@@ -608,7 +608,10 @@ class DazInstallDialog(QDialog):
             ".duf content, import models with the right scale, set HDRIs as the environment.\n"
             "\u2022 AssetLoom Listener: double-click once per DAZ session. Then Send to DAZ and "
             "dragging tiles onto the DAZ window load straight into your scene.\n"
-            "\u2022 AssetLoom Import Queue: loads whatever is waiting, on demand.", wordWrap=True))
+            "\u2022 AssetLoom Import Queue: loads whatever is waiting, on demand.\n"
+            "\u2022 AssetLoom Send to Blender: sends the saved scene to Blender (Diffeomorphic).\n"
+            "\u2022 AssetLoom Self-Test: checks the setup and writes a report (Help menu opens it).",
+            wordWrap=True))
         self.roots = QComboBox()
         for r in main.daz_library_roots():
             self.roots.addItem(r, r)
@@ -825,9 +828,14 @@ class MainWindow(QMainWindow):
         self.rescan_btn.clicked.connect(lambda: self.rescan())
         tb.addWidget(self.rescan_btn)
         tb.addSeparator()
-        self.search = QLineEdit(placeholderText="Search all assets...  try: oak type:material "
-                                                "res:4k has:normal -dirty")
+        self.search = QLineEdit(placeholderText="Search all assets...  try: hair figure:g9 rating>=4  "
+                                                "or  oak type:material res:4k")
         self.search.setClearButtonEnabled(True)
+        esc = QAction(self.search)
+        esc.setShortcut(QKeySequence(Qt.Key_Escape))
+        esc.setShortcutContext(Qt.WidgetShortcut)
+        esc.triggered.connect(self.search.clear)
+        self.search.addAction(esc)
         self.search.setMinimumWidth(420)
         self.search.textChanged.connect(lambda: self.search_timer.start())
         tb.addWidget(self.search)
@@ -985,7 +993,13 @@ class MainWindow(QMainWindow):
         self.view.setLayoutMode(QListView.Batched)
         self.view.setBatchSize(200)
         self.view.selectionModel().currentChanged.connect(lambda cur, _p: self.show_details(cur))
-        self.view.doubleClicked.connect(self._default_action)
+        self.view.activated.connect(self._default_action)     # double-click or Enter
+        self.empty_label = QLabel(self.view.viewport())
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        self.empty_label.setStyleSheet("color:#888; font-size:14px")
+        self.empty_label.setTextFormat(Qt.RichText)
+        self.empty_label.linkActivated.connect(self._empty_link)
+        self.empty_label.hide()
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._grid_menu)
         self.view.setToolTip("")
@@ -1628,6 +1642,7 @@ class MainWindow(QMainWindow):
             self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
         self._update_crumbs(bool(text_all))
         self._update_status()
+        self._update_empty(bool(text_all or text_folder))
 
     def _update_crumbs(self, global_search=False):
         link = '<a style="color:#ccc;text-decoration:none" href="%s">%s</a>'
@@ -2018,6 +2033,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ send
     def send_selected(self, host: str):
+        sel = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
+        if any(r is not None and r.type == "product" for r in sel):
+            QMessageBox.information(self, APP_NAME, "That's a whole product. Double-click it to see "
+                                    "its items, then send the ones you want.")
+            return
         self.send_rows(self.selected_rows(), host)
 
     def send_rows(self, rows, host: str):
@@ -2614,6 +2634,40 @@ class MainWindow(QMainWindow):
                 it = QListWidgetItem("%s   \u00b7 %s" % (x.name, x.subtype))
                 it.setData(Qt.UserRole, x.primary_path)
                 self.d_files.addItem(it)
+
+    def _update_empty(self, searching=False):
+        if self.model.rowCount():
+            self.empty_label.hide()
+            return
+        link = '<a style="color:#d9822b" href="%s">%s</a>'
+        if not self.index.counts():
+            txt = ("Your library is empty.<br><br>%s &nbsp; \u00b7 &nbsp; %s &nbsp; \u00b7 &nbsp; %s" % (
+                link % ("add", "Add a folder"), link % ("daz", "Find DAZ libraries"),
+                link % ("online", "Browse online")))
+        else:
+            txt = "Nothing matches %s.<br><br>%s" % (
+                "this search" if searching else "these filters",
+                link % ("reset", "Clear search and filters"))
+        self.empty_label.setText(txt)
+        self.empty_label.resize(self.view.viewport().size())
+        self.empty_label.show()
+
+    def _empty_link(self, href):
+        if href == "add":
+            self.add_library()
+        elif href == "daz":
+            self.detect_daz_libraries()
+        elif href == "online":
+            self.show_page(1)
+        else:
+            self.search.clear()
+            self.filter = self._blank_filter()
+            self.reset_filters()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "empty_label") and self.empty_label.isVisible():
+            self.empty_label.resize(self.view.viewport().size())
 
     def _product_link(self, href):
         if href == "open" and self.current is not None and self.current.type == "product":

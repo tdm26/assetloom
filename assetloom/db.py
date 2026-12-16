@@ -297,9 +297,18 @@ class Index:
         for gd in q.genders:
             where.append("LOWER(json_extract(a.meta, '$.gender')) = ?")
             args.append(gd.lower())
+        from .dazmeta import figure_from_text
         for f in figs:
-            where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
-            args.append("%" + f.lower().replace("genesis", "genesis ").replace("  ", " ").strip() + "%")
+            canon = figure_from_text(f)          # g9, g8f, genesis9, "genesis 8 female"...
+            if canon and (canon.endswith(("Female", "Male")) or canon == "Genesis 9"):
+                where.append("json_extract(a.meta, '$.figure') = ?")
+                args.append(canon)
+            elif canon:                          # "genesis 8": both genders and 8.1
+                where.append("json_extract(a.meta, '$.figure') LIKE ?")
+                args.append(canon + "%")
+            else:
+                where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
+                args.append("%" + f.lower() + "%")
         for pr in q.products:
             where.append("(LOWER(json_extract(a.meta, '$.product')) LIKE ? OR json_extract(a.meta, '$.sku') = ?)")
             args += ["%" + pr.lower() + "%", pr]

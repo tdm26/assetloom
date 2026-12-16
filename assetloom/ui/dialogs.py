@@ -599,6 +599,11 @@ SEARCH_HELP = """
 <tr><td><b>for:blender</b> / <b>for:daz</b></td><td>what Blender or DAZ Studio can load
 (<b>for:blender-only</b>, <b>for:daz-only</b> for what only one of them can)</td></tr>
 <tr><td><b>is:tileable</b></td><td>seamless textures</td></tr>
+<tr><td><b>figure:g9</b> figure:g8f figure:"genesis 8"</td><td>DAZ content made for a figure</td></tr>
+<tr><td><b>gender:female</b> gender:male</td><td>DAZ content for female / male figures</td></tr>
+<tr><td><b>product:"Toon Dino"</b> product:12345</td><td>DAZ product name or SKU</td></tr>
+<tr><td><b>store:"daz 3d"</b></td><td>where the product came from</td></tr>
+<tr><td><b>rating&gt;=4</b> stars:5</td><td>your star rating</td></tr>
 <tr><td><b>type:image</b></td><td>loose images and single maps</td></tr>
 <tr><td><b>"red brick"</b></td><td>exact phrase</td></tr>
 <tr><td><b>-dirty</b></td><td>exclude a word</td></tr>
