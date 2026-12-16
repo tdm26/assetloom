@@ -390,6 +390,7 @@ class Index:
         add = [t.strip() for t in add if t.strip()]
         rem = {t.strip().lower() for t in remove if t.strip()}
         n = 0
+        changed: list[tuple[str, str]] = []
         for aid in asset_ids:
             r = self.conn.execute("SELECT tags FROM user_data WHERE asset_id=?", (aid,)).fetchone()
             cur = [t.strip() for t in ((r[0] if r else "") or "").split(",") if t.strip()]
@@ -400,9 +401,28 @@ class Index:
                     new.append(t)
                     low.add(t.lower())
             if new != cur:
-                self.set_tags(aid, ", ".join(new))
+                changed.append((", ".join(new), aid))
                 n += 1
+        self.set_many_tags(changed)
         return n
+
+    def set_many_tags(self, pairs) -> None:
+        """[(tags, asset_id), ...] in one transaction and one search-index pass."""
+        pairs = [(", ".join(t.strip() for t in tags.split(",") if t.strip()), aid) for tags, aid in pairs]
+        if not pairs:
+            return
+        with self.conn:
+            for _t, aid in pairs:
+                self._ensure_user(aid)
+            self.conn.executemany("UPDATE user_data SET tags=? WHERE asset_id=?", pairs)
+            self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _ids(id TEXT PRIMARY KEY)")
+            self.conn.execute("DELETE FROM _ids")
+            self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", [(a,) for _t, a in pairs])
+            self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
+            self.conn.execute(
+                "INSERT INTO assets_fts SELECT a.id, a.name, a.subtype, a.dir, COALESCE(u.tags, '') "
+                "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+                "WHERE a.id IN (SELECT id FROM _ids)")
 
     def all_tags(self) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}

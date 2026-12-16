@@ -87,6 +87,7 @@ def merge_state(index, state: dict, tags_only_union: bool = True) -> dict:
     """
     key_to_id, _ = _key_maps(index)
     stats = {"assets": 0, "collections": 0, "searches": 0, "unmatched": 0}
+    tag_updates = []
     for k, d in (state.get("assets") or {}).items():
         aid = key_to_id.get(k)
         if not aid:
@@ -100,8 +101,9 @@ def merge_state(index, state: dict, tags_only_union: bool = True) -> dict:
         mine = [t.strip() for t in cur.tags.split(",") if t.strip()]
         merged = mine + [t for t in theirs if t.lower() not in {m.lower() for m in mine}]
         if merged != mine:
-            index.set_tags(aid, ", ".join(merged))
+            tag_updates.append((", ".join(merged), aid))
             stats["assets"] += 1
+    index.set_many_tags(tag_updates)
     for name, c in (state.get("collections") or {}).items():
         cid = index.add_collection(name, c.get("color", "#d9822b"))
         ids = [key_to_id[k] for k in c.get("items", []) if k in key_to_id]
