@@ -151,3 +151,23 @@ def test_daz_connect_cloud_products(tmp_path):
     assert d.meta["sku"] == "47939" and d.meta["figure"] == "Genesis 8 Female"
     assert "Daz Connect" in d.meta["product"]
     assert "Mesh" not in assets
+
+
+def test_category_details_and_cat_query(tmp_path):
+    from assetloom.db import Index
+    from assetloom.scanner import Asset
+    ix = Index(str(tmp_path / "l.sqlite"))
+    lib = ix.add_library(str(tmp_path), "L")
+    items = []
+    for i, cat in enumerate(["Wardrobe/Outerwear", "Wardrobe/Shoes", "Hair/Long"]):
+        f = tmp_path / ("x%d.duf" % i)
+        f.write_text("{}")
+        a = Asset(type="daz", name="item%d" % i, root=str(tmp_path), dir=str(tmp_path),
+                  primary=str(f), files=[str(f)], subtype=cat.split("/")[0])
+        a.meta["category"] = cat
+        items.append(a)
+    ix.replace_library_assets(lib, items)
+    d = ix.category_details("daz")
+    assert [c for c, _ in d["Wardrobe"]] == ["Wardrobe/Outerwear", "Wardrobe/Shoes"]
+    assert [r.name for r in ix.search('cat:"Wardrobe/Shoes"')] == ["item1"]
+    assert len(ix.search("cat:Wardrobe")) == 2

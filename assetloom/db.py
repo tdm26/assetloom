@@ -233,8 +233,10 @@ class Index:
             args += types
         subs = ([subtype] if subtype else []) + q.subtypes
         if subs:
-            where.append("(" + " OR ".join("a.subtype LIKE ?" for _ in subs) + ")")
-            args += ["%" + x + "%" for x in subs]
+            where.append("(" + " OR ".join(
+                "a.subtype LIKE ? OR json_extract(a.meta, '$.category') LIKE ?" for _ in subs) + ")")
+            for x in subs:
+                args += ["%" + x + "%"] * 2
         exts = ([ext] if ext else []) + q.exts
         if exts:
             where.append("(" + " OR ".join("(' ' || a.exts || ' ') LIKE ?" for _ in exts) + ")")
@@ -353,6 +355,15 @@ class Index:
         return [(r[0], r[1]) for r in self.conn.execute(
             "SELECT subtype, COUNT(*) FROM assets WHERE type=? AND subtype != '' "
             "GROUP BY subtype ORDER BY subtype", (type_,))]
+
+    def category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
+        """DAZ product categories under each subtype: {'Wardrobe': [('Wardrobe/Outerwear', 12)]}."""
+        out: dict[str, list[tuple[str, int]]] = {}
+        for sub, cat, n in self.conn.execute(
+                "SELECT subtype, json_extract(meta, '$.category') AS c, COUNT(*) FROM assets "
+                "WHERE type=? AND c LIKE '%/%' GROUP BY subtype, c ORDER BY c COLLATE NOCASE", (type_,)):
+            out.setdefault(sub, []).append((cat, n))
+        return out
 
     def extensions(self) -> list[str]:
         exts: set[str] = set()

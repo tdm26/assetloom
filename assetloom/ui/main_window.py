@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+from collections import OrderedDict
 import shutil
 import sys
 import zipfile
 
 from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject, QRect,
-                            QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
+                            QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
                            QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
@@ -177,11 +178,18 @@ class _ThumbSignals(QObject):
 
 
 class ThumbJob(QRunnable):
-    def __init__(self, row: Row, size: int, signals: _ThumbSignals):
+    def __init__(self, row: Row, size: int, signals: _ThumbSignals, model=None):
         super().__init__()
-        self.row, self.size, self.signals = row, size, signals
+        self.row, self.size, self.signals, self.model = row, size, signals, model
 
     def run(self):
+        m = self.model
+        i = m.pos.get(self.row.id) if m is not None else 0
+        lo, hi = m.window if m is not None else (0, 1 << 30)
+        if i is None or not (lo - 300 <= i <= hi + 300):
+            # scrolled past / filtered away before we got to it: skip the work
+            self.signals.done.emit(self.row.id, "-")
+            return
         try:
             p = thumbs.make_thumbnail(self.row, config.THUMB_DIR, self.size)
         except Exception:
@@ -197,8 +205,10 @@ class AssetModel(QAbstractListModel):
         super().__init__(parent)
         self.rows: list[Row] = []
         self.pos: dict[str, int] = {}
-        self.icons: dict[str, QIcon] = {}
+        self.icons: "OrderedDict[str, QIcon]" = OrderedDict()   # LRU, capped (27k icons = GBs)
         self.requested: set[str] = set()
+        self._prio = 0
+        self.window = (0, 1 << 30)     # rows on screen, set by the view as it scrolls
         self.pool = QThreadPool.globalInstance()
         self.signals = _ThumbSignals()
         self.signals.done.connect(self._thumb_ready)
@@ -228,8 +238,11 @@ class AssetModel(QAbstractListModel):
             if icon is None:
                 if r.id not in self.requested:
                     self.requested.add(r.id)
-                    self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals))
+                    # newest request first: the tiles on screen now beat ones scrolled past
+                    self._prio = min(self._prio + 1, 2 ** 30)
+                    self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
                 return self.blank
+            self.icons.move_to_end(r.id)
             return icon
         if role == Qt.ToolTipRole:
             import html as _h
@@ -255,12 +268,20 @@ class AssetModel(QAbstractListModel):
             return card_subtitle(r)
         return None
 
+    ICON_CACHE = 3000
+
     def _thumb_ready(self, asset_id: str, path: str):
+        if path == "-":           # skipped: ask again if it comes back into view
+            self.requested.discard(asset_id)
+            return
         if path:
             pm = QPixmap(path)
             icon = QIcon(pm)
             icon.addPixmap(pm, QIcon.Selected)    # no blue/orange tint on selected tiles
             self.icons[asset_id] = icon
+            while len(self.icons) > self.ICON_CACHE:
+                old, _ = self.icons.popitem(last=False)
+                self.requested.discard(old)
         i = self.pos.get(asset_id)
         if i is not None:
             ix = self.index(i)
@@ -981,6 +1002,8 @@ class MainWindow(QMainWindow):
         self.model = AssetModel(self)
         self.view = AssetView(self)
         self.view.setModel(self.model)
+        self._win_timer = QTimer(self, singleShot=True, interval=30, timeout=self._update_window)
+        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._win_timer.start())
         self.view.setItemDelegate(CardDelegate(self.view))
         self.view.setMouseTracking(True)
         self.view.setViewMode(QListView.IconMode)
@@ -1339,6 +1362,18 @@ class MainWindow(QMainWindow):
             self.d_preview.setText("No preview\n" + str(exc)[:80])
 
     # ------------------------------------------------------------ sidebar
+    def _update_window(self):
+        """Tell the thumbnail jobs which rows are on screen, so a fast scroll doesn't
+        leave thousands of off-screen thumbnails queued ahead of the visible ones."""
+        vp = self.view.viewport().rect()
+        top = self.view.indexAt(vp.topLeft() + QPoint(4, 4)).row()
+        bot = self.view.indexAt(QPoint(vp.right() - 4, vp.bottom() - 4)).row()
+        if top < 0:
+            top = 0
+        if bot < 0:
+            bot = top + 400
+        self.model.window = (top, bot)
+
     def reload_sidebar(self):
         sel = self.tree.selectedItems()
         keep = sel[0].data(0, Qt.UserRole) if sel else ("all", None)
@@ -1356,8 +1391,15 @@ class MainWindow(QMainWindow):
             it = QTreeWidgetItem(lib, ["%s  (%d)" % (label, counts.get(t, 0))])
             it.setData(0, Qt.UserRole, ("type", t))
             if t in ("daz", "poser"):
+                details = self.index.category_details(t)
                 for sub, n in self.index.subtypes(t):
-                    QTreeWidgetItem(it, ["%s  (%d)" % (sub, n)]).setData(0, Qt.UserRole, ("sub", (t, sub)))
+                    si = QTreeWidgetItem(it, ["%s  (%d)" % (sub, n)])
+                    si.setData(0, Qt.UserRole, ("sub", (t, sub)))
+                    for cat, cn in details.get(sub, []):   # Smart-Content style second level
+                        leaf = cat.split("/", 1)[1] if "/" in cat else cat
+                        ci = QTreeWidgetItem(si, ["%s  (%d)" % (leaf, cn)])
+                        ci.setToolTip(0, cat)
+                        ci.setData(0, Qt.UserRole, ("extra", 'cat:"%s"' % cat.replace('"', "")))
         daz_top = None
         figs = self.index.daz_groups("figure")
         prods = self.index.daz_groups("product")
