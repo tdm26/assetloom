@@ -646,7 +646,7 @@ def group_products_fast(index, ids):
             primary_path=img or "", files=[], maps={}, formats=[], exts=[], preview=img,
             resolution="", size=g["size"], mtime=g["mtime"], meta=meta,
             favorite=g["fav"], tags="", rating=g["rating"]))
-    cards.sort(key=lambda c: c.name.lower())
+    cards.sort(key=lambda c: (not c.name.strip(' !_-.#@~+*()[]'), c.name.strip(' !_-.#@~+*()[]').lower()))
     _tell_twins_apart(cards)
     return cards + index.get_many(other_ids)
 
@@ -687,7 +687,7 @@ def group_products(rows):
             mtime=max(x.mtime for x in items), meta=meta,
             favorite=any(x.favorite for x in items), tags="",
             rating=max((x.rating for x in items), default=0)))
-    cards.sort(key=lambda c: c.name.lower())
+    cards.sort(key=lambda c: (not c.name.strip(' !_-.#@~+*()[]'), c.name.strip(' !_-.#@~+*()[]').lower()))
     _tell_twins_apart(cards)
     return cards + out
 

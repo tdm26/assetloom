@@ -150,6 +150,20 @@ def _val(el, tag):
     return (x.get("VALUE") or "").strip() if x is not None else ""
 
 
+_STORES = {"daz_3d": "DAZ 3D", "daz 3d": "DAZ 3D", "local user": "Local user", "renderhub": "RenderHub",
+           "renderosity": "Renderosity", "renderotica": "Renderotica"}
+
+
+def _store_name(store: str) -> str:
+    """'https://www.renderhub.com/...' -> 'RenderHub', 'DAZ_3D' -> 'DAZ 3D'."""
+    s = (store or "").strip()
+    m = re.match(r"(?i)^(?:https?://)?(?:www\.)?([a-z0-9\-]+)\.[a-z]{2,}(?:[/:]|$)", s)
+    if m:
+        s = m.group(1)
+        return _STORES.get(s.lower(), s[:1].upper() + s[1:])
+    return _STORES.get(s.lower(), s)
+
+
 def parse_dsx(path: str) -> dict | None:
     """Read one Runtime/Support product file. Real files look like
     <ContentDBInstall><Products><Product VALUE="name"><StoreID/><ProductToken/><Artists/>
@@ -168,7 +182,7 @@ def parse_dsx(path: str) -> dict | None:
     info = {
         "product": name,
         "sku": _val(root, "ProductToken") or (m.group(2) if m else ""),
-        "store": {"DAZ_3D": "DAZ 3D", "LOCAL USER": "Local user"}.get(store, store),
+        "store": _store_name(store),
         "artists": [a.get("VALUE", "") for a in root.iter("Artist") if a.get("VALUE")],
         "assets": {},
     }

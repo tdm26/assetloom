@@ -533,3 +533,20 @@ def test_same_library_in_two_places_is_shown_once(tmp_path):
     assert {r.library_id for r in ix.search("", hide_copies=True)} == {b}
     ix.remove_library(b)                                   # main gone: the other shows again
     assert {r.library_id for r in ix.search("", hide_copies=True)} == {a}
+
+
+def test_names_sort_by_letters_and_store_urls_are_names(tmp_path):
+    from assetloom.db import Index
+    from assetloom.services import rescan_library
+    from assetloom.dazmeta import _store_name
+    for n in ("!", "!Read Me", "_Zeta", "Alpha", "beta"):
+        p = tmp_path / "Lib" / "Props" / (n + ".duf")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"asset_info":{"type":"prop"}}')
+    ix = Index(str(tmp_path / "db.sqlite"))
+    rescan_library(ix, ix.add_library(str(tmp_path / "Lib")))
+    assert [r.name for r in ix.search("", sort="name")] == ["Alpha", "Beta", "!Read Me", "Zeta", "!"]
+    assert "ix_assets_sortname" in " ".join(str(tuple(r)) for r in ix.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM assets a ORDER BY " + __import__("assetloom.db").db.NAME_ORDER))
+    assert _store_name("https://www.renderhub.com/x") == "RenderHub"
+    assert _store_name("DAZ_3D") == "DAZ 3D" and _store_name("Daz_IMC") == "Daz_IMC"

@@ -4,6 +4,12 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.7
+
+- **Sorting by name ignores "!" and "_" in front.** The grid no longer opens on a wall of
+  "!" read-me tiles; a name that is only punctuation goes to the end.
+- **Store names are tidy**: "https://www.renderhub.com/..." shows as "RenderHub" (after a rescan).
+
 ## New in 0.6.6
 
 - **The same library in two places is shown once.** If you added your DAZ library from a new

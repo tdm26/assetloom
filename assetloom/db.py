@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS ix_assets_type ON assets(type);
 CREATE INDEX IF NOT EXISTS ix_assets_lib ON assets(library_id);
 CREATE INDEX IF NOT EXISTS ix_assets_name ON assets(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS ix_assets_sortname ON assets((ltrim(name, ' !_-.#@~+*()[]') = ''), ltrim(name, ' !_-.#@~+*()[]') COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS ix_assets_libdir ON assets(library_id, dir);
 CREATE INDEX IF NOT EXISTS ix_assets_typesub ON assets(type, subtype);
 -- DAZ facts live in the meta JSON; these make the sidebar counts instant on huge libraries
@@ -109,6 +110,10 @@ WORKS_WITH_SQL = {
     "blender_only": "(%s AND NOT %s)" % (_BL, _DZ),
     "daz_only": "(%s AND NOT %s)" % (_DZ, _BL),
 }
+
+
+# "!Read Me" and "_Start Here" sort by their letters; a name that is only "!" goes last
+NAME_ORDER = ("(ltrim(a.name, ' !_-.#@~+*()[]') = ''), ltrim(a.name, ' !_-.#@~+*()[]') COLLATE NOCASE")
 
 
 @dataclass
@@ -513,7 +518,7 @@ class Index:
             where.append("a.id IN (SELECT asset_id FROM asset_copies)")
         elif q.copies is False or (hide_copies and q.copies is None):
             where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
-        order = {"name": "a.name COLLATE NOCASE", "newest": "a.mtime DESC",
+        order = {"name": NAME_ORDER, "newest": "a.mtime DESC",
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
                  "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
