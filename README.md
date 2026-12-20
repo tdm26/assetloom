@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.14
+
+- **The colour pass picks up where it stopped.** "Analyzing library" (which makes
+  `color:` searches work) used to start only after a scan, so closing the app half
+  way left it unfinished. It now carries on by itself shortly after start.
+- **A hidden copy of a library is not analysed a second time.** With the same library
+  on a drive and on a server, only the main copy's pictures are read.
+
 ## New in 0.6.13
 
 - **No more rescans that start by themselves over and over.** On some PCs a scan was

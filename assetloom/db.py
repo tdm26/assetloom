@@ -893,7 +893,9 @@ class Index:
         return [r[0] for r in self.conn.execute(
             "SELECT a.id FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id "
             "LEFT JOIN asset_props p ON p.asset_id = a.id "
-            "WHERE c.asset_id IS NULL OR (a.type IN ('material','image') AND p.asset_id IS NULL) "
+            "WHERE (c.asset_id IS NULL OR (a.type IN ('material','image') AND p.asset_id IS NULL)) "
+            # a hidden copy of another library has the same pictures: don't read them twice
+            "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) "
             "ORDER BY a.type IN ('daz','poser'), a.name COLLATE NOCASE")]
 
     def set_tileable(self, asset_id: str, tileable: bool | None) -> None:

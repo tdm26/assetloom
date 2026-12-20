@@ -738,3 +738,19 @@ def test_scan_reports_how_much_changed_and_lazy_search_keeps_order(tmp_path):
             plain = [r.id for r in ix.search(text, sort=sort)]
             assert ix.search(text, sort=sort, lazy=True).ids == plain
     assert ix.search("nothing-like-this", lazy=True).ids == []
+
+
+def test_hidden_copy_of_a_library_is_not_analysed_again(tmp_path):
+    from PIL import Image
+    ix = Index(str(tmp_path / "m.sqlite"))
+    libs = []
+    for name in ("Main", "Copy"):
+        root = tmp_path / name; root.mkdir()
+        for n in ("One", "Two"):
+            Image.new("RGB", (8, 8), "red").save(root / (n + ".png"))
+        libs.append(ix.add_library(str(root)))
+        ix.replace_library_assets(libs[-1], scan_root(str(root)))
+    assert len(ix.unanalyzed_ids()) == 4
+    ix.conn.execute("UPDATE libraries SET mirror_of=? WHERE id=?", (libs[0], libs[1])); ix.conn.commit()
+    todo = ix.get_many(ix.unanalyzed_ids())
+    assert len(todo) == 2 and {r.library_id for r in todo} == {libs[0]}

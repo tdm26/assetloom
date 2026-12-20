@@ -223,6 +223,7 @@ class AnalyzeWorker(QThread):
     def run(self):
         idx = Index(config.DB_PATH)
         todo = idx.unanalyzed_ids()
+        applog.log("analysis: %d items to look at" % len(todo))
         done = 0
         for start in range(0, len(todo), 200):
             if self._stop:
@@ -1020,6 +1021,7 @@ class MainWindow(QMainWindow):
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
         QTimer.singleShot(8000, self.rescan_after_update)
+        QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
@@ -2782,6 +2784,20 @@ class MainWindow(QMainWindow):
         if not changed and self._analyzed_once:
             self._set_progress(None)
             return
+        self.start_analyze()
+
+    def resume_analyze(self):
+        """At start: carry on with the colour pass an earlier run did not finish."""
+        if self._analyzed_once or (self.scan_worker and self.scan_worker.isRunning()):
+            return
+        left = self.index.conn.execute(
+            "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
+            "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
+        if left:
+            applog.log("resuming library analysis")
+            self.start_analyze()
+
+    def start_analyze(self):
         self._analyzed_once = True
         if self.analyze_worker and self.analyze_worker.isRunning():
             self.analyze_worker.wait(2000)
