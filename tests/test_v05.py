@@ -550,3 +550,24 @@ def test_names_sort_by_letters_and_store_urls_are_names(tmp_path):
         "EXPLAIN QUERY PLAN SELECT id FROM assets a ORDER BY " + __import__("assetloom.db").db.NAME_ORDER))
     assert _store_name("https://www.renderhub.com/x") == "RenderHub"
     assert _store_name("DAZ_3D") == "DAZ 3D" and _store_name("Daz_IMC") == "Daz_IMC"
+
+
+def test_watcher_ignores_reads_and_skips_big_network_libraries(tmp_path, monkeypatch):
+    import time, types
+    from assetloom import watcher as W
+    old = tmp_path / "old.duf"; old.write_text("x"); os.utime(old, (time.time(), time.time() - 3600))
+    new = tmp_path / "new.duf"; new.write_text("x")
+    assert W.really_modified(str(new)) and not W.really_modified(str(old))
+    w = W.LibraryWatcher(lambda i: None)
+    if not w.available:
+        return
+    h = w._handler(7)
+    ev = lambda kind, p, d=False: types.SimpleNamespace(event_type=kind, src_path=str(p), is_directory=d)
+    h.on_any_event(ev("modified", old)); h.on_any_event(ev("modified", tmp_path, True))
+    assert w._pending == {}                       # only read, or just the folder around it
+    h.on_any_event(ev("modified", new)); assert 7 in w._pending
+    w._pending.clear(); h.on_any_event(ev("created", old)); assert 7 in w._pending
+    monkeypatch.setattr(W, "is_network_path", lambda p: True)
+    w2 = W.LibraryWatcher(lambda i: None, poll_interval=3600)
+    assert w2.start([(1, str(tmp_path), 500000)]) == 0 and w2.skipped == [str(tmp_path)]
+    w2.stop()

@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.8
+
+- **No more endless rescans on Windows.** Windows reports a file as "modified" when it is only
+  read, so AssetLoom's own scan and thumbnail pass could start the next rescan, over and over.
+  Folder watching now reacts only to files that really changed, and never rescans back to back.
+- **Big network libraries are not polled.** A server library with more than 20,000 items is no
+  longer re-listed every 30 seconds; press Rescan after adding files there.
+
 ## New in 0.6.7
 
 - **Sorting by name ignores "!" and "_" in front.** The grid no longer opens on a wall of

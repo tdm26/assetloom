@@ -38,6 +38,19 @@ def is_network_path(path: str) -> bool:
         return False
 
 
+def really_modified(path: str, window: float = 120.0) -> bool:
+    """True when the file's content changed just now (not merely its access time)."""
+    try:
+        return time.time() - os.stat(path).st_mtime <= window
+    except OSError:
+        return True         # gone again or unreadable: let the rescan sort it out
+
+
+# A polling watch lists every folder of a network library again and again; past this
+# many items that costs more than it helps, so big network libraries wait for Rescan.
+POLL_MAX_ITEMS = 20000
+
+
 class LibraryWatcher:
     """Calls ``on_change(lib_id)`` after files under that library settle."""
 
@@ -65,13 +78,19 @@ class LibraryWatcher:
 
         class H(FileSystemEventHandler):
             def on_any_event(self, ev):
-                if ev.event_type in ("opened", "closed_no_write"):
+                if ev.event_type in ("opened", "closed", "closed_no_write"):
                     return
                 p = getattr(ev, "dest_path", "") or ev.src_path
                 if isinstance(p, bytes):
                     p = p.decode(errors="ignore")
                 if p.lower().endswith(IGNORE_EXT) or "/.assetloom" in p.replace("\\", "/"):
                     return
+                if ev.event_type == "modified":
+                    # Windows also reports "modified" when a file is only READ (its last-access
+                    # time changes), and for the folder around it. AssetLoom's own scan and
+                    # thumbnail pass read every file, which used to start the next rescan.
+                    if ev.is_directory or not really_modified(p):
+                        return
                 watcher.touch(lib_id)
         return H()
 
@@ -86,10 +105,16 @@ class LibraryWatcher:
         from watchdog.observers.polling import PollingObserver
         local, remote = Observer(), None
         n = 0
-        for lib_id, path in libraries:
+        self.skipped: list[str] = []
+        for lib in libraries:
+            lib_id, path = lib[0], lib[1]
+            count = lib[2] if len(lib) > 2 else 0
             if not os.path.isdir(path):
                 continue
             obs = local
+            if is_network_path(path) and self.poll_network and count > POLL_MAX_ITEMS:
+                self.skipped.append(path)
+                continue
             if is_network_path(path) and self.poll_network:
                 if remote is None:
                     remote = PollingObserver(timeout=self.poll_interval)

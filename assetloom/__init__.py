@@ -1,3 +1,3 @@
 """AssetLoom: a local 3D asset library for Blender and DAZ Studio."""
-__version__ = "0.6.7"
+__version__ = "0.6.8"
 APP_NAME = "AssetLoom"

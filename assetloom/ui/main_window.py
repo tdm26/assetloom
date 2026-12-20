@@ -2668,6 +2668,9 @@ class MainWindow(QMainWindow):
         self._start_scan(libs)
 
     def _start_scan(self, libs):
+        import time as _t
+        if not getattr(self, "_scan_began", 0):
+            self._scan_began = _t.time()
         self.rescan_btn.setEnabled(False)
         self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")))
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
@@ -2683,6 +2686,9 @@ class MainWindow(QMainWindow):
             self._start_scan([r for r in self.index.libraries() if r["id"] in ids])
             return
         self.rescan_btn.setEnabled(True)
+        import time as _t
+        self._scan_ended = _t.time()
+        self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
         self.check_mirrors()
         self.model.invalidate()
         self.reload_sidebar()
@@ -3231,9 +3237,16 @@ class MainWindow(QMainWindow):
                            poll_network=bool(self.settings.get("watch_poll_network", True)))
         if not w.available:
             return
-        n = w.start([(r["id"], r["path"]) for r in self.index.libraries()])
+        counts = dict(self.index.conn.execute("SELECT library_id, COUNT(*) FROM assets GROUP BY library_id"))
+        # a copy of another library is not watched: its main copy is
+        n = w.start([(r["id"], r["path"], counts.get(r["id"], 0)) for r in self.index.libraries()
+                     if not ("mirror_of" in r.keys() and r["mirror_of"])])
         self.watcher = w
-        self.statusBar().showMessage("Watching %d library folders for new files" % n, 4000)
+        msg = "Watching %d library folders for new files" % n
+        if w.skipped:
+            msg += " (%d big network folder%s: press Rescan after adding files there)" % (
+                len(w.skipped), "" if len(w.skipped) == 1 else "s")
+        self.statusBar().showMessage(msg, 6000)
 
     def stop_watching(self):
         if self.watcher:
@@ -3250,6 +3263,18 @@ class MainWindow(QMainWindow):
         self.start_watching() if on else self.stop_watching()
 
     def _library_changed(self, lib_id):
+        # never rescan back to back: wait at least five times as long as the last scan took
+        import time as _t
+        wait = max(30.0, 5 * getattr(self, "_scan_took", 0.0)) - (_t.time() - getattr(self, "_scan_ended", 0.0))
+        if wait > 0 or (self.scan_worker and self.scan_worker.isRunning()):
+            later = getattr(self, "_changed_later", None)
+            if later is None:
+                later = self._changed_later = set()
+            if lib_id not in later:
+                later.add(lib_id)
+                QTimer.singleShot(int(max(wait, 5.0) * 1000),
+                                  lambda: (later.discard(lib_id), self._library_changed(lib_id)))
+            return
         self.statusBar().showMessage("Files changed, updating library...", 3000)
         self.rescan(lib_id)
 
