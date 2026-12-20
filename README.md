@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.7.3
+
+- Long names on cards are shortened in the middle instead of at the end, so products whose names differ only in the last words can be told apart.
+
 ## New in 0.7.2
 
 - Folder counts in the sidebar look like every other count: "Library (3,591)".

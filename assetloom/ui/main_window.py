@@ -804,7 +804,8 @@ class CardDelegate(QStyledItemDelegate):
         painter.setFont(f)
         painter.setPen(QColor(230, 230, 230))
         fm = painter.fontMetrics()
-        painter.drawText(tx, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideRight, tx.width()))
+        # cut long names in the middle: products often differ only at the end
+        painter.drawText(tx, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideMiddle, tx.width()))
         f2 = QFont(option.font)
         f2.setPointSizeF(max(7.0, f.pointSizeF() - 1.5))
         painter.setFont(f2)
