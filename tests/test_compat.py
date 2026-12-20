@@ -237,6 +237,7 @@ def test_env_stamp_changes_with_versions():
 # ------------------------------------------------------------------ panel
 def test_panel_lists_categories_with_counts(lib, tmp_path, monkeypatch):
     pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")     # runs without a display too
     from PySide6.QtWidgets import QApplication
     P, store, eng, root = lib
     app = QApplication.instance() or QApplication([])
