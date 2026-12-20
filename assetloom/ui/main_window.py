@@ -577,22 +577,23 @@ def group_products_fast(index, ids):
         conn.executemany("INSERT OR IGNORE INTO _pids VALUES (?)", ((i,) for i in ids))
     groups: "OrderedDict[str, dict]" = OrderedDict()
     other_ids = []
-    for (aid, typ, sub, d, lib, size, mtime, preview, prod, sku, fig, cover, store, fav, rating, arts) in conn.execute(
+    for (aid, typ, sub, d, lib, size, mtime, preview, prod, sku, fig, cover, store, fav, rating, arts, pdir) in conn.execute(
             "SELECT a.id, a.type, a.subtype, a.dir, a.library_id, a.size, a.mtime, a.preview, "
             "json_extract(a.meta, '$.product'), json_extract(a.meta, '$.sku'), "
             "json_extract(a.meta, '$.figure'), json_extract(a.meta, '$.product_image'), "
-            "json_extract(a.meta, '$.store'), u.favorite, u.rating, json_extract(a.meta, '$.artists') "
+            "json_extract(a.meta, '$.store'), u.favorite, u.rating, json_extract(a.meta, '$.artists'), "
+            "json_extract(a.meta, '$.product_dir') "
             "FROM _pids p JOIN assets a ON a.id = p.id LEFT JOIN user_data u ON u.asset_id = a.id"):
         if typ not in ("daz", "poser"):
             other_ids.append(aid)
             continue
-        key = (prod + "\x01" + (sku or "")) if prod else ("\x00" + d)
+        key = (prod + "\x01" + (sku or pdir or "")) if prod else ("\x00" + d)
         g = groups.get(key)
         if g is None:
             g = groups[key] = {"ids": [], "figs": Counter(), "cats": Counter(), "size": 0, "mtime": 0,
                                "fav": False, "rating": 0, "first": aid, "dir": d, "lib": lib,
                                "prod": prod or "", "sku": sku or "", "cover": cover, "store": store or "",
-                               "preview": None, "artists": arts}
+                               "preview": None, "artists": arts, "pdir": pdir}
         g["ids"].append(aid)
         if fig:
             g["figs"][fig] += 1
@@ -612,7 +613,7 @@ def group_products_fast(index, ids):
                 "artists": json.loads(g["artists"]) if g["artists"] else [], "sku": g["sku"],
                 "figure": g["figs"].most_common(1)[0][0] if g["figs"] else "",
                 "categories": cats, "product_image": g["cover"], "item_ids": g["ids"],
-                "folder": "" if g["prod"] else g["dir"]}
+                "folder": g["pdir"] or ("" if g["prod"] else g["dir"])}
         cards.append(Row(
             id="product-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16],
             library_id=g["lib"], type="product", subtype=", ".join(cats[:2]),
@@ -635,7 +636,8 @@ def group_products(rows):
             out.append(r)
             continue
         m0 = r.meta or {}
-        key = (m0.get("product", "") + "\x01" + m0.get("sku", "")) if m0.get("product") else ("\x00" + r.dir)
+        key = (m0.get("product", "") + "\x01" + (m0.get("sku") or m0.get("product_dir", ""))) \
+            if m0.get("product") else ("\x00" + r.dir)
         groups.setdefault(key, []).append(r)
     cards = []
     for key, items in groups.items():
@@ -2118,9 +2120,9 @@ class MainWindow(QMainWindow):
     def open_product(self, r):
         """Products view: show the items of one product."""
         self.group_combo.setCurrentIndex(self.group_combo.findData("items"))
-        if r.meta.get("product"):
+        if r.meta.get("product") and not r.meta.get("folder"):
             self.search.setText('product:"%s"' % r.meta["product"].replace('"', ""))
-        else:
+        else:       # a folder, or a product worked out from its folder
             self.search.clear()
             self.filter = self._blank_filter()
             self.filter["dir_prefix"] = r.meta.get("folder") or r.dir
@@ -2214,7 +2216,8 @@ class MainWindow(QMainWindow):
         m = r.meta or {}
         prod = m.get("product", "")
         if prod:
-            bits = [prod] + ([m["store"]] if m.get("store") else []) + (["SKU " + m["sku"]] if m.get("sku") else [])
+            bits = [prod] + ([m["store"]] if m.get("store") else []) + (["SKU " + m["sku"]] if m.get("sku") else []) \
+                + (["from its folder"] if m.get("product_guess") else [])
             prod = " \u00b7 ".join(bits)
             if m.get("artists"):
                 prod += "<br>by " + ", ".join(m["artists"])

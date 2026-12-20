@@ -47,11 +47,19 @@ FIGURE_PATTERNS = [   # most specific first
 _FIG_RE = [(re.compile(p, re.I), name) for p, name in FIGURE_PATTERNS]
 
 
+# vendor folders glue the figure onto a name: "SledgeHammerG8", "LeonRE9G9", "ClaireG8F"
+_GLUED = re.compile(r"(?<=[a-z0-9])G(9|8\.1|8|3|2)([FM])?(?![A-Za-z0-9])")
+
+
 def figure_from_text(text: str) -> str | None:
     t = (text or "").replace("\\", "/")
     for rx, name in _FIG_RE:
         if rx.search(t):
             return name
+    m = _GLUED.search(t)
+    if m:
+        gen, sex = m.group(1), {"F": " Female", "M": " Male", None: ""}[m.group(2)]
+        return "Genesis 9" if gen == "9" else "Genesis %s%s" % (gen, sex)
     return None
 
 
@@ -300,6 +308,109 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
         if g:
             a.meta["gender"] = g
     return products
+
+
+# Folder names that are parts of a product, not products or vendors themselves
+_PART_WORDS = {
+    "materials", "material", "mats", "mat", "poses", "pose", "textures", "shapes", "shape", "morphs",
+    "presets", "preset", "utilities", "utility", "clothes", "clothing", "character", "characters",
+    "hair", "props", "prop", "fits", "fit", "options", "iray", "3delight", "shaders", "wearables",
+    "outfit", "outfits", "accessories", "expressions", "hd", "base", "lie", "l.i.e", "makeup", "eyes",
+    "skin", "anatomy", "hierarchical", "dforce", "simulation", "colors", "colours", "styles", "style",
+    "scripts", "lights", "cameras", "scene", "scenes", "subsets", "parts", "full", "partial", "body",
+    "head", "face", "nails", "lashes", "brows", "eyebrows", "tattoos", "wet", "dry", "left", "right",
+    "mirror", "mirrored", "female", "male", "extras", "extra", "bonus", "resources", "docs", "tools",
+    "adjustments", "adjust", "hide", "show", "visibility", "movement", "animations", "aniblocks",
+}
+_TOP_CATEGORY = {"clothing", "hair", "poses", "characters", "anatomy", "accessories", "materials",
+                 "shapes", "expressions", "wardrobe", "props", "footwear", "shoes", "animations"}
+
+
+_ORGANIZER = re.compile(r"(?i)[\s_\-]folders?$")
+
+
+def _is_part_name(name: str) -> bool:
+    n = name.strip(" !_-.@#").lower()
+    return n in _PART_WORDS or n.isdigit() or len(n) <= 1 or bool(re.fullmatch(r"(\d+|0?\d+\s*-.*)", n)) \
+        or bool(re.fullmatch(r"(iray|3dl|3delight|mats?|poses?)\b.*", n))
+
+
+def infer_folder_products(assets, scan_root: str) -> int:
+    """Give content that was installed by hand (no product file) a product from its folders.
+
+    ``People/Genesis 9/Clothing/Vendor/Cool Dress/Materials/Red.duf`` becomes product
+    "Cool Dress" by "Vendor". Without this the Products view shows one card per
+    subfolder ("Materials", "Poses"...). Marked with ``product_guess`` so the real
+    product data always wins. Returns how many items were given a product."""
+    daz = [a for a in assets if a.type == "daz"]
+    todo = [a for a in daz if not a.meta.get("product")]
+    if not todo:
+        return 0
+    direct: set[str] = set()                 # folders that hold items themselves
+    children: dict[str, set[str]] = {}
+    rels: dict[int, tuple[str, list[str]]] = {}
+    for a in daz:
+        root = daz_root_of(a.primary, scan_root)
+        parts = [x for x in os.path.dirname(a.primary)[len(root):].replace("\\", "/").split("/") if x]
+        rels[id(a)] = (root, parts)
+        key = root
+        for i, part in enumerate(parts):
+            nxt = key + "/" + part.lower()
+            children.setdefault(key, set()).add(part)
+            key = nxt
+        direct.add(key)
+    # a file that sits in a real product's folder but isn't listed in its product file
+    # (a copy, an extra preset someone saved) belongs to that product
+    owner: dict[str, dict] = {}
+    for a in daz:
+        if a.meta.get("product") and not a.meta.get("product_guess"):
+            owner.setdefault(os.path.normcase(os.path.dirname(a.primary)), a.meta)
+    n = 0
+    for a in todo:
+        root, parts = rels[id(a)]
+        if not parts:
+            continue
+        d = os.path.dirname(a.primary)
+        src = owner.get(os.path.normcase(d)) or (
+            owner.get(os.path.normcase(os.path.dirname(d))) if _is_part_name(os.path.basename(d)) else None)
+        if src:
+            for k in ("product", "sku", "store", "artists", "product_image"):
+                if src.get(k):
+                    a.meta[k] = src[k]
+            a.meta.setdefault("figure", src.get("figure") or "")
+            if not a.meta["figure"]:
+                del a.meta["figure"]
+            n += 1
+            continue
+        start = 1
+        if parts[0].lower() == "people" and len(parts) > 1 and figure_from_text("/" + parts[1] + "/") \
+                and re.match(r"(?i)\s*(genesis|victoria|michael|dawn|aiko)", parts[1]):
+            start = 3 if len(parts) > 2 and parts[2].lower() in _TOP_CATEGORY else 2
+        cand = parts[start:]
+        if not cand:
+            continue
+        key = root + "".join("/" + x.lower() for x in parts[:start + 1])
+        kids = children.get(key, set())
+        vendor = ""
+        named_kids = [k for k in kids if not _is_part_name(k)]
+        if key not in direct and len(cand) > 1 and named_kids and len(named_kids) * 2 >= len(kids):
+            vendor, name = cand[0], cand[1]      # a vendor folder holding several products
+            depth = start + 2
+        else:
+            name, depth = cand[0], start + 1
+        # your own sorting folders ("Shoes_Folder/Heels_Folder/Ruby High Heels") are not products
+        while _ORGANIZER.search(name) and depth < len(parts) and \
+                root + "".join("/" + x.lower() for x in parts[:depth]) not in direct:
+            name, depth = parts[depth], depth + 1
+        if _is_part_name(name):
+            continue
+        a.meta["product"] = name.strip(" !_@#") or name
+        a.meta["product_guess"] = True
+        a.meta["product_dir"] = os.path.join(root, *parts[:depth])
+        if vendor and not _ORGANIZER.search(vendor):
+            a.meta.setdefault("author", vendor.strip(" !_@#"))
+        n += 1
+    return n
 
 
 DEFAULT_DAZ_DIRS = [

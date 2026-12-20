@@ -280,8 +280,8 @@ def test_smart_content_made_for_and_lazy_rows(tmp_path):
     assert [r.name for r in ix.made_for(shirt)] == ["Shirt Color Red"]
     assert [r.name for r in ix.made_for(red)] == ["Office Shirt"]
     assert ix.related(shirt)[0].name == "Shirt Color Red"
-    # plain words find the product name and the DAZ tags
-    assert len(ix.search("dforce shorts")) == 2 and [r.name for r in ix.search("office -red -2")] == ["Office Shirt"]
+    # plain words find the product name and the DAZ tags (the unlisted copy joined the product)
+    assert len(ix.search("dforce shorts")) == 3 and [r.name for r in ix.search("office -red -2")] == ["Office Shirt"]
     lazy = ix.search("", lazy=True)
     assert isinstance(lazy, LazyRows) and len(lazy) == 3
     assert [r.id for r in lazy] == [r.id for r in ix.search("")] == [lazy[i].id for i in range(3)]
@@ -341,3 +341,58 @@ def test_clips_and_videos(tmp_path):
     assert max(r, g, b) > 150 and min(r, g, b) < 60          # a real frame, not the grey placeholder
     # a broken video still gets a card (placeholder), it must not raise
     assert os.path.isfile(thumbs.make_thumbnail(ix.search("turntable")[0], str(tmp_path / "t"), 128))
+
+
+def test_scan_skips_duf_files_dsx_already_describes(tmp_path):
+    from assetloom.scanner import scan_root
+    lib = _real_lib(tmp_path)
+    opened = []
+    def reader(p):
+        opened.append(os.path.basename(p))
+        return {"type": "wearable"}
+    assets = scan_root(str(lib), duf_reader=reader)
+    assert opened == ["Office Shirt (2).duf"]          # the two product items were not opened
+    by = {a.name: a for a in assets}
+    assert by["Office Shirt"].subtype == "Wardrobe" and by["Shirt Color Red"].subtype == "Material Preset"
+    assert by["Office Shirt"].meta["author"] == "outoftouch"
+    # scanning the parent folder finds the library root by itself
+    opened.clear()
+    scan_root(str(tmp_path), duf_reader=reader)
+    assert opened == ["Office Shirt (2).duf"]
+
+
+def test_products_from_folders_for_hand_installed_content(tmp_path):
+    from assetloom.scanner import scan_root
+    lib = tmp_path / "My DAZ 3D Library"
+    (lib / "data").mkdir(parents=True)
+    (lib / "Runtime").mkdir()
+    files = """People/Genesis 9/Clothing/Vendor/Cool Dress/Cool Dress.duf
+People/Genesis 9/Clothing/Vendor/Cool Dress/Materials/Red.duf
+People/Genesis 9/Clothing/Vendor/Hot Pants/Hot Pants.duf
+People/Genesis 9/Clothing/Lone Jacket/Jacket.duf
+People/Genesis 9/Clothing/Lone Jacket/Materials/Iray/Blue.duf
+People/Genesis 9/Clothing/Shoes_Folder/Heels_Folder/Ruby Heels/Ruby.duf
+People/Genesis 9/Clothing/Shoes_Folder/Heels_Folder/Ruby Heels/Mats/Gold.duf
+People/Genesis 9/Clothing/Shoes_Folder/Heels_Folder/Katie Heels/Katie.duf
+People/zeppers/LeonG9/Mats/LeonMats.duf
+People/zeppers/LeonG9/Clothes/Gloves.duf
+People/zeppers/ClaireG8/Claire/Eyes.duf
+Environments/Big House/House.duf
+Environments/Big House/Props/Chair.duf
+People/Genesis 8 Female/Poses/Loose.duf""".splitlines()
+    for f in files:
+        p = lib / f
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"asset_info":{"type":"wearable"}}')
+    got = {os.path.relpath(a.primary, lib).replace(os.sep, "/"): a.meta for a in scan_root(str(lib))}
+    prod = {k: v.get("product") for k, v in got.items()}
+    assert prod == {
+        files[0]: "Cool Dress", files[1]: "Cool Dress", files[2]: "Hot Pants",
+        files[3]: "Lone Jacket", files[4]: "Lone Jacket",
+        files[5]: "Ruby Heels", files[6]: "Ruby Heels", files[7]: "Katie Heels",
+        files[8]: "LeonG9", files[9]: "LeonG9", files[10]: "ClaireG8",
+        files[11]: "Big House", files[12]: "Big House", files[13]: None}
+    assert got[files[0]]["author"] == "Vendor" and got[files[8]]["author"] == "zeppers"
+    assert "author" not in got[files[5]] and got[files[5]]["product_guess"] is True
+    assert got[files[6]]["product_dir"].replace(os.sep, "/").endswith("Heels_Folder/Ruby Heels")
+    assert got[files[8]]["figure"] == "Genesis 9" and got[files[10]]["figure"] == "Genesis 8"

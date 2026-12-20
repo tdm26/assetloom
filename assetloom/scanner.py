@@ -482,13 +482,35 @@ def scan_root(root: str, include_dsf: bool = False,
     reader = duf_reader
     if getattr(duf_reader, "wants_stat", False):   # cache-aware reader (see db.DufCache)
         reader = lambda p: duf_reader(p, stats.get(p))  # noqa: E731
+    # DAZ's own product files already say what most items are; opening 238,000 .duf
+    # files on a slow or network drive takes an hour, so only open the unknown ones.
+    from . import dazmeta as DM
+    products = DM.ProductIndex()
+    root_of_dir: dict[str, str] = {}
+    read_file = reader
+
+    def reader(p):  # noqa: F811
+        d = os.path.dirname(p)
+        droot = root_of_dir.get(d)
+        if droot is None:
+            droot = root_of_dir[d] = DM.daz_root_of(p, root)
+        table = products.load_root(droot)
+        if table:
+            hit = table.get(p[len(droot):].lstrip("\\/").replace("\\", "/").lower())
+            if hit and hit.get("content_type") and DM.category_from_content_type(hit["content_type"])[0]:
+                skipped[0] += 1
+                return {}
+        return read_file(p)
+
+    skipped = [0]
     for d, names in walk(root, include_dsf, progress, cancelled, stats_out=stats):
         out.extend(group_directory(d, names, root, reader, include_dsf))
     for a in out:
         a.stats = stats
+    scan_root.last_skipped = skipped[0]
     if any(a.type == "daz" for a in out):
-        from .dazmeta import enrich
-        enrich(out, root)
+        DM.enrich(out, root, products)
+        DM.infer_folder_products(out, root)
     # Models whose textures live in a "textures"/"maps" subfolder
     by_dir: dict[str, list[Asset]] = defaultdict(list)
     for a in out:
