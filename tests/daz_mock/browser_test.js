@@ -23,7 +23,9 @@ global.DzBasicDialog = function(){ W.call(this);
     ok(shoe > 0, "shoe category present");
     cat.currentItem = shoe; h(cat, "activated")(shoe);
     console.log("shoe items:", list.items.length, list.items.slice(0, 3));
-    const idx = JSON.parse(fs.readFileSync(process.argv[3], 'utf8')).assets;
+    const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+    const idx = data.rows.map(r => ({ category: data.cats[r[6] || 0], subtype: data.subs[r[4] || 0],
+      product: data.prods[r[7] || 0], name: r[0] }));
     const nShoe = idx.filter(a => a.category === "Wardrobe/Shoe").length;
     const nWard = idx.filter(a => a.subtype === "Wardrobe").length;
     ok(list.items.length === nShoe && nShoe > 0, "shoes " + list.items.length + " vs " + nShoe);
@@ -31,6 +33,17 @@ global.DzBasicDialog = function(){ W.call(this);
     ok(list.items.length === nWard, "wardrobe " + list.items.length + " vs " + nWard);
     cat.currentItem = 0; h(cat, "activated")(0);
     ok(list.items.length > nWard, "any category shows more");
+    // typing a product word filters through the product table
+    const search = this._search, prod = idx.find(a => a.product).product, word = prod.split(" ")[0].toLowerCase();
+    search.text = word; h(search, "textChanged")(word);
+    const want = idx.filter(a => (a.name + " " + a.product + " " + a.subtype).toLowerCase().indexOf(word) >= 0).length;
+    ok(list.items.length >= Math.min(want, 500) && list.items.length > 0 && list.items.length < idx.length,
+       "search '" + word + "' " + list.items.length + " vs >= " + want);
+    // the highlighted item inflates to real paths
+    h(list, "highlighted")(0);
+    ok(/\.duf$|\.\w+$/.test(this._info.text.split("\n")[0] + ".x") && this._info.text.indexOf("/") >= 0, "info shows a folder: " + this._info.text);
+    search.text = "zzzz-nothing"; h(search, "textChanged")("zzzz-nothing");
+    ok(list.items.length === 0, "nonsense search is empty");
     console.log(fails ? "BROWSER MOCK FAILED" : "BROWSER MOCK PASSED (" + checks + " checks)");
   };
 };
@@ -41,8 +54,14 @@ Object.setPrototypeOf(global.DzComboBox.prototype, W.prototype);
 const origList = global.DzListBox; let lists = [];
 global.DzListBox = function(){ W.call(this); lists.push(this); };
 Object.setPrototypeOf(global.DzListBox.prototype, W.prototype);
+let edits = [], labels = [];
+global.DzLineEdit = function(){ W.call(this); edits.push(this); };
+Object.setPrototypeOf(global.DzLineEdit.prototype, W.prototype);
+global.DzLabel = function(){ W.call(this); labels.push(this); };
+Object.setPrototypeOf(global.DzLabel.prototype, W.prototype);
 const DB = global.DzBasicDialog;
 global.DzBasicDialog = function(){ DB.call(this); const self = this;
-  const ex = this.exec; this.exec = () => { self._cat = combos.find(c => c.items[0] === "Any category"); self._list = lists[0]; ex(); }; };
+  const ex = this.exec; this.exec = () => { self._cat = combos.find(c => c.items[0] === "Any category"); self._list = lists[0];
+    self._search = edits[0]; self._info = labels[1]; ex(); }; };
 global.DzBasicDialog.prototype = Object.create(W.prototype);
 eval(fs.readFileSync(process.argv[2], 'utf8'));

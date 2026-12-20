@@ -3,18 +3,54 @@
 // assets with the options you pick (resolution, surfaces, Iray Uber, tiling, bump or
 // displacement, model units). The window stays open, so you can apply several assets.
 // Reads ~/.assetloom/daz_index.json, which the AssetLoom app refreshes after each scan.
+// Built for big libraries: 250,000 items load in a few seconds and filter as you type.
 
 // %%ASSETLOOM_CORE%%
 
 (function () {
 	var index = alReadJson(alHome() + "/daz_index.json");
-	if (!index || !index.assets) {
+	if (index && index.assets && !index.rows) {
+		MessageBox.information("AssetLoom's library list was written by an older version of the app.\n\n"
+			+ "Open the AssetLoom app and click Rescan, then run this script again.", "AssetLoom", "&OK");
+		return;
+	}
+	if (!index || !index.rows) {
 		MessageBox.information("AssetLoom's library list was not found:\n" + alHome()
 			+ "/daz_index.json\n\nOpen the AssetLoom app and add a folder (or click Rescan) "
 			+ "first.", "AssetLoom", "&OK");
 		return;
 	}
-	var all = index.assets;
+	// Compact list (format 4): each row is
+	// [name, dir, file, type, subtype, figure, category, product, library, thumb, flags, tags, id]
+	// where dir/type/subtype/figure/category/product/library point into the tables below.
+	var all = index.rows;
+	var D = index.dirs, S = index.subs, F = index.figs, C = index.cats, P = index.prods;
+	var L = index.libs, T = index.types, X = index.extra || {};
+	function at(r, k) { return k < r.length ? r[k] : 0; }
+	function find(arr, v) {
+		for (var q = 0; q < arr.length; q++) { if (arr[q] == v) { return q; } }
+		return -1;
+	}
+	function inflate(i) {
+		var r = all[i];
+		var dir = D[r[1]];
+		var file = at(r, 2) ? r[2] : r[0] + ".duf";
+		var stem = file.lastIndexOf(".") > 0 ? file.substring(0, file.lastIndexOf(".")) : file;
+		var th = at(r, 9), thumb = "";
+		if (th === 1) { thumb = dir + "/" + file + ".png"; }
+		else if (th === 2) { thumb = dir + "/" + stem + ".tip.png"; }
+		else if (th === 3) { thumb = dir + "/" + stem + ".png"; }
+		else if (th === 4) { thumb = index.thumb_dir + "/" + at(r, 12) + "_256.jpg"; }
+		else if (th === 5) { thumb = index.thumb_dir + "/rendered/" + at(r, 12) + ".png"; }
+		else if (th) { thumb = ("" + th).substring(0, 2) == "./" ? dir + ("" + th).substring(1) : "" + th; }
+		var a = { type: T[at(r, 3)], subtype: S[at(r, 4)], name: r[0], primary: dir + "/" + file,
+			dir: dir, thumb: thumb, fav: (at(r, 10) & 1) == 1, rating: at(r, 10) >> 1,
+			tags: at(r, 11) || "", lib: L[at(r, 8)], product: P[at(r, 7)], figure: F[at(r, 5)],
+			category: C[at(r, 6)] };
+		var x = X["" + i];
+		if (x) { for (var k in x) { a[k] = x[k]; } }
+		return a;
+	}
 	var cfg = new DzAppSettings("AssetLoom/Browser");
 	var TYPES = [["", "All types"], ["daz", "DAZ content"], ["material", "Materials"],
 		["model", "Models"], ["hdri", "HDRIs"], ["image", "Images"], ["poser", "Poser"]];
@@ -111,23 +147,17 @@
 	var shown = [];
 	var LIMIT = 500;
 
-	function matches(a, words, type, lib, fav, fig, cat) {
-		if (type && a.type != type) { return false; }
-		if (cat[0] == "sub" && a.subtype != cat[1]) { return false; }
-		if (cat[0] == "cat" && a.category != cat[1]) { return false; }
-		if (fig && a.figure != fig) { return false; }
-		if (lib && a.lib != lib) { return false; }
-		if (fav && !a.fav) { return false; }
-		var hay = (a.name + " " + (a.subtype || "") + " " + (a.dir || "") + " " + (a.tags || "") + " " +
-			(a.product || "") + " " + (a.figure || "")).toLowerCase();
-		for (var w = 0; w < words.length; w++) {
-			if (words[w] && hay.indexOf(words[w]) < 0) { return false; }
-		}
-		return true;
+	// which entries of a table contain a word (folders, products... are checked once, not per asset)
+	function hits(table, word) {
+		var out = [];
+		for (var q = 0; q < table.length; q++) { out.push(table[q].toLowerCase().indexOf(word) >= 0); }
+		return out;
 	}
 
 	function refresh() {
-		var words = search.text.toLowerCase().split(" ");
+		var raw = search.text.toLowerCase().split(" ");
+		var words = [];
+		for (var w0 = 0; w0 < raw.length; w0++) { if (raw[w0]) { words.push(raw[w0]); } }
 		var type = TYPES[typeBox.currentItem][0];
 		var lib = libBox.currentItem > 0 ? libs[libBox.currentItem - 1] : "";
 		var fav = favBox.checked;
@@ -138,17 +168,44 @@
 			fig = alFigureOfSelection();
 			noFigure = !fig;
 		}
+		var typeI = type ? find(T, type) : -1;
+		var subI = cat[0] == "sub" ? find(S, cat[1]) : -1;
+		var catI = cat[0] == "cat" ? find(C, cat[1]) : -1;
+		var figI = fig ? find(F, fig) : -1;
+		var libI = lib ? find(L, lib) : -1;
+		var none = (type && typeI < 0) || (cat[0] == "sub" && subI < 0) || (cat[0] == "cat" && catI < 0)
+			|| (fig && figI < 0) || (lib && libI < 0);
+		var hD = [], hS = [], hP = [], hF = [];
+		for (var w1 = 0; w1 < words.length; w1++) {
+			hD.push(hits(D, words[w1])); hS.push(hits(S, words[w1]));
+			hP.push(hits(P, words[w1])); hF.push(hits(F, words[w1]));
+		}
 		shown = [];
 		list.clear();
-		for (var i = 0; i < all.length && shown.length < LIMIT; i++) {
-			if (matches(all[i], words, type, lib, fav, fig, cat)) {
-				shown.push(all[i]);
-				var a = all[i];
-				var st = "";
-				for (var sr = 0; sr < (a.rating || 0); sr++) { st += "★"; }
-				list.insertItem((a.fav ? "♥ " : "") + a.name + "   · " + (a.category ? a.category.split("/").join(" / ") : (a.subtype || a.type)) +
-					(st ? "   " + st : ""));
+		for (var i = 0; !none && i < all.length && shown.length < LIMIT; i++) {
+			var r = all[i];
+			if (typeI >= 0 && at(r, 3) != typeI) { continue; }
+			if (subI >= 0 && at(r, 4) != subI) { continue; }
+			if (catI >= 0 && at(r, 6) != catI) { continue; }
+			if (figI >= 0 && at(r, 5) != figI) { continue; }
+			if (libI >= 0 && at(r, 8) != libI) { continue; }
+			if (fav && !(at(r, 10) & 1)) { continue; }
+			var ok = true;
+			if (words.length) {
+				var nm = r[0].toLowerCase();
+				var tg = at(r, 11) ? ("" + r[11]).toLowerCase() : "";
+				for (var w = 0; w < words.length && ok; w++) {
+					ok = nm.indexOf(words[w]) >= 0 || hD[w][r[1]] || hS[w][at(r, 4)] || hP[w][at(r, 7)]
+						|| hF[w][at(r, 5)] || (tg && tg.indexOf(words[w]) >= 0);
+				}
 			}
+			if (!ok) { continue; }
+			shown.push(i);
+			var st = "";
+			for (var sr = 0; sr < (at(r, 10) >> 1); sr++) { st += "★"; }
+			var cl = C[at(r, 6)];
+			list.insertItem(((at(r, 10) & 1) ? "♥ " : "") + r[0] + "   · " +
+				(cl ? cl.split("/").join(" / ") : (S[at(r, 4)] || T[at(r, 3)])) + (st ? "   " + st : ""));
 		}
 		status.text = shown.length >= LIMIT ? "Showing the first " + LIMIT + ". Type to narrow down." :
 			shown.length + " asset(s)";
@@ -163,7 +220,7 @@
 			info.text = "";
 			return;
 		}
-		var a = shown[i];
+		var a = inflate(shown[i]);
 		var thumb = a.thumb || "";
 		if (thumb && new DzFile(thumb).exists()) {
 			var pm = new Pixmap(thumb);
@@ -211,7 +268,7 @@
 	function apply() {
 		var i = list.currentItem;
 		if (i < 0 || i >= shown.length) { return; }
-		var a = shown[i];
+		var a = inflate(shown[i]);
 		var msg;
 		beginUndo();
 		try {
@@ -225,7 +282,13 @@
 		alLog(msg);
 	}
 
-	connect(search, "textChanged(const QString&)", refresh);
+	// huge libraries: wait for three letters (or Enter) before scanning every row
+	connect(search, "textChanged(const QString&)", function () {
+		var n = search.text.length;
+		if (all.length > 60000 && n > 0 && n < 3) { return; }
+		refresh();
+	});
+	try { connect(search, "returnPressed()", refresh); } catch (e0) { }
 	connect(typeBox, "activated(int)", refresh);
 	connect(libBox, "activated(int)", refresh);
 	connect(favBox, "toggled(bool)", refresh);

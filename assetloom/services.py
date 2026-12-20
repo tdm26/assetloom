@@ -50,52 +50,146 @@ def row_dict(r) -> dict:
 
 def export_daz_index(index, path: str | None = None, thumb_dir: str | None = None) -> str:
     """Write the library list the in-DAZ AssetLoom Browser reads (DAZ Script can't open
-    SQLite). Only assets DAZ Studio can use are listed."""
+    SQLite). Only assets DAZ Studio can use are listed.
+
+    Format 4 is compact so DAZ Script can load a 250,000-item library: folders,
+    categories, figures and products are stored once in tables, and each asset is a
+    short row of ``[name, dir, file, type, subtype, figure, category, product, library,
+    thumb, flags, tags, id]`` that points into them (see :func:`read_daz_index`)."""
     import json as _json
     from . import config as _config
-    from .db import WORKS_WITH_SQL
     path = path or os.path.join(_config.HOME, "daz_index.json")
     thumb_dir = thumb_dir or _config.THUMB_DIR
     libs = {r["id"]: r["name"] for r in index.libraries()}
-    out = []
-    for r in index.search(limit=10 ** 7, works_with="daz", sort="name"):
-        thumb = os.path.join(thumb_dir, "rendered", r.id + ".png")
-        if not os.path.exists(thumb):
-            thumb = os.path.join(thumb_dir, "%s_256.jpg" % r.id)
-        if not os.path.exists(thumb):
-            thumb = r.preview or ""
-        res_maps = r.meta.get("res_maps") or {}
-        out.append({
-            "id": r.id, "type": r.type, "subtype": r.subtype, "name": r.name,
-            "primary": r.primary_path.replace("\\", "/"),
-            "files": [f.replace("\\", "/") for f in r.files] if r.type == "model" else [],
-            "maps": {k: v.replace("\\", "/") for k, v in r.maps.items()},
-            "res_maps": {res: {k: v.replace("\\", "/") for k, v in mm.items()}
-                         for res, mm in res_maps.items()},
-            "default_res": next((k for k, mm in res_maps.items() if mm == r.maps), ""),
-            "thumb": thumb.replace("\\", "/"), "fav": bool(r.favorite), "tags": r.tags,
-            "lib": libs.get(r.library_id, ""), "dir": r.dir.replace("\\", "/"),
-            "rating": r.rating, "product": r.meta.get("product", ""), "figure": r.meta.get("figure", ""),
-            "category": r.meta.get("category", ""),
-        })
-        # big DAZ libraries: leave out empty fields to keep the file small for DAZ Script
-        out[-1] = {k: v for k, v in out[-1].items() if v or k in ("id", "type", "name", "primary", "lib")}
-    figures = sorted({a["figure"] for a in out if a.get("figure")})
+    try:        # one listing each instead of two disk checks per asset
+        cached = set(os.listdir(thumb_dir))
+    except OSError:
+        cached = set()
+    try:
+        rendered = set(os.listdir(os.path.join(thumb_dir, "rendered")))
+    except OSError:
+        rendered = set()
+
+    tables: dict[str, dict[str, int]] = {k: {"": 0} for k in ("dirs", "subs", "figs", "cats", "prods", "libs")}
+    types = ["daz", "poser", "material", "model", "hdri", "image"]
+
+    def ref(table: str, value: str) -> int:
+        t = tables[table]
+        i = t.get(value)
+        if i is None:
+            i = t[value] = len(t)
+        return i
+
+    rows, extra = [], {}
+    from types import SimpleNamespace
+    from .db import WORKS_WITH_SQL
+    # only the columns the Browser needs: 250,000 full rows take 20 s, this takes 3
+    sql = ("SELECT a.id, a.library_id, a.type, a.subtype, a.name, a.dir, a.primary_path, a.preview, "
+           "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE a.files END, "
+           "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE a.maps END, "
+           "json_extract(a.meta, '$.figure'), json_extract(a.meta, '$.category'), "
+           "json_extract(a.meta, '$.product'), "
+           "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE json_extract(a.meta, '$.res_maps') END, "
+           "u.favorite, u.rating, u.tags FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+           "WHERE %s ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
+    for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
+         fav, rating, tags) in index.conn.execute(sql):
+        if typ not in types:
+            continue
+        r = SimpleNamespace(
+            id=aid, library_id=lib_id, type=typ, subtype=sub or "", name=name, dir=adir,
+            primary_path=primary, preview=preview, files=_json.loads(files) if files else [],
+            maps=_json.loads(maps) if maps else {}, favorite=bool(fav), rating=rating or 0, tags=tags or "",
+            meta={"figure": fig, "category": cat, "product": prod,
+                  "res_maps": _json.loads(resm) if resm else {}})
+        d = r.dir.replace("\\", "/")
+        primary = r.primary_path.replace("\\", "/")
+        fname = primary.rsplit("/", 1)[-1]
+        stem = fname.rsplit(".", 1)[0]
+        prev = (r.preview or "").replace("\\", "/")
+        rid = 0
+        if r.id + ".png" in rendered:
+            thumb, rid = 5, r.id
+        elif r.type in ("daz", "poser") and prev:       # DAZ's own picture, no cache needed
+            pd, _, pn = prev.rpartition("/")
+            thumb = ({fname + ".png": 1, stem + ".tip.png": 2, stem + ".png": 3}.get(pn) or "./" + pn) \
+                if pd == d else prev
+        elif "%s_256.jpg" % r.id in cached:
+            thumb, rid = 4, r.id
+        else:
+            thumb = prev or 0
+        m = r.meta or {}
+        row = [r.name, ref("dirs", d), 0 if fname == r.name + ".duf" else fname, types.index(r.type),
+               ref("subs", r.subtype or ""), ref("figs", m.get("figure") or ""),
+               ref("cats", m.get("category") or ""), ref("prods", m.get("product") or ""),
+               ref("libs", libs.get(r.library_id, "")), thumb,
+               (1 if r.favorite else 0) + 2 * (r.rating or 0), r.tags or 0, rid]
+        while row and row[-1] == 0:                 # trailing zeros are implied
+            row.pop()
+        res_maps = m.get("res_maps") or {}
+        if r.maps or res_maps or r.type == "model":
+            extra[str(len(rows))] = {k: v for k, v in {
+                "files": [f.replace("\\", "/") for f in r.files] if r.type == "model" else [],
+                "maps": {k: v.replace("\\", "/") for k, v in r.maps.items()},
+                "res_maps": {res: {k: v.replace("\\", "/") for k, v in mm.items()}
+                             for res, mm in res_maps.items()},
+                "default_res": next((k for k, mm in res_maps.items() if mm == r.maps), ""),
+            }.items() if v}
+        rows.append(row)
+
+    def table(name: str) -> list[str]:
+        return [k for k, _ in sorted(tables[name].items(), key=lambda kv: kv[1])]
+
+    subs, cats_t = table("subs"), table("cats")
     cats: dict[str, set] = {}
-    for a in out:
-        if a.get("type") in ("daz", "poser") and a.get("subtype"):
-            cats.setdefault(a["subtype"], set())
-            if "/" in a.get("category", ""):
-                cats[a["subtype"]].add(a["category"])
-    categories = [[sub, sorted(cats[sub], key=str.lower)] for sub in sorted(cats, key=str.lower)]
-    data = {"version": 3, "libraries": sorted(set(libs.values())), "figures": figures,
-            "categories": categories, "assets": out}
+    for row in rows:
+        row = row + [0] * (7 - len(row))
+        if row[3] < 2 and row[4]:
+            cats.setdefault(subs[row[4]], set())
+            if "/" in cats_t[row[6]]:
+                cats[subs[row[4]]].add(cats_t[row[6]])
+    data = {"version": 4, "libraries": sorted(set(libs.values())),
+            "figures": sorted(x for x in tables["figs"] if x),
+            "categories": [[sub, sorted(cats[sub], key=str.lower)] for sub in sorted(cats, key=str.lower)],
+            "types": types, "thumb_dir": thumb_dir.replace("\\", "/"),
+            "dirs": table("dirs"), "subs": subs, "figs": table("figs"), "cats": cats_t,
+            "prods": table("prods"), "libs": table("libs"), "rows": rows, "extra": extra}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         _json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)
     return path
+
+
+def read_daz_index(path: str) -> dict:
+    """Load ``daz_index.json`` and expand its rows into plain dicts under ``assets``
+    (what the DAZ Browser script does row by row; used by tests and tools)."""
+    import json as _json
+    with open(path, encoding="utf-8") as fh:
+        data = _json.load(fh)
+    td = data["thumb_dir"]
+    out = []
+    for i, row in enumerate(data["rows"]):
+        row = row + [0] * (13 - len(row))
+        name, d, fname, t, s, f, c, p, lib, thumb, flags, tags, rid = row
+        folder = data["dirs"][d]
+        fname = fname or name + ".duf"
+        stem = fname.rsplit(".", 1)[0]
+        if isinstance(thumb, int):
+            thumb = {0: "", 1: "%s/%s.png" % (folder, fname), 2: "%s/%s.tip.png" % (folder, stem),
+                     3: "%s/%s.png" % (folder, stem), 4: "%s/%s_256.jpg" % (td, rid),
+                     5: "%s/rendered/%s.png" % (td, rid)}[thumb]
+        elif thumb.startswith("./"):
+            thumb = folder + thumb[1:]
+        a = {"type": data["types"][t], "subtype": data["subs"][s], "name": name,
+             "primary": folder + "/" + fname, "dir": folder, "thumb": thumb, "fav": bool(flags & 1),
+             "rating": flags >> 1, "tags": tags or "", "lib": data["libs"][lib],
+             "product": data["prods"][p], "figure": data["figs"][f], "category": data["cats"][c]}
+        a.update(data["extra"].get(str(i), {}))
+        out.append(a)
+    data["assets"] = out
+    return data
 
 
 def build_daz_scripts(src_dir: str, dest_dir: str, home: str | None = None) -> list[str]:

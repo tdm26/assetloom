@@ -135,8 +135,13 @@ def test_works_with_filter_and_daz_index(tmp_path):
     assert names(works_with="daz_only") == ["Hero"]
     assert sorted(r.name for r in idx.search("for:daz-only")) == ["Hero"]
     p = services.export_daz_index(idx, str(tmp_path / "daz_index.json"), str(tmp_path / "th"))
-    data = _json.load(open(p))
+    data = services.read_daz_index(p)
+    assert data["version"] == 4 and "assets" not in _json.load(open(p))      # compact rows on disk
     assert sorted(a["name"] for a in data["assets"]) == ["Bricks", "Hero", "Table"]
+    by = {a["name"]: a for a in data["assets"]}
+    assert by["Hero"]["primary"].endswith("/People/Hero.duf") and by["Hero"]["type"] == "daz"
+    assert by["Bricks"]["maps"]["basecolor"].endswith("Bricks_2K_Color.jpg")
+    assert by["Table"]["files"][0].endswith("Table.obj")
     assert data["libraries"] == ["lib"]
 
 
