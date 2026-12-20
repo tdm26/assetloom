@@ -2680,6 +2680,10 @@ class MainWindow(QMainWindow):
         """Scan all libraries, or one. Requests made while a scan runs are queued and
         run right after it, so no folder's scan is ever dropped."""
         libs = [r for r in self.index.libraries() if only in (None, False) or r["id"] == only]
+        if only in (None, False):
+            # a folder that is a copy of another one is not scanned again with "Rescan":
+            # its items are hidden anyway (right-click it and Refresh folder to scan it)
+            libs = [r for r in libs if not ("mirror_of" in r.keys() and r["mirror_of"])]
         if not libs:
             return
         if then:
@@ -2712,6 +2716,7 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setEnabled(True)
         import time as _t
         self._scan_ended = _t.time()
+        applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
         self.check_mirrors()
         self.model.invalidate()
