@@ -21,6 +21,23 @@ def thumb_path(thumb_dir: str, asset_id: str, size: int) -> str:
     return os.path.join(thumb_dir, "%s_%d.jpg" % (asset_id, size))
 
 
+def drop_for(thumb_dir: str, ids) -> int:
+    """Delete the cached thumbnails (every size) of these assets, so they are made again."""
+    ids = set(ids)
+    if not ids or not os.path.isdir(thumb_dir):
+        return 0
+    n = 0
+    with os.scandir(thumb_dir) as it:
+        for e in it:
+            if e.name.endswith(".jpg") and e.name.rsplit("_", 1)[0] in ids:
+                try:
+                    os.remove(e.path)
+                    n += 1
+                except OSError:
+                    pass
+    return n
+
+
 def read_radiance_hdr(path: str, max_width: int = 1024):
     """Minimal Radiance RGBE (.hdr) reader -> float32 HxWx3 numpy array."""
     with open(path, "rb") as fh:
@@ -83,6 +100,9 @@ def tonemap(rgb) -> Image.Image:
 
 def _open_any(path: str) -> Image.Image | None:
     ext = os.path.splitext(path)[1].lower()
+    if ext == ".rsr":               # old Poser thumbnail
+        from .rsr import read_rsr
+        return read_rsr(path)
     if ext == ".hdr":
         if np is None:
             return None

@@ -203,6 +203,7 @@ class Index:
         self.path = path
         self._json_cache: dict = {}
         self._count_mem: dict = {}
+        self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
@@ -356,6 +357,8 @@ class Index:
                 tags = {r[0]: r[1] for r in self.conn.execute("SELECT asset_id, tags FROM user_data")}
             if prev is not None:
                 changed.append((aid,))
+                if prev[9] != a.preview:
+                    self.picture_changed.add(aid)      # its cached thumbnail is out of date
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
             fts.append((aid, a.name, _fts_words(a.subtype, a.meta), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
@@ -559,7 +562,13 @@ class Index:
         args.append(limit)
         if lazy and not q.color:
             sql[0] = "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id"
-            return LazyRows(self, [r[0] for r in self.conn.execute(" ".join(sql), args)])
+            run = lambda: [r[0] for r in self.conn.execute(" ".join(sql), args)]
+            # The start view (everything, by name) is the same list until a scan writes
+            # something, so it is kept like the sidebar counts instead of sorted again.
+            plain = (len(where) == (1 if hide_copies and q.copies is None else 0)
+                     and len(args) == 1 and limit >= 1000000
+                     and sort in ("name", "newest", "size", "type"))
+            return LazyRows(self, self._cached("ids|%s|%d" % (sort, bool(where)), run) if plain else run())
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
 
     def get_many(self, ids: list[str]) -> list[Row]:
@@ -638,6 +647,7 @@ class Index:
         try:
             for hide in (not keep, keep):
                 self.hide_copies = hide
+                self.search(lazy=True, hide_copies=hide)
                 types = list(self.counts())
                 for t in types:
                     self.subtypes(t)

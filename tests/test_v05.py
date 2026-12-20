@@ -619,3 +619,86 @@ def test_sidebar_counts_are_cached_until_a_scan_changes_something(tmp_path):
     ix.warm_counts(); calls.clear()
     ix.hide_copies = True
     assert ix.counts() == {"daz": 3} and calls == []            # both settings were warmed
+
+
+def test_start_view_list_is_cached_until_a_scan(tmp_path):
+    from PIL import Image
+    from assetloom.db import Index
+    from assetloom.scanner import scan_root
+    root = tmp_path / "L"; root.mkdir()
+    def put(*names):
+        for n in names:
+            Image.new("RGB", (8, 8), "red").save(root / (n + ".png"))
+        ix.replace_library_assets(lib, scan_root(str(root)))
+    ix = Index(str(tmp_path / "c.sqlite"))
+    lib = ix.add_library(str(root))
+    put("bravo", "alpha")
+    first = ix.search(lazy=True, hide_copies=True)
+    assert [r.name for r in first[:]] == ["Alpha", "Bravo"]
+    n = ix.conn.execute("SELECT COUNT(*) FROM count_cache WHERE key LIKE 'ids|name%'").fetchone()[0]
+    assert n == 1
+    assert ix.search(lazy=True, hide_copies=True).ids == first.ids
+    assert ix.search(lazy=True, hide_copies=False).ids == first.ids      # own entry
+    # a filtered search is never served from the kept list
+    assert [r.name for r in ix.search("alpha", lazy=True, hide_copies=True)[:]] == ["Alpha"]
+    put("charlie")
+    assert [r.name for r in ix.search(lazy=True, hide_copies=True)[:]] == ["Alpha", "Bravo", "Charlie"]
+
+
+def _make_rsr(path, w=91, h=91, rgb=(200, 40, 10)):
+    """A Poser 4 style thumbnail: Mac resource file with one 32-bit packed PICT."""
+    import struct
+    def run(v, n):                      # PackBits run of n equal bytes
+        out = b""
+        while n:
+            k = min(n, 128)
+            out += (bytes([257 - k, v]) if k > 1 else bytes([0, v]))
+            n -= k
+        return out
+    row = run(0, w) + run(rgb[0], w) + run(rgb[1], w) + run(rgb[2], w)
+    rect = struct.pack(">4h", 0, 0, h, w)
+    pix = (struct.pack(">IH", 0xFF, 0x8000 | (w * 4)) + rect +
+           struct.pack(">HHIIIHHHHIII", 0, 4, 0, 0x480000, 0x480000, 16, 32, 4, 8, 0, 0, 0) +
+           rect + rect + struct.pack(">H", 0x40) +
+           b"".join(struct.pack(">H", len(row)) + row for _ in range(h)))
+    pict = (struct.pack(">H", 0) + rect + b"\x00\x11\x02\xff" + struct.pack(">H", 0x0C00) + b"\0" * 24 +
+            struct.pack(">HH", 1, 10) + rect + struct.pack(">H", 0x9A) + pix)
+    pict += b"\0" * (len(pict) % 2) + struct.pack(">H", 0xFF)
+    data = struct.pack(">I", len(pict)) + pict
+    head = struct.pack(">IIII", 0x100, 0x100 + len(data), len(data), 0x3A)
+    with open(path, "wb") as f:
+        f.write(head + b"\0" * (0x100 - len(head)) + data + b"\0" * 0x3A)
+
+
+def test_old_poser_rsr_thumbnail_is_read_and_used(tmp_path):
+    from assetloom import thumbs
+    from assetloom.db import Index
+    from assetloom.rsr import read_rsr
+    from assetloom.scanner import scan_root
+    d = tmp_path / "L" / "Runtime" / "Libraries" / "Pose" / "Old"
+    d.mkdir(parents=True)
+    (d / "Wave.pz2").write_text("{ version { number 4 } }")
+    (d / "Bow.pz2").write_text("{ version { number 4 } }")
+    ix = Index(str(tmp_path / "r.sqlite"))
+    lib = ix.add_library(str(tmp_path / "L"))
+    ix.replace_library_assets(lib, scan_root(str(tmp_path / "L")))
+    wave = [r for r in ix.search("wave")][0]
+    assert not wave.preview
+    td = str(tmp_path / "thumbs")
+    old = thumbs.make_thumbnail(wave, td, 96)            # a placeholder
+    assert os.path.isfile(old)
+
+    _make_rsr(str(d / "Wave.rsr"))
+    assert (d / "Wave.rsr").read_bytes()[:4] == b"\x00\x00\x01\x00"
+    img = read_rsr(str(d / "Wave.rsr"))
+    assert img.size == (91, 91) and img.getpixel((45, 45)) == (200, 40, 10)
+    assert read_rsr(str(d / "Wave.pz2")) is None         # not a picture: no error
+
+    ix.replace_library_assets(lib, scan_root(str(tmp_path / "L")))
+    wave = [r for r in ix.search("wave")][0]
+    assert wave.preview.lower().endswith("wave.rsr")
+    assert ix.picture_changed == {wave.id}                # only the item that got a picture
+    assert thumbs.drop_for(td, ix.picture_changed) == 1 and not os.path.exists(old)
+    from PIL import Image
+    px = Image.open(thumbs.make_thumbnail(wave, td, 96)).convert("RGB").getpixel((48, 48))
+    assert px[0] > 170 and px[1] < 70 and px[2] < 40

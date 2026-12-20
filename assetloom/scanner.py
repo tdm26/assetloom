@@ -190,6 +190,10 @@ def _looks_like_daz_root(d: str) -> bool:
 
 _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/]* sdk)/")
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
+# Raised when a new version reads a library differently (new pictures, names, groups):
+# the app then rescans once by itself after the update.
+SCAN_REV = 2
+
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
 
@@ -260,8 +264,10 @@ def group_directory(d: str, names: list[str], root: str,
             stem = n[: -len(ext)]
             thumb = None
             base = _DUP_RE.sub("", stem).strip()      # "Pose (2).pz2" borrows "Pose.png"
+            # ".rsr" is the Poser 4 thumbnail: used when there is no .png
             for cand in (stem + ".png", stem + ".jpg") + \
-                    ((base + ".png", base + ".jpg") if base != stem else ()):
+                    ((base + ".png", base + ".jpg") if base != stem else ()) + (stem + ".rsr",) + \
+                    ((base + ".rsr",) if base != stem else ()):
                 real = lower_names.get(cand.lower())
                 if real and thumb is None:
                     thumb = os.path.join(d, real)

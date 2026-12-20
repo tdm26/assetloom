@@ -4,6 +4,19 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.12
+
+- **Old Poser items have pictures.** Poser 4 era content keeps its thumbnail in a
+  `.rsr` file instead of a `.png`. AssetLoom now reads those, so MAT poses, hair and
+  props from that time show their real picture instead of a grey tile.
+- **The library refreshes itself once after an update.** When a new version reads a
+  library differently, it rescans once in the background a few seconds after start,
+  so fixes show up without pressing Rescan.
+- **Pictures that change are redrawn.** When a rescan finds a new or different picture
+  for an item, its old thumbnail is thrown away instead of staying on the card.
+- **The start view opens at once.** The "everything, by name" list is kept ready
+  between runs like the sidebar counts are, instead of being sorted again at each start.
+
 ## New in 0.6.11
 
 - **Rescan skips duplicate folders.** A folder that holds the same files as another one is no

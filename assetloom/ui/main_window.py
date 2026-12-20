@@ -186,6 +186,11 @@ class ScanWorker(QThread):
                 break
             cache.flush()
             n = idx.replace_library_assets(lib_id, assets)
+            if idx.picture_changed:
+                dropped = thumbs.drop_for(config.THUMB_DIR, idx.picture_changed)
+                applog.log("%d items got a different picture, %d old thumbnails dropped"
+                           % (len(idx.picture_changed), dropped))
+                idx.picture_changed.clear()
             applog.log("scanned %s: %d items in %.0fs" % (path, n, _t.time() - t0))
             self.library_done.emit(lib_id, n)
         try:        # sidebar counts, worked out here so the window does not freeze for them
@@ -1004,6 +1009,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, lambda: self.sync_now(quiet=True))
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
+        QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
@@ -1642,9 +1648,9 @@ class MainWindow(QMainWindow):
             elif n and self.preview_i > 0:
                 pm = QPixmap(self.previews[self.preview_i])
                 if pm.isNull():
-                    from PIL import Image  # e.g. .tif previews Qt can't open
+                    # e.g. .tif and old Poser .rsr previews Qt can't open
                     tmp = os.path.join(config.THUMB_DIR, "_preview.png")
-                    Image.open(self.previews[self.preview_i]).convert("RGB").save(tmp)
+                    thumbs._open_any(self.previews[self.preview_i]).convert("RGB").save(tmp)
                     pm = QPixmap(tmp)
                 self.d_preview.setPixmap(pm.scaled(320, 320, Qt.KeepAspectRatio,
                                                    Qt.SmoothTransformation))
@@ -2675,6 +2681,29 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("DAZ libraries: %d found, %d new" % (len(found), len(new)), 8000)
         if new:
             self.rescan()
+
+    def rescan_after_update(self):
+        """A new version that reads libraries differently rescans them once, so its
+        fixes show up without anyone pressing Rescan."""
+        from ..scanner import SCAN_REV
+        if int(self.settings.get("scan_rev", 0) or 0) >= SCAN_REV:
+            return
+
+        def done():
+            if self.scan_worker is not None and self.scan_worker._stop:
+                return                  # stopped half way: do it again next time
+            self.settings["scan_rev"] = SCAN_REV
+            config.save(self.settings)
+            applog.log("library refreshed for scan revision %d" % SCAN_REV)
+
+        has_items = self.index.conn.execute("SELECT 1 FROM assets LIMIT 1").fetchone()
+        if not has_items or (self.scan_worker and self.scan_worker.isRunning()):
+            if not has_items:
+                done()
+            return                      # a running scan: try again at the next start
+        applog.log("rescan after update (scan revision %d)" % SCAN_REV)
+        self.statusBar().showMessage("Refreshing the library for this update (runs once)...", 8000)
+        self.rescan(then=done)
 
     def rescan(self, only: int | None = None, then=None):
         """Scan all libraries, or one. Requests made while a scan runs are queued and
