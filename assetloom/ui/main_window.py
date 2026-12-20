@@ -202,27 +202,40 @@ class AnalyzeWorker(QThread):
 
     def run(self):
         idx = Index(config.DB_PATH)
-        todo = [r for r in idx.search(limit=10 ** 7)
-                if not idx.has_color(r.id)
-                or (r.type in ("material", "image") and not idx.has_props(r.id))]
-        for i, r in enumerate(todo):
+        todo = idx.unanalyzed_ids()
+        done = 0
+        for start in range(0, len(todo), 200):
             if self._stop:
                 break
-            try:
-                if not idx.has_color(r.id):
-                    p = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
-                    c = thumbs.dominant_color(p)
-                    if c:
-                        idx.set_color(r.id, c)
-                src = thumbs.tile_source(r)
-                if src and not idx.has_props(r.id):
-                    t = thumbs.is_tileable(src)
-                    if t is not None:          # unreadable now: try again next time
-                        idx.set_tileable(r.id, t)
-            except Exception:
-                pass
-            if i % 10 == 0 or i == len(todo) - 1:
-                self.progress.emit(i + 1, len(todo))
+            colors = []
+            for r in idx.get_many(todo[start:start + 200]):
+                if self._stop:
+                    break
+                try:
+                    if not r.primary_path:
+                        continue
+                    if r.type in ("daz", "poser"):
+                        # DAZ content has its own small picture: read the colour from it and
+                        # leave the thumbnail cache alone (238,000 cached copies would be GBs)
+                        c = thumbs.dominant_color(r.preview) if r.preview else None
+                        colors.append((r.id, c or (-999, -999, -999)))     # no picture: don't retry forever
+                        continue
+                    if not idx.has_color(r.id):
+                        p = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
+                        c = thumbs.dominant_color(p)
+                        if c:
+                            colors.append((r.id, c))
+                    src = thumbs.tile_source(r)
+                    if src and not idx.has_props(r.id):
+                        t = thumbs.is_tileable(src)
+                        if t is not None:          # unreadable now: try again next time
+                            idx.set_tileable(r.id, t)
+                except Exception:
+                    pass
+            if colors:
+                idx.set_colors(colors)
+            done = min(len(todo), start + 200)
+            self.progress.emit(done, len(todo))
         idx.conn.close()
 
 
@@ -2630,12 +2643,12 @@ class MainWindow(QMainWindow):
         self.analyze_worker.progress.connect(self._analyze_progress)
         self.analyze_worker.finished.connect(lambda: (self._set_progress(None),
                                                       self.export_daz_index()))
-        self._set_progress(0, "Generating previews 0%")
+        self._set_progress(0, "Analyzing library 0%")
         self.analyze_worker.start()
 
     def _analyze_progress(self, i, n):
         pct = 100 * i / max(1, n)
-        self._set_progress(pct, "Generating previews %d%%" % pct)
+        self._set_progress(pct, "Analyzing library %d%%" % pct)
         if i == n:
             self._set_progress(None)
 

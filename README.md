@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.1
+
+- **Products for hand-installed content.** Items with no DAZ product file get a product from their folders, so the Products view shows one card per product instead of one per subfolder (on the test library: 6,400 folder cards became 1,740 products). Vendor folders and your own sorting folders (`Shoes_Folder/...`) are skipped. Files inside a real product's folder that its product file doesn't list join that product.
+- **Faster first scan.** `.duf` files that the product data already describes are no longer opened one by one (71% of the test library).
+- **DAZ Browser script handles huge libraries.** Its library list is 6x smaller (99 MB down to 16 MB for 250,000 items) and it filters as you type.
+- **Background analysis no longer fills the disk.** Colours for DAZ items are read from their own pictures; thumbnails are only cached for what you look at.
+- Figures glued onto vendor folders are recognised (`LeonRE9G9`, `SledgeHammerG8`).
+
 ## New in 0.6.0 (tested on a real 238,000-item DAZ library)
 
 - **Reads DAZ's real product data.** Store, SKU, artists, Smart Content categories, tags and compatibility now come straight from the `Runtime/Support/*.dsx` files DAZ Install Manager writes.

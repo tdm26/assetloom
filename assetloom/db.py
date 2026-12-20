@@ -645,6 +645,21 @@ class Index:
             self.conn.execute("INSERT OR REPLACE INTO asset_colors VALUES (?,?,?,?)",
                               (asset_id, *rgb))
 
+    def set_colors(self, pairs) -> None:
+        """Many (asset_id, (r, g, b)) at once: one disk write instead of one per asset."""
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO asset_colors VALUES (?,?,?,?)",
+                                  [(a, *rgb) for a, rgb in pairs])
+
+    def unanalyzed_ids(self) -> list[str]:
+        """Assets that still need their colour (and, for textures, the seamless check).
+        Everything that isn't DAZ content comes first: there is far less of it."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT a.id FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id "
+            "LEFT JOIN asset_props p ON p.asset_id = a.id "
+            "WHERE c.asset_id IS NULL OR (a.type IN ('material','image') AND p.asset_id IS NULL) "
+            "ORDER BY a.type IN ('daz','poser'), a.name COLLATE NOCASE")]
+
     def set_tileable(self, asset_id: str, tileable: bool | None) -> None:
         self.conn.execute("INSERT OR REPLACE INTO asset_props(asset_id, tileable) VALUES (?,?)",
                           (asset_id, None if tileable is None else int(tileable)))
