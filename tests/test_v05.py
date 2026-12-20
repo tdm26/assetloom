@@ -766,3 +766,18 @@ def test_watcher_ignores_read_only_attribute_events(tmp_path):
     assert not w._pending                      # a file that was only read
     h.dispatch(FileCreatedEvent(str(tmp_path / "New.duf")))
     assert 3 in w._pending and w.take_samples(3)[0].startswith("created ")
+
+
+def test_vendor_morph_data_folders_are_not_content(tmp_path):
+    from PIL import Image
+    lib = tmp_path / "L" / "Runtime" / "Libraries"
+    data = lib / "!3DUniverse" / "K4"; data.mkdir(parents=True)
+    for n in ("InjDeltas.head", "InjDeltas.chest"):
+        (data / (n + ".pz2")).write_text("{}")
+    shown = lib / "!Vendor" / "Poses"; shown.mkdir(parents=True)
+    (shown / "Wave.pz2").write_text("{}"); Image.new("RGB", (8, 8)).save(shown / "Wave.png")
+    plain = lib / "Pose" / "NoPics"; plain.mkdir(parents=True)
+    (plain / "Sit.pz2").write_text("{}")
+    names = sorted(a.name for a in scan_root(str(tmp_path / "L")) if a.type == "poser")
+    assert names == ["Sit", "Wave"]
+    assert len([a for a in scan_root(str(tmp_path / "L"), include_dsf=True) if a.type == "poser"]) == 4

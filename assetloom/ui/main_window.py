@@ -189,6 +189,9 @@ class ScanWorker(QThread):
             cache.flush()
             n = idx.replace_library_assets(lib_id, assets)
             self.diffs[lib_id] = idx.last_diff
+            if idx.diff_samples:
+                applog.log("changed, for example: " + "; ".join(idx.diff_samples))
+                idx.diff_samples.clear()
             if idx.picture_changed:
                 dropped = thumbs.drop_for(config.THUMB_DIR, idx.picture_changed)
                 applog.log("%d items got a different picture, %d old thumbnails dropped"

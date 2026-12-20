@@ -4,6 +4,15 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.16
+
+- **Morph data folders no longer show up as grey tiles.** Poser-era vendors keep
+  figure morph data in `Runtime/Libraries/!Name` folders (hundreds of `InjDeltas`
+  files with no picture). Such a folder is now treated as support files, like `!DAZ`
+  already was, unless it has pictures. "Show support files" still lists them.
+- The log now gives an example of what a rescan saw differently (file and which
+  details changed), to make odd rescans easy to explain.
+
 ## New in 0.6.15
 
 - **Found and removed the cause of the self-starting rescans.** Windows reports a file

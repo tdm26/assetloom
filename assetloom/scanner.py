@@ -192,7 +192,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 2
+SCAN_REV = 3
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -254,7 +254,12 @@ def group_directory(d: str, names: list[str], root: str,
     # ---- Poser content
     # "Runtime/Libraries/!DAZ" holds the morph data Poser-era figures load by themselves
     # (thousands of files per figure, no pictures): support files, not content
-    poser_support = not include_dsf and "/runtime/libraries/!daz" in d.replace("\\", "/").lower() + "/"
+    low_d = d.replace("\\", "/").lower() + "/"
+    poser_support = not include_dsf and "/runtime/libraries/!daz" in low_d
+    if not poser_support and not include_dsf and "/runtime/libraries/!" in low_d:
+        # other vendors use the same "!Name" convention for morph data (InjDeltas...):
+        # a folder of those has no pictures at all
+        poser_support = not any(n.lower().endswith((".png", ".jpg", ".rsr")) for n in names)
     for ext in C.POSER_EXTS:
         for n in by_ext.get(ext, []):
             if poser_support:

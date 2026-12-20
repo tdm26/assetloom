@@ -204,6 +204,7 @@ class Index:
         self._json_cache: dict = {}
         self._count_mem: dict = {}
         self.last_diff = 0
+        self.diff_samples: list[str] = []
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self.conn = sqlite3.connect(path, check_same_thread=False)
@@ -358,6 +359,11 @@ class Index:
                 tags = {r[0]: r[1] for r in self.conn.execute("SELECT asset_id, tags FROM user_data")}
             if prev is not None:
                 changed.append((aid,))
+                if len(self.diff_samples) < 3:      # for the log: what a rescan saw differently
+                    cols = ("type", "subtype", "name", "dir", "primary", "files", "maps", "formats",
+                            "exts", "preview", "resolution", "size", "mtime", "meta")
+                    self.diff_samples.append("%s (%s)" % (a.primary, ", ".join(
+                        c for c, x, y in zip(cols, prev, body) if x != y)))
                 if prev[9] != a.preview:
                     self.picture_changed.add(aid)      # its cached thumbnail is out of date
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
