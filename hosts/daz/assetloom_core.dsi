@@ -335,14 +335,90 @@ function alSetHdri(asset) {
 	return "Environment set to " + asset.name;
 }
 
+// ------------------------------------------------------------------ DAZ content
+// Presets change whatever is selected; these kinds do nothing useful without a selection.
+var AL_NEEDS_TARGET = { "Material Preset": 1, "Shader Preset": 1, "Pose": 1, "Expression": 1,
+	"Shape Preset": 1, "Morph": 1, "Properties Preset": 1, "Visibility Preset": 1,
+	"Animation": 1, "dForce": 1, "UV Set": 1, "Layered Image": 1 };
+// These load on their own, but fit themselves to a figure when one is selected.
+var AL_FITS_FIGURE = { "Wardrobe": 1, "Hair": 1, "Anatomy": 1 };
+
+function alLabel(node) {
+	try { return String(node.getLabel()); } catch (e) { return String(node.name || ""); }
+}
+
+// Top-level figures in the scene (not clothing or hair that follows another figure).
+function alSceneFigures() {
+	var out = [], nodes = Scene.getNodeList();
+	for (var i = 0; i < nodes.length; i++) {
+		var n = nodes[i];
+		try {
+			if (!n.inherits || !n.inherits("DzSkeleton")) { continue; }
+			if (n.getFollowTarget && n.getFollowTarget()) { continue; }
+			out.push(n);
+		} catch (e) { }
+	}
+	return out;
+}
+
+function alNodeByLabel(label) {
+	if (!label) { return null; }
+	var want = String(label).toLowerCase(), nodes = Scene.getNodeList(), loose = null;
+	for (var i = 0; i < nodes.length; i++) {
+		var l = alLabel(nodes[i]).toLowerCase();
+		if (l == want) { return nodes[i]; }
+		// "Summer Dress (2)" and "Summer Dress" are the same item loaded twice
+		if (!loose && l.replace(/\s*\(\d+\)$/, "") == want) { loose = nodes[i]; }
+	}
+	return loose;
+}
+
+function alGeneration(figure) {
+	var m = String(figure || "").match(/genesis\s*(\d)/i);
+	return m ? m[1] : (/genesis/i.test(String(figure || "")) ? "1" : "");
+}
+
+function alLoadDaz(asset) {
+	var sub = asset.subtype || "";
+	var sel = Scene.getPrimarySelection();
+	var note = "", picked = "";
+	var needs = AL_NEEDS_TARGET[sub] == 1, fits = AL_FITS_FIGURE[sub] == 1;
+	if (needs || fits) {
+		// a preset made for one item goes on that item, wherever the selection is
+		var made = alNodeByLabel(asset.made_for);
+		if (made && made != sel) {
+			Scene.setPrimarySelection(made);
+			sel = made;
+			picked = alLabel(made);
+		}
+		if (!sel) {
+			var figs = alSceneFigures();
+			if (figs.length == 1) {
+				Scene.setPrimarySelection(figs[0]);
+				sel = figs[0];
+				picked = alLabel(figs[0]);
+			} else if (needs) {
+				return "Select " + (asset.made_for ? "\"" + asset.made_for + "\" (or a figure)" : "a figure or item")
+					+ " in the scene first, then send " + asset.name + " again.";
+			}
+		}
+		var have = alGeneration(alFigureOfSelection()), want = alGeneration(asset.figure);
+		if (have && want && have != want && !asset.made_for) {
+			note = " Note: it was made for " + asset.figure + ", and the selection is "
+				+ alFigureOfSelection() + ".";
+		}
+	}
+	// merge=true adds to the scene; presets apply to the current selection
+	var ok = App.getContentMgr().openFile(asset.primary, true);
+	if (!ok) { return "Could not load " + asset.name; }
+	var verb = needs ? "Applied " : "Loaded ";
+	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
+}
+
 // ------------------------------------------------------------------ jobs
 function alApply(asset, opts) {
 	var o = alOpts(opts);
-	if (asset.type == "daz" || asset.type == "poser") {
-		// merge=true adds to the scene; presets apply to the current selection
-		var ok = App.getContentMgr().openFile(asset.primary, true);
-		return (ok ? "Loaded " : "Could not load ") + asset.name;
-	}
+	if (asset.type == "daz" || asset.type == "poser") { return alLoadDaz(asset); }
 	if (asset.type == "model") { return alLoadModel(asset, o); }
 	if (asset.type == "material") { return alApplyMaterial(asset, o); }
 	if (asset.type == "hdri") { return alSetHdri(asset); }

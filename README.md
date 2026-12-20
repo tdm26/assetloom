@@ -4,6 +4,19 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.3
+
+- **Sending DAZ content is smarter about where it lands.** Poses, shapes, expressions, material
+  and shader presets need something selected in DAZ Studio. If nothing is selected and the
+  scene has one figure, AssetLoom picks it for you; with several figures it asks you to select
+  one instead of failing silently.
+- **Presets made for one item go on that item.** Send "Red" for the Summer Dress and it is
+  applied to the Summer Dress in the scene, whatever happens to be selected.
+- **Wrong-figure warning.** Applying a Genesis 8 pose to a Genesis 9 figure still works, and the
+  status line tells you it was made for another figure.
+- **Sidebar counts match the grid.** With "Hide duplicate copies" on, the numbers beside types,
+  categories, Smart Content and folders no longer include the hidden "(2)" copies.
+
 ## New in 0.6.2
 
 - **Duplicate copies are tucked away.** Files Windows named `Something (2).duf` that sit next to the original are hidden by default (the status bar says how many). *Tools > Hide duplicate copies* shows them again, and `is:copy` lists them so you can clean up. A copy keeps its original's picture, category, product and figure.

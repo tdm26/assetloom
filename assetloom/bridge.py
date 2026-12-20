@@ -40,6 +40,9 @@ def make_job(row, host: str, options: dict | None = None) -> dict:
             "materials": row.meta.get("materials", []),
             "res_maps": row.meta.get("res_maps", {}),
             "dir": row.dir,
+            # DAZ content: which figure it fits, and the one item a preset was made for
+            "figure": row.meta.get("figure") or "",
+            "made_for": (row.meta.get("fits_item") or "").rstrip("/").rsplit("/", 1)[-1],
         },
         "options": options or {},
     }

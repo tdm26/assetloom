@@ -1644,10 +1644,12 @@ class MainWindow(QMainWindow):
     def _toggle_copies(self, hide: bool):
         self.settings["hide_copies"] = bool(hide)
         config.save(self.settings)
+        self.reload_sidebar()
         self.refresh()
 
     def reload_sidebar(self):
         self._copy_count = None
+        self.index.hide_copies = bool(self.settings.get("hide_copies", True))
         sel = self.tree.selectedItems()
         keep = sel[0].data(0, Qt.UserRole) if sel else ("all", None)
         self.tree.blockSignals(True)

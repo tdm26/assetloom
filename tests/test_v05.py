@@ -451,3 +451,20 @@ def test_duplicate_copies_are_flagged_and_can_be_hidden(tmp_path):
     assert len(ix.search("-is:copy")) == 2
     ix.replace_library_assets(lid, [a for a in assets if a is not dup])
     assert ix.copy_count() == 0
+
+
+def test_sidebar_counts_follow_hidden_copies(tmp_path):
+    from assetloom.scanner import scan_root
+    from assetloom.db import Index
+    lib = _real_lib(tmp_path)
+    ix = Index(str(tmp_path / "i.sqlite"))
+    lid = ix.add_library(str(lib), "DAZ", "daz")
+    ix.replace_library_assets(lid, scan_root(str(lib)))
+    assert ix.counts() == {"daz": 3} and dict(ix.subtypes("daz"))["Wardrobe"] == 2
+    ix.hide_copies = True
+    assert ix.counts() == {"daz": 2} and dict(ix.subtypes("daz")) == {"Wardrobe": 1, "Material Preset": 1}
+    assert dict(ix.smart_paths())["Wardrobe/Shirts"] == 1
+    assert dict(ix.daz_groups("figure")) == {"Genesis 9": 2}
+    assert dict(ix.daz_groups("product")) == {"dForce Office Shorts and Shirt for Genesis 9": 2}
+    assert sum(ix.dir_counts(lid).values()) == 2
+    assert ix.category_details("daz")["Wardrobe"] == [("Wardrobe/Shirt", 1)]

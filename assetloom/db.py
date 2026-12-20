@@ -481,21 +481,42 @@ class Index:
                               "ON u.asset_id=a.id WHERE a.id=?", (asset_id,)).fetchone()
         return self._row(r) if r else None
 
+    # ---- counts for the sidebar. With ``hide_copies`` set they leave out duplicate
+    # copies, by subtracting the (few) copies from the fast indexed totals.
+    hide_copies = False
+
+    def _copies(self, exprs: str, where: str = "", args: tuple = (), n: int = 1) -> dict:
+        if not self.hide_copies:
+            return {}
+        out = {}
+        for r in self.conn.execute(
+                "SELECT %s, COUNT(*) FROM assets WHERE id IN (SELECT asset_id FROM asset_copies) %s "
+                "GROUP BY %s" % (exprs, where, ",".join(str(i + 1) for i in range(n))), args):
+            out[tuple(r)[:n] if n > 1 else r[0]] = r[n]
+        return out
+
     def counts(self) -> dict[str, int]:
-        return {r[0]: r[1] for r in self.conn.execute("SELECT type, COUNT(*) FROM assets GROUP BY type")}
+        cp = self._copies("type")
+        return {r[0]: r[1] - cp.get(r[0], 0)
+                for r in self.conn.execute("SELECT type, COUNT(*) FROM assets GROUP BY type")}
 
     def subtypes(self, type_: str) -> list[tuple[str, int]]:
-        return [(r[0], r[1]) for r in self.conn.execute(
+        cp = self._copies("subtype", "AND type=?", (type_,))
+        rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
             "SELECT subtype, COUNT(*) FROM assets WHERE type=? AND subtype != '' "
             "GROUP BY subtype ORDER BY subtype", (type_,))]
+        return [x for x in rows if x[1] > 0]
 
     def category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
         """DAZ product categories under each subtype: {'Wardrobe': [('Wardrobe/Outerwear', 12)]}."""
+        cp = self._copies("subtype, json_extract(meta, '$.category')", "AND type=?", (type_,), n=2)
         out: dict[str, list[tuple[str, int]]] = {}
         for sub, cat, n in self.conn.execute(
                 "SELECT subtype, json_extract(meta, '$.category') AS c, COUNT(*) FROM assets "
                 "WHERE type=? AND c LIKE '%/%' GROUP BY subtype, c ORDER BY c COLLATE NOCASE", (type_,)):
-            out.setdefault(sub, []).append((cat, n))
+            n -= cp.get((sub, cat), 0)
+            if n > 0:
+                out.setdefault(sub, []).append((cat, n))
         return out
 
     def extensions(self) -> list[str]:
@@ -579,9 +600,11 @@ class Index:
 
     def smart_paths(self) -> list[tuple[str, int]]:
         """Smart Content category paths ('Wardrobe/Shirts') with item counts."""
-        return [(r[0], r[1]) for r in self.conn.execute(
+        cp = self._copies("json_extract(meta, '$.smart')")
+        rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
             "SELECT json_extract(meta, '$.smart') AS k, COUNT(*) FROM assets "
             "WHERE k IS NOT NULL AND k != '' GROUP BY k ORDER BY k COLLATE NOCASE")]
+        return [x for x in rows if x[1] > 0]
 
     def made_for(self, row: "Row", limit: int = 200) -> list["Row"]:
         """DAZ items that belong to this exact item: the materials, poses and fits made
@@ -604,9 +627,11 @@ class Index:
 
     def daz_groups(self, key: str) -> list[tuple[str, int]]:
         """Counts of DAZ items by 'figure', 'product' or 'store'."""
-        return [(r[0], r[1]) for r in self.conn.execute(
+        cp = self._copies("json_extract(meta, '$.%s')" % key)
+        rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
             "SELECT json_extract(meta, '$.%s') AS k, COUNT(*) FROM assets "
             "WHERE k IS NOT NULL AND k != '' GROUP BY k ORDER BY k COLLATE NOCASE" % key)]
+        return [x for x in rows if x[1] > 0]
 
     def touch(self, asset_id: str) -> None:
         with self.conn:
@@ -698,7 +723,8 @@ class Index:
 
     def dir_counts(self, library_id: int) -> dict[str, int]:
         """Assets per folder of a library (only direct children; the UI sums up)."""
-        return {r[0]: r[1] for r in self.conn.execute(
+        cp = self._copies("dir", "AND library_id=?", (library_id,))
+        return {r[0]: r[1] - cp.get(r[0], 0) for r in self.conn.execute(
             "SELECT dir, COUNT(*) FROM assets WHERE library_id=? GROUP BY dir", (library_id,))}
 
     def related(self, row: "Row", limit: int = 12) -> list["Row"]:

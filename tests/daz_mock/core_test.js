@@ -38,6 +38,25 @@ M.scene.nodes.push(env); console.log(alApply({type:'hdri', name:'Sky', primary:'
 assert.equal(env.props['Environment Map'].v.tex, '/a/sky.hdr');
 // duf
 console.log(alApply({type:'daz', name:'Hero', primary:'/lib/People/Hero.duf'}, {}));
+// presets need something to land on
+M.scene.sel = null;
+let n0 = M.opened.length;
+msg = alApply({type:'daz', subtype:'Pose', name:'Sit', primary:'/lib/Sit.duf', figure:'Genesis 8 Female'}, {});
+console.log(msg); assert(/Select a figure/.test(msg)); assert.equal(M.opened.length, n0, 'nothing loaded without a target');
+// one figure in the scene: it is picked, and a wrong generation is mentioned
+fig.kind = 'DzFigure';
+msg = alApply({type:'daz', subtype:'Pose', name:'Sit', primary:'/lib/Sit.duf', figure:'Genesis 8 Female'}, {});
+console.log(msg); assert.equal(M.scene.sel, fig); assert(/Applied Sit on Genesis 9/.test(msg)); assert(/made for Genesis 8 Female/.test(msg));
+msg = alApply({type:'daz', subtype:'Pose', name:'Stand', primary:'/lib/Stand.duf', figure:'Genesis 9'}, {});
+assert(!/Note/.test(msg), msg);
+// a material preset made for one item goes on that item
+const dress = new M.Node('Summer Dress', [new M.Mat('Cloth')]); dress.kind='DzFigure'; dress.follow=fig; M.scene.nodes.push(dress);
+msg = alApply({type:'daz', subtype:'Material Preset', name:'Red', primary:'/lib/Red.duf', made_for:'Summer Dress', figure:'Genesis 8 Female'}, {});
+console.log(msg); assert.equal(M.scene.sel, dress); assert(/on Summer Dress/.test(msg)); assert(!/Note/.test(msg));
+// clothing loads even with nothing selected and two figures
+const fig2 = new M.Node('Genesis 8 Female'); fig2.kind='DzFigure'; M.scene.nodes.push(fig2); M.scene.sel = null;
+msg = alApply({type:'daz', subtype:'Wardrobe', name:'Coat', primary:'/lib/Coat.duf'}, {}); console.log(msg); assert(/^Loaded Coat/.test(msg));
+M.scene.sel = fig;
 // queue
 const q = alQueueDir(); fs.mkdirSync(q, {recursive:true});
 fs.writeFileSync(q+'/0001.json', JSON.stringify({asset:{type:'daz', name:'Pose', primary:'/lib/Pose.duf'}, options:{}}));

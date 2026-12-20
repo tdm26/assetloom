@@ -7,7 +7,8 @@ class Mat { constructor(n,sel){this.name=n;this.sel=!!sel;this.props={};
   ["Base Mixing","Base Color","Metallic Weight","Glossy Layered Weight","Glossy Roughness","Normal Map","Bump Strength","Displacement Strength","Minimum Displacement","Maximum Displacement","SubD Displacement Level","Cutout Opacity","Emission Color","Translucency Weight","Horizontal Tiles","Vertical Tiles","Glossy Reflectivity"].forEach(p=>this.props[p]=new Prop(p));}
   findProperty(n){return this.props[n]||null} isSelected(){return this.sel} select(b){this.sel=b} }
 let idc=1;
-class Node { constructor(label, mats, parent){this.label=label;this.elementID=idc++;this.mats=mats||[];this.parent=parent||null;this.pos={x:0,y:0,z:0};this.props={}}
+class Node { constructor(label, mats, parent){this.label=label;this.elementID=idc++;this.mats=mats||[];this.parent=parent||null;this.pos={x:0,y:0,z:0};this.props={};this.name=label;this.kind='DzNode';this.follow=null}
+  inherits(c){return c==this.kind||(c=='DzSkeleton'&&this.kind=='DzFigure')} getFollowTarget(){return this.follow} getSkeleton(){return this}
   getLabel(){return this.label} getNodeParent(){return this.parent}
   getObject(){ if(!this.mats.length) return null; const m=this.mats; return {getCurrentShape:()=>({getNumMaterials:()=>m.length,getMaterial:i=>m[i]})}; }
   getWSPos(){return this.pos} setWSPos(p){this.pos=p} findProperty(n){return this.props[n]||null} }
