@@ -41,7 +41,8 @@ def is_network_path(path: str) -> bool:
 def really_modified(path: str, window: float = 120.0) -> bool:
     """True when the file's content changed just now (not merely its access time)."""
     try:
-        return time.time() - os.stat(path).st_mtime <= window
+        age = time.time() - os.stat(path).st_mtime
+        return -5.0 <= age <= window     # a date in the future is a wrong clock, not a change
     except OSError:
         return True         # gone again or unreadable: let the rescan sort it out
 
@@ -61,6 +62,7 @@ class LibraryWatcher:
         self.poll_network = poll_network
         self.poll_interval = poll_interval
         self._pending: dict[int, float] = {}
+        self.samples: dict[int, list[str]] = {}
         self._lock = threading.Lock()
         self._observers = []
         self._stop = threading.Event()
@@ -91,12 +93,21 @@ class LibraryWatcher:
                     # thumbnail pass read every file, which used to start the next rescan.
                     if ev.is_directory or not really_modified(p):
                         return
-                watcher.touch(lib_id)
+                watcher.touch(lib_id, "%s %s" % (ev.event_type, p))
         return H()
 
-    def touch(self, lib_id: int) -> None:
+    def touch(self, lib_id: int, what: str = "") -> None:
         with self._lock:
             self._pending[lib_id] = time.time()
+            if what:
+                seen = self.samples.setdefault(lib_id, [])
+                if len(seen) < 3 and what not in seen:
+                    seen.append(what)
+
+    def take_samples(self, lib_id: int) -> list[str]:
+        """A few of the changes that were seen for this library (for the log)."""
+        with self._lock:
+            return self.samples.pop(lib_id, [])
 
     def start(self, libraries: list[tuple[int, str]]) -> int:
         if not self.available:

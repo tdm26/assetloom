@@ -4,6 +4,22 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.13
+
+- **No more rescans that start by themselves over and over.** On some PCs a scan was
+  followed by "files changed" alarms from the same folders, which started the next
+  scan, and so on every couple of minutes. Now a rescan that finds nothing new makes
+  AssetLoom wait before it looks at that folder's changes again (10 minutes, then an
+  hour, then longer), and real changes reset that. The Rescan button always works.
+- **A rescan that finds nothing new leaves the window alone.** The sidebar and grid
+  are only rebuilt when something really changed, so the window no longer freezes
+  for a few seconds after each background scan.
+- **The window stays usable during a scan.** A search during a scan could take a
+  minute, because the list was fetched one row at a time while the scan was busy.
+  It is now fetched in one step.
+- The log (`logs/app.log` in the AssetLoom data folder) names the files that set off
+  a "files changed" rescan, and how many items each scan changed.
+
 ## New in 0.6.12
 
 - **Old Poser items have pictures.** Poser 4 era content keeps its thumbnail in a

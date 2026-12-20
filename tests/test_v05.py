@@ -702,3 +702,39 @@ def test_old_poser_rsr_thumbnail_is_read_and_used(tmp_path):
     from PIL import Image
     px = Image.open(thumbs.make_thumbnail(wave, td, 96)).convert("RGB").getpixel((48, 48))
     assert px[0] > 170 and px[1] < 70 and px[2] < 40
+
+
+def test_watcher_ignores_wrong_clock_files_and_keeps_samples(tmp_path):
+    from assetloom.watcher import LibraryWatcher, really_modified
+    f = tmp_path / "a.duf"; f.write_text("x")
+    assert really_modified(str(f))
+    os.utime(f, (time.time() + 86400 * 400,) * 2)        # dated next year: read, not written
+    assert not really_modified(str(f))
+    os.utime(f, (time.time() - 3600,) * 2)
+    assert not really_modified(str(f))
+    w = LibraryWatcher(lambda i: None)
+    for n in range(5):
+        w.touch(7, "created /lib/x%d.duf" % n)
+    assert w.take_samples(7) == ["created /lib/x0.duf", "created /lib/x1.duf", "created /lib/x2.duf"]
+    assert w.take_samples(7) == []
+
+
+def test_scan_reports_how_much_changed_and_lazy_search_keeps_order(tmp_path):
+    from PIL import Image
+    root = tmp_path / "L"; root.mkdir()
+    for n in ("Zed", "_Alpha", "mid", "Beta 2", "beta 10"):
+        Image.new("RGB", (8, 8), "red").save(root / (n + ".png"))
+    ix = Index(str(tmp_path / "d.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert ix.last_diff == 5
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert ix.last_diff == 0                              # nothing new: no redraw, no warm-up
+    os.remove(root / "mid.png")
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert ix.last_diff == 1
+    for sort in ("name", "newest", "size"):
+        for text in ("", "beta"):
+            plain = [r.id for r in ix.search(text, sort=sort)]
+            assert ix.search(text, sort=sort, lazy=True).ids == plain
+    assert ix.search("nothing-like-this", lazy=True).ids == []

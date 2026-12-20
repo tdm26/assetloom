@@ -11,6 +11,9 @@ def main() -> int:
     configure_default_format()   # OpenGL 3.3 core for the 3D viewer
     from assetloom import applog, __version__
     applog.install_excepthook()
+    # The window shares the interpreter with the scan thread: hand it over five times
+    # as often as the default, so clicks and scrolling stay smooth during a scan.
+    sys.setswitchinterval(0.001)
     applog.log("start %s  python %s  %s" % (__version__, sys.version.split()[0], sys.platform))
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)

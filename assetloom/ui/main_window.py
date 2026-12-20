@@ -165,6 +165,8 @@ class ScanWorker(QThread):
         self.libs = [(r["id"], r["path"]) for r in lib_rows]
         self.include_dsf = include_dsf
         self._stop = False
+        self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
+        self.mirrors_found = False
 
     def stop(self):
         self._stop = True
@@ -186,18 +188,20 @@ class ScanWorker(QThread):
                 break
             cache.flush()
             n = idx.replace_library_assets(lib_id, assets)
+            self.diffs[lib_id] = idx.last_diff
             if idx.picture_changed:
                 dropped = thumbs.drop_for(config.THUMB_DIR, idx.picture_changed)
                 applog.log("%d items got a different picture, %d old thumbnails dropped"
                            % (len(idx.picture_changed), dropped))
                 idx.picture_changed.clear()
-            applog.log("scanned %s: %d items in %.0fs" % (path, n, _t.time() - t0))
+            applog.log("scanned %s: %d items in %.0fs, %d changed" % (path, n, _t.time() - t0, idx.last_diff))
             self.library_done.emit(lib_id, n)
         try:        # sidebar counts, worked out here so the window does not freeze for them
             if not self._stop:
                 self.progress.emit("Updating counts...")
-                idx.detect_mirrors()
-                idx.warm_counts()
+                self.mirrors_found = bool(idx.detect_mirrors())
+                if self.mirrors_found or any(self.diffs.values()):
+                    idx.warm_counts()
         except Exception as exc:
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
@@ -974,6 +978,12 @@ class MainWindow(QMainWindow):
         self.filter = self._blank_filter()
         self.current: Row | None = None
         self.pending_after_scan = []
+        self._scan_workers, self._scan_diffs, self._scan_mirrors = [], {}, False
+        self._analyzed_once = False
+        self._watch_scans: set[int] = set()          # libraries being rescanned because files changed
+        self._watch_fruitless: dict[int, int] = {}   # such rescans in a row that found nothing
+        self._watch_mute: dict[int, float] = {}      # library id -> ignore its changes until then
+        self._watch_deferred: set[int] = set()       # changed during such a pause: check afterwards
         self.scan_queue: set[int] = set()
         self.clipboard = None
         self.watcher = None
@@ -2730,6 +2740,7 @@ class MainWindow(QMainWindow):
             self._scan_began = _t.time()
         self.rescan_btn.setEnabled(False)
         self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")))
+        self._scan_workers.append(self.scan_worker)
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
         self._set_progress(-1, "Assets syncing...")
         self.scan_worker.library_done.connect(
@@ -2747,16 +2758,31 @@ class MainWindow(QMainWindow):
         self._scan_ended = _t.time()
         applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
-        self.check_mirrors()
-        self.model.invalidate()
-        self.reload_sidebar()
-        self.refresh()
+        for w in self._scan_workers:
+            for lib_id, diff in w.diffs.items():
+                self._scan_diffs[lib_id] = self._scan_diffs.get(lib_id, 0) + diff
+            self._scan_mirrors = self._scan_mirrors or w.mirrors_found
+        diffs, self._scan_diffs, self._scan_workers = self._scan_diffs, {}, []
+        changed = self._scan_mirrors or any(diffs.values())
+        self._scan_mirrors = False
+        self._watch_result(diffs)
         todo, self.pending_after_scan = self.pending_after_scan, []
+        if changed:
+            self.check_mirrors()
+            self.model.invalidate()
+            self.reload_sidebar()
+            self.refresh()
+        else:                           # same library as before: leave the window alone
+            self.statusBar().showMessage("Library is up to date", 4000)
         for fn in todo:
             try:
                 fn()
             except Exception as exc:
                 print("after-scan:", exc)
+        if not changed and self._analyzed_once:
+            self._set_progress(None)
+            return
+        self._analyzed_once = True
         if self.analyze_worker and self.analyze_worker.isRunning():
             self.analyze_worker.wait(2000)
         self.analyze_worker = AnalyzeWorker()
@@ -3320,10 +3346,41 @@ class MainWindow(QMainWindow):
         config.save(self.settings)
         self.start_watching() if on else self.stop_watching()
 
-    def _library_changed(self, lib_id):
-        applog.log("files changed in library %s" % lib_id)
-        # never rescan back to back: wait at least five times as long as the last scan took
+    WATCH_MUTE = (600, 3600, 6 * 3600, 24 * 3600)
+
+    def _watch_result(self, diffs: dict):
+        """A rescan started by "files changed" that finds nothing new was a false alarm
+        (something only read the files, or wrote and removed a temp file). Each one in a
+        row makes AssetLoom ignore that folder's changes for longer, so it can never
+        rescan in a loop. The Rescan button always works."""
         import time as _t
+        for lib_id in list(self._watch_scans):
+            if lib_id not in diffs:
+                continue
+            self._watch_scans.discard(lib_id)
+            if diffs[lib_id]:
+                self._watch_fruitless.pop(lib_id, None)
+                continue
+            n = self._watch_fruitless[lib_id] = self._watch_fruitless.get(lib_id, 0) + 1
+            pause = self.WATCH_MUTE[min(n, len(self.WATCH_MUTE)) - 1]
+            self._watch_mute[lib_id] = _t.time() + pause
+            applog.log("library %s: rescan found nothing new (%d in a row), next look at its changes in %d min"
+                       % (lib_id, n, pause // 60))
+
+    def _library_changed(self, lib_id):
+        import time as _t
+        what = self.watcher.take_samples(lib_id) if self.watcher else []
+        left = self._watch_mute.get(lib_id, 0) - _t.time()
+        if left > 0:
+            # not now, but not forgotten: look once when the pause is over
+            if lib_id not in self._watch_deferred:
+                self._watch_deferred.add(lib_id)
+                QTimer.singleShot(int(left * 1000) + 1000,
+                                  lambda: (self._watch_deferred.discard(lib_id), self._library_changed(lib_id)))
+            return
+        if what:
+            applog.log("files changed in library %s: %s" % (lib_id, "; ".join(what)))
+        # never rescan back to back: wait at least five times as long as the last scan took
         wait = max(30.0, 5 * getattr(self, "_scan_took", 0.0)) - (_t.time() - getattr(self, "_scan_ended", 0.0))
         if wait > 0 or (self.scan_worker and self.scan_worker.isRunning()):
             later = getattr(self, "_changed_later", None)
@@ -3335,6 +3392,7 @@ class MainWindow(QMainWindow):
                                   lambda: (later.discard(lib_id), self._library_changed(lib_id)))
             return
         self.statusBar().showMessage("Files changed, updating library...", 3000)
+        self._watch_scans.add(lib_id)
         self.rescan(lib_id)
 
     # updates

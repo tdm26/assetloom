@@ -203,6 +203,7 @@ class Index:
         self.path = path
         self._json_cache: dict = {}
         self._count_mem: dict = {}
+        self.last_diff = 0
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self.conn = sqlite3.connect(path, check_same_thread=False)
@@ -388,6 +389,7 @@ class Index:
                                       [(i, lib_id) for i in copies])
         for i, in gone + changed:
             self._json_cache.pop(i, None)
+        self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
         return len(seen)
 
     def _parsed(self, r: sqlite3.Row):
@@ -562,7 +564,14 @@ class Index:
         args.append(limit)
         if lazy and not q.color:
             sql[0] = "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id"
-            run = lambda: [r[0] for r in self.conn.execute(" ".join(sql), args)]
+
+            def run():
+                # One result row for the whole list. Fetching row by row hands the
+                # interpreter to a running scan after every row, and a search that takes
+                # two seconds then took a minute.
+                got = self.conn.execute("SELECT group_concat(id, ' ') FROM (%s)" % " ".join(sql),
+                                        args).fetchone()[0]
+                return got.split(" ") if got else []
             # The start view (everything, by name) is the same list until a scan writes
             # something, so it is kept like the sidebar counts instead of sorted again.
             plain = (len(where) == (1 if hide_copies and q.copies is None else 0)

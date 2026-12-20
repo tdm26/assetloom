@@ -230,7 +230,10 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
 def dominant_color(thumb_file: str) -> tuple[int, int, int] | None:
     """Average colour of the thumbnail's central area (skips the dark background)."""
     try:
-        img = Image.open(thumb_file).convert("RGB")
+        if thumb_file.lower().endswith(".rsr"):
+            img = _open_any(thumb_file).convert("RGB")
+        else:
+            img = Image.open(thumb_file).convert("RGB")
     except Exception:
         return None
     w, h = img.size
