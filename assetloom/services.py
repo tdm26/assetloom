@@ -90,11 +90,12 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
            "json_extract(a.meta, '$.figure'), json_extract(a.meta, '$.category'), "
            "json_extract(a.meta, '$.product'), "
            "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE json_extract(a.meta, '$.res_maps') END, "
+           "COALESCE(json_extract(a.meta, '$.fits_name'), json_extract(a.meta, '$.fits_item')), "
            "u.favorite, u.rating, u.tags FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
            "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
            "ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
     for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
-         fav, rating, tags) in index.conn.execute(sql):
+         fits, fav, rating, tags) in index.conn.execute(sql):
         if typ not in types:
             continue
         r = SimpleNamespace(
@@ -136,6 +137,8 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
                              for res, mm in res_maps.items()},
                 "default_res": next((k for k, mm in res_maps.items() if mm == r.maps), ""),
             }.items() if v}
+        if fits:        # the one item a preset was made for: the Browser applies it there
+            extra[str(len(rows))] = {"made_for": fits.rstrip("/").rsplit("/", 1)[-1]}
         rows.append(row)
 
     def table(name: str) -> list[str]:

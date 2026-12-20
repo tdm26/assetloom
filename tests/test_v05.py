@@ -241,6 +241,12 @@ def test_real_dsx_format_and_daz_pictures(tmp_path):
     assert shirt.meta["figure"] == "Genesis 9" and shirt.meta["dsx_tags"] == ["office"]
     assert red.subtype == "Material Preset" and red.meta["smart"] == "Materials/Iray/Wardrobe"
     assert red.meta["fits_item"] == shirt.meta["item_id"]
+    assert red.meta["fits_name"] == shirt.name
+    from assetloom.bridge import make_job
+    from types import SimpleNamespace as NS
+    job = make_job(NS(id="x", type="daz", subtype=red.subtype, name=red.name, primary_path=red.primary,
+                      files=[], maps={}, formats=[], meta=red.meta, dir=""), "daz")
+    assert job["asset"]["made_for"] == shirt.name
     assert red.meta["figure"] == "Genesis 9"      # from the folder path
 
 

@@ -529,6 +529,13 @@ def scan_root(root: str, include_dsf: bool = False,
     if any(a.type == "daz" for a in out):
         DM.enrich(out, root, products)
         DM.infer_folder_products(out, root)
+        # presets made for one item remember that item's name ("Office Shirt"), so DAZ Studio
+        # can put them on it whatever is selected
+        item_names = {a.meta["item_id"]: a.name for a in out if a.meta.get("item_id")}
+        for a in out:
+            fits = a.meta.get("fits_item")
+            if fits in item_names:
+                a.meta["fits_name"] = item_names[fits]
     # a copy is the same content as its original: same category, product and figure
     originals = {a.primary: a for a in out if a.type in ("daz", "poser")}
     for a in out:
