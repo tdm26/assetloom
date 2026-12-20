@@ -240,14 +240,22 @@ def group_directory(d: str, names: list[str], root: str,
         used.add(n)
 
     # ---- Poser content
+    # "Runtime/Libraries/!DAZ" holds the morph data Poser-era figures load by themselves
+    # (thousands of files per figure, no pictures): support files, not content
+    poser_support = not include_dsf and "/runtime/libraries/!daz" in d.replace("\\", "/").lower() + "/"
     for ext in C.POSER_EXTS:
         for n in by_ext.get(ext, []):
+            if poser_support:
+                used.add(n)
+                continue
             p = os.path.join(d, n)
             stem = n[: -len(ext)]
             thumb = None
-            for cand in (stem + ".png", stem + ".jpg"):
+            base = _DUP_RE.sub("", stem).strip()      # "Pose (2).pz2" borrows "Pose.png"
+            for cand in (stem + ".png", stem + ".jpg") + \
+                    ((base + ".png", base + ".jpg") if base != stem else ()):
                 real = lower_names.get(cand.lower())
-                if real:
+                if real and thumb is None:
                     thumb = os.path.join(d, real)
                     used.add(real)
             assets.append(Asset(type="poser", name=_pretty(stem), root=root, dir=d, primary=p,

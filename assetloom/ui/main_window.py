@@ -978,6 +978,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, lambda: self.sync_now(quiet=True))
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
+        QTimer.singleShot(4000, self.refresh_daz_scripts)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
 
@@ -2897,8 +2898,25 @@ class MainWindow(QMainWindow):
     def install_daz_scripts(self, dest_dir: str) -> list[str]:
         src = os.path.join(resource_dir(), "hosts", "daz")
         files = services.build_daz_scripts(src, dest_dir)
+        dirs = list(self.settings.get("daz_script_dirs") or [])
+        if dest_dir not in dirs:               # remembered so updates can refresh them
+            self.settings["daz_script_dirs"] = dirs + [dest_dir]
+            config.save(self.settings)
         self.export_daz_index()
         return files
+
+    def refresh_daz_scripts(self):
+        """After an app update: bring installed DAZ scripts to the same version."""
+        try:
+            dirs = list(self.settings.get("daz_script_dirs") or [])
+            dirs += [os.path.join(r, "Scripts", "AssetLoom") for r in self.daz_library_roots()]
+            done = services.refresh_daz_scripts(os.path.join(resource_dir(), "hosts", "daz"), dirs)
+        except Exception as exc:
+            print("daz scripts:", exc)
+            return
+        if done:
+            self.statusBar().showMessage("Updated the AssetLoom scripts in DAZ Studio to version %s"
+                                         % __version__, 8000)
 
     def export_daz_index(self):
         """Refresh the list the in-DAZ browser reads (in the background)."""

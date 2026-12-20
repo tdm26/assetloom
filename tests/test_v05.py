@@ -396,3 +396,38 @@ People/Genesis 8 Female/Poses/Loose.duf""".splitlines()
     assert "author" not in got[files[5]] and got[files[5]]["product_guess"] is True
     assert got[files[6]]["product_dir"].replace(os.sep, "/").endswith("Heels_Folder/Ruby Heels")
     assert got[files[8]]["figure"] == "Genesis 9" and got[files[10]]["figure"] == "Genesis 8"
+
+
+def test_poser_support_files_and_duplicate_pictures(tmp_path):
+    from assetloom.scanner import scan_root
+    lib = tmp_path / "My DAZ 3D Library"
+    (lib / "data").mkdir(parents=True)
+    morphs = lib / "Runtime" / "Libraries" / "!DAZ" / "Victoria 4" / "Deltas"
+    poses = lib / "Runtime" / "Libraries" / "Pose" / "V4 Poses"
+    morphs.mkdir(parents=True)
+    poses.mkdir(parents=True)
+    for i in range(5):
+        (morphs / ("InjDeltas.%d.pz2" % i)).write_text("{}")
+    for n in ("Seated 03.pz2", "Seated 03 (2).pz2", "Standing.pz2"):
+        (poses / n).write_text("{}")
+    (poses / "Seated 03.png").write_bytes(bytes.fromhex("89504e470d0a1a0a"))
+    got = {a.name: a for a in scan_root(str(lib))}
+    assert sorted(got) == ["Seated 03", "Seated 03 (2)", "Standing"]          # no morph data files
+    assert got["Seated 03 (2)"].preview == got["Seated 03"].preview and got["Standing"].preview is None
+    assert len(scan_root(str(lib), include_dsf=True)) == 8                      # still there on request
+
+
+def test_installed_daz_scripts_follow_app_version(tmp_path):
+    from assetloom import services, __version__
+    src = os.path.join(os.path.dirname(__file__), "..", "hosts", "daz")
+    dest = tmp_path / "Lib" / "Scripts" / "AssetLoom"
+    assert services.installed_daz_script_version(str(dest)) is None
+    assert services.refresh_daz_scripts(src, [str(dest)]) == [] and not dest.exists()   # never installs by itself
+    services.build_daz_scripts(src, str(dest), home="C:/h")
+    assert services.installed_daz_script_version(str(dest)) == __version__
+    assert services.refresh_daz_scripts(src, [str(dest)]) == []
+    f = dest / "AssetLoom Browser.dsa"
+    f.write_text(f.read_text(encoding="utf-8").replace('AL_VERSION = "%s"' % __version__, 'AL_VERSION = "0.5.2"'),
+                 encoding="utf-8")
+    assert services.refresh_daz_scripts(src, [str(dest), str(dest)]) == [str(dest)]
+    assert services.installed_daz_script_version(str(dest)) == __version__

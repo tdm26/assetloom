@@ -192,6 +192,38 @@ def read_daz_index(path: str) -> dict:
     return data
 
 
+def installed_daz_script_version(dest_dir: str) -> str | None:
+    """Version of the AssetLoom scripts installed in ``dest_dir`` (None if not installed)."""
+    import re as _re
+    try:
+        with open(os.path.join(dest_dir, "AssetLoom Browser.dsa"), encoding="utf-8", errors="ignore") as fh:
+            m = _re.search(r'AL_VERSION = "([^"]*)"', fh.read(20000))
+    except OSError:
+        return None
+    return m.group(1) if m else "0"
+
+
+def refresh_daz_scripts(src_dir: str, dest_dirs) -> list[str]:
+    """Bring already-installed DAZ scripts up to this app's version (they must match the
+    library list the app writes). Folders without the scripts are left alone."""
+    from . import __version__ as _v
+    done = []
+    seen = set()
+    for d in dest_dirs:
+        key = os.path.normcase(os.path.abspath(d))
+        if key in seen:
+            continue
+        seen.add(key)
+        have = installed_daz_script_version(d)
+        if have is not None and have != _v:
+            try:
+                build_daz_scripts(src_dir, d)
+                done.append(d)
+            except OSError:
+                pass            # read-only or unplugged drive: the user can reinstall later
+    return done
+
+
 def build_daz_scripts(src_dir: str, dest_dir: str, home: str | None = None) -> list[str]:
     """Write the DAZ scripts with the shared core pasted in and the AssetLoom data folder
     filled in. Returns the files written."""
