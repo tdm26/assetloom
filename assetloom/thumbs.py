@@ -164,6 +164,11 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         img = _open_any(rendered)
     if img is None and row.preview:
         img = _open_any(row.preview)
+    if img is None and row.type in ("daz", "poser"):
+        # no picture of its own (or it would not open): use the product's cover
+        cover = (getattr(row, "meta", None) or {}).get("product_image")
+        if cover and os.path.isfile(cover):
+            img = _open_any(cover)
     if img is None and row.type == "material":
         img = material_swatch(row.maps, size)
     if img is None and row.type == "hdri":

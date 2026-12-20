@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 import os
 import re
 import sqlite3
@@ -31,6 +32,17 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS ix_assets_type ON assets(type);
 CREATE INDEX IF NOT EXISTS ix_assets_lib ON assets(library_id);
 CREATE INDEX IF NOT EXISTS ix_assets_name ON assets(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS ix_assets_libdir ON assets(library_id, dir);
+CREATE INDEX IF NOT EXISTS ix_assets_typesub ON assets(type, subtype);
+-- DAZ facts live in the meta JSON; these make the sidebar counts instant on huge libraries
+CREATE INDEX IF NOT EXISTS ix_m_product ON assets(json_extract(meta, '$.product'));
+CREATE INDEX IF NOT EXISTS ix_m_figure ON assets(json_extract(meta, '$.figure'));
+CREATE INDEX IF NOT EXISTS ix_m_store ON assets(json_extract(meta, '$.store'));
+CREATE INDEX IF NOT EXISTS ix_m_gender ON assets(json_extract(meta, '$.gender'));
+CREATE INDEX IF NOT EXISTS ix_m_smart ON assets(json_extract(meta, '$.smart'));
+CREATE INDEX IF NOT EXISTS ix_m_category ON assets(type, subtype, json_extract(meta, '$.category'));
+CREATE INDEX IF NOT EXISTS ix_m_fits_item ON assets(json_extract(meta, '$.fits_item'));
+CREATE INDEX IF NOT EXISTS ix_m_item_id ON assets(json_extract(meta, '$.item_id'));
 CREATE INDEX IF NOT EXISTS ix_assets_mtime ON assets(mtime);
 CREATE TABLE IF NOT EXISTS user_data (       -- survives rescans
     asset_id TEXT PRIMARY KEY,
@@ -119,6 +131,61 @@ class Row:
     rating: int = 0
 
 
+# Words a plain search should find besides the name: product, Smart Content path, DAZ tags
+_FTS_KEYS = ("product", "smart", "dsx_tags", "artists", "sku")
+FTS_WORDS_SQL = "a.subtype" + "".join(
+    " || ' ' || COALESCE(json_extract(a.meta, '$.%s'), '')" % k for k in _FTS_KEYS)
+
+
+def _fts_words(subtype: str, meta: dict) -> str:
+    parts = [subtype or ""]
+    for k in _FTS_KEYS:
+        v = (meta or {}).get(k)
+        if v:
+            parts.append(" ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v))
+    return " ".join(parts)
+
+
+class LazyRows:
+    """A read-only list of search results that loads rows a page at a time."""
+    PAGE = 256
+    KEEP = 40          # pages kept in memory (about 10,000 rows)
+
+    def __init__(self, index: "Index", ids: list[str]):
+        self.index, self.ids = index, ids
+        self._pages: "OrderedDict[int, list[Row]]" = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def __bool__(self) -> bool:
+        return bool(self.ids)
+
+    def _page(self, n: int) -> list[Row]:
+        page = self._pages.get(n)
+        if page is None:
+            page = self.index.get_many(self.ids[n * self.PAGE:(n + 1) * self.PAGE])
+            self._pages[n] = page
+            while len(self._pages) > self.KEEP:
+                self._pages.popitem(last=False)
+        else:
+            self._pages.move_to_end(n)
+        return page
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[j] for j in range(*i.indices(len(self.ids)))]
+        if i < 0:
+            i += len(self.ids)
+        if not 0 <= i < len(self.ids):
+            raise IndexError(i)
+        return self._page(i // self.PAGE)[i % self.PAGE]
+
+    def __iter__(self):
+        for n in range(0, len(self.ids), 2000):
+            yield from self.index.get_many(self.ids[n:n + 2000])
+
+
 class Index:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -157,33 +224,56 @@ class Index:
 
     # ------------------------------------------------------------ assets
     def replace_library_assets(self, lib_id: int, assets: Iterable[Asset]) -> int:
-        """Swap a library's assets for a fresh scan result (user data is kept)."""
+        """Swap a library's assets for a fresh scan result (user data is kept).
+
+        Only rows that really changed are written, so rescanning a 250,000-item
+        library that barely changed takes a few seconds instead of a minute."""
         now = time.time()
-        old_added = {r[0]: r[1] for r in self.conn.execute(
-            "SELECT id, added FROM assets WHERE library_id=?", (lib_id,))}
-        tags = {r[0]: r[1] for r in self.conn.execute("SELECT asset_id, tags FROM user_data")}
-        rows, fts = [], []
+        old: dict[str, tuple] = {}
+        for r in self.conn.execute(
+                "SELECT id, type, subtype, name, dir, primary_path, files, maps, formats, exts, "
+                "preview, resolution, size, mtime, meta, added FROM assets WHERE library_id=?", (lib_id,)):
+            old[r[0]] = tuple(r)[1:]
+        tags = None
+        rows, fts, changed = [], [], []
         seen = set()
         for a in assets:
             aid = a.id
             if aid in seen:
                 continue
             seen.add(aid)
-            rows.append((aid, lib_id, a.type, a.subtype, a.name, a.dir, a.primary,
-                         json.dumps(a.files), json.dumps(a.maps), json.dumps(a.formats),
-                         " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime,
-                         json.dumps(a.meta), old_added.get(aid, now)))
-            fts.append((aid, a.name, a.subtype, a.dir, tags.get(aid, "")))
+            body = (a.type, a.subtype, a.name, a.dir, a.primary,
+                    json.dumps(a.files), json.dumps(a.maps), json.dumps(a.formats),
+                    " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
+            prev = old.get(aid)
+            if prev is not None and prev[:-1] == body:
+                continue
+            if tags is None:
+                tags = {r[0]: r[1] for r in self.conn.execute("SELECT asset_id, tags FROM user_data")}
+            if prev is not None:
+                changed.append((aid,))
+            rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
+            fts.append((aid, a.name, _fts_words(a.subtype, a.meta), a.dir, tags.get(aid, "")))
+        gone = [(i,) for i in old if i not in seen]
         with self.conn:
-            # one pass over the FTS table (a per-id DELETE scans it once per asset)
-            self.conn.execute("DELETE FROM assets_fts WHERE id IN "
-                              "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
-            self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
+            if len(gone) + len(changed) > 0.5 * max(1, len(old)) and len(rows) == len(seen):
+                # nearly everything is new: one pass is quicker than row-by-row deletes
+                self.conn.execute("DELETE FROM assets_fts WHERE id IN "
+                                  "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
+                self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
+            elif gone or changed:
+                self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone(id TEXT PRIMARY KEY)")
+                self.conn.execute("DELETE FROM _gone")
+                self.conn.executemany("INSERT OR IGNORE INTO _gone VALUES (?)", gone + changed)
+                self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _gone)")
+                self.conn.executemany("DELETE FROM assets WHERE id=?", gone)
             self.conn.executemany(
                 "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
             self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
-        return len(rows)
+        for i, in gone + changed:
+            self._json_cache.pop(i, None)
+        return len(seen)
 
     def _parsed(self, r: sqlite3.Row):
         """JSON columns, decoded once per asset version (refreshes re-use them)."""
@@ -213,8 +303,12 @@ class Index:
                library_id: int | None = None, favorites: bool = False,
                sort: str = "name", limit: int = 1000000, collection_id: int | None = None,
                dir_prefix: str | None = None, tileable: bool | None = None,
-               works_with: str | None = None, figure: str | None = None) -> list[Row]:
-        """Search the index. ``text`` understands the Pro Search syntax (see query.py)."""
+               works_with: str | None = None, figure: str | None = None,
+               lazy: bool = False) -> list[Row]:
+        """Search the index. ``text`` understands the Pro Search syntax (see query.py).
+
+        ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
+        that are looked at, which keeps a 250,000-item library instant to browse."""
         q = parse_query(text)
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
@@ -317,6 +411,10 @@ class Index:
         for pr in q.products:
             where.append("(LOWER(json_extract(a.meta, '$.product')) LIKE ? OR json_extract(a.meta, '$.sku') = ?)")
             args += ["%" + pr.lower() + "%", pr]
+        for sm in q.smarts:
+            where.append("(json_extract(a.meta, '$.smart') = ? COLLATE NOCASE "
+                         "OR json_extract(a.meta, '$.smart') LIKE ? ESCAPE '\\')")
+            args += [sm, sm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"]
         for st in q.stores:
             where.append("LOWER(json_extract(a.meta, '$.store')) LIKE ?")
             args.append("%" + st.lower() + "%")
@@ -341,7 +439,24 @@ class Index:
             sql.append("WHERE " + " AND ".join(where))
         sql.append("ORDER BY " + order + " LIMIT ?")
         args.append(limit)
+        if lazy and not q.color:
+            sql[0] = "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id"
+            return LazyRows(self, [r[0] for r in self.conn.execute(" ".join(sql), args)])
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
+
+    def get_many(self, ids: list[str]) -> list[Row]:
+        """Rows for these ids, in the same order (ids that are gone give a stub)."""
+        got: dict[str, Row] = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for r in self.conn.execute(
+                    "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
+                    "ON u.asset_id=a.id WHERE a.id IN (%s)" % ",".join("?" * len(part)), part):
+                got[r["id"]] = self._row(r)
+        return [got.get(i) or Row(id=i, library_id=0, type="image", subtype="", name="(removed)",
+                                  dir="", primary_path="", files=[], maps={}, formats=[], exts=[],
+                                  preview=None, resolution="", size=0, mtime=0, meta={},
+                                  favorite=False, tags="") for i in ids]
 
     def get(self, asset_id: str) -> Row | None:
         r = self.conn.execute("SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
@@ -431,7 +546,7 @@ class Index:
             self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", [(a,) for _t, a in pairs])
             self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
             self.conn.execute(
-                "INSERT INTO assets_fts SELECT a.id, a.name, a.subtype, a.dir, COALESCE(u.tags, '') "
+                "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, COALESCE(u.tags, '') "
                 "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
                 "WHERE a.id IN (SELECT id FROM _ids)")
 
@@ -443,6 +558,27 @@ class Index:
                 if x:
                     counts[x] = counts.get(x, 0) + 1
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+
+    def smart_paths(self) -> list[tuple[str, int]]:
+        """Smart Content category paths ('Wardrobe/Shirts') with item counts."""
+        return [(r[0], r[1]) for r in self.conn.execute(
+            "SELECT json_extract(meta, '$.smart') AS k, COUNT(*) FROM assets "
+            "WHERE k IS NOT NULL AND k != '' GROUP BY k ORDER BY k COLLATE NOCASE")]
+
+    def made_for(self, row: "Row", limit: int = 200) -> list["Row"]:
+        """DAZ items that belong to this exact item: the materials, poses and fits made
+        for it, or (for such a preset) the item it was made for plus its siblings."""
+        m = row.meta or {}
+        ids: list[str] = []
+        for key, other in (("item_id", "fits_item"), ("fits_item", "item_id"), ("fits_item", "fits_item")):
+            v = m.get(key)
+            if v:
+                ids += [r[0] for r in self.conn.execute(
+                    "SELECT id FROM assets WHERE json_extract(meta, '$.%s') = ? AND id != ? "
+                    "ORDER BY subtype, name COLLATE NOCASE LIMIT ?" % other, (v, row.id, limit))]
+        seen: set[str] = set()
+        ids = [i for i in ids if not (i in seen or seen.add(i))][:limit]
+        return self.get_many(ids)
 
     def daz_groups(self, key: str) -> list[tuple[str, int]]:
         """Counts of DAZ items by 'figure', 'product' or 'store'."""
@@ -536,14 +672,17 @@ class Index:
         stem = base[0] if base else row.name
         if len(stem) < 4 and len(base) > 1:
             stem = " ".join(base[:2])
-        out = []
+        out = self.made_for(row, limit)     # DAZ: presets made for this very item
+        if len(out) >= limit:
+            return out
         prod = (row.meta or {}).get("product")
-        if prod:     # DAZ: everything else in the same product comes first
+        if prod:     # DAZ: everything else in the same product comes next
             for r in self.conn.execute(
                     "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                     "ON u.asset_id=a.id WHERE a.id != ? AND json_extract(a.meta, '$.product') = ? "
                     "ORDER BY a.subtype, a.name LIMIT ?", (row.id, prod, limit)):
-                out.append(self._row(r))
+                if all(x.id != r["id"] for x in out):
+                    out.append(self._row(r))
             if len(out) >= limit:
                 return out
         seen = {x.id for x in out}

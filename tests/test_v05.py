@@ -242,3 +242,70 @@ def test_real_dsx_format_and_daz_pictures(tmp_path):
     assert red.subtype == "Material Preset" and red.meta["smart"] == "Materials/Iray/Wardrobe"
     assert red.meta["fits_item"] == shirt.meta["item_id"]
     assert red.meta["figure"] == "Genesis 9"      # from the folder path
+
+
+def _real_lib(tmp_path):
+    lib = tmp_path / "My DAZ 3D Library"
+    d = lib / "People" / "Genesis 9" / "Clothing" / "OOT" / "Office"
+    (d / "Materials").mkdir(parents=True)
+    (lib / "data").mkdir()
+    sup = lib / "Runtime" / "Support"
+    sup.mkdir(parents=True)
+    (sup / "DAZ_3D_101111_dForce_Office_Shorts_and_Shirt_for_Genesis_9.dsx").write_text(REAL_DSX)
+    png = bytes.fromhex("89504e470d0a1a0a")
+    for f in (d / "Office Shirt.duf", d / "Materials" / "Shirt Color Red.duf"):
+        f.write_text('{"asset_info":{"type":"wearable"}}')
+        (f.parent / (f.name + ".png")).write_bytes(png)
+    # a Windows-style duplicate without its own picture
+    (d / "Office Shirt (2).duf").write_text('{"asset_info":{"type":"wearable"}}')
+    return lib
+
+
+def test_smart_content_made_for_and_lazy_rows(tmp_path):
+    from assetloom.scanner import scan_root
+    from assetloom.db import Index, LazyRows
+    lib = _real_lib(tmp_path)
+    assets = scan_root(str(lib))
+    dup = next(a for a in assets if a.name.endswith("(2)"))
+    assert dup.preview and dup.preview.endswith("Office Shirt.duf.png")   # borrowed picture
+    ix = Index(str(tmp_path / "i.sqlite"))
+    lid = ix.add_library(str(lib), "DAZ", "daz")
+    assert ix.replace_library_assets(lid, assets) == 3
+    assert dict(ix.smart_paths()) == {"Wardrobe/Shirts": 1, "Materials/Iray/Wardrobe": 1}
+    assert [r.name for r in ix.search('smart:"Materials"')] == ["Shirt Color Red"]
+    assert [r.name for r in ix.search('smart:"wardrobe/shirts"')] == ["Office Shirt"]
+    assert ix.search('smart:"Mat"') == []                 # whole path segments only
+    shirt = ix.search('smart:"Wardrobe"')[0]
+    red = ix.search("red")[0]
+    assert [r.name for r in ix.made_for(shirt)] == ["Shirt Color Red"]
+    assert [r.name for r in ix.made_for(red)] == ["Office Shirt"]
+    assert ix.related(shirt)[0].name == "Shirt Color Red"
+    # plain words find the product name and the DAZ tags
+    assert len(ix.search("dforce shorts")) == 2 and [r.name for r in ix.search("office -red -2")] == ["Office Shirt"]
+    lazy = ix.search("", lazy=True)
+    assert isinstance(lazy, LazyRows) and len(lazy) == 3
+    assert [r.id for r in lazy] == [r.id for r in ix.search("")] == [lazy[i].id for i in range(3)]
+    assert lazy[-1].id == lazy.ids[-1] and [r.id for r in lazy[1:]] == lazy.ids[1:]
+
+
+def test_rescan_only_writes_changes(tmp_path):
+    from assetloom.scanner import scan_root
+    from assetloom.db import Index
+    lib = _real_lib(tmp_path)
+    ix = Index(str(tmp_path / "i.sqlite"))
+    lid = ix.add_library(str(lib), "DAZ", "daz")
+    assets = scan_root(str(lib))
+    ix.replace_library_assets(lid, assets)
+    added = {r[0]: r[1] for r in ix.conn.execute("SELECT id, added FROM assets")}
+    ix.set_tags(assets[0].id, "keepme")
+    before = ix.conn.total_changes
+    ix.replace_library_assets(lid, assets)
+    assert ix.conn.total_changes - before <= 1            # only the last_scan stamp
+    assets[1].meta["figure"] = "Genesis 8 Female"
+    gone = assets.pop()
+    ix.replace_library_assets(lid, assets)
+    assert ix.get(gone.id) is None and ix.get(assets[1].id).meta["figure"] == "Genesis 8 Female"
+    assert {r[0]: r[1] for r in ix.conn.execute("SELECT id, added FROM assets")} == \
+        {k: v for k, v in added.items() if k != gone.id}
+    assert ix.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 2
+    assert [r.id for r in ix.search("keepme")] == [assets[0].id]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
@@ -185,6 +186,9 @@ def _looks_like_daz_root(d: str) -> bool:
                          "render presets", "scenes", "camera presets", "shader presets"})
 
 
+_DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
+
+
 def group_directory(d: str, names: list[str], root: str,
                     duf_reader: Callable[[str], dict] = C.read_duf_info,
                     include_dsf: bool = False) -> list[Asset]:
@@ -209,6 +213,16 @@ def group_directory(d: str, names: list[str], root: str,
             if real and real not in used:
                 pics.append(os.path.join(d, real))
                 used.add(real)
+        if not pics:
+            # "Name (2).duf" copies and names with stray spaces borrow the original's picture
+            base = _DUP_RE.sub("", stem).strip()
+            if base != stem:
+                for cand in (base + ".tip.png", base + ".duf.tip.png", base + ".duf.png",
+                             base + ".png", base + ".jpg"):
+                    real = lower_names.get(cand.lower())
+                    if real:
+                        pics.append(os.path.join(d, real))
+                        break
         if pics:
             thumb = pics[0]
         info = duf_reader(p)

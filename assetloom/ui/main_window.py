@@ -288,7 +288,9 @@ class AssetModel(QAbstractListModel):
     def set_rows(self, rows: list[Row]):
         self.beginResetModel()
         self.rows = rows
-        self.pos = {r.id: i for i, r in enumerate(rows)}
+        ids = getattr(rows, "ids", None)     # lazy results already know their ids
+        self.pos = {x: i for i, x in enumerate(ids)} if ids is not None else \
+            {r.id: i for i, r in enumerate(rows)}
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -321,6 +323,8 @@ class AssetModel(QAbstractListModel):
                 lines.append(_h.escape("Product: " + m["product"]))
             if m.get("figure"):
                 lines.append(_h.escape("Fits: " + m["figure"]))
+            if m.get("smart"):
+                lines.append(_h.escape("Smart Content: " + m["smart"].replace("/", " > ")))
             if r.tags:
                 lines.append(_h.escape("Tags: " + r.tags))
             img = big_preview(r)
@@ -539,6 +543,65 @@ class QuickLook(QDialog):
                 self.show_row(self.win.model.rows[ix.row()])
         else:
             super().keyPressEvent(e)
+
+
+def group_products_fast(index, ids):
+    """Same cards as :func:`group_products`, straight from the database: only the few
+    facts a card needs are read, so 250,000 items group in about a second."""
+    from collections import Counter, OrderedDict
+    import hashlib
+    conn = index.conn
+    with conn:
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _pids(id TEXT PRIMARY KEY)")
+        conn.execute("DELETE FROM _pids")
+        conn.executemany("INSERT OR IGNORE INTO _pids VALUES (?)", ((i,) for i in ids))
+    groups: "OrderedDict[str, dict]" = OrderedDict()
+    other_ids = []
+    for (aid, typ, sub, d, lib, size, mtime, preview, prod, sku, fig, cover, store, fav, rating, arts) in conn.execute(
+            "SELECT a.id, a.type, a.subtype, a.dir, a.library_id, a.size, a.mtime, a.preview, "
+            "json_extract(a.meta, '$.product'), json_extract(a.meta, '$.sku'), "
+            "json_extract(a.meta, '$.figure'), json_extract(a.meta, '$.product_image'), "
+            "json_extract(a.meta, '$.store'), u.favorite, u.rating, json_extract(a.meta, '$.artists') "
+            "FROM _pids p JOIN assets a ON a.id = p.id LEFT JOIN user_data u ON u.asset_id = a.id"):
+        if typ not in ("daz", "poser"):
+            other_ids.append(aid)
+            continue
+        key = (prod + "\x01" + (sku or "")) if prod else ("\x00" + d)
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"ids": [], "figs": Counter(), "cats": Counter(), "size": 0, "mtime": 0,
+                               "fav": False, "rating": 0, "first": aid, "dir": d, "lib": lib,
+                               "prod": prod or "", "sku": sku or "", "cover": cover, "store": store or "",
+                               "preview": None, "artists": arts}
+        g["ids"].append(aid)
+        if fig:
+            g["figs"][fig] += 1
+        if sub:
+            g["cats"][sub] += 1
+        g["size"] += size or 0
+        g["mtime"] = max(g["mtime"], mtime or 0)
+        g["fav"] = g["fav"] or bool(fav)
+        g["rating"] = max(g["rating"], rating or 0)
+        if preview and not g["preview"]:
+            g["preview"] = preview
+    cards = []
+    for key, g in groups.items():
+        img = g["cover"] or g["preview"]
+        cats = [c for c, _ in g["cats"].most_common()]
+        meta = {"is_product": True, "count": len(g["ids"]), "product": g["prod"], "store": g["store"],
+                "artists": json.loads(g["artists"]) if g["artists"] else [], "sku": g["sku"],
+                "figure": g["figs"].most_common(1)[0][0] if g["figs"] else "",
+                "categories": cats, "product_image": g["cover"], "item_ids": g["ids"],
+                "folder": "" if g["prod"] else g["dir"]}
+        cards.append(Row(
+            id="product-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16],
+            library_id=g["lib"], type="product", subtype=", ".join(cats[:2]),
+            name=g["prod"] or os.path.basename(g["dir"]) or g["dir"], dir=g["dir"],
+            primary_path=img or "", files=[], maps={}, formats=[], exts=[], preview=img,
+            resolution="", size=g["size"], mtime=g["mtime"], meta=meta,
+            favorite=g["fav"], tags="", rating=g["rating"]))
+    cards.sort(key=lambda c: c.name.lower())
+    return cards + index.get_many(other_ids)
 
 
 def group_products(rows):
@@ -1431,6 +1494,7 @@ class MainWindow(QMainWindow):
             QLabel(wordWrap=True) for _ in range(6))
         self.d_product, self.d_figure = QLabel(wordWrap=True), QLabel(wordWrap=True)
         self.d_product.setTextFormat(Qt.RichText)
+        self.d_figure.setTextFormat(Qt.PlainText)
         self.d_product.linkActivated.connect(self._product_link)
         self.d_loc.setTextFormat(Qt.RichText)
         self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
@@ -1580,6 +1644,11 @@ class MainWindow(QMainWindow):
             for st, n in self.index.daz_groups("store"):
                 QTreeWidgetItem(daz_top, ["Store: %s  (%d)" % (st, n)]).setData(
                     0, Qt.UserRole, ("extra", 'store:"%s"' % st))
+        smart = self.index.smart_paths()
+        smart_top = None
+        if smart:
+            smart_top = self._section("Smart Content")
+            self._add_smart_nodes(smart_top, smart)
         colls = self._section("Collections")
         for c in self.index.collections():
             it = QTreeWidgetItem(colls, ["%s  (%d)" % (c["name"], c["n"])])
@@ -1595,9 +1664,6 @@ class MainWindow(QMainWindow):
                 it.setToolTip(0, s["query"])
                 it.setData(0, Qt.UserRole, ("search", (s["id"], s["query"])))
         folders = self._section("Folders")
-        dirs_by_lib: dict[int, set] = {}
-        for lib_id, d in self.index.conn.execute("SELECT DISTINCT library_id, dir FROM assets"):
-            dirs_by_lib.setdefault(lib_id, set()).add(d)
         for r in self.index.libraries():
             label = r["name"]
             if r["kind"] == "team":
@@ -1609,9 +1675,9 @@ class MainWindow(QMainWindow):
             it.setData(0, Qt.UserRole, ("lib", r["id"]))
             it.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
             counts_by_dir = self.index.dir_counts(r["id"])
-            self._add_dir_nodes(it, r["path"], dirs_by_lib.get(r["id"], set()), counts_by_dir)
+            self._add_dir_nodes(it, r["path"], counts_by_dir.keys(), counts_by_dir)
             it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())))
-        for top in (lib, colls, folders, ss, daz_top):
+        for top in (lib, colls, folders, ss, daz_top, smart_top):
             if top is not None:
                 self.tree.expandItem(top)
         self.tree.blockSignals(False)
@@ -1674,25 +1740,44 @@ class MainWindow(QMainWindow):
         pm.fill(QColor(color))
         return QIcon(pm)
 
+    def _add_smart_nodes(self, top, paths):
+        """DAZ Smart Content categories as a tree ('Wardrobe' > 'Shirts'), counts summed up."""
+        totals: dict[str, int] = {}
+        for path, n in paths:
+            parts = path.split("/")
+            for i in range(1, len(parts) + 1):
+                key = "/".join(parts[:i])
+                totals[key] = totals.get(key, 0) + n
+        nodes: dict[str, QTreeWidgetItem] = {}
+        for key in sorted(totals, key=str.lower):
+            parent_key, _, leaf = key.rpartition("/")
+            node = QTreeWidgetItem(nodes.get(parent_key, top), ["%s  (%d)" % (leaf, totals[key])])
+            node.setToolTip(0, key.replace("/", " > "))
+            node.setData(0, Qt.UserRole, ("extra", 'smart:"%s"' % key.replace('"', "")))
+            nodes[key] = node
+
     def _add_dir_nodes(self, lib_item, root, dirs, counts=None):
         """Folder tree of a library, built from the folders that hold assets,
         each with the number of assets inside it (subfolders included)."""
         counts = counts or {}
-        nodes = {os.path.normcase(root): lib_item}
+        root_n = root.rstrip("\\/") or root
+        root_key = os.path.normcase(root_n)
+        nodes = {root_key: lib_item}
         totals: dict[str, int] = {}
         names: dict[str, str] = {}
         for d in sorted(dirs, key=lambda x: x.lower()):
-            try:
-                rel = os.path.relpath(d, root)
-            except ValueError:
+            # plain string work: os.path.relpath on 90,000 folders takes seconds
+            if not os.path.normcase(d).startswith(root_key) or len(d) <= len(root_n) \
+                    or d[len(root_n)] not in "\\/":
                 continue
-            if rel == "." or rel.startswith(".."):
+            rel = d[len(root_n):].lstrip("\\/")
+            if not rel:
                 continue
-            parts = rel.replace("\\", "/").split("/")
-            cur = root
+            parts = [x for x in rel.replace("\\", "/").split("/") if x]
+            cur = root_n
             parent = lib_item
             for p in parts:
-                cur = os.path.join(cur, p)
+                cur = cur + os.sep + p
                 key = os.path.normcase(cur)
                 if key not in nodes:
                     node = QTreeWidgetItem(parent, [p])
@@ -1835,9 +1920,11 @@ class MainWindow(QMainWindow):
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
-            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData())
+            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(),
+            lazy=True)
         if self.group_combo.currentData() == "products":
-            rows = group_products(rows)
+            ids = getattr(rows, "ids", None)
+            rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
         keep = self.current.id if self.current else None
         self.model.set_rows(rows)
         if keep and keep in self.model.pos:
@@ -2111,7 +2198,14 @@ class MainWindow(QMainWindow):
                 if img and os.path.isfile(img) else ""
             prod = pic + prod + '<br><a style="color:#d9822b" href="product">Show every item in this product</a>'
         self.d_product.setText(prod or ("-" if r.type == "daz" else ""))
-        self.d_figure.setText(m.get("figure") or ("unknown" if r.type == "daz" else ""))
+        fits = m.get("figure") or ("unknown" if r.type == "daz" else "")
+        if m.get("fits_item"):       # a preset made for one item, e.g. a shirt's colours
+            fits += "\nMade for: " + m["fits_item"].strip("/").split("/")[-1]
+        if m.get("smart"):
+            fits += "\nSmart Content: " + m["smart"].replace("/", " > ")
+        if m.get("dsx_tags"):
+            fits += "\nDAZ tags: " + ", ".join(m["dsx_tags"][:8])
+        self.d_figure.setText(fits)
         for w in (self.d_product, self.d_figure):
             w.setVisible(r.type == "daz")
             lab = self.d_form.labelForField(w)
@@ -2119,11 +2213,14 @@ class MainWindow(QMainWindow):
                 lab.setVisible(r.type == "daz")
         self._fill_files(r)
         rel = self.index.related(r)
-        self.d_rel_head.setText("Related assets (%d)" % len(rel))
+        made = {x.id for x in self.index.made_for(r, 12)} if r.type == "daz" else set()
+        self.d_rel_head.setText(("Made for this item and related (%d)" if made else
+                                 "Related assets (%d)") % len(rel))
         self.d_rel_head.setVisible(bool(rel))
         self.d_related.setVisible(bool(rel))
         for rr in rel:
-            it = QListWidgetItem("%s\n%s" % (rr.name, card_subtitle(rr)))
+            it = QListWidgetItem("%s\n%s%s" % (rr.name, card_subtitle(rr),
+                                               "  \u2022 made for this" if rr.id in made else ""))
             icon = self.model.icons.get(rr.id)
             if icon is None:
                 try:

@@ -3,7 +3,7 @@
 Layout follows what DAZ Install Manager produces: People/<Figure>/..., Props, Environments,
 Runtime/Support/<STORE>_<SKU>_<Name>.dsx (+ .jpg product image), Runtime/Textures, data/.
 """
-import gzip, json, os, random, sys
+import gzip, json, os, random, shutil, sys
 from PIL import Image, ImageDraw
 
 root = sys.argv[1]; nprod = int(sys.argv[2]) if len(sys.argv) > 2 else 300
@@ -68,22 +68,53 @@ for p in range(nprod):
         if ctype2 == "Follower/Wardrobe/Dress":   # real products mix wardrobe kinds
             ct_item = "Follower/Wardrobe/" + {"Skirt": "Pants", "Top": "Shirt", "Boots": "Shoe",
                                               "Jacket": "Outerwear"}.get(nm.split()[0], "Dress")
-        assets.append((rel, ct_item)); count += 1
+        assets.append((rel, ct_item, None, nm)); count += 1
+        if k == 0 and ct_item.startswith("Follower/Wardrobe"):
+            # colour presets made for this one item, as real products ship them
+            os.makedirs(os.path.join(root, base, "Materials"), exist_ok=True)
+            for cname in ("Red", "Blue", "Black"):
+                mrel = os.path.join(base, "Materials", "%s Color %s.duf" % (nm, cname))
+                open(os.path.join(root, mrel), "w").write(json.dumps(
+                    {"asset_info": {"type": "preset_hierarchical_material"}}))
+                png(os.path.join(root, mrel) + ".png", 91, col, cname)
+                png(os.path.join(root, mrel)[:-4] + ".tip.png", 256, col, cname)
+                assets.append((mrel, "Preset/Materials/Hierarchical/MDL", nm, cname)); count += 1
+        if k == 1:      # a Windows "copy (2)" without its own picture
+            shutil.copy(os.path.join(root, rel), os.path.join(root, base, nm + " (2).duf")); count += 1
     # a data/ support file
     dd = os.path.join(root, "data", vendor, pname.replace(" ", "")); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, "mesh.dsf"), "w").write("{}")
     if manual:
         continue
     fname = "%s_%s_%s" % (store, sku, pname.replace(" ", "_"))
+    SMART = {"Dress": "Wardrobe/Dresses", "Pants": "Wardrobe/Pants", "Shirt": "Wardrobe/Shirts",
+             "Shoe": "Wardrobe/Footwear", "Outerwear": "Wardrobe/Outerwear", "Hair": "Hair/Long",
+             "Pose": "Poses/By Function/Standing", "Character": "Figures/People/Female/Real World",
+             "Materials": "Materials/Iray/Skin", "Prop": "Props/Furnishings", "MDL": "Materials/Iray/Wardrobe"}
+    # the layout DAZ Install Manager really writes (ContentDBInstall > Products > Product)
     with open(os.path.join(sup, fname + ".dsx"), "w") as fh:
-        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<ProductSupport VERSION="0.1">\n')
-        fh.write(' <ProductName VALUE="%s"/>\n <ProductToken VALUE="%s"/>\n <Artists>\n  <Artist VALUE="%s"/>\n </Artists>\n <Assets>\n' % (pname, sku, vendor))
-        for rel, ct in assets:
-            fh.write('  <Asset VALUE="%s">\n   <ContentType VALUE="%s"/>\n' % (rel.replace(os.sep, "/"), ct))
-            if not ct == "Prop":
-                fh.write('   <Compatibilities>\n    <Compatibility VALUE="%s"/>\n   </Compatibilities>\n' % compat)
-            fh.write('  </Asset>\n')
-        fh.write(' </Assets>\n</ProductSupport>\n')
+        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<ContentDBInstall VERSION="1.0">\n <Products>\n')
+        fh.write('  <Product VALUE="%s">\n   <StoreID VALUE="%s"/>\n   <GlobalID VALUE="%s"/>\n'
+                 '   <ProductToken VALUE="%s"/>\n   <Artists>\n    <Artist VALUE="%s"/>\n   </Artists>\n   <Assets>\n'
+                 % (pname, store.replace("_", " "), "0000-%s" % sku, sku, vendor))
+        for rel, ct, made_for, nm in assets:
+            sm = SMART.get(ct.split("/")[-1], "")
+            fh.write('    <Asset VALUE="%s">\n     <ContentType VALUE="%s"/>\n     <Audience VALUE="Public"/>\n'
+                     % (rel.replace(os.sep, "/"), ct))
+            if sm:
+                top = sm.split("/")[0]
+                fh.write('     <Categories>\n      <Category VALUE="/Default/%s"/>\n      <Category VALUE="/Default/%s"/>\n'
+                         '     </Categories>\n' % (top, sm))
+            fh.write('     <Tags>\n      <Tag VALUE="%s"/>\n     </Tags>\n' % pname.split()[0].lower())
+            if made_for:
+                fh.write('     <Compatibilities>\n      <Compatibility VALUE="/%s/%s"/>\n     </Compatibilities>\n'
+                         % (pname, made_for))
+            elif ct != "Prop":
+                fh.write('     <Compatibilities>\n      <Compatibility VALUE="%s"/>\n     </Compatibilities>\n' % compat)
+            if ct.startswith("Follower"):
+                fh.write('     <CompatibilityBase VALUE="/%s/%s"/>\n' % (pname, nm))
+            fh.write('    </Asset>\n')
+        fh.write('   </Assets>\n  </Product>\n </Products>\n</ContentDBInstall>\n')
     png(os.path.join(sup, fname + ".jpg"), 180, col, pname)
 # duplicates: copy some textures to a Downloads folder
 dl = os.path.join(root, "..", "Downloads"); os.makedirs(dl, exist_ok=True)
