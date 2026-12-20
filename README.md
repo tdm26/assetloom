@@ -4,6 +4,17 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.7.5
+
+- **Tested with the real Diffeomorphic 5.2** in Blender 5.3: a DAZ figure imports, a morph
+  arrives as a slider that moves exactly the vertices it should, a morph made for another
+  mesh is refused with Diffeomorphic's own reason, a pose rotates its bones and a material
+  preset changes the surface and loads its texture.
+- Fixed from that test: a DAZ figure file lists every bone as a scene node, which made the
+  compatibility panel treat the figure as several targets; Diffeomorphic can now be enabled
+  by AssetLoom's background check when it isn't loaded yet; Blender error messages show
+  the real error line.
+
 ## New in 0.7.4
 
 - Items named only with a number ("01", "02") show their product in front on the card, for example "Stylized Walking Poses 01".

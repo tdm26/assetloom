@@ -399,20 +399,28 @@ class CompatEngine:
             f.setdefault("url", dazfile.file_url(path, self._root_of(path)))
             return [self._mark(f, False)], f, ""
         if kind in ("figure", "character", "wearable", "prop", "scene", "subset") and f.get("nodes"):
-            figs, main = [], None
+            figs, main, seen = [], None, set()
             for n in f["nodes"]:
                 fig = self.figure_by_url(n["file"])
                 if not fig:
                     continue
+                if n.get("node") and fig.get("node_id") and n["node"].lower() != fig["node_id"].lower():
+                    continue            # a bone of the figure (DAZ lists every bone as a scene node)
                 fig = dict(fig)
                 follower = bool(n.get("conform_target"))
                 if main is None:
                     main = fig
-                    self._mark(fig, follower and kind == "wearable")
-                    figs.append(fig)
+                    self._mark(fig, kind == "wearable", decided=True)
                 elif not follower or n.get("conform_target", "").lower() == (main.get("node_id") or "").lower():
-                    if fig.get("generation") or not follower:
-                        figs.append(self._mark(fig, False))
+                    if not (fig.get("generation") or not follower):
+                        continue
+                    self._mark(fig, False, decided=True)
+                else:
+                    continue
+                if fig["canon"] in seen:
+                    continue
+                seen.add(fig["canon"])
+                figs.append(fig)
             if figs:
                 return figs, f, ""
             missing = [n["file"] for n in f["nodes"]]
@@ -430,12 +438,14 @@ class CompatEngine:
         return [], f, ("Select a figure, character, clothing or hair item to see what fits it "
                        "(this item is a %s)." % (kind or "file"))
 
-    def _mark(self, fig: dict, follower: bool) -> dict:
+    def _mark(self, fig: dict, follower: bool, decided: bool = False) -> dict:
         """A follower is clothing, hair or another item worn by a figure. Known base meshes
         (by vertex count) never are; for others the index decides: base figures carry many
         morphs from many products, worn items only a few fitting morphs."""
         fig["canon"] = canon_of(fig)
-        if fig.get("generation"):
+        if decided:                     # the .duf that loads it says (conform target or not)
+            fig["is_follower"] = follower
+        elif fig.get("generation"):
             fig["is_follower"] = False
         elif follower:
             fig["is_follower"] = True

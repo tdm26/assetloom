@@ -288,3 +288,35 @@ def test_blender_side_in_real_blender(tmp_path):
     script = os.path.join(os.path.dirname(__file__), "blender_stub", "run_checks.py")
     r = subprocess.run([py, "-I", script], capture_output=True, text=True, timeout=300, cwd=str(tmp_path))
     assert "BLENDER SIDE PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_real_figure_file_lists_bones_as_nodes(tmp_path):
+    """Real DAZ figure files list every bone as a scene node: one target, not one per bone."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "diffeo"))
+    import minigen
+    root = str(tmp_path / "lib")
+    P = minigen.build(root)
+    store = CompatStore(str(tmp_path / "c.sqlite"))
+    compat.index_roots(store, [root])
+    eng = compat.CompatEngine(store, [root])
+    targets, facts, _ = eng.targets_for(P["figure_duf"])
+    assert len(targets) == 1 and targets[0]["is_follower"] is False
+    res = _by_path(eng.evaluate(targets, facts))
+    assert res[P["morph"]]["sub"] == "Head morphs" and res[P["morph"]]["status"] == "compatible"
+    assert res[P["bad_morph"]]["status"] == "incompatible"
+    assert res[P["material"]]["status"] == "compatible" and res[P["pose"]]["status"] == "compatible"
+
+
+def test_with_real_diffeomorphic(tmp_path):
+    """The real Diffeomorphic importer in a background Blender. Needs ASSETLOOM_BPY_PYTHON
+    (a Python with bpy) and ASSETLOOM_DIFFEO_SCRIPTS (a folder whose addons/ holds
+    import_daz and a copy of hosts/blender/assetloom_bridge)."""
+    import subprocess
+    py, scripts = os.environ.get("ASSETLOOM_BPY_PYTHON"), os.environ.get("ASSETLOOM_DIFFEO_SCRIPTS")
+    if not py or not scripts:
+        pytest.skip("set ASSETLOOM_BPY_PYTHON and ASSETLOOM_DIFFEO_SCRIPTS")
+    env = dict(os.environ, BLENDER_USER_SCRIPTS=scripts)
+    r = subprocess.run([py, "-I", os.path.join(os.path.dirname(__file__), "diffeo", "run_real.py")],
+                       capture_output=True, text=True, timeout=600, cwd=str(tmp_path), env=env)
+    assert "REAL DIFFEOMORPHIC PASSED" in r.stdout, r.stdout[-4000:] + r.stderr[-4000:]
