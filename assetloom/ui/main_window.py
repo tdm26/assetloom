@@ -465,6 +465,19 @@ class AssetView(QListView):
         super().__init__()
         self.main = main
 
+    def fit_columns(self):
+        """Spread the columns over the full width, so there is no empty strip on the right."""
+        base = self.iconSize().width() + 24
+        w = self.viewport().width() - 2
+        cols = max(1, w // base)
+        size = QSize(max(base, w // cols), self.iconSize().width() + 62)
+        if size != self.gridSize():
+            self.setGridSize(size)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit_columns()
+
     def keyPressEvent(self, e):
         # Space would otherwise toggle the selection; F would jump to an item starting with F
         if e.modifiers() in (Qt.NoModifier, Qt.KeypadModifier):
@@ -746,8 +759,10 @@ class CardDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = option.rect.adjusted(4, 4, -4, -4)
         icon_size = option.decorationSize.width()
+        rect = option.rect.adjusted(4, 4, -4, -4)
+        extra = max(0, rect.width() - (icon_size + 16))
+        rect.adjust(extra // 2, 0, -(extra - extra // 2), 0)
         selected = bool(option.state & QStyle.State_Selected)
         hover = bool(option.state & QStyle.State_MouseOver)
         if selected or hover:
@@ -778,7 +793,7 @@ class CardDelegate(QStyledItemDelegate):
             painter.drawText(br, Qt.AlignCenter, badge)
         name = index.data(Qt.DisplayRole) or ""
         sub = index.data(SUBTITLE_ROLE) or ""
-        tx = QRect(rect.x() + 4, img_rect.bottom() + 4, rect.width() - 8, 18)
+        tx = QRect(img_rect.x(), img_rect.bottom() + 4, img_rect.width(), 18)   # under the picture
         f = QFont(option.font)
         painter.setFont(f)
         painter.setPen(QColor(230, 230, 230))
@@ -2009,7 +2024,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ grid
     def _set_icon_size(self, v: int):
         self.view.setIconSize(QSize(v, v))
-        self.view.setGridSize(QSize(v + 24, v + 62))
+        self.view.fit_columns()
         self.settings["thumb_size"] = v
 
     def refresh(self):
