@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS asset_props (      -- facts measured from the images
     asset_id TEXT PRIMARY KEY,
     tileable INTEGER                              -- 1 seamless, 0 not, NULL unknown
 );
+CREATE TABLE IF NOT EXISTS asset_copies (     -- "Name (2).duf" next to "Name.duf"
+    asset_id TEXT PRIMARY KEY, library_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS duf_cache (        -- avoids re-reading .duf over the network
     path TEXT PRIMARY KEY,
     size INTEGER, mtime REAL, info TEXT
@@ -237,11 +240,14 @@ class Index:
         tags = None
         rows, fts, changed = [], [], []
         seen = set()
+        copies = []
         for a in assets:
             aid = a.id
             if aid in seen:
                 continue
             seen.add(aid)
+            if a.meta.get("copy_of"):
+                copies.append(aid)
             body = (a.type, a.subtype, a.name, a.dir, a.primary,
                     json.dumps(a.files), json.dumps(a.maps), json.dumps(a.formats),
                     " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
@@ -271,6 +277,12 @@ class Index:
                 "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
             self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
+            had = {r[0] for r in self.conn.execute(
+                "SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))}
+            if had != set(copies):
+                self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
+                self.conn.executemany("INSERT OR REPLACE INTO asset_copies VALUES (?,?)",
+                                      [(i, lib_id) for i in copies])
         for i, in gone + changed:
             self._json_cache.pop(i, None)
         return len(seen)
@@ -283,6 +295,8 @@ class Index:
             return hit[1]
         val = (json.loads(key[0] or "[]"), json.loads(key[1] or "{}"),
                json.loads(key[2] or "[]"), json.loads(key[3] or "{}"))
+        if len(self._json_cache) > 60000:      # huge libraries: don't keep every row forever
+            self._json_cache.clear()
         self._json_cache[r["id"]] = (key, val)
         return val
 
@@ -304,7 +318,7 @@ class Index:
                sort: str = "name", limit: int = 1000000, collection_id: int | None = None,
                dir_prefix: str | None = None, tileable: bool | None = None,
                works_with: str | None = None, figure: str | None = None,
-               lazy: bool = False) -> list[Row]:
+               lazy: bool = False, hide_copies: bool = False) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py).
 
         ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
@@ -420,6 +434,10 @@ class Index:
             args.append("%" + st.lower() + "%")
         if favorites or q.favorite:
             where.append("u.favorite = 1")
+        if q.copies is True:
+            where.append("a.id IN (SELECT asset_id FROM asset_copies)")
+        elif q.copies is False or (hide_copies and q.copies is None):
+            where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
         order = {"name": "a.name COLLATE NOCASE", "newest": "a.mtime DESC",
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
@@ -579,6 +597,10 @@ class Index:
         seen: set[str] = set()
         ids = [i for i in ids if not (i in seen or seen.add(i))][:limit]
         return self.get_many(ids)
+
+    def copy_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM asset_copies c JOIN assets a "
+                                 "ON a.id = c.asset_id").fetchone()[0]
 
     def daz_groups(self, key: str) -> list[tuple[str, int]]:
         """Counts of DAZ items by 'figure', 'product' or 'store'."""

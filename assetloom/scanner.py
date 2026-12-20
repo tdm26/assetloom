@@ -214,9 +214,12 @@ def group_directory(d: str, names: list[str], root: str,
             if real and real not in used:
                 pics.append(os.path.join(d, real))
                 used.add(real)
+        copy_of = None
         if not pics:
             # "Name (2).duf" copies and names with stray spaces borrow the original's picture
             base = _DUP_RE.sub("", stem).strip()
+            if base != stem and _DUP_RE.search(stem) and (base + ".duf").lower() in lower_names:
+                copy_of = os.path.join(d, lower_names[(base + ".duf").lower()])
             if base != stem:
                 for cand in (base + ".tip.png", base + ".duf.tip.png", base + ".duf.png",
                              base + ".png", base + ".jpg"):
@@ -231,6 +234,8 @@ def group_directory(d: str, names: list[str], root: str,
                   files=[p] + pics, preview=thumb,
                   subtype=C.daz_category(p, info.get("type")), meta=info)
         a.formats = [".duf"]
+        if copy_of:                 # a Windows "copy (2)" of the file next to it
+            a.meta = dict(a.meta, copy_of=copy_of)
         assets.append(a)
         used.add(n)
     for n in sorted(by_ext.get(".dsf", []) if include_dsf else []):
@@ -258,9 +263,12 @@ def group_directory(d: str, names: list[str], root: str,
                 if real and thumb is None:
                     thumb = os.path.join(d, real)
                     used.add(real)
-            assets.append(Asset(type="poser", name=_pretty(stem), root=root, dir=d, primary=p,
-                                files=[p] + ([thumb] if thumb else []), preview=thumb,
-                                subtype=ext[1:].upper(), formats=[ext]))
+            pa = Asset(type="poser", name=_pretty(stem), root=root, dir=d, primary=p,
+                       files=[p] + ([thumb] if thumb else []), preview=thumb,
+                       subtype=ext[1:].upper(), formats=[ext])
+            if base != stem and (base + ext).lower() in lower_names:
+                pa.meta["copy_of"] = os.path.join(d, lower_names[(base + ext).lower()])
+            assets.append(pa)
             used.add(n)
 
     has_daz_content = bool(assets)
@@ -519,6 +527,15 @@ def scan_root(root: str, include_dsf: bool = False,
     if any(a.type == "daz" for a in out):
         DM.enrich(out, root, products)
         DM.infer_folder_products(out, root)
+    # a copy is the same content as its original: same category, product and figure
+    originals = {a.primary: a for a in out if a.type in ("daz", "poser")}
+    for a in out:
+        src = originals.get(a.meta.get("copy_of")) if a.type in ("daz", "poser") else None
+        if src is not None:
+            a.subtype = src.subtype
+            for k, v in src.meta.items():
+                if k not in ("copy_of", "id", "item_id") and v and not a.meta.get(k):
+                    a.meta[k] = v
     # Models whose textures live in a "textures"/"maps" subfolder
     by_dir: dict[str, list[Asset]] = defaultdict(list)
     for a in out:

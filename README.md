@@ -4,6 +4,13 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.2
+
+- **Duplicate copies are tucked away.** Files Windows named `Something (2).duf` that sit next to the original are hidden by default (the status bar says how many). *Tools > Hide duplicate copies* shows them again, and `is:copy` lists them so you can clean up. A copy keeps its original's picture, category, product and figure.
+- **DAZ scripts update themselves.** After an app update, the scripts already installed in your DAZ library are refreshed to match.
+- **Poser content.** The morph data under `Runtime/Libraries/!DAZ` (thousands of files with no pictures) is treated as support files. Poser copies get their original's picture.
+- **Sharper categories.** Hierarchical material presets are filed as materials, not under their folder ("Wardrobe"). Vendor names such as "Starlight13" are no longer mistaken for lights.
+
 ## New in 0.6.1
 
 - **Products for hand-installed content.** Items with no DAZ product file get a product from their folders, so the Products view shows one card per product instead of one per subfolder (on the test library: 6,400 folder cards became 1,740 products). Vendor folders and your own sorting folders (`Shoes_Folder/...`) are skipped. Files inside a real product's folder that its product file doesn't list join that product.

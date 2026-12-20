@@ -64,6 +64,7 @@ class Query:
     products: list[str] = field(default_factory=list)
     stores: list[str] = field(default_factory=list)
     smarts: list[str] = field(default_factory=list)     # Smart Content category paths
+    copies: bool | None = None         # is:copy -> True, -is:copy -> False
     genders: list[str] = field(default_factory=list)
     tileable: bool | None = None
     works_with: str | None = None
@@ -116,6 +117,12 @@ def parse(text: str) -> Query:
             continue
         if low in ("is:tileable", "is:seamless", "tiling:yes", "tileable", "seamless"):
             q.tileable = True
+            continue
+        if low in ("is:copy", "is:duplicate", "is:copies"):
+            q.copies = True
+            continue
+        if low in ("-is:copy", "-is:duplicate", "is:original"):
+            q.copies = False
             continue
         if low in ("-is:tileable", "-tileable", "tiling:no", "is:not-tileable"):
             q.tileable = False

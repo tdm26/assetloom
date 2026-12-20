@@ -271,9 +271,9 @@ def test_smart_content_made_for_and_lazy_rows(tmp_path):
     ix = Index(str(tmp_path / "i.sqlite"))
     lid = ix.add_library(str(lib), "DAZ", "daz")
     assert ix.replace_library_assets(lid, assets) == 3
-    assert dict(ix.smart_paths()) == {"Wardrobe/Shirts": 1, "Materials/Iray/Wardrobe": 1}
+    assert dict(ix.smart_paths()) == {"Wardrobe/Shirts": 2, "Materials/Iray/Wardrobe": 1}   # shirt + its copy
     assert [r.name for r in ix.search('smart:"Materials"')] == ["Shirt Color Red"]
-    assert [r.name for r in ix.search('smart:"wardrobe/shirts"')] == ["Office Shirt"]
+    assert [r.name for r in ix.search('smart:"wardrobe/shirts"', hide_copies=True)] == ["Office Shirt"]
     assert ix.search('smart:"Mat"') == []                 # whole path segments only
     shirt = ix.search('smart:"Wardrobe"')[0]
     red = ix.search("red")[0]
@@ -431,3 +431,23 @@ def test_installed_daz_scripts_follow_app_version(tmp_path):
                  encoding="utf-8")
     assert services.refresh_daz_scripts(src, [str(dest), str(dest)]) == [str(dest)]
     assert services.installed_daz_script_version(str(dest)) == __version__
+
+
+def test_duplicate_copies_are_flagged_and_can_be_hidden(tmp_path):
+    from assetloom.scanner import scan_root
+    from assetloom.db import Index
+    lib = _real_lib(tmp_path)
+    assets = scan_root(str(lib))
+    dup = next(a for a in assets if a.name.endswith("(2)"))
+    assert dup.meta["copy_of"].endswith("Office Shirt.duf")
+    # the copy is the same content: category, Smart Content path and figure come along
+    assert dup.subtype == "Wardrobe" and dup.meta["smart"] == "Wardrobe/Shirts" and dup.meta["figure"] == "Genesis 9"
+    ix = Index(str(tmp_path / "i.sqlite"))
+    lid = ix.add_library(str(lib), "DAZ", "daz")
+    ix.replace_library_assets(lid, assets)
+    assert ix.copy_count() == 1 and len(ix.search("")) == 3
+    assert len(ix.search("", hide_copies=True)) == 2 and len(ix.search("", hide_copies=True, lazy=True)) == 2
+    assert [r.name for r in ix.search("is:copy", hide_copies=True)] == ["Office Shirt (2)"]
+    assert len(ix.search("-is:copy")) == 2
+    ix.replace_library_assets(lid, [a for a in assets if a is not dup])
+    assert ix.copy_count() == 0

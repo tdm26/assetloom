@@ -1018,6 +1018,11 @@ class MainWindow(QMainWindow):
         self._act(o, "Browse Poly Haven / ambientCG / Poliigon...", self.open_online,
                   QKeySequence("Ctrl+L"))
         t = self.menuBar().addMenu("&Tools")
+        self.act_copies = t.addAction("Hide duplicate copies (\"Name (2)\")")
+        self.act_copies.setCheckable(True)
+        self.act_copies.setChecked(bool(self.settings.get("hide_copies", True)))
+        self.act_copies.setToolTip("Files Windows named 'Something (2)' that sit next to the original")
+        self.act_copies.toggled.connect(self._toggle_copies)
         self._act(t, "Render thumbnails for selection (Blender)", self.render_selected,
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
@@ -1636,7 +1641,13 @@ class MainWindow(QMainWindow):
             bot = top + 400
         self.model.window = (top, bot)
 
+    def _toggle_copies(self, hide: bool):
+        self.settings["hide_copies"] = bool(hide)
+        config.save(self.settings)
+        self.refresh()
+
     def reload_sidebar(self):
+        self._copy_count = None
         sel = self.tree.selectedItems()
         keep = sel[0].data(0, Qt.UserRole) if sel else ("all", None)
         self.tree.blockSignals(True)
@@ -1960,7 +1971,7 @@ class MainWindow(QMainWindow):
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(),
-            lazy=True)
+            lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         if self.group_combo.currentData() == "products":
             ids = getattr(rows, "ids", None)
             rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
@@ -3244,6 +3255,12 @@ class MainWindow(QMainWindow):
                 (self.render_worker and self.render_worker.isRunning()):
             return
         msg = "%d assets shown" % self.model.rowCount()
+        if self.settings.get("hide_copies", True):
+            n = getattr(self, "_copy_count", None)
+            if n is None:
+                n = self._copy_count = self.index.copy_count()
+            if n:
+                msg += "   |   %d duplicate copies hidden (Tools menu to show)" % n
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
         if pb or pd:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)

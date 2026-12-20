@@ -91,7 +91,8 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
            "json_extract(a.meta, '$.product'), "
            "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE json_extract(a.meta, '$.res_maps') END, "
            "u.favorite, u.rating, u.tags FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-           "WHERE %s ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
+           "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+           "ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
     for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
          fav, rating, tags) in index.conn.execute(sql):
         if typ not in types:
