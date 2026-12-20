@@ -135,6 +135,14 @@ DAZ_TYPE_MAP = {
     "scene_subset": "Scene Subset",
     "character": "Character",
     "hierarchical_material": "Material Preset",
+    "preset_hierarchical_material": "Material Preset",   # was filed under its folder ("Wardrobe")
+    "preset_properties": "Properties Preset",
+    "preset_visibility": "Visibility Preset",
+    "preset_animation": "Animation",
+    "preset_wearables": "Wardrobe",
+    "preset_deformer": "Morph",
+    "preset_morph": "Morph",
+    "modifier": "Morph",
     "preset_material": "Material Preset",
     "preset_pose": "Pose",
     "preset_hierarchical_pose": "Pose",
@@ -209,12 +217,24 @@ def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
     return {k: v for k, v in info.items() if v}
 
 
+# words that are safe to look for anywhere in a folder name ("Make-up-Materials")
+DAZ_FOLDER_WORDS = [("materials", "Material Preset"), ("shapes", "Shape Preset"),
+                    ("animations", "Animation"), ("accessories", "Accessory"),
+                    ("expressions", "Expression"), ("poses", "Pose")]
+
+
 def daz_category(path: str, duf_type: str | None) -> str:
     if duf_type and duf_type in DAZ_TYPE_MAP:
         return DAZ_TYPE_MAP[duf_type]
     low = path.replace("\\", "/").lower()
     for hint, cat in DAZ_FOLDER_HINTS:
-        if "/" + hint in low or hint in os.path.basename(os.path.dirname(low)):
+        # at the start of a word only: the vendor "Starlight13" is not a light
+        if "/" + hint in low or re.search(r"(?<![a-z])" + re.escape(hint),
+                                          os.path.basename(os.path.dirname(low))):
+            return cat
+    folders = os.path.dirname(low)
+    for word, cat in DAZ_FOLDER_WORDS:
+        if word in folders:
             return cat
     if duf_type and duf_type.startswith("preset_"):
         return duf_type[7:].replace("_", " ").title() + " Preset"
