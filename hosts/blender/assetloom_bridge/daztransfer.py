@@ -36,7 +36,9 @@ def ensure_diffeo():
     names = [m.__name__ for m in addon_utils.modules() if m.__name__.split(".")[-1] == "import_daz"]
     for n in names or ["import_daz"]:
         try:
-            addon_utils.enable(n, default_set=False, persistent=False)
+            # default_set: Diffeomorphic's register() reads its add-on preferences, which only
+            # exist once the add-on is in this session's preferences (they are not saved here)
+            addon_utils.enable(n, default_set=True, persistent=False)
         except Exception:
             pass
     mod = diffeo()
@@ -71,7 +73,7 @@ def _run(op_name, **kw):
     try:
         res = op(**kw)
     except (RuntimeError, TypeError) as e:
-        raise TransferError(str(e).strip().splitlines()[-1] if str(e).strip() else repr(e))
+        raise TransferError(_error_line(str(e)) or repr(e))
     msg = ""
     try:
         msg = mod.get_error_message() or ""
@@ -85,6 +87,19 @@ def _run(op_name, **kw):
         return dict(mod.get_return_value() or {})
     except Exception:
         return {}
+
+
+def _error_line(text):
+    """The useful line of a Python traceback that Blender wraps into a RuntimeError
+    ('AttributeError: ...'), not its trailing 'Location: ...' line."""
+    import re
+    lines = [ln.strip() for ln in (text or "").strip().splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        m = re.match(r"^(?:Error: )?(?:Python: )?([A-Za-z_.]*(?:Error|Exception|Warning)): (.+)$", ln)
+        if m and not ln.startswith(("Error: Python: Traceback",)):
+            return "%s: %s" % (m.group(1), m.group(2))
+    lines = [ln for ln in lines if not ln.startswith(("Location:", "File ", "Traceback"))]
+    return lines[-1] if lines else ""
 
 
 def _files(paths):

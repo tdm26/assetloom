@@ -1,0 +1,169 @@
+"""A small but complete DAZ figure ("MiniGen") in real DSON: mesh, UVs, bones with
+centre/end points, skin binding with weights, materials, plus a morph, a pose preset and a
+material preset. Real enough for the actual Diffeomorphic importer to load."""
+import json
+import math
+import os
+import struct
+import zlib
+
+ROOT_URL = "/data/AssetLoom Test/MiniGen/MiniGen.dsf"
+RINGS, SIDES, STEP, RADIUS = 19, 8, 10.0, 12.0          # cm, Y up like DAZ
+BONES = [  # id, parent, centre, end
+    ("hip", None, (0, 90, 0), (0, 100, 0)),
+    ("pelvis", "hip", (0, 90, 0), (0, 80, 0)),
+    ("spine1", "hip", (0, 100, 0), (0, 140, 0)),
+    ("head", "spine1", (0, 150, 0), (0, 180, 0)),
+    ("l_thigh", "pelvis", (6, 80, 0), (6, 40, 0)),
+    ("r_thigh", "pelvis", (-6, 80, 0), (-6, 40, 0)),
+]
+
+
+def enc(u):
+    return u.replace(" ", "%20")
+
+
+def _ch(vals):
+    return [{"id": a, "type": "float", "name": a, "value": v} for a, v in zip("xyz", vals)]
+
+
+def verts():
+    out = []
+    for r in range(RINGS):
+        y = r * STEP
+        for s in range(SIDES):
+            a = 2 * math.pi * s / SIDES
+            out.append([RADIUS * math.cos(a), y, RADIUS * math.sin(a)])
+    return out
+
+
+def faces():
+    out = []
+    for r in range(RINGS - 1):
+        mat = 1 if r >= 15 else 0
+        for s in range(SIDES):
+            a, b = r * SIDES + s, r * SIDES + (s + 1) % SIDES
+            out.append([0, mat, a, b, b + SIDES, a + SIDES])
+    return out
+
+
+def bone_of(y):
+    if y >= 150:
+        return "head"
+    if y >= 100:
+        return "spine1"
+    if y >= 80:
+        return "hip"
+    return "l_thigh"
+
+
+def write_json(root, url, doc):
+    p = os.path.join(root, *url.strip("/").split("/"))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=1)
+    return p
+
+
+def png(path, rgb):
+    raw = b"".join(b"\x00" + bytes(rgb) * 4 for _ in range(4))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "wb").write(data)
+
+
+def build(root):
+    V, F = verts(), faces()
+    n = len(V)
+    weights = {}
+    for i, v in enumerate(V):
+        weights.setdefault(bone_of(v[1]), []).append([i, 1.0])
+    figure = {
+        "file_version": "0.6.0.0",
+        "asset_info": {"id": enc(ROOT_URL), "type": "figure", "contributor": {"author": "AssetLoom tests"}},
+        "geometry_library": [{
+            "id": "MiniGen-1", "name": "MiniGen", "type": "polygon_mesh",
+            "vertices": {"count": n, "values": V},
+            "polygon_groups": {"count": 1, "values": ["body"]},
+            "polygon_material_groups": {"count": 2, "values": ["Body", "Head"]},
+            "polylist": {"count": len(F), "values": F},
+            "default_uv_set": enc(ROOT_URL + "#default")}],
+        "uv_set_library": [{"id": "default", "name": "default", "label": "Default UVs", "vertex_count": n,
+                            "uvs": {"count": n, "values": [[(i % SIDES) / SIDES, (i // SIDES) / RINGS] for i in range(n)]},
+                            "polygon_vertex_indices": []}],
+        "node_library": [{"id": "MiniGen", "name": "MiniGen", "type": "figure", "label": "MiniGen",
+                          "rotation_order": "YZX", "center_point": _ch((0, 0, 0)), "end_point": _ch((0, 180, 0)),
+                          "orientation": _ch((0, 0, 0))}] +
+        [{"id": b, "name": b, "type": "bone", "label": b, "parent": "#" + (p or "MiniGen"), "rotation_order": "YZX",
+          "center_point": _ch(c), "end_point": _ch(e), "orientation": _ch((0, 0, 0)),
+          "rotation": _ch((0, 0, 0)), "translation": _ch((0, 0, 0)), "scale": _ch((1, 1, 1))}
+         for b, p, c, e in BONES],
+        "modifier_library": [{"id": "SkinBinding", "name": "SkinBinding", "parent": "#MiniGen",
+                              "skin": {"node": "#MiniGen", "geometry": "#MiniGen-1", "vertex_count": n,
+                                       "joints": [{"id": b, "node": "#" + b,
+                                                   "node_weights": {"count": len(weights.get(b, [])),
+                                                                    "values": weights.get(b, [])}}
+                                                  for b, _p, _c, _e in BONES]}}],
+        "material_library": [{"id": m, "name": m, "type": "studio/material/uber_iray",
+                              "diffuse": {"channel": {"id": "color", "type": "color", "value": [0.8, 0.6, 0.5]}}}
+                             for m in ("Body", "Head")],
+    }
+    P = {"figure_dsf": write_json(root, ROOT_URL, figure)}
+    u = enc(ROOT_URL)
+    scene_nodes = [{"id": "MiniGen", "url": u + "#MiniGen", "name": "MiniGen", "label": "MiniGen",
+                    "geometries": [{"id": "MiniGen-1", "url": u + "#MiniGen-1"}]}]
+    scene_nodes += [{"id": b, "url": u + "#" + b, "name": b, "parent": "#" + (p or "MiniGen")} for b, p, _c, _e in BONES]
+    P["figure_duf"] = write_json(root, "/People/AssetLoom Test/MiniGen.duf", {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc("/People/AssetLoom Test/MiniGen.duf"), "type": "figure"},
+        "scene": {"nodes": scene_nodes,
+                  "modifiers": [{"id": "SkinBinding", "url": u + "#SkinBinding", "parent": "#MiniGen"}],
+                  "materials": [{"id": m, "url": u + "#" + m, "geometry": "#MiniGen-1", "groups": [m]}
+                                for m in ("Body", "Head")]}})
+    # a morph: widen the head
+    murl = "/data/AssetLoom Test/MiniGen/Morphs/Test/head_Wide.dsf"
+    deltas = [[i, V[i][0] * 0.3, 0, V[i][2] * 0.3] for i in range(n) if V[i][1] >= 150]
+    P["morph"] = write_json(root, murl, {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc(murl), "type": "modifier"},
+        "modifier_library": [{"id": "head_Wide", "name": "head_Wide", "parent": u + "#MiniGen",
+                              "presentation": {"type": "Modifier/Shape"},
+                              "channel": {"id": "value", "type": "float", "name": "head_Wide", "label": "Head Wide",
+                                          "visible": True, "value": 0, "min": 0, "max": 1},
+                              "region": "Head", "group": "/Morphs/Head",
+                              "morph": {"vertex_count": n, "deltas": {"count": len(deltas), "values": deltas}}}],
+        "scene": {"modifiers": [{"id": "head_Wide-1", "url": enc(murl) + "#head_Wide"}]}})
+    # a morph made for another mesh (vertex count mismatch)
+    burl = "/data/AssetLoom Test/MiniGen/Morphs/Test/wrong_Mesh.dsf"
+    P["bad_morph"] = write_json(root, burl, {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc(burl), "type": "modifier"},
+        "modifier_library": [{"id": "wrong_Mesh", "name": "wrong_Mesh", "parent": u + "#MiniGen",
+                              "presentation": {"type": "Modifier/Shape"},
+                              "channel": {"id": "value", "type": "float", "name": "wrong_Mesh", "label": "Wrong Mesh",
+                                          "visible": True, "value": 0, "min": 0, "max": 1},
+                              "morph": {"vertex_count": 16556, "deltas": {"count": 1, "values": [[0, 1, 0, 0]]}}}],
+        "scene": {"modifiers": [{"id": "wrong_Mesh-1", "url": enc(burl) + "#wrong_Mesh"}]}})
+    # a pose preset
+    P["pose"] = write_json(root, "/People/AssetLoom Test/Poses/Bend.duf", {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc("/People/AssetLoom Test/Poses/Bend.duf"), "type": "preset_pose"},
+        "scene": {"animations": [{"url": "name://@selection/spine1:?rotation/x/value", "keys": [[0, 30]]},
+                                 {"url": "name://@selection/head:?rotation/y/value", "keys": [[0, 20]]}]}})
+    # a material preset with a texture
+    tex = "/Runtime/Textures/AssetLoom Test/skin_red.png"
+    png(os.path.join(root, *tex.strip("/").split("/")), (200, 40, 40))
+    P["material"] = write_json(root, "/People/AssetLoom Test/Materials/Red Skin.duf", {
+        "file_version": "0.6.0.0",
+        "asset_info": {"id": enc("/People/AssetLoom Test/Materials/Red Skin.duf"), "type": "preset_material"},
+        "scene": {"materials": [{"id": "Body", "url": "#Body", "geometry": "#MiniGen-1", "groups": ["Body"],
+                                 "diffuse": {"channel": {"id": "color", "type": "color", "value": [1, 1, 1],
+                                                         "image_file": enc(tex)}},
+                                 "extra": [{"type": "studio/material/uber_iray", "channels": [
+                                     {"channel": {"id": "Diffuse Color", "type": "color", "value": [1, 1, 1],
+                                                  "image_file": enc(tex)}}]}]}]}})
+    return P
+
+
+if __name__ == "__main__":
+    import sys
+    print(json.dumps(build(sys.argv[1]), indent=1))
