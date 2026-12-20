@@ -22,6 +22,8 @@ TYPE_ALIASES = {
     "texture": "material", "textures": "material", "pbr": "material",
     "model": "model", "models": "model", "mesh": "model", "3d": "model",
     "hdri": "hdri", "hdr": "hdri", "hdris": "hdri", "env": "hdri",
+    "video": "video", "videos": "video", "clip": "video", "clips": "video", "movie": "video",
+    "gif": "video", "animation": "video",
     "daz": "daz", "duf": "daz", "poser": "poser",
     "image": "image", "images": "image", "img": "image", "map": "image", "decal": "image",
 }

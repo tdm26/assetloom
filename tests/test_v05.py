@@ -309,3 +309,35 @@ def test_rescan_only_writes_changes(tmp_path):
         {k: v for k, v in added.items() if k != gone.id}
     assert ix.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 2
     assert [r.id for r in ix.search("keepme")] == [assets[0].id]
+
+
+def test_clips_and_videos(tmp_path):
+    from PIL import Image
+    from assetloom.scanner import scan_root
+    from assetloom.db import Index
+    from assetloom import thumbs
+    lib = tmp_path / "lib"
+    walk = lib / "People" / "Genesis 9" / "Poses" / "Walk"
+    walk.mkdir(parents=True)
+    (lib / "Clips").mkdir()
+    for n in ("Walk Cycle", "Run Cycle"):
+        (walk / (n + ".duf")).write_text('{"asset_info":{"type":"preset_pose"}}')
+    (walk / "Walk Cycle_preview.mp4").write_bytes(b"\x00" * 32)       # belongs to Walk Cycle
+    (lib / "Clips" / "turntable.mp4").write_bytes(b"\x00" * 32)
+    frames = [Image.new("RGB", (40, 30), c) for c in ((200, 0, 0), (0, 200, 0), (0, 0, 200))]
+    frames[0].save(lib / "Clips" / "loop.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    assets = scan_root(str(lib))
+    by = {a.name: a for a in assets}
+    assert sorted((a.type, a.name) for a in assets) == [
+        ("daz", "Run Cycle"), ("daz", "Walk Cycle"), ("video", "Loop"), ("video", "Turntable")]
+    assert by["Walk Cycle"].meta["clip"].endswith("Walk Cycle_preview.mp4") and "clip" not in by["Run Cycle"].meta
+    assert by["Loop"].subtype == "Animated image" and by["Turntable"].subtype == "Clip"
+    ix = Index(str(tmp_path / "i.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(lib)), assets)
+    assert {r.name for r in ix.search("type:clip")} == {"Loop", "Turntable"}
+    gif = ix.search("loop")[0]
+    out = thumbs.make_thumbnail(gif, str(tmp_path / "t"), 128)
+    r, g, b = Image.open(out).convert("RGB").getpixel((64, 64))
+    assert max(r, g, b) > 150 and min(r, g, b) < 60          # a real frame, not the grey placeholder
+    # a broken video still gets a card (placeholder), it must not raise
+    assert os.path.isfile(thumbs.make_thumbnail(ix.search("turntable")[0], str(tmp_path / "t"), 128))

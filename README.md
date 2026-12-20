@@ -4,6 +4,17 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.0 (tested on a real 238,000-item DAZ library)
+
+- **Reads DAZ's real product data.** Store, SKU, artists, Smart Content categories, tags and compatibility now come straight from the `Runtime/Support/*.dsx` files DAZ Install Manager writes.
+- **Smart Content tree** in the sidebar (*Wardrobe > Shirts*, *Materials > Iray > Wardrobe*...), with counts. `smart:"Wardrobe/Shirts"` works in search.
+- **Made for this item.** Select a shirt and the details list the colour and material presets made for that shirt. Select a preset and you see the item it belongs to.
+- **Search finds more.** Plain words also match the product name, artist, SKU and DAZ tags.
+- **Huge libraries stay fast.** With 250,000 items, browsing, filtering and sorting take under half a second (was 4 to 7 seconds), sidebar counts are instant, and a rescan only writes what changed (43 s down to 6 s).
+- **Card images.** Thumbnails, promos and vendor textures inside a DAZ library never show up as fake "materials" any more. Copies named `Name (2).duf` use the original's picture, and items with no picture use the product cover.
+- **Clips and video.** `.mp4 .mov .webm .mkv .avi .gif` files are indexed under *Clips & video*. The card shows a frame from the clip, and the clip plays in the preview and in Quick look (click to pause, **M** for sound). A video named like an asset (`Walk Cycle.duf` + `Walk Cycle.mp4`) becomes that asset's preview clip, marked with a play badge.
+- More figure names are recognised (G8F, G8M, G9, G3F, V8, M8...).
+
 ## New in 0.5.2
 
 - **DAZ category tree** in the sidebar, like DAZ's Smart Content: *DAZ Studio > Wardrobe > Shoe / Outerwear / Pants...* from each product's own data. `cat:"Wardrobe/Shoe"` works in search.

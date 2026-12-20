@@ -186,6 +186,7 @@ def _looks_like_daz_root(d: str) -> bool:
                          "render presets", "scenes", "camera presets", "shader presets"})
 
 
+_CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
 
@@ -422,6 +423,28 @@ def group_directory(d: str, names: list[str], root: str,
             m.meta.setdefault("materials", []).append({"name": mat.name, "maps": mat.maps})
         mat_assets = [x for x in mat_assets if x not in owned]
     assets.extend(mat_assets)
+
+    # ---- Clips: a video named like an asset is that asset's preview clip
+    # ("Walk Cycle.duf" + "Walk Cycle.mp4"); any other video is an asset of its own.
+    clips = [n for n in names if os.path.splitext(n)[1].lower() in C.VIDEO_EXTS | C.ANIM_EXTS]
+    if clips:
+        by_stem = {os.path.splitext(os.path.basename(a.primary))[0].lower(): a for a in assets}
+        only = assets[0] if len(assets) == 1 else None
+        for n in sorted(clips):
+            p = os.path.join(d, n)
+            stem, ext = os.path.splitext(n)
+            key = _CLIP_WORDS.sub("", stem).strip(" _-.").lower()
+            owner = by_stem.get(stem.lower()) or by_stem.get(key)
+            if owner is None and only is not None and (key != stem.lower() or len(clips) == 1) \
+                    and only.type != "video":
+                owner = only            # "preview.mp4" beside a single asset
+            if owner is not None and not owner.meta.get("clip"):
+                owner.meta["clip"] = p
+                owner.files.append(p)
+                continue
+            assets.append(Asset(type="video", name=_pretty(stem), root=root, dir=d, primary=p,
+                                files=[p], subtype="Animated image" if ext.lower() in C.ANIM_EXTS else "Clip",
+                                formats=[ext.lower()]))
 
     # Loose images (a single map, a decal, a reference photo) are assets too, unless
     # the folder is DAZ / Poser content, where pictures are thumbnails and textures

@@ -15,6 +15,8 @@ MODEL_EXTS = {
 }
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".tga", ".bmp", ".webp", ".exr"}
 HDRI_EXTS = {".hdr", ".exr"}
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".wmv", ".mpg", ".mpeg"}
+ANIM_EXTS = {".gif"}               # animated pictures play like clips
 DAZ_USER_EXTS = {".duf"}           # user facing DAZ files
 DAZ_SUPPORT_EXTS = {".dsf"}        # support files under data/, hidden by default
 POSER_EXTS = {".pz2", ".cr2", ".pp2", ".hr2", ".fc2", ".lt2", ".cm2", ".mc6", ".hd2", ".pz3"}

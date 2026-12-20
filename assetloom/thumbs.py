@@ -13,7 +13,7 @@ except ImportError:  # numpy is optional; HDRIs then get a placeholder
 
 TYPE_COLORS = {
     "material": (70, 130, 180), "model": (120, 90, 170), "hdri": (210, 150, 50),
-    "daz": (60, 150, 110), "poser": (160, 80, 80),
+    "daz": (60, 150, 110), "poser": (160, 80, 80), "video": (190, 90, 120),
 }
 
 
@@ -169,6 +169,11 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         cover = (getattr(row, "meta", None) or {}).get("product_image")
         if cover and os.path.isfile(cover):
             img = _open_any(cover)
+    if img is None and (row.type == "video" or (getattr(row, "meta", None) or {}).get("clip")):
+        from .videothumb import first_frame
+        clip = row.primary_path if row.type == "video" else row.meta["clip"]
+        if os.path.isfile(clip):
+            img = first_frame(clip)
     if img is None and row.type == "material":
         img = material_swatch(row.maps, size)
     if img is None and row.type == "hdri":

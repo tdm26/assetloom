@@ -28,12 +28,14 @@ from ..scanner import is_network_path, scan_root
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
+from .media import MediaView
+from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
 TYPE_LABELS = {"material": "Materials", "model": "Models", "hdri": "HDRIs",
-               "image": "Images", "daz": "DAZ Studio", "poser": "Poser"}
+               "image": "Images", "video": "Clips & video", "daz": "DAZ Studio", "poser": "Poser"}
 TYPE_NOUN = {"material": "PBR Material", "model": "Model", "hdri": "HDRI", "image": "Image Map",
-             "daz": "DAZ", "poser": "Poser"}
+             "daz": "DAZ", "poser": "Poser", "video": "Clip"}
 MAP_LABELS = {"basecolor": "Color", "normal": "Normal", "roughness": "Roughness",
               "gloss": "Gloss", "metallic": "Metalness", "specular": "Specular",
               "ao": "Ambient Occlusion", "height": "Displacement", "opacity": "Opacity",
@@ -332,7 +334,12 @@ class AssetModel(QAbstractListModel):
                 if img and os.path.isfile(img) else ""
             return "<div>%s%s</div>" % (pic, "<br>".join(lines))
         if role == BADGE_ROLE:
-            return short_figure((r.meta or {}).get("figure", "")) if r.type in ("daz", "product") else ""
+            if r.type == "video":
+                return "\u25b6"
+            badge = short_figure((r.meta or {}).get("figure", "")) if r.type in ("daz", "product") else ""
+            if (r.meta or {}).get("clip"):        # has a preview clip to play
+                badge = ("\u25b6 " + badge).strip()
+            return badge
         if role == Qt.UserRole:
             return r
         if role == SUBTITLE_ROLE:
@@ -502,7 +509,7 @@ class QuickLook(QDialog):
         self.win = win
         self.setStyleSheet("QDialog{background:#1b1b1b;border:1px solid #444}")
         lay = QVBoxLayout(self)
-        self.img = QLabel(alignment=Qt.AlignCenter)
+        self.img = MediaView()
         self.cap = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
         self.cap.setStyleSheet("color:#ccc")
         lay.addWidget(self.img, 1)
@@ -512,8 +519,17 @@ class QuickLook(QDialog):
         scr = self.win.screen().availableGeometry()
         box = QSize(int(scr.width() * 0.6), int(scr.height() * 0.7))
         path = quick_look_image(r)
+        clip = r.primary_path if r.type == "video" else (r.meta or {}).get("clip")
         pm = QPixmap(path) if path else QPixmap()
-        if pm.isNull():
+        self.img.setMinimumSize(0, 0)
+        if self.win.d_preview.is_playing():       # one clip at a time
+            self.win.d_preview.toggle()
+        if clip and os.path.isfile(clip):
+            # a clip plays big; the picture only decides the shape of the box
+            shape = pm.size() if not pm.isNull() else QSize(16, 9)
+            self.img.setMinimumSize(shape.scaled(box, Qt.KeepAspectRatio))
+            self.img.show_clip(clip, box)
+        elif pm.isNull():
             self.img.setText("No preview")
         else:
             if pm.width() < 512 and pm.height() < 512:     # small DAZ icons: scale up a bit
@@ -534,7 +550,11 @@ class QuickLook(QDialog):
     def keyPressEvent(self, e):
         k = e.key()
         if k in (Qt.Key_Space, Qt.Key_Escape):
+            self.img.stop()
             self.hide()
+        elif k == Qt.Key_M and self.img.clip:      # sound on / off
+            self._muted = not getattr(self, "_muted", True)
+            self.img.set_muted(self._muted)
         elif k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             v = self.win.view
             QApplication.sendEvent(v, e)
@@ -1140,7 +1160,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
         self.type_combo = QComboBox()
         for key, label in ((None, "Type: Any"), ("material", "Texture"), ("model", "Model"),
-                           ("hdri", "HDRI"), ("image", "Image"), ("daz", "DAZ"),
+                           ("hdri", "HDRI"), ("image", "Image"), ("video", "Clip / video"), ("daz", "DAZ"),
                            ("poser", "Poser")):
             self.type_combo.addItem(label, key)
         self.type_combo.currentIndexChanged.connect(self.refresh)
@@ -1415,7 +1435,7 @@ class MainWindow(QMainWindow):
         self.d_sub.setStyleSheet("color:#999")
         lay.addWidget(self.d_sub)
         self.d_tabs = QTabWidget()
-        self.d_preview = QLabel(alignment=Qt.AlignCenter)
+        self.d_preview = MediaView()
         self.d_preview.setMinimumSize(300, 300)
         self.d_preview.setStyleSheet("background:#262626;border-radius:6px")
         self.d_tabs.addTab(self.d_preview, "Preview")
@@ -1569,7 +1589,10 @@ class MainWindow(QMainWindow):
         self.d_next_btn.setVisible(n > 1)
         self.d_prev_label.setText(("Preview %d of %d" % (self.preview_i + 1, n)) if n > 1 else "")
         try:
-            if n and self.preview_i > 0:
+            if n and self.preview_i > 0 and is_clip(self.previews[self.preview_i]):
+                self.d_prev_label.setText("Clip %d of %d  (click to pause)" % (self.preview_i + 1, n))
+                self.d_preview.show_clip(self.previews[self.preview_i], QSize(320, 320))
+            elif n and self.preview_i > 0:
                 pm = QPixmap(self.previews[self.preview_i])
                 if pm.isNull():
                     from PIL import Image  # e.g. .tif previews Qt can't open
@@ -1609,7 +1632,7 @@ class MainWindow(QMainWindow):
         QTreeWidgetItem(lib, ["\u2605 Favorites"]).setData(0, Qt.UserRole, ("fav", None))
         QTreeWidgetItem(lib, ["Recently used"]).setData(0, Qt.UserRole, ("recent", None))
         for t, label in TYPE_LABELS.items():
-            if not counts.get(t) and t == "poser":
+            if not counts.get(t) and t in ("poser", "video"):
                 continue
             it = QTreeWidgetItem(lib, ["%s  (%d)" % (label, counts.get(t, 0))])
             it.setData(0, Qt.UserRole, ("type", t))
@@ -2108,6 +2131,9 @@ class MainWindow(QMainWindow):
         if r.type == "product":
             self.open_product(r)
             return
+        if r.type == "video":             # clips open big; Open plays them in your player
+            self.quick_look()
+            return
         # follow the 'Drag to' choice, so DAZ users get materials/HDRIs in DAZ too
         want_daz = r.type in ("daz", "poser") or (self.model.drag_target == "daz" and r.type in DAZ_TYPES)
         self.send_rows([r], "daz" if want_daz else "blender")
@@ -2237,10 +2263,17 @@ class MainWindow(QMainWindow):
                     any(w in os.path.basename(f).lower() for w in ("preview", "sphere", "cube",
                                                                     "flat", "thumb", "render")):
                 self.previews.append(f)
+        clip = r.primary_path if r.type == "video" else (r.meta or {}).get("clip")
         self.previews.insert(0, "")      # 0 = the generated / rendered thumbnail
         if not r.preview and len(self.previews) == 1:
             self.previews = []
         self.preview_i = 0
+        if clip:
+            if not self.previews:
+                self.previews = [""]
+            self.previews.append(clip)
+            if r.type == "video":         # a clip plays straight away
+                self.preview_i = len(self.previews) - 1
         self._show_preview_image()
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)

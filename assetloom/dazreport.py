@@ -38,6 +38,10 @@ def report(roots):
     out("  with product info (.dsx): %d  %s" % (sum(1 for a in daz if a.meta.get("product")), pct(sum(1 for a in daz if a.meta.get("product")), n)))
     out("  with a known figure:      %d  %s" % (sum(1 for a in daz if a.meta.get("figure")), pct(sum(1 for a in daz if a.meta.get("figure")), n)))
     out("  with a thumbnail:         %d  %s" % (sum(1 for a in daz if a.preview), pct(sum(1 for a in daz if a.preview), n)))
+    for label, key in (("in Smart Content:        ", "smart"), ("made for one item:      ", "fits_item"),
+                       ("with a preview clip:    ", "clip")):
+        k = sum(1 for a in daz if a.meta.get(key))
+        out("  %s  %d  %s" % (label, k, pct(k, n)))
     out("  with a large .tip.png:    %d  %s" % (sum(1 for a in daz if (a.preview or "").endswith(".tip.png")), pct(sum(1 for a in daz if (a.preview or "").endswith(".tip.png")), n)))
     out("  Daz Connect products:     %d" % sum(1 for a in daz if "Connect" in a.meta.get("store", "")))
     out("  products:                 %d" % len({a.meta.get("product") for a in daz if a.meta.get("product")}))
