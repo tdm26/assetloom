@@ -468,7 +468,8 @@ class AssetView(QListView):
     def fit_columns(self):
         """Spread the columns over the full width, so there is no empty strip on the right."""
         base = self.iconSize().width() + 24
-        w = self.viewport().width() - 2
+        # leave room for the view's own spacing, or the row is a few pixels too wide
+        w = self.viewport().width() - 2 * self.spacing() - 6
         cols = max(1, w // base)
         size = QSize(max(base, w // cols), self.iconSize().width() + 62)
         if size != self.gridSize():
@@ -1325,6 +1326,7 @@ class MainWindow(QMainWindow):
         self.view.setResizeMode(QListView.Adjust)
         self.view.setMovement(QListView.Static)
         self.view.setUniformItemSizes(True)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # the grid wraps; it never scrolls sideways
         self.view.setSpacing(2)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.view.setDragEnabled(True)

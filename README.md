@@ -4,7 +4,7 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
-## New in 0.6.18
+## New in 0.6.19
 
 - **The grid uses the full width.** Columns are spread evenly across the grid instead
   of leaving an empty strip on the right, at every window and tile size. Names sit
