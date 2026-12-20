@@ -453,33 +453,20 @@ def _diffeo_module():
 
 
 def import_daz_file(path, context, mode="easy"):
-    """Import a DAZ .duf (scene, figure or outfit) with Diffeomorphic.
-
-    The importer must be installed and its DAZ content folders set in its
-    Global Settings. The scripted API is ``import_daz.set_selection([...])``
-    followed by the import operator.
-    """
-    import os
-    if not os.path.isfile(path):
-        raise RuntimeError("File not found: " + path)
-    mod = _diffeo_module()
-    if mod is None or not hasattr(bpy.ops, "daz"):
-        raise RuntimeError("Diffeomorphic DAZ Importer is not enabled in Blender. "
-                           "Install it from diffeomorphic.blogspot.com, then try again.")
-    mod.set_selection([path])
-    ops = ["easy_import_daz", "import_daz"] if mode == "easy" else ["import_daz", "easy_import_daz"]
-    last = None
-    for op in ops:
-        fn = getattr(bpy.ops.daz, op, None)
-        if fn is None:
-            continue
-        try:
-            res = fn()
-            if "FINISHED" in res:
-                return "Imported %s with Diffeomorphic (%s)" % (os.path.basename(path), op)
-        except Exception as e:      # wrong context, missing content paths, ...
-            last = e
-    raise RuntimeError("Diffeomorphic could not import %s: %s" % (os.path.basename(path), last or "cancelled"))
+    """Import a DAZ .duf with Diffeomorphic (see daztransfer.import_figure)."""
+    try:
+        from . import daztransfer
+    except ImportError:             # loaded as a plain module (render_thumbs.py)
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "assetloom_daztransfer", os.path.join(os.path.dirname(__file__), "daztransfer.py"))
+        daztransfer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(daztransfer)
+    try:
+        return daztransfer.import_figure(path, context)["message"]
+    except daztransfer.TransferError as e:
+        raise RuntimeError(str(e))
 
 
 def find_missing_textures(search_dirs):

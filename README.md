@@ -1,8 +1,48 @@
-# AssetLoom 0.5.2
+# AssetLoom 0.7.0
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.7.0: verified DAZ compatibility and the Diffeomorphic bridge
+
+**Tools > DAZ compatibility and Blender transfer** (Ctrl+Shift+D), or right-click a DAZ
+figure, character, clothing or hair item > **Find compatible morphs and modifications**.
+
+- **What fits is checked, not guessed from names.** AssetLoom reads inside every DAZ
+  file (gzip DSON): a morph must attach to the selected figure (its `parent`) *and* have
+  been made for that figure's vertex count; a material preset's surfaces (and mesh id)
+  must exist on the figure; a pose's bones (and expression dials) must exist on it; a
+  shape or character preset's morphs must be installed and attach to it; clothing and
+  hair must conform to it with its bones; geografts must match its vertex count. Every
+  file an item references is looked up, so missing products are named.
+- **Morphs, materials and other changes are told apart** and sorted into the categories
+  Appearance and Materials, Body and Character Morphs, Clothing and Accessories, Facial
+  Features, Animation and Movement (with sub-categories such as Eye color, Makeup, Face
+  morphs, Height and proportions, Teeth, Facial expressions, Animations), using DAZ's own
+  region / group / surface / bone data. Genesis 9's separate mouth and eyes are included.
+- **Status beside every option:** Fully compatible, Needs another product, Partly
+  supported, Can't transfer to Blender, plus whether it transfers through Diffeomorphic
+  (HD detail, dForce, strand hair, 3Delight shaders and Puppeteer are flagged with the
+  reason). Search, expandable categories with counts, a details pane with picture and
+  reasons, an amount slider for morphs and one **Apply** button (DAZ Studio or Blender).
+- **DAZ Studio checks it itself (Advanced):** AssetLoom starts DAZ Studio in the
+  background with the new *AssetLoom Compatibility Probe* script; DAZ loads the figure,
+  lists the morphs it attaches, applies each preset and reports what changed. 
+- **Blender checks the transfer (Advanced):** a hidden Blender imports the figure with
+  Diffeomorphic and applies each option; it only passes if a morph becomes a slider that
+  moves vertices, a pose rotates bones, or a material changes surfaces and finds its
+  textures. Diffeomorphic's errors are reported word for word.
+- **Remembers results** in `~/.assetloom/compat.sqlite`; unchanged files are never read
+  twice, new files are read after each library scan, and verdicts are rechecked when DAZ
+  Studio, Diffeomorphic or Blender is updated.
+- **Diffeomorphic setup check:** finds Diffeomorphic (add-on or 4.2+ extension), whether
+  it is enabled, its version, and whether it knows your DAZ libraries; one button adds
+  them to its settings (with a backup).
+- **Send to Blender writes the .dbz fitting file** with Diffeomorphic's own export script,
+  and the Blender add-on (now 0.4.0, reinstall it) picks the fitting mode by itself, so
+  imports no longer fail when no .dbz exists. Diffeomorphic failures are no longer
+  reported as success.
 
 ## New in 0.6.19
 
@@ -320,6 +360,11 @@ assetloom/
   create_models.py   primitives, reliefs, image cards (OBJ writer)
   mcp_server.py      MCP server for AI assistants
   dazmeta.py         DAZ .dsx product metadata and figure detection
+  dazfile.py         reads facts inside DAZ .dsf/.duf files (morph targets, vertex counts, surfaces, bones)
+  compat.py          verified compatibility engine and categories; `python -m assetloom.compat index`
+  compat_store.py    the compatibility database (~/.assetloom/compat.sqlite)
+  compat_jobs.py     background DAZ Studio probe, background Blender check, apply jobs
+  hostenv.py         finds DAZ Studio, Blender, Diffeomorphic and checks their setup
   autotag.py         offline tags and optional Claude AI tags
   duplicates.py      duplicate file finder
   texfix.py          missing texture finder / relinker (.duf, .mtl)

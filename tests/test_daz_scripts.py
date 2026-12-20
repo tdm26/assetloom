@@ -49,3 +49,24 @@ def test_browser_category_filter(tmp_path):
     _build("AssetLoom Browser.dsa", str(home), str(tmp_path / "browser.js"))
     r = _node("browser_test.js", "browser.js", str(home / "daz_index.json"), cwd=tmp_path)
     assert "BROWSER MOCK PASSED" in r.stdout, r.stdout + r.stderr
+
+
+def test_compatibility_probe_and_apply(tmp_path):
+    import json
+    home = tmp_path / "home"
+    (home / "logs").mkdir(parents=True)
+    out = tmp_path / "probe_result.json"
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"figure": "/People/Genesis 9.duf", "node_id": "Genesis9", "quit": True,
+                               "out": str(out), "items": [
+                                   {"kind": "morph", "path": "/m/x.dsf", "id": "body_bs_Muscular"},
+                                   {"kind": "morph", "path": "/m/missing.dsf", "id": "not_there"},
+                                   {"kind": "pose", "path": "/p/pose.duf"},
+                                   {"kind": "material", "path": "/p/skin.duf"},
+                                   {"kind": "wearable", "path": "/p/dress.duf"},
+                                   {"kind": "wearable", "path": "/p/prop.duf"},
+                                   {"kind": "shape", "path": "/p/nothing.duf"},
+                                   {"kind": "pose", "path": "/p/bad.duf"}]}))
+    _build("AssetLoom Compatibility Probe.dsa", str(home), str(tmp_path / "probe.js"))
+    r = _node("probe_test.js", "probe.js", str(job), str(out), cwd=tmp_path)
+    assert "PROBE MOCK PASSED" in r.stdout, r.stdout + r.stderr
