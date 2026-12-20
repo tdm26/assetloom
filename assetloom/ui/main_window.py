@@ -754,6 +754,11 @@ def _card_subtitle(r) -> str:
     return ("%s \u00b7 %s" % (noun, fmt)) if fmt else noun
 
 
+def _n(count) -> str:
+    """244013 -> "244,013": counts are easier to read with separators."""
+    return format(int(count or 0), ",")
+
+
 class CardDelegate(QStyledItemDelegate):
     """Asset tile: rounded thumbnail, name, and a grey 'PBR Material \u00b7 7 Files' line."""
 
@@ -1732,22 +1737,22 @@ class MainWindow(QMainWindow):
         counts = self.index.counts()
         total = sum(counts.values())
         lib = self._section("Library")
-        QTreeWidgetItem(lib, ["All assets  (%d)" % total]).setData(0, Qt.UserRole, ("all", None))
+        QTreeWidgetItem(lib, ["All assets  (%s)" % _n(total)]).setData(0, Qt.UserRole, ("all", None))
         QTreeWidgetItem(lib, ["\u2605 Favorites"]).setData(0, Qt.UserRole, ("fav", None))
         QTreeWidgetItem(lib, ["Recently used"]).setData(0, Qt.UserRole, ("recent", None))
         for t, label in TYPE_LABELS.items():
             if not counts.get(t) and t in ("poser", "video"):
                 continue
-            it = QTreeWidgetItem(lib, ["%s  (%d)" % (label, counts.get(t, 0))])
+            it = QTreeWidgetItem(lib, ["%s  (%s)" % (label, _n(counts.get(t, 0)))])
             it.setData(0, Qt.UserRole, ("type", t))
             if t in ("daz", "poser"):
                 details = self.index.category_details(t)
                 for sub, n in self.index.subtypes(t):
-                    si = QTreeWidgetItem(it, ["%s  (%d)" % (sub, n)])
+                    si = QTreeWidgetItem(it, ["%s  (%s)" % (sub, _n(n))])
                     si.setData(0, Qt.UserRole, ("sub", (t, sub)))
                     for cat, cn in details.get(sub, []):   # Smart-Content style second level
                         leaf = cat.split("/", 1)[1] if "/" in cat else cat
-                        ci = QTreeWidgetItem(si, ["%s  (%d)" % (leaf, cn)])
+                        ci = QTreeWidgetItem(si, ["%s  (%s)" % (leaf, _n(cn))])
                         ci.setToolTip(0, cat)
                         ci.setData(0, Qt.UserRole, ("extra", 'cat:"%s"' % cat.replace('"', "")))
         daz_top = None
@@ -1759,17 +1764,17 @@ class MainWindow(QMainWindow):
                 fi = QTreeWidgetItem(daz_top, ["By figure"])
                 fi.setData(0, Qt.UserRole, ("noop", None))
                 for name, n in figs:
-                    QTreeWidgetItem(fi, ["%s  (%d)" % (name, n)]).setData(
+                    QTreeWidgetItem(fi, ["%s  (%s)" % (name, _n(n))]).setData(
                         0, Qt.UserRole, ("extra", 'figure:"%s"' % name))
                 self.tree.expandItem(fi)
             if prods:
-                pi = QTreeWidgetItem(daz_top, ["By product  (%d)" % len(prods)])
+                pi = QTreeWidgetItem(daz_top, ["By product  (%s)" % _n(len(prods))])
                 pi.setData(0, Qt.UserRole, ("noop", None))
                 for name, n in prods:
-                    QTreeWidgetItem(pi, ["%s  (%d)" % (name, n)]).setData(
+                    QTreeWidgetItem(pi, ["%s  (%s)" % (name, _n(n))]).setData(
                         0, Qt.UserRole, ("extra", 'product:"%s"' % name.replace('"', "")))
             for st, n in self.index.daz_groups("store"):
-                QTreeWidgetItem(daz_top, ["Store: %s  (%d)" % (st, n)]).setData(
+                QTreeWidgetItem(daz_top, ["Store: %s  (%s)" % (st, _n(n))]).setData(
                     0, Qt.UserRole, ("extra", 'store:"%s"' % st))
         smart = self.index.smart_paths()
         smart_top = None
@@ -1778,7 +1783,7 @@ class MainWindow(QMainWindow):
             self._add_smart_nodes(smart_top, smart)
         colls = self._section("Collections")
         for c in self.index.collections():
-            it = QTreeWidgetItem(colls, ["%s  (%d)" % (c["name"], c["n"])])
+            it = QTreeWidgetItem(colls, ["%s  (%s)" % (c["name"], _n(c["n"]))])
             it.setData(0, Qt.UserRole, ("coll", c["id"]))
             it.setIcon(0, self._dot(c["color"]))
         QTreeWidgetItem(colls, ["+ New collection"]).setData(0, Qt.UserRole, ("newcoll", None))
@@ -1882,7 +1887,7 @@ class MainWindow(QMainWindow):
         nodes: dict[str, QTreeWidgetItem] = {}
         for key in sorted(totals, key=str.lower):
             parent_key, _, leaf = key.rpartition("/")
-            node = QTreeWidgetItem(nodes.get(parent_key, top), ["%s  (%d)" % (leaf, totals[key])])
+            node = QTreeWidgetItem(nodes.get(parent_key, top), ["%s  (%s)" % (leaf, _n(totals[key]))])
             node.setToolTip(0, key.replace("/", " > "))
             node.setData(0, Qt.UserRole, ("extra", 'smart:"%s"' % key.replace('"', "")))
             nodes[key] = node
@@ -2092,7 +2097,7 @@ class MainWindow(QMainWindow):
             elif sel and data and data[0] != "all":
                 parts.append("<b>%s</b>" % sel[0].text(0).split("  ")[0])
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
-                            ' &nbsp; <span style="color:#777">%d items</span>' % self.model.rowCount())
+                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
 
     def _crumb_clicked(self, href: str):
         self.search.clear()
@@ -3521,13 +3526,13 @@ class MainWindow(QMainWindow):
         if (self.scan_worker and self.scan_worker.isRunning()) or \
                 (self.render_worker and self.render_worker.isRunning()):
             return
-        msg = "%d assets shown" % self.model.rowCount()
+        msg = "%s assets shown" % _n(self.model.rowCount())
         if self.settings.get("hide_copies", True):
             n = getattr(self, "_copy_count", None)
             if n is None:
                 n = self._copy_count = self.index.copy_count()
             if n:
-                msg += "   |   %d duplicate copies hidden (Tools menu to show)" % n
+                msg += "   |   %s duplicate copies hidden (Tools menu to show)" % _n(n)
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
         if pb or pd:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)

@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.7.1
+
+- Counts are easier to read: "244,013 assets shown" and "Genesis 9 (114,523)" in the
+  sidebar, header and status bar instead of long runs of digits.
+
 ## New in 0.7.0: verified DAZ compatibility and the Diffeomorphic bridge
 
 **Tools > DAZ compatibility and Blender transfer** (Ctrl+Shift+D), or right-click a DAZ
