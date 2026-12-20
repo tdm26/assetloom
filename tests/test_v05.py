@@ -754,3 +754,15 @@ def test_hidden_copy_of_a_library_is_not_analysed_again(tmp_path):
     ix.conn.execute("UPDATE libraries SET mirror_of=? WHERE id=?", (libs[0], libs[1])); ix.conn.commit()
     todo = ix.get_many(ix.unanalyzed_ids())
     assert len(todo) == 2 and {r.library_id for r in todo} == {libs[0]}
+
+
+def test_watcher_ignores_read_only_attribute_events(tmp_path):
+    from watchdog.events import FileCreatedEvent, FileSystemEvent
+    from assetloom.watcher import LibraryWatcher
+    w = LibraryWatcher(lambda i: None)
+    h = w._handler(3)
+    ev = FileSystemEvent(str(tmp_path / "Pose.tip.png")); ev.event_type = "attrib"
+    h.dispatch(ev)
+    assert not w._pending                      # a file that was only read
+    h.dispatch(FileCreatedEvent(str(tmp_path / "New.duf")))
+    assert 3 in w._pending and w.take_samples(3)[0].startswith("created ")

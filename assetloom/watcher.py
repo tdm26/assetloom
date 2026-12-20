@@ -80,7 +80,9 @@ class LibraryWatcher:
 
         class H(FileSystemEventHandler):
             def on_any_event(self, ev):
-                if ev.event_type in ("opened", "closed", "closed_no_write"):
+                # "attrib" is what Windows reports when a file is only read (its last-access
+                # time changes): AssetLoom's own picture and colour passes set off thousands
+                if ev.event_type in ("opened", "closed", "closed_no_write", "attrib"):
                     return
                 p = getattr(ev, "dest_path", "") or ev.src_path
                 if isinstance(p, bytes):
