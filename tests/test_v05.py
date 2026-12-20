@@ -181,3 +181,64 @@ def test_find_daz_content_dirs_uses_registry(monkeypatch, tmp_path):
     monkeypatch.setattr(dazmeta, "DEFAULT_DAZ_DIRS", [])
     assert dazmeta.find_daz_content_dirs() == [str(a)]
     assert isinstance(dazmeta.registry_content_dirs.__call__(), list)
+
+
+REAL_DSX = """<?xml version="1.0" encoding="UTF-8"?>
+<ContentDBInstall VERSION="1.0">
+ <Products>
+  <Product VALUE="dForce Office Shorts and Shirt for Genesis 9">
+   <StoreID VALUE="DAZ 3D"/>
+   <ProductToken VALUE="101111"/>
+   <Artists><Artist VALUE="outoftouch"/></Artists>
+   <Assets>
+    <Asset VALUE="People/Genesis 9/Clothing/OOT/Office/Office Shirt.duf">
+     <ContentType VALUE="Follower/Wardrobe/Shirt"/>
+     <Categories><Category VALUE="/Default/Wardrobe"/><Category VALUE="/Default/Wardrobe/Shirts"/></Categories>
+     <Tags><Tag VALUE=""/><Tag VALUE="office"/></Tags>
+     <Compatibilities><Compatibility VALUE="/Genesis 9/Base"/></Compatibilities>
+     <CompatibilityBase VALUE="/dForce Office Shorts and Shirt for Genesis 9/Office Shirt"/>
+    </Asset>
+    <Asset VALUE="People/Genesis 9/Clothing/OOT/Office/Materials/Shirt Color Red.duf">
+     <ContentType VALUE="Preset/Materials/Hierarchical/MDL"/>
+     <Categories><Category VALUE="/Default/Materials/Iray/Wardrobe"/></Categories>
+     <Compatibilities><Compatibility VALUE="/dForce Office Shorts and Shirt for Genesis 9/Office Shirt"/></Compatibilities>
+    </Asset>
+   </Assets>
+  </Product>
+ </Products>
+</ContentDBInstall>
+"""
+
+
+def test_real_dsx_format_and_daz_pictures(tmp_path):
+    from assetloom.scanner import scan_root
+    lib = tmp_path / "My DAZ 3D Library"
+    d = lib / "People" / "Genesis 9" / "Clothing" / "OOT" / "Office"
+    (d / "Materials").mkdir(parents=True)
+    (lib / "data").mkdir()
+    sup = lib / "Runtime" / "Support"
+    sup.mkdir(parents=True)
+    (lib / "Runtime" / "vendorTex").mkdir()
+    (sup / "DAZ_3D_101111_dForce_Office_Shorts_and_Shirt_for_Genesis_9.dsx").write_text(REAL_DSX)
+    png = bytes.fromhex("89504e470d0a1a0a")
+    for f in (d / "Office Shirt.duf", d / "Materials" / "Shirt Color Red.duf"):
+        f.write_text('{"asset_info":{"type":"wearable"}}')
+        (f.parent / (f.stem + ".png")).write_bytes(png)
+        (f.parent / (f.stem + ".tip.png")).write_bytes(png)
+        (f.parent / (f.name + ".png")).write_bytes(png)
+    # textures in odd places must not turn into materials
+    (lib / "Runtime" / "vendorTex" / "skin_basecolor.png").write_bytes(png)
+    (lib / "Runtime" / "vendorTex" / "skin_normal.png").write_bytes(png)
+    (d / "Materials" / "promo Color Blue.png").write_bytes(png)
+    assets = scan_root(str(lib))
+    assert sorted(a.type for a in assets) == ["daz", "daz"]
+    shirt = next(a for a in assets if a.name.startswith("Office"))
+    red = next(a for a in assets if "Red" in a.name)
+    assert shirt.preview.endswith(".tip.png") and len(shirt.files) == 4
+    assert shirt.meta["product"] == "dForce Office Shorts and Shirt for Genesis 9"
+    assert shirt.meta["sku"] == "101111" and shirt.meta["store"] == "DAZ 3D"
+    assert shirt.meta["smart"] == "Wardrobe/Shirts" and shirt.meta["category"] == "Wardrobe/Shirt"
+    assert shirt.meta["figure"] == "Genesis 9" and shirt.meta["dsx_tags"] == ["office"]
+    assert red.subtype == "Material Preset" and red.meta["smart"] == "Materials/Iray/Wardrobe"
+    assert red.meta["fits_item"] == shirt.meta["item_id"]
+    assert red.meta["figure"] == "Genesis 9"      # from the folder path

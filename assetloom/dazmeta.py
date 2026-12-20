@@ -32,7 +32,15 @@ FIGURE_PATTERNS = [   # most specific first
     (r"genesis\s*2\s*male|g2m\b", "Genesis 2 Male"),
     (r"genesis\s*2", "Genesis 2"),
     (r"genesis(?!\s*\d)", "Genesis"),
-    (r"\bg9\b", "Genesis 9"),
+    (r"\bg9[fm]?\b|(?<![a-z0-9])g9(?![a-z0-9])", "Genesis 9"),
+    (r"(?<![a-z0-9])f?g8\.?1f?(?![a-z0-9])", "Genesis 8.1 Female"),
+    (r"(?<![a-z0-9])(fg8|g8f|v8)(?![a-z0-9])", "Genesis 8 Female"),
+    (r"(?<![a-z0-9])(mg8|g8m|m8)(?![a-z0-9])", "Genesis 8 Male"),
+    (r"(?<![a-z0-9])g8(?![a-z0-9])", "Genesis 8"),
+    (r"(?<![a-z0-9])(g3f|v7)(?![a-z0-9])", "Genesis 3 Female"),
+    (r"(?<![a-z0-9])(g3m|m7)(?![a-z0-9])", "Genesis 3 Male"),
+    (r"(?<![a-z0-9])g3(?![a-z0-9])", "Genesis 3"),
+    (r"[\\/]dawn(\s*2)?[\\/]", "Dawn"),
     (r"victoria\s*4|\bv4\b", "Victoria 4"),
     (r"michael\s*4|\bm4\b", "Michael 4"),
 ]
@@ -47,9 +55,22 @@ def figure_from_text(text: str) -> str | None:
     return None
 
 
+_FIGURE_BASE = re.compile(r"^(genesis(\s*\d(\.\d)?)?|victoria\s*\d|michael\s*\d|dawn(\s*\d)?|"
+                          r"aiko\s*\d|stephanie\s*\d|the\s+girl\s*\d?|david\s*\d)$", re.I)
+
+
+def is_figure_compat(value: str) -> bool:
+    """'/Genesis 9/Base' and '/Genesis 8/Female' name a figure;
+    '/Some Product for Genesis 9/Shirt' names one item of a product."""
+    first = (value or "").strip().strip("/").split("/")[0].strip()
+    return bool(_FIGURE_BASE.match(first))
+
+
 def figure_from_compat(values: list[str]) -> str | None:
     """'/Genesis 9' or '/Genesis 8/Female' -> a figure name."""
     for v in values:
+        if not is_figure_compat(v):
+            continue
         f = figure_from_text(v.replace("/", " ").strip())
         if f:
             return f
@@ -58,30 +79,53 @@ def figure_from_compat(values: list[str]) -> str | None:
 
 # DSX ContentType -> AssetLoom category
 CONTENT_TYPES = [
-    ("follower/wardrobe", "Wardrobe"), ("follower/hair", "Hair"), ("follower/attachment", "Wardrobe"),
-    ("follower", "Wardrobe"), ("actor/character", "Character"), ("actor", "Figure"),
-    ("preset/pose", "Pose"), ("preset/animation", "Pose"), ("preset/materials", "Material Preset"),
+    ("follower/wardrobe", "Wardrobe"), ("follower/hair", "Hair"), ("follower/attachment", "Anatomy"),
+    ("follower/accessory", "Accessory"), ("follower", "Wardrobe"),
+    ("actor/character", "Character"), ("actor", "Figure"),
+    ("preset/wearables", "Wardrobe"), ("preset/wearable", "Wardrobe"),
+    ("preset/pose", "Pose"), ("preset/animation", "Animation"), ("preset/materials", "Material Preset"),
     ("preset/material", "Material Preset"), ("preset/shader", "Shader Preset"),
     ("preset/morph", "Morph"), ("preset/shape", "Shape Preset"), ("preset/character", "Character"),
     ("preset/light", "Light"), ("preset/camera", "Camera"), ("preset/render-settings", "Render Settings"),
     ("preset/environment", "Environment"), ("preset/layered-image", "Layered Image"),
-    ("preset/dforce", "dForce"), ("preset/simulation", "dForce"), ("preset/visibility", "Visibility Preset"),
+    ("preset/dforce", "dForce"), ("preset/simulation-settings", "dForce"), ("preset/simulation", "dForce"),
+    ("preset/visibility", "Visibility Preset"),
     ("preset/properties", "Properties Preset"), ("preset/deformer", "Morph"),
     ("preset/puppeteer", "Pose"), ("preset/script", "Script"), ("preset", "Preset"),
-    ("prop", "Prop"), ("set", "Environment"), ("scene", "Scene"), ("camera", "Camera"),
-    ("light", "Light"), ("modifier", "Morph"), ("script", "Script"),
+    ("prop/hair", "Hair"), ("prop", "Prop"), ("set", "Environment"), ("scene", "Scene"), ("camera", "Camera"),
+    ("light", "Light"), ("modifier", "Morph"), ("script", "Script"), ("support", "Support"),
 ]
+# render engines / flags that say nothing about what the item is
+_CT_NOISE = {"mdl", "rsl", "fila", "nvidia iray", "hierarchical", "apply", "left", "right"}
 
 
 def category_from_content_type(ct: str) -> tuple[str, str]:
-    """'Follower/Wardrobe/Outerwear' -> ('Wardrobe', 'Wardrobe/Outerwear')."""
+    """'Follower/Wardrobe/Outerwear/Top' -> ('Wardrobe', 'Wardrobe/Outerwear')."""
     low = (ct or "").strip().lower().replace(" ", "-")
     for prefix, cat in CONTENT_TYPES:
         if low == prefix or low.startswith(prefix + "/"):
-            rest = (ct or "")[len(prefix):].strip("/ ")
-            detail = cat + ("/" + rest.split("/")[-1] if rest else "")
+            rest = [x for x in (ct or "").strip()[len(prefix):].strip("/ ").split("/")
+                    if x and x.lower() not in _CT_NOISE]
+            if prefix in ("preset/wearables", "preset/wearable"):
+                rest = ["Outfit"]
+            detail = cat + ("/" + rest[0] if rest else "")
             return cat, detail
     return "", ""
+
+
+def smart_category(values: list[str]) -> str:
+    """DAZ Smart Content categories of an asset ('/Default/Wardrobe/Shirts', ...):
+    the deepest one, without the '/Default/' prefix."""
+    best = ""
+    for v in values:
+        v = (v or "").strip().strip("/")
+        if v.lower().startswith("default/"):
+            v = v[8:]
+        elif v.lower() == "default":
+            continue
+        if v.count("/") > best.count("/") or (not best and v):
+            best = v
+    return best
 
 
 def gender_of(figure: str | None, path: str = "") -> str:
@@ -94,22 +138,29 @@ def gender_of(figure: str | None, path: str = "") -> str:
 
 
 def _val(el, tag):
-    x = el.find(tag)
+    x = el.find(".//" + tag) if el is not None else None
     return (x.get("VALUE") or "").strip() if x is not None else ""
 
 
 def parse_dsx(path: str) -> dict | None:
+    """Read one Runtime/Support product file. Real files look like
+    <ContentDBInstall><Products><Product VALUE="name"><StoreID/><ProductToken/><Artists/>
+    <Assets><Asset VALUE="People/..."><ContentType/><Categories/><Compatibilities/>...;
+    the product name is also in the file name: <STORE>_<SKU>_<Name>.dsx."""
     try:
         root = ET.parse(path).getroot()
     except (ET.ParseError, OSError):
         return None
     base = os.path.basename(path)
-    m = re.match(r"^(.+?)_(\d+)_(.+)\.dsx$", base, re.I)
-    store = (m.group(1).replace("_", " ") if m else "") or ""
+    m = re.match(r"^(.+?)_(\d[\d\-]*)_(.+)\.dsx$", base, re.I)
+    prod = root.find(".//Product")
+    name = (prod.get("VALUE") or "").strip() if prod is not None else ""
+    name = name or _val(root, "ProductName") or (m.group(3).replace("_", " ") if m else base[:-4])
+    store = _val(root, "StoreID") or ((m.group(1).replace("_", " ")) if m else "")
     info = {
-        "product": _val(root, "ProductName") or (m.group(3).replace("_", " ") if m else base[:-4]),
+        "product": name,
         "sku": _val(root, "ProductToken") or (m.group(2) if m else ""),
-        "store": {"DAZ 3D": "DAZ 3D", "DAZ_3D": "DAZ 3D"}.get(store, store),
+        "store": {"DAZ_3D": "DAZ 3D", "LOCAL USER": "Local user"}.get(store, store),
         "artists": [a.get("VALUE", "") for a in root.iter("Artist") if a.get("VALUE")],
         "assets": {},
     }
@@ -123,10 +174,21 @@ def parse_dsx(path: str) -> dict | None:
         if not rel:
             continue
         compat = [c.get("VALUE", "") for c in a.iter("Compatibility")]
-        info["assets"][rel] = {
-            "content_type": _val(a, "ContentType"),
-            "figure": figure_from_compat(compat),
-        }
+        ai = {"content_type": _val(a, "ContentType"), "figure": figure_from_compat(compat)}
+        smart = smart_category([c.get("VALUE", "") for c in a.iter("Category")])
+        if smart:
+            ai["smart"] = smart
+        # presets made for one item ("/Product/Item"), and the item they are made for
+        fits = [c for c in compat if c and not is_figure_compat(c)]
+        if fits:
+            ai["fits_item"] = fits[0]
+        cb = a.find(".//CompatibilityBase")
+        if cb is not None and cb.get("VALUE"):
+            ai["item_id"] = cb.get("VALUE")
+        tags = [t.get("VALUE", "").strip() for t in a.iter("Tag") if (t.get("VALUE") or "").strip()]
+        if tags:
+            ai["dsx_tags"] = tags[:12]
+        info["assets"][rel] = ai
     return info
 
 
@@ -219,6 +281,9 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
                     a.meta["category"] = detail
             if hit.get("figure"):
                 a.meta["figure"] = hit["figure"]
+            for k in ("smart", "fits_item", "item_id", "dsx_tags"):
+                if hit.get(k):
+                    a.meta[k] = hit[k]
         cp = connect_product(a.primary)
         if cp and not a.meta.get("product"):
             a.meta["sku"] = cp[1]

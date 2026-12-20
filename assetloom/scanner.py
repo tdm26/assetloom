@@ -87,6 +87,19 @@ def is_network_path(path: str) -> bool:
     return path.startswith(("/mnt/", "/Volumes/", "/media/", "/net/"))
 
 
+# DAZ content libraries met during a walk (folders holding Runtime + data/People/...)
+DAZ_LIBRARY_ROOTS: set[str] = set()
+
+
+def _in_daz_library(d: str) -> bool:
+    """True when d is a DAZ content library found by the walk, or inside one."""
+    k = os.path.normcase(d)
+    for r in DAZ_LIBRARY_ROOTS:
+        if k == r or k.startswith(r + os.sep) or k.startswith(r + "/"):
+            return True
+    return False
+
+
 def _list_dir(d: str, include_dsf: bool):
     """One directory listing: files with (size, mtime) from the listing itself."""
     files, stats, subdirs = [], {}, []
@@ -96,6 +109,9 @@ def _list_dir(d: str, include_dsf: bool):
     except OSError:
         return d, files, stats, subdirs
     daz_root = None
+    lows = {x.name.lower() for x in entries}
+    if "runtime" in lows and lows & {"data", "people", "props", "environments"}:
+        DAZ_LIBRARY_ROOTS.add(os.path.normcase(d))
     for e in entries:
         try:
             if e.is_dir(follow_symlinks=False):
@@ -113,9 +129,11 @@ def _list_dir(d: str, include_dsf: bool):
                         if os.path.isdir(cloud):
                             subdirs.append(cloud)
                         continue
-                if not include_dsf and low in RUNTIME_SUPPORT and \
-                        os.path.basename(d).lower() == "runtime":
-                    continue       # textures etc. belong to the .duf files; Poser Libraries stay
+                if not include_dsf and os.path.basename(d).lower() == "runtime" and \
+                        (low in RUNTIME_SUPPORT or (_in_daz_library(d) and low != "libraries")):
+                    # Runtime/Textures, Runtime/<vendor>... hold textures that belong to
+                    # the .duf files; only the Poser Runtime/Libraries is content
+                    continue
                 subdirs.append(e.path)
             elif e.is_file():
                 files.append(e.name)
@@ -183,15 +201,19 @@ def group_directory(d: str, names: list[str], root: str,
         p = os.path.join(d, n)
         stem = n[:-4]
         thumb = None
-        for cand in (stem + ".tip.png", n + ".png", stem + ".png", stem + ".jpg"):
+        pics = []
+        # the large tooltip picture first; every sibling picture belongs to the .duf
+        for cand in (stem + ".tip.png", n + ".tip.png", n + ".png", stem + ".png", stem + ".jpg",
+                     n + ".jpg"):
             real = lower_names.get(cand.lower())
-            if real:
-                thumb = os.path.join(d, real)
+            if real and real not in used:
+                pics.append(os.path.join(d, real))
                 used.add(real)
-                break
+        if pics:
+            thumb = pics[0]
         info = duf_reader(p)
         a = Asset(type="daz", name=_pretty(stem), root=root, dir=d, primary=p,
-                  files=[p] + ([thumb] if thumb else []), preview=thumb,
+                  files=[p] + pics, preview=thumb,
                   subtype=C.daz_category(p, info.get("type")), meta=info)
         a.formats = [".duf"]
         assets.append(a)
@@ -217,6 +239,8 @@ def group_directory(d: str, names: list[str], root: str,
                                 files=[p] + ([thumb] if thumb else []), preview=thumb,
                                 subtype=ext[1:].upper(), formats=[ext]))
             used.add(n)
+
+    has_daz_content = bool(assets)
 
     # ---- Models: same stem in several formats = one asset
     model_groups: dict[str, list[str]] = defaultdict(list)
@@ -255,6 +279,9 @@ def group_directory(d: str, names: list[str], root: str,
     previews: list[str] = []
     hdris: list[str] = []
     plain: list[str] = []
+    # inside a DAZ content library, and next to .duf / Poser files, pictures are
+    # thumbnails, promos and textures of that content: never materials of their own
+    daz_pictures = not include_dsf and (has_daz_content or _in_daz_library(d))
     for n in names:
         if n in used:
             continue
@@ -264,6 +291,8 @@ def group_directory(d: str, names: list[str], root: str,
             hdris.append(n)
             continue
         if ext not in C.IMAGE_EXTS:
+            continue
+        if daz_pictures and ext != ".exr":
             continue
         map_type, key = C.detect_map(stem)
         if C.is_preview_name(stem) and not (map_type and map_type in C.STRONG_PREVIEW_SAFE):
