@@ -803,3 +803,12 @@ def test_made_for_name_is_the_item_and_the_same_on_every_scan():
         assert by["RFMP HELMET"] is None                 # the item is not "made for" itself
         seen.add(tuple(sorted(by.items(), key=str)))
     assert len(seen) == 1
+
+
+def test_card_title_number_names():
+    from assetloom.ui.main_window import card_title
+    assert card_title("01", "Stylized Walking Poses") == "Stylized Walking Poses 01"
+    assert card_title("12b", "Flirty") == "Flirty 12b"
+    assert card_title("01", None) == "01"
+    assert card_title("Breast Shape", "Anything") == "Breast Shape"
+    assert card_title("007 Adult Animation", "X") == "007 Adult Animation"

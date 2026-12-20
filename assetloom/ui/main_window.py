@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import html
 import os
 from collections import OrderedDict
@@ -340,7 +341,7 @@ class AssetModel(QAbstractListModel):
             return None
         r = self.rows[index.row()]
         if role == Qt.DisplayRole:
-            return ("\u2605 " if r.favorite else "") + r.name
+            return ("\u2605 " if r.favorite else "") + card_title(r.name, (r.meta or {}).get("product"))
         if role == Qt.DecorationRole:
             icon = self.icons.get(r.id)
             if icon is None:
@@ -757,6 +758,17 @@ def _card_subtitle(r) -> str:
 def _n(count) -> str:
     """244013 -> "244,013": counts are easier to read with separators."""
     return format(int(count or 0), ",")
+
+
+_NUMBER_NAME = re.compile(r"^[\W_]*\d{1,4}[A-Za-z]?[\W_]*$")
+
+
+def card_title(name: str, product: str | None) -> str:
+    """Name shown on a card. A bare number ('01', '12b') says nothing by itself,
+    so the product it belongs to goes in front: 'Stylized Walking Poses 01'."""
+    if product and _NUMBER_NAME.match(name or "") and product.lower() not in name.lower():
+        return "%s %s" % (product, name.strip())
+    return name
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -1849,7 +1861,7 @@ class MainWindow(QMainWindow):
             if g in genders:
                 self.fit_combo.addItem("Any %s figure" % g.lower(), "gender:" + g)
         for name, n in figs:
-            self.fit_combo.addItem("%s  (%d)" % (name, n), name)
+            self.fit_combo.addItem("%s  (%s)" % (name, _n(n)), name)
         self.fit_combo.setCurrentIndex(max(0, self.fit_combo.findData(cur)))
         self.fit_combo.setVisible(self.fit_combo.count() > 1)
         self.fit_combo.blockSignals(False)
@@ -1858,7 +1870,7 @@ class MainWindow(QMainWindow):
         self.cat_combo.clear()
         self.cat_combo.addItem("DAZ category: Any", None)
         for sub, n in self.index.subtypes("daz"):
-            self.cat_combo.addItem("%s  (%d)" % (sub, n), sub)
+            self.cat_combo.addItem("%s  (%s)" % (sub, _n(n)), sub)
         self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findData(cur)))
         self.cat_combo.setVisible(self.cat_combo.count() > 1)
         self.cat_combo.blockSignals(False)

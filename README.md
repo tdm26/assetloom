@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.7.4
+
+- Items named only with a number ("01", "02") show their product in front on the card, for example "Stylized Walking Poses 01".
+- Counts in the "Fits" and "DAZ category" filters use thousands separators.
+
 ## New in 0.7.3
 
 - Long names on cards are shortened in the middle instead of at the end, so products whose names differ only in the last words can be told apart.
