@@ -781,3 +781,25 @@ def test_vendor_morph_data_folders_are_not_content(tmp_path):
     names = sorted(a.name for a in scan_root(str(tmp_path / "L")) if a.type == "poser")
     assert names == ["Sit", "Wave"]
     assert len([a for a in scan_root(str(tmp_path / "L"), include_dsf=True) if a.type == "poser"]) == 4
+
+
+def test_made_for_name_is_the_item_and_the_same_on_every_scan():
+    import random
+    from assetloom.scanner import Asset, name_made_for
+    def make():
+        mk = lambda name, ct, item=None, fits=None: Asset(
+            type="daz", name=name, root="/l", dir="/l/p", primary="/l/p/%s.duf" % name,
+            meta={k: v for k, v in (("content_type", ct), ("item_id", item), ("fits_item", fits)) if v})
+        return [mk("RFMP HELMET", "Prop/Head", "/P/Helmet", "/P/Helmet"),
+                mk("RFMP HELMET HOLD GENESIS 8 FEMALE", "Preset/Pose", "/P/Helmet", "/P/Helmet"),
+                mk("RFMP HELMET HOLD GENESIS 3 MALE", "Preset/Pose", "/P/Helmet", "/P/Helmet"),
+                mk("Helmet Red", "Preset/Materials", None, "/P/Helmet")]
+    seen = set()
+    for seed in range(6):
+        rows = make(); random.Random(seed).shuffle(rows)
+        name_made_for(rows)
+        by = {a.name: a.meta.get("fits_name") for a in rows}
+        assert by["Helmet Red"] == "RFMP HELMET" and by["RFMP HELMET HOLD GENESIS 3 MALE"] == "RFMP HELMET"
+        assert by["RFMP HELMET"] is None                 # the item is not "made for" itself
+        seen.add(tuple(sorted(by.items(), key=str)))
+    assert len(seen) == 1

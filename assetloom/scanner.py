@@ -192,7 +192,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 3
+SCAN_REV = 4
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -505,6 +505,26 @@ def _is_daz_dir(d: str) -> bool:
     return bool(parts & ({"runtime", "data", "scripts"} | DAZ_ROOT_MARKERS))
 
 
+def name_made_for(out: list) -> None:
+    """Give each preset the name of the item it was made for (``fits_name``).
+
+    Several files can carry the same item id (the item and presets saved with it).
+    The item itself is the one that is not a preset; ties go to the shortest name,
+    so the answer is the same on every scan whatever order the folders came in."""
+    item_names: dict[str, tuple] = {}
+    for a in out:
+        iid = a.meta.get("item_id")
+        if iid:
+            rank = (str(a.meta.get("content_type", "")).lower().startswith("preset"),
+                    len(a.name), a.name.lower(), a.primary.lower())
+            if iid not in item_names or rank < item_names[iid][0]:
+                item_names[iid] = (rank, a.name, a.primary)
+    for a in out:
+        fits = a.meta.get("fits_item")
+        if fits in item_names and item_names[fits][2] != a.primary:
+            a.meta["fits_name"] = item_names[fits][1]
+
+
 def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
@@ -538,6 +558,7 @@ def scan_root(root: str, include_dsf: bool = False,
     skipped = [0]
     for d, names in walk(root, include_dsf, progress, cancelled, stats_out=stats):
         out.extend(group_directory(d, names, root, reader, include_dsf))
+    out.sort(key=lambda a: a.primary.lower())      # folders are listed in parallel: fix the order
     for a in out:
         a.stats = stats
     scan_root.last_skipped = skipped[0]
@@ -546,11 +567,7 @@ def scan_root(root: str, include_dsf: bool = False,
         DM.infer_folder_products(out, root)
         # presets made for one item remember that item's name ("Office Shirt"), so DAZ Studio
         # can put them on it whatever is selected
-        item_names = {a.meta["item_id"]: a.name for a in out if a.meta.get("item_id")}
-        for a in out:
-            fits = a.meta.get("fits_item")
-            if fits in item_names:
-                a.meta["fits_name"] = item_names[fits]
+        name_made_for(out)
     # a copy is the same content as its original: same category, product and figure
     originals = {a.primary: a for a in out if a.type in ("daz", "poser")}
     for a in out:

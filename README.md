@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.17
+
+- **"Made for" names the real item.** When a product's item and some of its presets
+  share one id, a preset's "Made for" could name another preset (a pose instead of the
+  helmet), and a different one after each rescan. It now always names the item itself,
+  so Send to DAZ targets the right thing and a rescan of an unchanged library reports
+  no changes.
+
 ## New in 0.6.16
 
 - **Morph data folders no longer show up as grey tiles.** Poser-era vendors keep
