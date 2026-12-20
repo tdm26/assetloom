@@ -983,6 +983,7 @@ class MainWindow(QMainWindow):
         self.sync_timer.start()
 
         self._ensure_special_libraries()
+        self.check_mirrors()        # the same library added from two places: show items once
         self.reload_sidebar()
         self.refresh()
         special = {os.path.normcase(self.settings.get(k) or "") for k in ("created_dir", "downloads_dir")}
@@ -1736,13 +1737,17 @@ class MainWindow(QMainWindow):
                 label = "\U0001F465 " + label
             elif is_network_path(r["path"]):
                 label = "\U0001F310 " + label
+            mirror = r["mirror_of"] if "mirror_of" in r.keys() else None
             it = QTreeWidgetItem(folders, [label])
-            it.setToolTip(0, r["path"])
+            it.setToolTip(0, r["path"] if not mirror else
+                          "%s\nSame files as %s, so its items are shown once. Right-click to use "
+                          "this copy instead." % (r["path"], self._lib_path(mirror) or "another folder"))
             it.setData(0, Qt.UserRole, ("lib", r["id"]))
             it.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
             counts_by_dir = self.index.dir_counts(r["id"])
             self._add_dir_nodes(it, r["path"], counts_by_dir.keys(), counts_by_dir)
-            it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())))
+            it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())) if not mirror or not self.index.hide_copies
+                       else "%s  (same as %s)" % (label, self._lib_path(mirror) or "another folder"))
         for top in (lib, colls, folders, ss, daz_top, smart_top):
             if top is not None:
                 self.tree.expandItem(top)
@@ -1912,6 +1917,8 @@ class MainWindow(QMainWindow):
             if getattr(self, "clipboard", None):
                 menu.addAction("Paste", lambda: self.paste_here(path))
             menu.addSeparator()
+            if self.index.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (val,)).fetchone()[0]:
+                menu.addAction("Use this copy as the main one", lambda: self.use_as_main(val))
             menu.addAction("Remove from library (keeps files)", lambda: self.remove_library(val))
         elif kind == "dir":
             lib = self.index.library_for_path(val)
@@ -2602,6 +2609,25 @@ class MainWindow(QMainWindow):
         self.reload_sidebar()
         self.rescan(only=lib_id, then=self.restart_watching)
 
+    def use_as_main(self, lib_id: int):
+        self.index.set_main_library(lib_id)
+        self.model.invalidate()
+        self.reload_sidebar()
+        self.refresh()
+
+    def check_mirrors(self):
+        """Two folders with the same files (a drive and the server it was copied from)."""
+        try:
+            found = self.index.detect_mirrors()
+        except Exception as exc:
+            print("mirrors:", exc)
+            return
+        if found:
+            copy, main = found[0]
+            self.statusBar().showMessage(
+                "%s holds the same files as %s. Items are shown once (right-click the folder to switch)."
+                % (copy, main), 20000)
+
     def remove_library(self, lib_id: int):
         if QMessageBox.question(self, APP_NAME, "Remove this folder from the library?\n"
                                 "No files are deleted.") == QMessageBox.Yes:
@@ -2657,6 +2683,7 @@ class MainWindow(QMainWindow):
             self._start_scan([r for r in self.index.libraries() if r["id"] in ids])
             return
         self.rescan_btn.setEnabled(True)
+        self.check_mirrors()
         self.model.invalidate()
         self.reload_sidebar()
         self.refresh()

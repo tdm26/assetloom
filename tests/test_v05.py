@@ -505,3 +505,31 @@ def test_same_product_for_two_figures_gets_two_named_cards(tmp_path):
     cards = group_products([row("a", "Genesis 9", "/l/G9/Love2"), row("b", "Genesis 8 Female", "/l/G8F/Love2"),
                             row("c", "Genesis 9", "/l/G9/Love2")])
     assert sorted(c.name for c in cards) == ["Love2 (Genesis 8 Female)", "Love2 (Genesis 9)"]
+
+
+def test_same_library_in_two_places_is_shown_once(tmp_path):
+    from assetloom.db import Index
+    from assetloom.services import rescan_library as scan_library
+    for root in ("drive", "server"):
+        for i in range(30):
+            p = tmp_path / root / "Lib" / "People" / "Genesis 9" / "Poses" / "Pack" / ("Pose %d.duf" % i)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('{"asset_info":{"type":"preset_pose"}}')
+        (tmp_path / root / "Lib" / "Runtime").mkdir()
+    ix = Index(str(tmp_path / "db.sqlite"))
+    a = ix.add_library(str(tmp_path / "drive" / "Lib"))
+    b = ix.add_library(str(tmp_path / "server" / "Lib"))
+    scan_library(ix, a); scan_library(ix, b)
+    assert len(ix.search("", hide_copies=True)) == 60
+    found = ix.detect_mirrors()
+    assert len(found) == 1 and found[0][0].endswith(os.path.join("server", "Lib"))
+    assert ix.detect_mirrors() == []                       # only reported once
+    rows = ix.search("", hide_copies=True)
+    assert len(rows) == 30 and {r.library_id for r in rows} == {a}
+    assert len(ix.search("")) == 60                        # still there when copies are shown
+    scan_library(ix, b)                                    # a rescan keeps the copy hidden
+    assert len(ix.search("", hide_copies=True)) == 30
+    ix.set_main_library(b)
+    assert {r.library_id for r in ix.search("", hide_copies=True)} == {b}
+    ix.remove_library(b)                                   # main gone: the other shows again
+    assert {r.library_id for r in ix.search("", hide_copies=True)} == {a}

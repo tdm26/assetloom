@@ -202,6 +202,9 @@ class Index:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(user_data)")}
         if "rating" not in cols:      # added in 0.5
             self.conn.execute("ALTER TABLE user_data ADD COLUMN rating INTEGER DEFAULT 0")
+        # a library that holds the same files as another one (a backup, a server copy)
+        if "mirror_of" not in {r[1] for r in self.conn.execute("PRAGMA table_info(libraries)")}:
+            self.conn.execute("ALTER TABLE libraries ADD COLUMN mirror_of INTEGER")
         self.conn.commit()
 
     # ------------------------------------------------------------ libraries
@@ -219,8 +222,78 @@ class Index:
         self.conn.execute("DELETE FROM assets_fts WHERE id IN "
                           "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
         self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
+        self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
         self.conn.execute("DELETE FROM libraries WHERE id=?", (lib_id,))
+        # copies of the removed folder stand on their own again
+        for (mid,) in self.conn.execute("SELECT id FROM libraries WHERE mirror_of=?", (lib_id,)).fetchall():
+            self._set_mirror(mid, None)
         self.conn.commit()
+
+    # ------------------------------------------------------------ same library in two places
+    def _set_mirror(self, lib_id: int, main_id: int | None) -> None:
+        """Mark a library as a copy of another: its items are hidden like "(2)" copies."""
+        self.conn.execute("UPDATE libraries SET mirror_of=? WHERE id=?", (main_id, lib_id))
+        self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO asset_copies SELECT id, library_id FROM assets WHERE library_id=? %s"
+            % ("" if main_id else "AND json_extract(meta, '$.copy_of') IS NOT NULL"), (lib_id,))
+
+    def _rel_paths(self, lib) -> set:
+        n = len(lib["path"].rstrip("\\/")) + 1
+        return {r[0][n:].replace("\\", "/").lower() for r in self.conn.execute(
+            "SELECT primary_path FROM assets WHERE library_id=?", (lib["id"],))}
+
+    def detect_mirrors(self) -> list[tuple[str, str]]:
+        """Find libraries that hold the same files (a new drive and the server it was
+        copied from) and show their items once. The copy on a local drive is kept as the
+        main one, else the folder added first. Returns [(copy path, main path)] newly found."""
+        from .scanner import is_network_path
+        libs = [dict(r) for r in self.libraries()]
+        counts = dict(self.conn.execute("SELECT library_id, COUNT(*) FROM assets GROUP BY library_id"))
+        found = []
+        with self.conn:
+            for lib in libs:        # a copy whose main one is gone or was emptied
+                if lib.get("mirror_of") and not counts.get(lib["mirror_of"]):
+                    self._set_mirror(lib["id"], None)
+                    lib["mirror_of"] = None
+            free = [l for l in libs if not l.get("mirror_of") and counts.get(l["id"], 0) >= 20]
+            free.sort(key=lambda l: (is_network_path(l["path"]), l["id"]))
+            paths: dict[int, set] = {}
+            mains: list[dict] = []
+            for lib in free:
+                n = counts[lib["id"]]
+                hit = None
+                for m in mains:
+                    if abs(counts[m["id"]] - n) > 0.05 * max(n, counts[m["id"]]):
+                        continue
+                    a = paths.get(m["id"]) or paths.setdefault(m["id"], self._rel_paths(m))
+                    b = paths.get(lib["id"]) or paths.setdefault(lib["id"], self._rel_paths(lib))
+                    if len(a & b) >= 0.95 * min(len(a), len(b)):
+                        hit = m
+                        break
+                if hit is None:
+                    mains.append(lib)
+                    continue
+                self._set_mirror(lib["id"], hit["id"])
+                found.append((lib["path"], hit["path"]))
+        return found
+
+    def set_main_library(self, lib_id: int) -> None:
+        """Show this copy and hide the one that was the main copy until now."""
+        row = self.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()
+        if not row or not row[0]:
+            return
+        old = row[0]
+        with self.conn:
+            others = [r[0] for r in self.conn.execute(
+                "SELECT id FROM libraries WHERE mirror_of=? AND id<>?", (old, lib_id))]
+            self._set_mirror(lib_id, None)
+            for o in others + [old]:
+                self._set_mirror(o, lib_id)
+
+    def mirror_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM assets WHERE library_id IN "
+                                 "(SELECT id FROM libraries WHERE mirror_of IS NOT NULL)").fetchone()[0]
 
     def libraries(self) -> list[sqlite3.Row]:
         return list(self.conn.execute("SELECT * FROM libraries ORDER BY name COLLATE NOCASE"))
@@ -279,6 +352,8 @@ class Index:
             self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
             had = {r[0] for r in self.conn.execute(
                 "SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))}
+            if self.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()[0]:
+                copies = list(seen)             # a copy of another library stays hidden as a whole
             if had != set(copies):
                 self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
                 self.conn.executemany("INSERT OR REPLACE INTO asset_copies VALUES (?,?)",

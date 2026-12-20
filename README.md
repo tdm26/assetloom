@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.6
+
+- **The same library in two places is shown once.** If you added your DAZ library from a new
+  drive and from the server it was copied from, AssetLoom notices that the files are the same
+  and hides the second copy (the local drive wins). The folder stays in the sidebar marked
+  "same as ..."; right-click it and choose **Use this copy as the main one** to switch.
+  Tools > Hide duplicate copies shows everything again.
+
 ## New in 0.6.5
 
 - **Presets know their item by name.** The details panel shows "Made for: Office Shirt", and
