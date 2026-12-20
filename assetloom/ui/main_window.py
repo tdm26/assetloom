@@ -1095,6 +1095,8 @@ class MainWindow(QMainWindow):
         self._act(t, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
         self._act(t, "Find missing textures...", self.missing_textures)
         self._act(t, "DAZ library report...", self.daz_report)
+        self._act(t, "DAZ compatibility and Blender transfer...", lambda: self.open_compat(),
+                  QKeySequence("Ctrl+Shift+D"))
         self.watch_action = QAction("Watch library folders for changes", self, checkable=True,
                                     checked=bool(self.settings.get("watch_folders", True)))
         self.watch_action.toggled.connect(self._toggle_watch)
@@ -2143,6 +2145,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
+        if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
+            menu.addAction("Find compatible morphs and modifications...", lambda: self.open_compat(r))
         menu.addSeparator()
         cm = menu.addMenu("Add to collection")
         for c in self.index.collections():
@@ -2254,6 +2258,8 @@ class MainWindow(QMainWindow):
     def show_details(self, ix):
         r = ix.data(Qt.UserRole) if ix and ix.isValid() else None
         self.current = r
+        if r is not None and getattr(self, "compat_panel", None) is not None and self.compat_panel.isVisible():
+            self.compat_panel.set_row(r)
         has = r is not None
         for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.d_fav, self.d_tags,
                     self.d_rating):
@@ -2790,6 +2796,7 @@ class MainWindow(QMainWindow):
         self._watch_result(diffs)
         todo, self.pending_after_scan = self.pending_after_scan, []
         if changed:
+            self._compat_after_scan()
             self.check_mirrors()
             self.model.invalidate()
             self.reload_sidebar()
@@ -3052,6 +3059,44 @@ class MainWindow(QMainWindow):
                 if name.endswith((".py", ".toml")):
                     z.write(os.path.join(src, name), "assetloom_bridge/" + name)
         return dest
+
+    # ------------------------------------------------------------ DAZ compatibility (0.7)
+    def open_compat(self, row=None):
+        from .compat_panel import CompatPanel
+        row = row or (self.current if self.current is not None and self.current.type == "daz" else None)
+        if getattr(self, "compat_panel", None) is None:
+            self.compat_panel = CompatPanel(self.index, self.settings, resource_dir(), self, row=row,
+                                            preview_for=self._compat_preview)
+        elif row is not None:
+            self.compat_panel.set_row(row)
+        self.compat_panel.show()
+        self.compat_panel.raise_()
+        self.compat_panel.activateWindow()
+
+    def _compat_preview(self, path: str) -> str:
+        import hashlib
+        r = self.index.get(hashlib.sha1(os.path.normcase(path).encode("utf-8")).hexdigest()[:16])
+        return quick_look_image(r) if r is not None else ""
+
+    def _compat_after_scan(self):
+        """New or changed DAZ files: let the compatibility index read them, in its own process."""
+        if not self.settings.get("compat_auto", True):
+            return
+        try:
+            from .. import compat, compat_jobs
+            from ..compat_store import CompatStore
+            st = CompatStore()
+            try:
+                if compat_jobs.index_running(st) or not st.count():
+                    return              # never built: it starts when the panel is first opened
+                roots = compat.content_roots(self.index)
+                if roots:
+                    compat_jobs.start_index(roots, resource_dir())
+                    applog.log("compatibility index: reading new DAZ files")
+            finally:
+                st.close()
+        except Exception as e:          # compatibility is an extra: never disturb the scan
+            applog.log("compatibility index not started: %s" % e)
 
     def export_blender_addon(self):
         path = self.build_blender_zip(os.path.join(config.HOME, "addon", "assetloom_bridge.zip"))

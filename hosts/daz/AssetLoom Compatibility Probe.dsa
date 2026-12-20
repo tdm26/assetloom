@@ -1,0 +1,121 @@
+// DAZ Script
+// AssetLoom Compatibility Probe: AssetLoom starts DAZ Studio in the background with this
+// script to check, inside DAZ Studio itself, which morphs and presets really work on a figure.
+//
+// It loads the figure into an empty scene, lists every morph DAZ Studio attached to it (that
+// is DAZ's own answer to "which installed morphs fit this figure"), then applies each item
+// AssetLoom asks about and records what changed: dial values, bone rotations, surfaces, new
+// conformed items, and files DAZ could not find. Results go to the JSON file named in the job.
+// You can also run it by hand: it then checks the selected figure with the last job's items.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	var jobPath = "";
+	try { if (App.scriptArgs && App.scriptArgs.length) { jobPath = String(App.scriptArgs[0]); } } catch (e0) { }
+	if (!jobPath) { jobPath = alHome() + "/compat/daz_probe.json"; }
+	var job = alReadJson(jobPath);
+	var res = { version: AL_VERSION, job: jobPath, started: Date.now() / 1000, figure: "", morphs: [], items: [],
+		errors: [] };
+	var out = job && job.out ? job.out : alHome() + "/compat/daz_probe_result.json";
+
+	function save() {
+		try {
+			res.finished = Date.now() / 1000;
+			// AssetLoom reads this only after DAZ Studio has exited, so a plain rewrite is safe
+			var f = new DzFile(out);
+			f.open(DzFile.WriteOnly | DzFile.Truncate);
+			f.write(JSON.stringify(res));
+			f.close();
+		} catch (e) { alLog("probe save: " + e); }
+	}
+
+	function loadFigure() {
+		if (job.figure) {
+			try { Scene.clear(); } catch (e2) { }
+			if (!App.getContentMgr().openFile(job.figure, false)) {
+				throw "DAZ Studio could not open " + job.figure;
+			}
+		}
+		var figs = alSceneFigures();
+		if (!figs.length) { throw "No figure in the scene after loading " + job.figure; }
+		var want = String(job.node_id || "").toLowerCase();
+		for (var i = 0; i < figs.length; i++) {
+			if (want && String(figs[i].name).toLowerCase() == want) { return figs[i]; }
+		}
+		return figs[0];
+	}
+
+	try {
+		if (!job) { throw "No job file at " + jobPath; }
+		alLog("Compatibility probe: " + (job.figure || "selected figure") + ", " + (job.items || []).length + " items");
+		var fig = loadFigure();
+		res.figure = alLabel(fig);
+		var fam = alFigureFamily(fig);
+		for (var f = 0; f < fam.length; f++) {
+			res.morphs = res.morphs.concat(alListMorphs(fam[f]));
+		}
+		save();
+		var items = job.items || [];
+		for (var i = 0; i < items.length; i++) {
+			var it = items[i], r = { path: it.path, kind: it.kind, ok: false, message: "" };
+			try {
+				if (it.kind == "morph" || it.kind == "dial") {
+					var m = null;
+					fam = alFigureFamily(fig);
+					for (var k = 0; k < fam.length && !m; k++) { m = alFindMorph(fam[k], it.id); }
+					if (!m) {
+						r.message = "DAZ Studio did not attach this morph to " + res.figure;
+					} else {
+						var before = alSnapshot(fig);
+						m.getValueChannel().setValue(1);
+						var d = alDiff(before, alSnapshot(fig));
+						r.ok = true;
+						r.message = "Dial '" + m.getLabel() + "' works" + (d.morphs > 1 ? " (also drives " + (d.morphs - 1) + " other dials)" : "");
+						m.getValueChannel().setValue(0);
+					}
+				} else {
+					Scene.setPrimarySelection(fig);
+					var snap = alSnapshot(fig), nb = Scene.getNumNodes();
+					var ok = App.getContentMgr().openFile(it.path, true);
+					var after = alSnapshot(fig), diff = alDiff(snap, after);
+					var added = [], conformed = 0;
+					var nodes = Scene.getNodeList();
+					for (var n = nb; n < nodes.length; n++) {
+						added.push(alLabel(nodes[n]));
+						try { if (nodes[n].getFollowTarget && nodes[n].getFollowTarget() == fig) { conformed++; } } catch (e3) { }
+					}
+					if (!ok) {
+						r.message = "DAZ Studio refused to load it";
+					} else if (it.kind == "wearable") {
+						r.ok = conformed > 0;
+						r.message = r.ok ? "Conformed to " + res.figure : (added.length ? "Loaded but did not conform to " + res.figure : "Loaded nothing");
+					} else if (diff.bones + diff.morphs + diff.mats > 0) {
+						r.ok = true;
+						r.message = "Changed " + diff.bones + " bones, " + diff.morphs + " dials, " + diff.mats + " surfaces";
+					} else {
+						r.message = "Loaded, but nothing on " + res.figure + " changed";
+					}
+					r.changed = diff;
+					r.added = added;
+					// start the next item from a clean figure
+					if (job.figure && (diff.bones + diff.morphs + diff.mats > 0 || added.length)) { fig = loadFigure(); }
+				}
+			} catch (e4) {
+				r.message = "Error: " + e4;
+			}
+			res.items.push(r);
+			if (i % 10 == 9) { save(); }
+		}
+	} catch (e) {
+		res.errors.push(String(e));
+		alLog("Compatibility probe failed: " + e);
+	}
+	save();
+	alLog("Compatibility probe done: " + res.items.length + " items, " + res.morphs.length + " morphs on figure");
+	if (job && job.quit) {
+		try { App.delayedExit(); } catch (e5) {
+			try { MainWindow.close(); } catch (e6) { }
+		}
+	}
+})();

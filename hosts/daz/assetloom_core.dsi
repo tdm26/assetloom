@@ -415,6 +415,143 @@ function alLoadDaz(asset) {
 	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
 }
 
+
+// ------------------------------------------------------------------ compatibility (AssetLoom 0.7)
+// Morph modifiers DAZ Studio actually loaded onto a node: name, label, file, visible.
+function alListMorphs(node) {
+	var out = [];
+	try {
+		var obj = node.getObject();
+		if (!obj) { return out; }
+		var n = obj.getNumModifiers();
+		for (var i = 0; i < n; i++) {
+			var m = obj.getModifier(i);
+			if (!m || !m.inherits("DzMorph")) { continue; }
+			var uri = "";
+			try { uri = String(m.getAssetUri().toString()); } catch (e1) {
+				try { uri = String(m.assetUri); } catch (e2) { uri = ""; }
+			}
+			var vis = true;
+			try { vis = m.getValueChannel().isVisible(); } catch (e3) { }
+			out.push({ name: String(m.name), label: String(m.getLabel ? m.getLabel() : m.name), uri: uri,
+				node: String(node.name), visible: vis });
+		}
+	} catch (e) { alLog("list morphs: " + e); }
+	return out;
+}
+
+function alFindMorph(node, id) {
+	try {
+		var obj = node.getObject();
+		if (!obj) { return null; }
+		var m = obj.findModifier(id);
+		if (m) { return m; }
+		var want = String(id).toLowerCase();
+		for (var i = 0; i < obj.getNumModifiers(); i++) {
+			var x = obj.getModifier(i);
+			if (x && String(x.name).toLowerCase() == want) { return x; }
+		}
+	} catch (e) { }
+	return null;
+}
+
+// Nodes that belong to a figure: itself and everything conformed to it (G9 mouth, eyes, clothing).
+function alFigureFamily(fig) {
+	var out = [fig], nodes = Scene.getNodeList();
+	for (var i = 0; i < nodes.length; i++) {
+		try {
+			if (nodes[i] != fig && nodes[i].getFollowTarget && nodes[i].getFollowTarget() == fig) { out.push(nodes[i]); }
+		} catch (e) { }
+	}
+	return out;
+}
+
+// Everything a preset could change on a figure, as strings: bone rotations, morph values, material maps.
+function alSnapshot(fig) {
+	var snap = { bones: {}, morphs: {}, mats: {} };
+	try {
+		var nb = fig.getNumBones ? fig.getNumBones() : 0;
+		for (var i = 0; i < nb; i++) {
+			var b = fig.getBone(i);
+			snap.bones[String(b.name)] = [b.getXRotControl().getValue(), b.getYRotControl().getValue(),
+				b.getZRotControl().getValue(), b.getXPosControl().getValue(), b.getYPosControl().getValue(),
+				b.getZPosControl().getValue()].join(",");
+		}
+	} catch (e) { }
+	var fam = alFigureFamily(fig);
+	for (var f = 0; f < fam.length; f++) {
+		var node = fam[f];
+		try {
+			var obj = node.getObject();
+			if (!obj) { continue; }
+			for (var j = 0; j < obj.getNumModifiers(); j++) {
+				var m = obj.getModifier(j);
+				if (m && m.inherits("DzMorph")) {
+					try { snap.morphs[node.name + "/" + m.name] = m.getValueChannel().getValue(); } catch (e4) { }
+				}
+			}
+			var shape = obj.getCurrentShape();
+			for (var k = 0; k < shape.getNumMaterials(); k++) {
+				var mat = shape.getMaterial(k), parts = [];
+				for (var p = 0; p < Math.min(mat.getNumProperties(), 300); p++) {
+					var prop = mat.getProperty(p), v = "";
+					try { v = String(prop.getValue()); } catch (e5) { }
+					try { if (prop.isMappable() && prop.getMapValue()) { v += "@" + prop.getMapValue().getFilename(); } } catch (e6) { }
+					parts.push(v);
+				}
+				snap.mats[node.name + "/" + mat.name] = parts.join("|");
+			}
+		} catch (e2) { }
+	}
+	return snap;
+}
+
+function alDiff(a, b) {
+	var d = { bones: 0, morphs: 0, mats: 0 };
+	for (var k in b.bones) { if (a.bones[k] !== b.bones[k]) { d.bones++; } }
+	for (var m in b.morphs) { if (a.morphs[m] !== b.morphs[m]) { d.morphs++; } }
+	for (var t in b.mats) { if (a.mats[t] !== b.mats[t]) { d.mats++; } }
+	return d;
+}
+
+function alTargetFigure(label) {
+	var sel = Scene.getPrimarySelection();
+	if (label) {
+		var byLabel = alNodeByLabel(label);
+		if (byLabel) { return byLabel; }
+	}
+	if (sel) {
+		if (sel.inherits("DzBone")) { sel = sel.getSkeleton(); }
+		if (sel.inherits("DzSkeleton")) { return sel; }
+	}
+	var figs = alSceneFigures();
+	return figs.length ? figs[0] : null;
+}
+
+// Apply one item from AssetLoom's compatibility panel: set a morph dial, or load a preset onto the figure.
+function alApplyMod(mod) {
+	var fig = alTargetFigure(mod.figure_label || "");
+	if (!fig) { return "Load a figure in DAZ Studio first, then apply " + mod.label + " again."; }
+	if (mod.kind == "morph" || mod.kind == "dial") {
+		var fam = alFigureFamily(fig), m = null;
+		for (var i = 0; i < fam.length && !m; i++) { m = alFindMorph(fam[i], mod.id); }
+		if (!m) {
+			return "DAZ Studio has no '" + mod.id + "' dial on " + alLabel(fig) +
+				". Restart DAZ Studio after installing the product, or check the figure is the right one.";
+		}
+		var v = (mod.value === undefined || mod.value === null) ? 1 : mod.value;
+		m.getValueChannel().setValue(v);
+		return "Set " + mod.label + " to " + Math.round(v * 100) + "% on " + alLabel(fig) + ".";
+	}
+	Scene.setPrimarySelection(fig);
+	var before = alSnapshot(fig), nodesBefore = Scene.getNumNodes();
+	var ok = App.getContentMgr().openFile(mod.path, true);
+	if (!ok) { return "DAZ Studio could not load " + mod.label + "."; }
+	var d = alDiff(before, alSnapshot(fig)), added = Scene.getNumNodes() - nodesBefore;
+	return "Applied " + mod.label + " to " + alLabel(fig) + " (" + d.bones + " bones, " + d.morphs + " dials, " +
+		d.mats + " surfaces changed" + (added > 0 ? ", " + added + " items added" : "") + ").";
+}
+
 // ------------------------------------------------------------------ jobs
 function alApply(asset, opts) {
 	var o = alOpts(opts);
@@ -442,7 +579,7 @@ function alProcessQueue() {
 		try {
 			var job = alReadJson(qdir + "/" + files[i]);
 			if (!job) { continue; }
-			msg = alApply(job.asset, job.options);
+			msg = job.action == "apply_mod" ? alApplyMod(job.mod) : alApply(job.asset, job.options);
 		} catch (e) {
 			msg = alErr("job " + files[i], e);
 			failed = true;

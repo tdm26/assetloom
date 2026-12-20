@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -31,6 +31,7 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
                        FloatVectorProperty, IntProperty, StringProperty)
 
 from . import core
+from . import daztransfer
 from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
                    _material_has_images)
 
@@ -91,7 +92,10 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         return core.set_world_hdri(asset, context)
     if kind == "daz" or str(asset.get("primary", "")).lower().endswith(".duf"):
         path = asset.get("primary") or (asset.get("files") or [""])[0]
-        return core.import_daz_file(path, context, asset.get("diffeo_mode", "easy"))
+        try:
+            return daztransfer.import_figure(path, context)["message"]
+        except daztransfer.TransferError as e:
+            raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)
 
 
@@ -114,6 +118,8 @@ def run_job(path):
     opts = job.get("options", {})
     p = prefs()
     job["asset"].setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
+    if job.get("action") == "apply_mod":
+        return _apply_mod_job(job)
     if job.get("action") == "fix_textures":
         before, after = core.find_missing_textures(opts.get("dirs", []))
         return "Relinked %d of %d missing images" % (len(before) - len(after), len(before))
@@ -124,6 +130,34 @@ def run_job(path):
             disp_mode=opts.get("displacement", p.displacement if p else "NORMAL"),
             scale=opts.get("scale", 1.0), reuse=opts.get("reuse", True),
             assign=opts.get("assign", "selected"))
+
+
+def _apply_mod_job(job):
+    """An item from AssetLoom's compatibility panel: apply it to the character in this scene
+    through Diffeomorphic, check it arrived, and tell AssetLoom (compat/results/<id>.json)."""
+    mod = job.get("mod") or {}
+    if mod.get("content_dirs"):
+        try:
+            daztransfer.set_content_dirs(mod["content_dirs"])
+        except Exception:
+            pass
+    with bpy.context.temp_override(**_context_override()):
+        try:
+            r = daztransfer.apply_mod(mod, bpy.context, value=mod.get("value"))
+        except Exception as e:
+            r = {"ok": False, "message": "%s: %s" % (type(e).__name__, e)}
+    r.update(path=mod.get("path"), kind=mod.get("kind"), target=mod.get("target", ""),
+             blender=bpy.app.version_string, diffeo=daztransfer.version(), at=__import__("time").time())
+    rdir = os.path.join(home_dir(), "compat", "results")
+    os.makedirs(rdir, exist_ok=True)
+    tmp = os.path.join(rdir, "%s.json.tmp" % job.get("id", "job"))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(r, fh, indent=1)
+    os.replace(tmp, tmp[:-4])
+    label = mod.get("label") or os.path.basename(mod.get("path", ""))
+    if not r.get("ok"):
+        raise RuntimeError("%s: %s" % (label, r.get("message")))
+    return "%s: %s" % (label, r.get("message"))
 
 
 def process_queue():
