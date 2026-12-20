@@ -492,3 +492,16 @@ def test_sidebar_counts_follow_hidden_copies(tmp_path):
     assert dict(ix.daz_groups("product")) == {"dForce Office Shorts and Shirt for Genesis 9": 2}
     assert sum(ix.dir_counts(lid).values()) == 2
     assert ix.category_details("daz")["Wardrobe"] == [("Wardrobe/Shirt", 1)]
+
+
+def test_same_product_for_two_figures_gets_two_named_cards(tmp_path):
+    from assetloom.ui.main_window import group_products
+    from assetloom.db import Row
+    def row(i, fig, d):
+        return Row(id=i, library_id=1, type="daz", subtype="Wardrobe", name="Top", dir=d, primary_path=d + "/Top.duf",
+                   files=[], maps={}, formats=[], exts=[], preview=None, resolution="", size=1, mtime=1,
+                   meta={"product": "Love2", "product_guess": True, "product_dir": d, "figure": fig},
+                   favorite=False, tags="", rating=0)
+    cards = group_products([row("a", "Genesis 9", "/l/G9/Love2"), row("b", "Genesis 8 Female", "/l/G8F/Love2"),
+                            row("c", "Genesis 9", "/l/G9/Love2")])
+    assert sorted(c.name for c in cards) == ["Love2 (Genesis 8 Female)", "Love2 (Genesis 9)"]

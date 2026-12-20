@@ -578,6 +578,18 @@ class QuickLook(QDialog):
             super().keyPressEvent(e)
 
 
+def _tell_twins_apart(cards):
+    """The same product installed for two figures gives two cards with one name
+    ("Love2", "Love2"): add the figure so they can be told apart."""
+    from collections import Counter
+    seen = Counter(c.name.lower() for c in cards)
+    for c in cards:
+        fig = c.meta.get("figure")
+        if seen[c.name.lower()] > 1 and fig and fig.lower() not in c.name.lower():
+            c.name = "%s (%s)" % (c.name, fig)
+    return cards
+
+
 def group_products_fast(index, ids):
     """Same cards as :func:`group_products`, straight from the database: only the few
     facts a card needs are read, so 250,000 items group in about a second."""
@@ -635,6 +647,7 @@ def group_products_fast(index, ids):
             resolution="", size=g["size"], mtime=g["mtime"], meta=meta,
             favorite=g["fav"], tags="", rating=g["rating"]))
     cards.sort(key=lambda c: c.name.lower())
+    _tell_twins_apart(cards)
     return cards + index.get_many(other_ids)
 
 
@@ -675,6 +688,7 @@ def group_products(rows):
             favorite=any(x.favorite for x in items), tags="",
             rating=max((x.rating for x in items), default=0)))
     cards.sort(key=lambda c: c.name.lower())
+    _tell_twins_apart(cards)
     return cards + out
 
 
@@ -2256,7 +2270,8 @@ class MainWindow(QMainWindow):
         self.d_product.setText(prod or ("-" if r.type == "daz" else ""))
         fits = m.get("figure") or ("unknown" if r.type == "daz" else "")
         if m.get("fits_item"):       # a preset made for one item, e.g. a shirt's colours
-            fits += "\nMade for: " + m["fits_item"].strip("/").split("/")[-1]
+            fits += "\nMade for: " + (m.get("fits_name") or m["fits_item"].strip("/").split("/")[-1]) \
+                + "  (Send to DAZ puts it on that item)"
         if m.get("smart"):
             fits += "\nSmart Content: " + m["smart"].replace("/", " > ")
         if m.get("dsx_tags"):

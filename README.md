@@ -4,6 +4,13 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.5
+
+- **Presets know their item by name.** The details panel shows "Made for: Office Shirt", and
+  Send to DAZ (and the in-DAZ Browser) puts the preset on that item in the scene.
+- **Same product for two figures.** Two cards with one name are now labelled, for example
+  "Love2 (Genesis 9)" and "Love2 (Genesis 8 Female)".
+
 ## New in 0.6.4
 
 Checked again on a real 238,000-item DAZ library:
