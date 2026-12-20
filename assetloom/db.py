@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS duf_cache (        -- avoids re-reading .duf over the
     path TEXT PRIMARY KEY,
     size INTEGER, mtime REAL, info TEXT
 );
+CREATE TABLE IF NOT EXISTS count_cache (      -- sidebar counts, valid while "stamp" matches
+    key TEXT PRIMARY KEY, stamp TEXT, value BLOB
+);
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -199,6 +202,8 @@ class Index:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
         self._json_cache: dict = {}
+        self._count_mem: dict = {}
+        self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -590,12 +595,73 @@ class Index:
             out[tuple(r)[:n] if n > 1 else r[0]] = r[n]
         return out
 
+    # ------------------------------------------------------------ cached sidebar counts
+    # On a 480,000-item library the sidebar's counts take 10-20 seconds to work out.
+    # They only change when a scan writes something, so they are kept (also across
+    # restarts) and the scan refreshes them in the background.
+    def _stamp(self) -> str:
+        r = self.conn.execute(
+            "SELECT (SELECT COALESCE(MAX(last_scan), 0) FROM libraries), (SELECT COUNT(*) FROM libraries), "
+            "(SELECT COUNT(*) FROM assets), (SELECT COUNT(*) FROM asset_copies), "
+            "(SELECT COALESCE(SUM(mirror_of), 0) FROM libraries)").fetchone()
+        return "|".join(str(x) for x in r) + "|%d" % bool(self.hide_copies)
+
+    def _cached(self, key: str, fn):
+        import pickle
+        stamp = self._stamp_now or self._stamp()
+        mem = self._count_mem.get(key)
+        if mem and mem[0] == stamp:
+            return mem[1]
+        full = "%s|%d" % (key, bool(self.hide_copies))
+        try:
+            r = self.conn.execute("SELECT stamp, value FROM count_cache WHERE key=?", (full,)).fetchone()
+            if r and r[0] == stamp:
+                val = pickle.loads(r[1])
+                self._count_mem[key] = (stamp, val)
+                return val
+        except Exception:
+            pass
+        val = fn()
+        self._count_mem[key] = (stamp, val)
+        try:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO count_cache VALUES (?,?,?)",
+                                  (full, stamp, pickle.dumps(val, protocol=4)))
+        except sqlite3.Error:
+            pass
+        return val
+
+    def warm_counts(self) -> None:
+        """Work out everything the sidebar shows, for both settings of "hide copies".
+        Called by the scan in its own thread so the window never waits for it."""
+        keep = self.hide_copies
+        try:
+            for hide in (not keep, keep):
+                self.hide_copies = hide
+                types = list(self.counts())
+                for t in types:
+                    self.subtypes(t)
+                    self.category_details(t)
+                for k in ("figure", "product", "store"):
+                    self.daz_groups(k)
+                self.smart_paths()
+                for lib in self.libraries():
+                    self.dir_counts(lib["id"])
+        finally:
+            self.hide_copies = keep
+
     def counts(self) -> dict[str, int]:
+        return self._cached("counts", lambda: self._counts())
+
+    def _counts(self) -> dict[str, int]:
         cp = self._copies("type")
         return {r[0]: r[1] - cp.get(r[0], 0)
                 for r in self.conn.execute("SELECT type, COUNT(*) FROM assets GROUP BY type")}
 
     def subtypes(self, type_: str) -> list[tuple[str, int]]:
+        return self._cached("subtypes|%s" % type_, lambda: self._subtypes(type_))
+
+    def _subtypes(self, type_: str) -> list[tuple[str, int]]:
         cp = self._copies("subtype", "AND type=?", (type_,))
         rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
             "SELECT subtype, COUNT(*) FROM assets WHERE type=? AND subtype != '' "
@@ -603,6 +669,9 @@ class Index:
         return [x for x in rows if x[1] > 0]
 
     def category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
+        return self._cached("catdet|%s" % type_, lambda: self._category_details(type_))
+
+    def _category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
         """DAZ product categories under each subtype: {'Wardrobe': [('Wardrobe/Outerwear', 12)]}."""
         cp = self._copies("subtype, json_extract(meta, '$.category')", "AND type=?", (type_,), n=2)
         out: dict[str, list[tuple[str, int]]] = {}
@@ -694,6 +763,9 @@ class Index:
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
 
     def smart_paths(self) -> list[tuple[str, int]]:
+        return self._cached("smart", lambda: self._smart_paths())
+
+    def _smart_paths(self) -> list[tuple[str, int]]:
         """Smart Content category paths ('Wardrobe/Shirts') with item counts."""
         cp = self._copies("json_extract(meta, '$.smart')")
         rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
@@ -721,6 +793,9 @@ class Index:
                                  "ON a.id = c.asset_id").fetchone()[0]
 
     def daz_groups(self, key: str) -> list[tuple[str, int]]:
+        return self._cached("groups|%s" % key, lambda: self._daz_groups(key))
+
+    def _daz_groups(self, key: str) -> list[tuple[str, int]]:
         """Counts of DAZ items by 'figure', 'product' or 'store'."""
         cp = self._copies("json_extract(meta, '$.%s')" % key)
         rows = [(r[0], r[1] - cp.get(r[0], 0)) for r in self.conn.execute(
@@ -817,6 +892,9 @@ class Index:
         return None if r is None or r[0] is None else bool(r[0])
 
     def dir_counts(self, library_id: int) -> dict[str, int]:
+        return self._cached("dirs|%s" % library_id, lambda: self._dir_counts(library_id))
+
+    def _dir_counts(self, library_id: int) -> dict[str, int]:
         """Assets per folder of a library (only direct children; the UI sums up)."""
         cp = self._copies("dir", "AND library_id=?", (library_id,))
         return {r[0]: r[1] - cp.get(r[0], 0) for r in self.conn.execute(

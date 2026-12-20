@@ -593,3 +593,29 @@ def test_manual_gifs_skipped_wal_limited_and_slow_steps_logged(tmp_path, monkeyp
         pass
     text = open(applog.path()).read()
     assert "sidebar" in text and "quick" not in text
+
+
+def test_sidebar_counts_are_cached_until_a_scan_changes_something(tmp_path):
+    from assetloom.db import Index
+    from assetloom.services import rescan_library
+    lib = tmp_path / "Lib"
+    for n in ("A", "B"):
+        p = lib / "Props" / (n + ".duf"); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"asset_info":{"type":"prop"}}')
+    ix = Index(str(tmp_path / "db.sqlite")); lid = ix.add_library(str(lib))
+    rescan_library(ix, lid)
+    assert ix.counts() == {"daz": 2} and dict(ix.subtypes("daz")) == {"Prop": 2}
+    calls = []
+    real = ix._counts
+    ix._counts = lambda: calls.append(1) or real()
+    assert ix.counts() == {"daz": 2} and calls == []            # from the cache
+    ix2 = Index(str(tmp_path / "db.sqlite"))                     # also after a restart
+    ix2._counts = lambda: 1 / 0
+    assert ix2.counts() == {"daz": 2}
+    (lib / "Props" / "C.duf").write_text('{"asset_info":{"type":"prop"}}')
+    rescan_library(ix, lid)
+    assert ix.counts() == {"daz": 3} and calls == [1]            # a scan makes it count again
+    assert sum(ix.dir_counts(lid).values()) == 3
+    ix.warm_counts(); calls.clear()
+    ix.hide_copies = True
+    assert ix.counts() == {"daz": 3} and calls == []            # both settings were warmed

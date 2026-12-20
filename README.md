@@ -4,6 +4,13 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.10
+
+- **The window no longer freezes while the sidebar counts.** On a 480,000-item library working
+  out the sidebar's numbers took over 20 seconds, with the window frozen, at every start and after
+  every scan. The numbers are now remembered between runs and refreshed by the scan in the
+  background.
+
 ## New in 0.6.9
 
 - **Problem log.** AssetLoom now writes `logs/app.log` in its data folder (`~/.assetloom`): when it

@@ -188,6 +188,13 @@ class ScanWorker(QThread):
             n = idx.replace_library_assets(lib_id, assets)
             applog.log("scanned %s: %d items in %.0fs" % (path, n, _t.time() - t0))
             self.library_done.emit(lib_id, n)
+        try:        # sidebar counts, worked out here so the window does not freeze for them
+            if not self._stop:
+                self.progress.emit("Updating counts...")
+                idx.detect_mirrors()
+                idx.warm_counts()
+        except Exception as exc:
+            applog.log("warm counts: %r" % exc)
         idx.checkpoint()
         idx.conn.close()
 
@@ -1668,7 +1675,12 @@ class MainWindow(QMainWindow):
 
     def reload_sidebar(self):
         with applog.timed("reload_sidebar"):
-            return self._reload_sidebar()
+            self.index.hide_copies = bool(self.settings.get("hide_copies", True))
+            self.index._stamp_now = self.index._stamp()
+            try:
+                return self._reload_sidebar()
+            finally:
+                self.index._stamp_now = ""
 
     def _reload_sidebar(self):
         self._copy_count = None
