@@ -9,6 +9,9 @@ from assetloom.ui.main_window import MainWindow
 def main() -> int:
     from assetloom.ui.viewer import configure_default_format
     configure_default_format()   # OpenGL 3.3 core for the 3D viewer
+    from assetloom import applog, __version__
+    applog.install_excepthook()
+    applog.log("start %s  python %s  %s" % (__version__, sys.version.split()[0], sys.platform))
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     from assetloom.ui.main_window import apply_theme

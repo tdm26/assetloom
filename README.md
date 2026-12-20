@@ -4,6 +4,17 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.9
+
+- **Problem log.** AssetLoom now writes `logs/app.log` in its data folder (`~/.assetloom`): when it
+  started, each scan and how long it took, errors, and anything in the window that took long
+  enough to feel stuck. Send that file when something is slow or breaks.
+- **Smaller, faster database.** A temporary file next to the library database could grow without
+  limit (700 MB on a 480,000-item library) and slow down browsing. It is now folded in after
+  every scan and capped.
+- **Manual pictures are not clips.** Animated GIFs that illustrate a manual (for example the
+  DAZ Studio SDK docs) no longer show up under Clips & video.
+
 ## New in 0.6.8
 
 - **No more endless rescans on Windows.** Windows reports a file as "modified" when it is only

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, bridge, config, fileops, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bridge, config, fileops, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -178,13 +178,17 @@ class ScanWorker(QThread):
             if not os.path.isdir(path):
                 self.progress.emit("Missing folder: " + path)
                 continue
+            import time as _t
+            t0 = _t.time()
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
                                cancelled=lambda: self._stop, duf_reader=cache)
             if self._stop:
                 break
             cache.flush()
             n = idx.replace_library_assets(lib_id, assets)
+            applog.log("scanned %s: %d items in %.0fs" % (path, n, _t.time() - t0))
             self.library_done.emit(lib_id, n)
+        idx.checkpoint()
         idx.conn.close()
 
 
@@ -1663,6 +1667,10 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def reload_sidebar(self):
+        with applog.timed("reload_sidebar"):
+            return self._reload_sidebar()
+
+    def _reload_sidebar(self):
         self._copy_count = None
         self.index.hide_copies = bool(self.settings.get("hide_copies", True))
         sel = self.tree.selectedItems()
@@ -1972,6 +1980,10 @@ class MainWindow(QMainWindow):
         self.settings["thumb_size"] = v
 
     def refresh(self):
+        with applog.timed("refresh"):
+            return self._refresh()
+
+    def _refresh(self):
         """Top search box searches everything; the folder box searches inside the
         folder / collection / category picked in the sidebar."""
         text_all = self.search.text().strip()
@@ -3263,6 +3275,7 @@ class MainWindow(QMainWindow):
         self.start_watching() if on else self.stop_watching()
 
     def _library_changed(self, lib_id):
+        applog.log("files changed in library %s" % lib_id)
         # never rescan back to back: wait at least five times as long as the last scan took
         import time as _t
         wait = max(30.0, 5 * getattr(self, "_scan_took", 0.0)) - (_t.time() - getattr(self, "_scan_ended", 0.0))

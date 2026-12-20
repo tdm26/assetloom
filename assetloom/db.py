@@ -203,6 +203,14 @@ class Index:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
+        # without a limit the write-ahead file only ever grows (it reached 700 MB on a
+        # 480,000-item library), which slows every read
+        self.conn.execute("PRAGMA journal_size_limit=%d" % (64 * 1024 * 1024))
+        try:        # left over from an older version: fold it in once
+            if os.path.getsize(path + "-wal") > 64 * 1024 * 1024:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except (OSError, sqlite3.Error):
+            pass
         self.conn.executescript(SCHEMA)
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(user_data)")}
         if "rating" not in cols:      # added in 0.5
@@ -211,6 +219,13 @@ class Index:
         if "mirror_of" not in {r[1] for r in self.conn.execute("PRAGMA table_info(libraries)")}:
             self.conn.execute("ALTER TABLE libraries ADD COLUMN mirror_of INTEGER")
         self.conn.commit()
+
+    def checkpoint(self) -> None:
+        """Fold the write-ahead file back into the database and shrink it."""
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except sqlite3.Error:
+            pass
 
     # ------------------------------------------------------------ libraries
     def add_library(self, path: str, name: str | None = None, kind: str = "general") -> int:

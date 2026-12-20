@@ -571,3 +571,25 @@ def test_watcher_ignores_reads_and_skips_big_network_libraries(tmp_path, monkeyp
     w2 = W.LibraryWatcher(lambda i: None, poll_interval=3600)
     assert w2.start([(1, str(tmp_path), 500000)]) == 0 and w2.skipped == [str(tmp_path)]
     w2.stop()
+
+
+def test_manual_gifs_skipped_wal_limited_and_slow_steps_logged(tmp_path, monkeypatch):
+    from assetloom.db import Index
+    from assetloom import applog, config
+    lib = tmp_path / "Lib"
+    for f in ("DAZStudio4.5+ SDK/docs/qt/images/flickable.gif", "Documents/Documentation/Tutorial.mp4",
+              "People/Genesis 9/Poses/Walk/Walk.gif"):
+        (lib / f).parent.mkdir(parents=True, exist_ok=True); (lib / f).write_bytes(b"GIF89a")
+    names = {a.name for a in scan_root(str(lib)) if a.type == "video"}
+    assert names == {"Tutorial", "Walk"}
+    ix = Index(str(tmp_path / "db.sqlite"))
+    assert ix.conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 64 * 1024 * 1024
+    ix.add_library(str(lib)); ix.checkpoint()
+    assert os.path.getsize(str(tmp_path / "db.sqlite") + "-wal") == 0
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    with applog.timed("quick"):
+        pass
+    with applog.timed("sidebar", slow=0.0):
+        pass
+    text = open(applog.path()).read()
+    assert "sidebar" in text and "quick" not in text

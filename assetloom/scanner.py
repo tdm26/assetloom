@@ -188,6 +188,7 @@ def _looks_like_daz_root(d: str) -> bool:
                          "render presets", "scenes", "camera presets", "shader presets"})
 
 
+_DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/]* sdk)/")
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -445,6 +446,9 @@ def group_directory(d: str, names: list[str], root: str,
     # ---- Clips: a video named like an asset is that asset's preview clip
     # ("Walk Cycle.duf" + "Walk Cycle.mp4"); any other video is an asset of its own.
     clips = [n for n in names if os.path.splitext(n)[1].lower() in C.VIDEO_EXTS | C.ANIM_EXTS]
+    if clips and _DOC_DIR.search(d.replace("\\", "/") + "/"):
+        # little animations that illustrate a manual ("SDK/docs/qt/images/flickable.gif")
+        clips = [n for n in clips if os.path.splitext(n)[1].lower() not in C.ANIM_EXTS]
     if clips:
         by_stem = {os.path.splitext(os.path.basename(a.primary))[0].lower(): a for a in assets}
         only = assets[0] if len(assets) == 1 else None
