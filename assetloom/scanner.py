@@ -15,6 +15,8 @@ from typing import Callable, Iterable
 
 from . import classify as C
 
+# folders a repair tool or the user parked on purpose: "_CodexDisabled", "_backup", "_old"
+_PARKED = re.compile(r"^[_!~].*(disabled|quarantin|backup|trash)|^_(old|bak|backup|disabled)$")
 SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", "$recycle.bin", ".trash",
              "system volume information", ".assetloom"}
 DAZ_ROOT_MARKERS = {"runtime", "people", "props", "environments", "light presets",
@@ -117,7 +119,7 @@ def _list_dir(d: str, include_dsf: bool):
         try:
             if e.is_dir(follow_symlinks=False):
                 low = e.name.lower()
-                if low in SKIP_DIRS or low.startswith("."):
+                if low in SKIP_DIRS or low.startswith(".") or _PARKED.match(low):
                     continue
                 if low == "data" and not include_dsf:
                     if daz_root is None:

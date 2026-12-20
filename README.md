@@ -4,6 +4,18 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.6.4
+
+Checked again on a real 238,000-item DAZ library:
+
+- **Products inside your own sorting folders are found.** `Make-up-Materials/ChangelingChick/CC Rozalina`
+  is now the product "CC Rozalina" by ChangelingChick, not one giant "ChangelingChick" card.
+  Sorting folders ("Top-Used-Items", "Shoes_Folder", "Make-up-Materials") are stepped over.
+- **Fewer items without a product**: 113 of 238,000 (it was 275). Content outside the usual
+  folders, such as `Vehicles/Maker/Yacht/Props`, now belongs to its product too.
+- **Parked folders are skipped.** Folders a repair tool set aside ("_CodexDisabled", "_backup")
+  no longer add a second "Genesis 9" to the library.
+
 ## New in 0.6.3
 
 - **Sending DAZ content is smarter about where it lands.** Poses, shapes, expressions, material

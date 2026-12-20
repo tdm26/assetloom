@@ -379,7 +379,18 @@ People/zeppers/LeonG9/Clothes/Gloves.duf
 People/zeppers/ClaireG8/Claire/Eyes.duf
 Environments/Big House/House.duf
 Environments/Big House/Props/Chair.duf
-People/Genesis 8 Female/Poses/Loose.duf""".splitlines()
+People/Genesis 8 Female/Poses/Loose.duf
+People/Genesis 9/Make-up-Materials/ChangelingChick/CC Vampire/01 Eyes/01 Bases/A.duf
+People/Genesis 9/Make-up-Materials/ChangelingChick/CC Rozalina/Shaping/B.duf
+People/Genesis 9/Make-up-Materials/Mattymanx/MMX Eyes/1-Iris Maps/Orange Iris/C.duf
+People/Genesis 9/Characters/Top-Used-ItemsG9/SomeVendor/CC Marius/Materials/D.duf
+People/Genesis 9/Characters/Top-Used-ItemsG9/SomeVendor/CC Other/Materials/E.duf
+People/Genesis 9/Clothing/Aeon Soul/Love2/Iray MATs/Customize/Customize Bra/F.duf
+People/Genesis 9/Anatomy/HD_Stuff_Folder/Luth/HD Essentials/Lips Anatomy/G.duf
+Vehicles/Polish/Luxury Yacht/Props/H.duf
+People/Genesis 8 Female/Poses/Thunder/Expressions/For Her/Hunger/I.duf
+People/Genesis 8 Female/Poses/Thunder/Other Pack/J.duf
+_CodexDisabled/Repair/backups/People/Genesis 9/Genesis 9.duf""".splitlines()
     for f in files:
         p = lib / f
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -391,7 +402,14 @@ People/Genesis 8 Female/Poses/Loose.duf""".splitlines()
         files[3]: "Lone Jacket", files[4]: "Lone Jacket",
         files[5]: "Ruby Heels", files[6]: "Ruby Heels", files[7]: "Katie Heels",
         files[8]: "LeonG9", files[9]: "LeonG9", files[10]: "ClaireG8",
-        files[11]: "Big House", files[12]: "Big House", files[13]: None}
+        files[11]: "Big House", files[12]: "Big House", files[13]: None,
+        files[14]: "CC Vampire", files[15]: "CC Rozalina", files[16]: "MMX Eyes",
+        files[17]: "CC Marius", files[18]: "CC Other", files[19]: "Love2",
+        files[20]: "HD Essentials", files[21]: "Luxury Yacht",
+        files[22]: "Thunder", files[23]: "Other Pack"}
+    assert files[24] not in got                      # parked by a repair tool: not scanned
+    assert got[files[14]]["author"] == "ChangelingChick" and got[files[20]]["author"] == "Luth"
+    assert got[files[19]]["author"] == "Aeon Soul" and got[files[21]]["author"] == "Polish"
     assert got[files[0]]["author"] == "Vendor" and got[files[8]]["author"] == "zeppers"
     assert "author" not in got[files[5]] and got[files[5]]["product_guess"] is True
     assert got[files[6]]["product_dir"].replace(os.sep, "/").endswith("Heels_Folder/Ruby Heels")

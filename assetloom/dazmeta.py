@@ -245,6 +245,9 @@ def connect_product(path: str) -> tuple[str, str] | None:
     return path[:m.end() - 1], m.group(2)
 
 
+_IS_LIBRARY: dict[str, bool] = {}
+
+
 def daz_root_of(path: str, scan_root: str) -> str:
     """The DAZ library folder for a file: the parent of the first 'People',
     'Props', 'data', 'Runtime' ... folder in its path, else the scan root.
@@ -252,6 +255,14 @@ def daz_root_of(path: str, scan_root: str) -> str:
     cp = connect_product(path)
     if cp:
         return cp[0]
+    # the scanned folder is itself a DAZ library: everything in it belongs to that library,
+    # also "Vehicles/Maker/Yacht/Props/x.duf" (which used to look like a library of its own)
+    lib = _IS_LIBRARY.get(scan_root)
+    if lib is None:
+        lib = _IS_LIBRARY[scan_root] = os.path.isdir(os.path.join(scan_root, "Runtime")) or \
+            os.path.isdir(os.path.join(scan_root, "runtime"))
+    if lib:
+        return scan_root
     rel = os.path.relpath(path, scan_root).replace("\\", "/").split("/")
     markers = {"people", "props", "environments", "light presets", "render presets",
                "scenes", "data", "runtime", "camera presets", "shader presets", "scripts",
@@ -332,7 +343,22 @@ _ORGANIZER = re.compile(r"(?i)[\s_\-]folders?$")
 def _is_part_name(name: str) -> bool:
     n = name.strip(" !_-.@#").lower()
     return n in _PART_WORDS or n.isdigit() or len(n) <= 1 or bool(re.fullmatch(r"(\d+|0?\d+\s*-.*)", n)) \
-        or bool(re.fullmatch(r"(iray|3dl|3delight|mats?|poses?)\b.*", n))
+        or bool(re.fullmatch(r"(iray|3dl|3delight|mats?|poses?)\b.*", n)) \
+        or bool(re.match(r"(0\d+|\d+\s*[-.)])\s*\S", n))      # "01 Eyes", "1-Iris Maps", "06. Top Coat"
+
+
+_SORT_WORDS = ("items", "used", "favorite", "favourite", "misc", "sorted", "stuff", "makeup", "make")
+
+
+def _is_sorting_name(name: str) -> bool:
+    """A folder someone made to sort products ("Make-up-Materials", "Top-Used-ItemsG9",
+    "Shoes_Folder"), not a vendor and not a product."""
+    if _ORGANIZER.search(name):
+        return True
+    for tok in re.split(r"[^a-z]+", name.lower()):
+        if tok and (tok in _PART_WORDS or tok in _TOP_CATEGORY or tok.startswith(_SORT_WORDS)):
+            return True
+    return False
 
 
 def infer_folder_products(assets, scan_root: str) -> int:
@@ -389,25 +415,46 @@ def infer_folder_products(assets, scan_root: str) -> int:
         cand = parts[start:]
         if not cand:
             continue
-        key = root + "".join("/" + x.lower() for x in parts[:start + 1])
-        kids = children.get(key, set())
-        vendor = ""
-        named_kids = [k for k in kids if not _is_part_name(k)]
-        if key not in direct and len(cand) > 1 and named_kids and len(named_kids) * 2 >= len(kids):
-            vendor, name = cand[0], cand[1]      # a vendor folder holding several products
-            depth = start + 2
-        else:
-            name, depth = cand[0], start + 1
+        def key_at(i):
+            return root + "".join("/" + x.lower() for x in parts[:i + 1])
+
+        def holds_products(i):
+            # no items of its own, and mostly named subfolders rather than "Materials", "Poses"
+            k = key_at(i)
+            kids = children.get(k, ())
+            named = [x for x in kids if not _is_part_name(x)]
+            return k not in direct and bool(named) and len(named) * 2 >= len(kids)
+
+        # walk down through folders that only hold other products: a vendor folder, and above
+        # it at most one sorting folder ("Make-up-Materials/ChangelingChick/CC Rozalina")
+        i, vendor = start, ""
+        if i < len(parts) - 1 and holds_products(i):
+            first = parts[i]
+            vendor, i = first, i + 1
+            if _is_sorting_name(first) and i < len(parts) - 1 and holds_products(i):
+                vendor, i = parts[i], i + 1
+            elif _is_sorting_name(first):
+                vendor = ""
+        name, depth = parts[i], i + 1
         # your own sorting folders ("Shoes_Folder/Heels_Folder/Ruby High Heels") are not products
         while _ORGANIZER.search(name) and depth < len(parts) and \
                 root + "".join("/" + x.lower() for x in parts[:depth]) not in direct:
             name, depth = parts[depth], depth + 1
         if _is_part_name(name):
-            continue
+            # "Vendor/Materials/..." : the folder above is the product after all;
+            # "01 FullBody/Cool Set/..." : the first properly named folder below is
+            if vendor and not _is_sorting_name(vendor):
+                name, depth, vendor = vendor, depth - 1, ""
+            else:
+                deeper = [j for j in range(depth, len(parts)) if not _is_part_name(parts[j])
+                          and not _ORGANIZER.search(parts[j])]
+                if not deeper:
+                    continue
+                name, depth = parts[deeper[0]], deeper[0] + 1
         a.meta["product"] = name.strip(" !_@#") or name
         a.meta["product_guess"] = True
         a.meta["product_dir"] = os.path.join(root, *parts[:depth])
-        if vendor and not _ORGANIZER.search(vendor):
+        if vendor and not _is_sorting_name(vendor):
             a.meta.setdefault("author", vendor.strip(" !_@#"))
         n += 1
     return n
