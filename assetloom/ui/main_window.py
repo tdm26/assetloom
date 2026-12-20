@@ -1811,7 +1811,7 @@ class MainWindow(QMainWindow):
             it.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
             counts_by_dir = self.index.dir_counts(r["id"])
             self._add_dir_nodes(it, r["path"], counts_by_dir.keys(), counts_by_dir)
-            it.setText(0, "%s  %d" % (label, sum(counts_by_dir.values())) if not mirror or not self.index.hide_copies
+            it.setText(0, "%s  (%s)" % (label, _n(sum(counts_by_dir.values()))) if not mirror or not self.index.hide_copies
                        else "%s  (same as %s)" % (label, self._lib_path(mirror) or "another folder"))
         for top in (lib, colls, folders, ss, daz_top, smart_top):
             if top is not None:
@@ -1925,7 +1925,7 @@ class MainWindow(QMainWindow):
                 parent = nodes[key]
         for key, node in nodes.items():
             if key in names:
-                node.setText(0, "%s  %d" % (names[key], totals.get(key, 0)))
+                node.setText(0, "%s  (%s)" % (names[key], _n(totals.get(key, 0))))
 
     def _sidebar_changed(self):
         items = self.tree.selectedItems()
