@@ -1826,8 +1826,14 @@ class MainWindow(QMainWindow):
                 n = len(g["files"])
                 head = ("<b>%d file%s outside any product folder</b><br><span style='color:#999'>The path does "
                         "not say which product %s from.</span> " % (n, "" if n == 1 else "s", "it is" if n == 1 else "they are"))
-                head += ("Probably part of %s, which this item's other files belong to.<br>" % title) if look else \
-                    "<span style='color:#999'>It may come with DAZ Studio or a shared resource pack.</span><br>"
+                if all(f.lower().startswith("resources/") for f in g["files"]):
+                    head += ("A <i>resources</i> file normally comes with DAZ Studio itself, not with a product. "
+                             "If DAZ Studio is installed and still reports it, it may be part of %s.<br>" % title) if look else \
+                        "A <i>resources</i> file normally comes with DAZ Studio itself, not with a product.<br>"
+                    where = where if look else ""
+                else:
+                    head += ("Probably part of %s, which this item's other files belong to.<br>" % title) if look else \
+                        "<span style='color:#999'>It may come with DAZ Studio or a shared resource pack.</span><br>"
             else:
                 head = "%s <span style='color:#999'>(%s, %d missing)</span><br>" % (
                     title or "<b>(unknown product)</b>", g["kind"], len(g["files"]))
@@ -1867,7 +1873,7 @@ class MainWindow(QMainWindow):
             return
         if force:
             self.d_miss.setText(self._missing_html(None))
-        w = MissingWorker([(r.id, r.primary_path)], self.daz_library_roots())
+        w = MissingWorker([(r.id, r.primary_path)], self.missing_roots())
         self._miss_jobs[r.id] = w
         w.batch.connect(self._missing_batch)
         w.finished.connect(lambda aid=r.id: self._miss_jobs.pop(aid, None))
@@ -1900,6 +1906,19 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("Copied the list of missing files", 4000)
 
+    def missing_roots(self):
+        """Where a DAZ item's files can be: the content libraries, and DAZ Studio's own program
+        folder, which holds the files that come with DAZ Studio itself (/resources/...)."""
+        roots = list(self.daz_library_roots())
+        try:
+            from ..hostenv import find_daz
+            exe = find_daz(self.settings.get("daz_exe", ""))
+            if exe and os.path.isdir(os.path.dirname(exe)):
+                roots.append(os.path.dirname(exe))
+        except Exception:
+            pass
+        return roots
+
     def _recheck_flagged(self):
         """After a scan: look again at the items flagged as missing files, something may be installed now."""
         w = getattr(self, "missing_worker", None)
@@ -1913,7 +1932,7 @@ class MainWindow(QMainWindow):
                 "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
         if not todo:
             return
-        self.missing_worker = w = MissingWorker(todo, self.daz_library_roots())
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots())
         w.batch.connect(self._missing_batch)
         w.finished.connect(lambda: applog.log("missing files: looked again at %d flagged items, %d still missing files"
                                               % (len(todo), len(self.model.missing_ids))))
@@ -1934,7 +1953,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Everything here is checked already: %s items, %s with missing files"
                                          % (_n(done), _n(bad)), 8000)
             return
-        self.missing_worker = w = MissingWorker(todo, self.daz_library_roots())
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots())
         w.batch.connect(self._missing_batch)
         w.progress.connect(lambda i, n: self.statusBar().showMessage(
             "Checking for missing files: %s of %s" % (_n(i), _n(n))))

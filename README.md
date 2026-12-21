@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.7
+
+- Missing files: AssetLoom now also looks in DAZ Studio's own program folder, which holds the files that come with DAZ Studio itself (paths starting with `/resources/`). A missing `resources` file is explained as a DAZ Studio file instead of a product file.
+
 ## New in 0.8.6
 
 - Missing files: a file that is not in a product folder (for example `resources/grunge_d.jpg`) is no longer named as a product called "resources", and its store links no longer search for that word. AssetLoom now says it can't tell the product from the path, and offers the product the item's other files belong to as the likely source.
