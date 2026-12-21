@@ -92,3 +92,18 @@ def test_loose_file_is_not_named_as_a_product():
     assert m.lookup(gs[0]) == ("Club Wear", "AF", False)
     assert "probably part of Club Wear by AF" in m.describe(gs[0])
     assert m.lookup({"kind": "file", "product": "resources", "vendor": "", "files": ["resources/x.jpg"]}) is None
+
+
+def test_daz_studio_resources_are_not_counted(tmp_path):
+    import json
+    from assetloom import missing as m
+    lib = tmp_path / "lib"; (lib / "Runtime" / "Textures" / "V" / "P").mkdir(parents=True)
+    (lib / "Runtime" / "Textures" / "V" / "P" / "a.jpg").write_text("x")
+    f = lib / "x.duf"
+    f.write_text(json.dumps({"asset_info": {"id": "/x.duf"}, "image_library": [
+        {"map": [{"url": "/resources/grunge_d.jpg"}]}, {"map": [{"url": "/Runtime/Textures/V/P/a.jpg"}]}]}))
+    r = m.check_file(str(f), m.Resolver([str(lib)]))
+    assert r["missing"] == [] and r["refs"] == 2
+    assert m.real_groups(r["needs"]) == [] and m.studio_files(r["needs"]) == ["resources/grunge_d.jpg"]
+    old = [{"vendor": "", "product": "", "kind": "file", "files": ["resources/grunge_d.jpg"]}]
+    assert m.real_groups(old) == []

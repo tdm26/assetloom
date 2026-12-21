@@ -1803,10 +1803,18 @@ class MainWindow(QMainWindow):
         import html as _h
         if res is None:
             return "<span style='color:#999'>Checking\u2026</span>"
-        if not res.get("n"):
-            return ("<span style='color:#7c7'>Complete: all %d files this item needs are installed.</span>"
-                    % res.get("refs", 0)) if res.get("refs") else \
-                "<span style='color:#999'>This item does not need other files.</span>"
+        studio = missing.studio_files(res.get("needs") or [])
+        note = ""
+        if studio:
+            note = ("<br><span style='color:#999'>Not checked: %s, which comes with DAZ Studio itself and "
+                    "is not part of a product.</span>" % _h.escape(", ".join(studio[:3])))
+        real = missing.real_groups(res.get("needs") or [])
+        if not res.get("n") or not real:
+            n_ok = res.get("refs", 0) - len(studio)
+            return (("<span style='color:#7c7'>Complete: all %d product files this item needs are installed.</span>"
+                     % n_ok) if n_ok > 0 else
+                    "<span style='color:#999'>This item does not need other files.</span>") + note
+        res = dict(res, needs=real, n=sum(len(g["files"]) for g in real))
         sure = any(g.get("kind") != "file" for g in res["needs"])
         out = ["<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
                "<br>DAZ Studio will report them as missing.%s"
@@ -1843,6 +1851,7 @@ class MainWindow(QMainWindow):
             out.append("<br>%s%s<span style='color:#999'>%s%s</span>" % (head, where, files, more))
         if len(res["needs"]) > 6:
             out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
+        out.append(note)
         return "".join(out)
 
     def _show_missing(self, r):
@@ -1862,7 +1871,7 @@ class MainWindow(QMainWindow):
         else:
             self._miss_result = res
             self.d_miss.setText(self._missing_html(res))
-            self.b_miss_copy.setEnabled(bool(res["n"]))
+            self.b_miss_copy.setEnabled(bool(res["n"] and missing.real_groups(res["needs"])))
             if res["n"] and self._miss_fresh.get(r.id, 0) < time.time() - 20:
                 # look again: the product may have been installed since
                 self._miss_fresh[r.id] = time.time()
@@ -2154,6 +2163,7 @@ class MainWindow(QMainWindow):
         self._miss_result = None
         self._miss_jobs: dict[str, MissingWorker] = {}
         self._miss_fresh: dict[str, float] = {}
+        QTimer.singleShot(15000, self._recheck_flagged)   # results from an older version
         row = QHBoxLayout()
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)

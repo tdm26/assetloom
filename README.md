@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.9
+
+- Missing files: a `/resources/...` file (for example `resources/grunge_d.jpg`) comes with DAZ Studio itself and is named even by a vendor's own presets. It no longer counts as missing: the item shows as complete with a short note, and loses its red **!**. Items flagged by an earlier version are looked at again shortly after the app starts.
+
 ## New in 0.8.8
 
 - Typing in the search box: after the first letter the app waits a little longer before searching, so a two-letter search no longer stalls on the one-letter result (which matches most of a big library and took about 3 seconds to list).

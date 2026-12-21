@@ -118,8 +118,15 @@ def needs(missing: list[str]) -> list[dict]:
 def check_file(path: str, resolver: Resolver) -> dict:
     """{'refs': files needed, 'missing': [paths not found], 'needs': grouped by product}."""
     refs = references(path)
-    missing = [r for r in refs if not resolver.exists(r)]
+    absent = [r for r in refs if not resolver.exists(r)]
+    # /resources/... names a file that comes with DAZ Studio itself, not with a product: even a
+    # vendor's own presets name such files. Not finding one in the content libraries says
+    # nothing about the item, so it is noted but not counted as missing.
+    studio = [r for r in absent if is_studio_file(r)]
+    missing = [r for r in absent if not is_studio_file(r)]
     groups = needs(missing)
+    if studio:
+        groups.append({"vendor": "", "product": "", "kind": STUDIO, "files": studio})
     if any(g["kind"] == "file" for g in groups):
         # A file outside the product folders (/resources/x.jpg) does not say which product it is
         # from. The item's other files do: most of them belong to its own product.
@@ -131,8 +138,27 @@ def check_file(path: str, resolver: Resolver) -> dict:
     return {"refs": len(refs), "missing": missing, "needs": groups}
 
 
+STUDIO = "comes with DAZ Studio"
+
+
+def is_studio_file(rel: str) -> bool:
+    return rel.lower().startswith("resources/")
+
+
+def real_groups(groups) -> list:
+    """The groups that count as missing (not the files that come with DAZ Studio itself)."""
+    return [g for g in groups if g.get("kind") != STUDIO
+            and not (g.get("kind") == "file" and all(is_studio_file(f) for f in g["files"]))]
+
+
+def studio_files(groups) -> list:
+    return [f for g in groups if g not in real_groups(groups) for f in g["files"]]
+
+
 def lookup(group: dict):
     """(product, vendor, sure) to search for, or None when nothing tells which product it is."""
+    if group.get("kind") == STUDIO:
+        return None
     if group.get("kind") != "file" and group.get("product"):
         return group["product"], group.get("vendor", ""), True
     g = group.get("guess")
@@ -144,6 +170,8 @@ def lookup(group: dict):
 def describe(group: dict) -> str:
     """'Club Wear by AF (product files, 3 missing)'."""
     n = len(group["files"])
+    if group.get("kind") == STUDIO:
+        return "Comes with DAZ Studio, not checked (%d)" % n
     if group.get("kind") == "file":
         look = lookup(group)
         return "Files outside any product folder (%d missing%s)" % (
