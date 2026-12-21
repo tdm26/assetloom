@@ -405,6 +405,7 @@ class AssetModel(QAbstractListModel):
         self._failed: dict[str, int] = {}
         self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
         self.blurred: dict[str, QIcon] = {}
+        self._prod_blur: dict[str, bool] = {}
         self._prio = 0
         self.window = (0, 1 << 30)     # rows on screen, set by the view as it scrolls
         self.pool = QThreadPool.globalInstance()
@@ -416,6 +417,20 @@ class AssetModel(QAbstractListModel):
         self.drag_resolution = ""
         self.drag_target = "blender"
 
+    def is_blurred(self, r) -> bool:
+        """Shown blurred: an adult item, or a product where at least half the items are,
+        while "All, blur adult content" is chosen."""
+        if not self.blur_ids or r is None:
+            return False
+        if r.type != "product":
+            return r.id in self.blur_ids
+        hit = self._prod_blur.get(r.id)
+        if hit is None:
+            ids = (r.meta or {}).get("item_ids") or []
+            n = sum(1 for i in ids if i in self.blur_ids)
+            hit = self._prod_blur[r.id] = bool(ids) and n * 2 >= len(ids)
+        return hit
+
     def set_rows(self, rows: list[Row]):
         self.beginResetModel()
         self.rows = rows
@@ -423,6 +438,7 @@ class AssetModel(QAbstractListModel):
         self.pos = {x: i for i, x in enumerate(ids)} if ids is not None else \
             {r.id: i for i, r in enumerate(rows)}
         self.window = (0, 1 << 30)     # until the view says which rows are on screen
+        self._prod_blur.clear()
         self._failed.clear()
         self.endResetModel()
 
@@ -445,7 +461,7 @@ class AssetModel(QAbstractListModel):
                     self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
                 return self.blank
             self.icons.move_to_end(r.id)
-            if r.id in self.blur_ids:
+            if self.is_blurred(r):
                 b = self.blurred.get(r.id)
                 if b is None:
                     if len(self.blurred) > self.ICON_CACHE:
@@ -467,7 +483,7 @@ class AssetModel(QAbstractListModel):
                 lines.append(_h.escape("Smart Content: " + m["smart"].replace("/", " > ")))
             if r.tags:
                 lines.append(_h.escape("Tags: " + r.tags))
-            img = None if r.id in self.blur_ids else big_preview(r)
+            img = None if self.is_blurred(r) else big_preview(r)
             pic = ('<img src="%s" width="256"><br>' % QUrl.fromLocalFile(img).toString()) \
                 if img and os.path.isfile(img) else ""
             return "<div>%s%s</div>" % (pic, "<br>".join(lines))
@@ -1775,6 +1791,13 @@ class MainWindow(QMainWindow):
         prow.addWidget(self.d_prev_btn)
         prow.addWidget(self.d_prev_label, 1, Qt.AlignCenter)
         prow.addWidget(self.d_next_btn)
+        self.d_unblur = QToolButton(text="Show picture")
+        self.d_unblur.setToolTip("This item is adult content and is shown blurred "
+                                 "(filter: All, blur adult content)")
+        self.d_unblur.setVisible(False)
+        self.d_unblur.clicked.connect(self._reveal_preview)
+        prow.addWidget(self.d_unblur)
+        self._reveal_id = None
         lay.addLayout(prow)
 
         rrow = QHBoxLayout()
@@ -1900,9 +1923,26 @@ class MainWindow(QMainWindow):
         self.preview_i = (self.preview_i + step) % len(self.previews)
         self._show_preview_image()
 
+    def _reveal_preview(self):
+        self._reveal_id = self.current.id if self.current is not None else None
+        self._show_preview_image()
+
     def _show_preview_image(self):
         r = self.current
         if r is None:
+            self.d_unblur.setVisible(False)
+            return
+        hidden = self.model.is_blurred(r) and self._reveal_id != r.id
+        self.d_unblur.setVisible(hidden)
+        if hidden:
+            self.d_prev_btn.setVisible(False)
+            self.d_next_btn.setVisible(False)
+            self.d_prev_label.setText("Adult content, blurred")
+            try:
+                p = thumbs.make_thumbnail(r, config.THUMB_DIR, 320, prefer_render=True)
+                self.d_preview.setPixmap(blurred_icon(QIcon(QPixmap(p)), 320).pixmap(320, 320))
+            except Exception:
+                self.d_preview.setText("Adult content")
             return
         n = len(self.previews)
         self.d_prev_btn.setVisible(n > 1)

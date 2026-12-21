@@ -1,13 +1,21 @@
-# AssetLoom 0.8.0
+# AssetLoom 0.8.2
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.2
+
+- "All, blur adult content" now also blurs product cards (when at least half of the product's items are adult) and the large preview on the right. A **Show picture** button under the preview shows that one item unblurred.
+
+## New in 0.8.1: Fix pictures keeps the design
+
+- Fixed: on very small pictures the AI could change the design (a fabric pattern was smoothed away). Fixed pictures are now enlarged at most 4 times and then corrected until shrinking them gives the original picture back, so patterns, colours, shapes and proportions stay as they were.
+
 ## New in 0.8.0: fix blurry and badly cut pictures
 
 - Select one or many items, right-click > **Fix pictures** (Ctrl+Shift+F). Each one goes on a list and is fixed in the background, one after the other.
-- It uses a bigger picture the item already has, cuts empty borders away, and otherwise has **AI Motion Studio** (its Image Studio, through your own ComfyUI) sharpen and enlarge the picture to 1024 pixels. Blender doesn't need to be open. The AI only sharpens: it doesn't repaint or add anything.
+- It uses a bigger picture the item already has, cuts empty borders away, and otherwise has **AI Motion Studio** (its Image Studio, through your own ComfyUI) sharpen and enlarge the picture, up to 1024 pixels. Blender doesn't need to be open. The AI only sharpens: it doesn't repaint or add anything.
 - Models and materials without any picture are rendered in Blender. Clips get their black bars cut and small ones are enlarged (needs ffmpeg).
 - Or pick **Use the product cover instead** or **Choose a better picture...**
 - **Your library files are never changed.** Fixed pictures are kept in `~/.assetloom/fixed`; **Restore original picture** brings the old one back.

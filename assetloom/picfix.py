@@ -283,12 +283,12 @@ class AIMotion:
                 return
             time.sleep(0.3)
 
-    def __call__(self, src: str, dst: str, name: str = "") -> tuple[int, int]:
+    def __call__(self, src: str, dst: str, name: str = "", side: int = SIDE) -> tuple[int, int]:
         if self.proc is None or self.proc.poll() is not None:
             self._start()
         try:
             self.proc.stdin.write(json.dumps({"id": "1", "input": src, "output": dst,
-                                              "side": SIDE, "name": name[:60]}) + "\n")
+                                              "side": side, "name": name[:60]}) + "\n")
             self.proc.stdin.flush()
         except OSError:
             pass                     # it ended at once: the lines below say why
@@ -344,6 +344,32 @@ def _load(path: str) -> Image.Image:
             return im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
     except Exception as exc:
         raise FixError("This picture can't be opened (%s)." % exc)
+
+
+def keep_design(original: Image.Image, sharp: Image.Image, rounds: int = 12) -> Image.Image:
+    """The sharpened picture, corrected until shrinking it gives the original back.
+
+    An upscaler guesses, and on a tiny picture its guesses can change folds, trims, prints and
+    colours. This takes back every difference that can be seen at the original's size, so only
+    cleaner edges are left of what the AI did. The proportions are the original's."""
+    import numpy as np
+    original = original.convert("RGB")
+    k = max(sharp.size) / max(original.size)
+    size = (max(1, round(original.width * k)), max(1, round(original.height * k)))
+
+    def planes(img):
+        return [Image.fromarray(c) for c in np.moveaxis(np.asarray(img.convert("RGB"), dtype=np.float32), 2, 0)]
+    out = []
+    for want, have, soft in zip(planes(original), planes(sharp.convert("RGB").resize(size, Image.LANCZOS)),
+                                planes(original)):
+        want = np.asarray(want)
+        # half plain enlargement, so invented texture is damped as well
+        big = (np.asarray(have) + np.asarray(soft.resize(size, Image.BICUBIC))) / 2
+        for _ in range(rounds):
+            miss = want - np.asarray(Image.fromarray(big).resize(original.size, Image.BOX))
+            big = big + np.asarray(Image.fromarray(miss).resize(size, Image.BICUBIC))
+        out.append(big)
+    return Image.fromarray(np.clip(np.stack(out, -1) + 0.5, 0, 255).astype(np.uint8), "RGB")
 
 
 def fix_clip(src: str, dst: str, cancelled=None) -> str:
@@ -442,8 +468,9 @@ def fix_row(row, mode: str, source: str, enlarge, render=None, cancelled=None) -
             flat.paste(img, mask=img.getchannel("A"))
             img = flat
         img.save(a)
-        enlarge(a, b, row.name)
-        _save(_load(b), row.id)
+        # one pass (4 times) at most: a second pass would build on the first one's guesses
+        enlarge(a, b, row.name, min(SIDE, 4 * max(img.size)))
+        _save(keep_design(img, _load(b)), row.id)
     return "%s%s, sharpened by AI Motion from %d x %d to %d x %d" % (
         (clip_note, what, *img.size) + _size(fixed_path(row.id)))
 

@@ -30,10 +30,10 @@ def lib(tmp_path, monkeypatch):
 
 
 def fake_ai(calls):
-    def enlarge(src, dst, name=""):
+    def enlarge(src, dst, name="", side=1024):
         im = Image.open(src)
         calls.append((name, im.size))
-        im.resize((1024, 1024)).save(dst)
+        im.resize((side, side)).save(dst)
     return enlarge
 
 
@@ -51,7 +51,7 @@ def test_queue_uses_a_bigger_own_picture_before_ai_and_never_touches_the_library
     ok, bad = picfix.run_queue(idx, "", "", enlarge=fake_ai(calls), on_done=lambda *a: seen.append(a))
     assert (ok, bad) == (2, 1)
     assert [c[0] for c in calls] == ["Sit"]                 # Run had an 800 px picture of its own
-    assert Image.open(picfix.fixed_path(rows["Sit"].id)).size == (1024, 1024)
+    assert Image.open(picfix.fixed_path(rows["Sit"].id)).size == (364, 364)
     assert "No picture to work from" in picfix.info(idx, rows["NoPic"].id)["note"]
     red = root.parent.parent.parent.parent / "red.png"        # a hand-picked picture reaches the card
     Image.new("RGB", (600, 600), (250, 0, 0)).save(red)
@@ -74,7 +74,7 @@ def test_restore_while_it_is_being_fixed_wins(lib):
     sit = rows["Sit"]
     picfix.flag(idx, [sit])
 
-    def enlarge(src, dst, name=""):
+    def enlarge(src, dst, name="", side=1024):
         Image.open(src).resize((1024, 1024)).save(dst)
         picfix.restore(idx, [sit.id])
     assert picfix.run_queue(idx, "", "", enlarge=enlarge) == (0, 0)
@@ -162,3 +162,15 @@ def test_the_blender_that_has_ai_motion_is_used(tmp_path, monkeypatch):
         picfix.find_aimotion(exes[0])
     (user / "config" / "ai_motion_studio" / "creative_tools" / "bg_engine").mkdir(parents=True)
     assert "5.0" in picfix.find_aimotion(exes[0])[0]
+
+
+def test_design_and_proportions_are_kept_when_the_ai_changes_them():
+    import numpy as np
+    small = Image.effect_noise((90, 60), 60).convert("RGB").resize((30, 20)).resize((90, 60), Image.BICUBIC)
+    ImageDraw.Draw(small).line((5, 50, 80, 10), fill=(220, 40, 40), width=4)
+    wrong = small.resize((360, 360))                              # stretched, recoloured, with a new shape
+    ImageDraw.Draw(wrong).ellipse((100, 100, 200, 200), fill=(0, 255, 0))
+    out = picfix.keep_design(small, wrong)
+    assert out.size == (360, 240)
+    back = np.asarray(out.resize(small.size, Image.BOX), dtype=float)
+    assert np.abs(back - np.asarray(small, dtype=float)).mean() < 2
