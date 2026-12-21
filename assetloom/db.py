@@ -425,6 +425,9 @@ class Index:
             with self.conn:
                 self.conn.executemany("UPDATE assets SET adult=? WHERE id=?", diff)
             self._stamp_now = ""
+        # a copy of this library (same files on a server) is not scanned again: mark it here
+        for (mid,) in self.conn.execute("SELECT id FROM libraries WHERE mirror_of=?", (lib_id,)).fetchall():
+            self.mark_adult(mid)
         return len(adult)
 
     def set_adult(self, asset_ids, adult: bool | None) -> None:

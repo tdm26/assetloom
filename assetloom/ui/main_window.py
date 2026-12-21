@@ -1327,7 +1327,7 @@ class MainWindow(QMainWindow):
     def _adult_changed(self):
         # kept between sessions and left alone by "Reset filters": it is a preference
         self.settings["adult_filter"] = self.adult_combo.currentData()
-        save_settings(self.settings)
+        config.save(self.settings)
         self.refresh()
 
     def mark_adult_rows(self, rows, adult):
