@@ -44,6 +44,7 @@ DEFAULTS = {
     "diffeomorphic_mode": "easy",    # easy | manual (Diffeomorphic import operator)
     "check_updates": True,
     "update_repo": "tdm26/assetloom",  # owner/name on GitHub for release checks
+    "auto_fix_pictures": True,       # start on flagged pictures at once
     "preview_shape": "sphere",       # sphere | cube | plane | figure
 }
 

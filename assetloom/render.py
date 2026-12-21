@@ -16,9 +16,26 @@ def rendered_path(asset_id: str) -> str:
     return os.path.join(config.THUMB_DIR, "rendered", asset_id + ".png")
 
 
+def _registered_blender() -> list[str]:
+    """The Blender that opens .blend files, wherever it was installed (any drive or folder)."""
+    try:
+        import winreg
+        kind = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, ".blend")
+        cmd = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, kind + r"\shell\open\command")
+    except (ImportError, OSError):
+        return []
+    exe = cmd.split('"')[1] if cmd.startswith('"') else cmd.split(" %")[0]
+    # Windows starts the launcher, which can't run hidden jobs
+    return [os.path.join(os.path.dirname(exe), "blender.exe")]
+
+
 def find_blender(configured: str = "") -> str | None:
-    if configured and os.path.isfile(configured):
-        return configured
+    found = find_blenders(configured)
+    return found[0] if found else None
+
+
+def find_blenders(configured: str = "") -> list[str]:
+    """Every Blender on this PC, the one from Settings first."""
     cands = []
     if sys.platform.startswith("win"):
         for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
@@ -32,12 +49,13 @@ def find_blender(configured: str = "") -> str | None:
     elif sys.platform == "darwin":
         cands += ["/Applications/Blender.app/Contents/MacOS/Blender"]
     w = shutil.which("blender")
+    if sys.platform.startswith("win"):
+        cands += _registered_blender()
     if w:
         cands.insert(0, w)
-    for c in cands:
-        if os.path.isfile(c):
-            return c
-    return None
+    if configured:
+        cands.insert(0, configured)
+    return [c for c in dict.fromkeys(cands) if os.path.isfile(c)]
 
 
 def script_path(resource_dir: str) -> str:

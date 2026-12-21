@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bridge, config, fileops, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bridge, config, fileops, picfix, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -49,7 +49,7 @@ DAZ_TYPES = {"daz", "poser", "model", "material", "hdri", "image"}
 ASSET_MIME = "application/x-assetloom-ids"
 STATUS_STICKY = ("Sent", "Cloud", "Team", "Rendered", "Moved", "Published", "Exported", "Copied",
                  "Added", "Building", "Search", "Created", "Indexed", "Rated", "Tagged",
-                 "Watching", "Update")
+                 "Watching", "Update", "Picture")
 
 
 class FlowLayout(QLayout):
@@ -278,6 +278,39 @@ class RenderWorker(QThread):
         self.result = render.render(self.rows, self.blender, resource_dir(), self.size, self.engine,
                                     on_line=self.line.emit, cancelled=lambda: self._stop,
                                     shape=self.shape)
+
+
+class PictureFixWorker(QThread):
+    """Works through the pictures flagged with "Fix picture"."""
+    started_one = Signal(str, int)      # name, how many are still waiting
+    message = Signal(str)
+    done_one = Signal(str, str, str)    # asset id, state, what was done
+
+    def __init__(self, blender, size, engine, shape):
+        super().__init__()
+        self.blender, self.size, self.engine, self.shape = blender, size, engine, shape
+        self.result = (0, 0)
+        self._stop = False
+
+    def _render(self, row):
+        if not self.blender:
+            return None
+        render.render([row], self.blender, resource_dir(), max(768, self.size), self.engine,
+                      cancelled=lambda: self._stop, shape=self.shape)
+        p = render.rendered_path(row.id)
+        return p if os.path.isfile(p) else None
+
+    def run(self):
+        idx = Index(config.DB_PATH)
+        try:
+            self.result = picfix.run_queue(
+                idx, self.blender, resource_dir(), on_start=self.started_one.emit,
+                on_done=self.done_one.emit, on_message=self.message.emit,
+                cancelled=lambda: self._stop, render=self._render)
+        except Exception as exc:
+            applog.log("ERROR picture fix: %r" % exc)
+        finally:
+            idx.conn.close()
 
 
 class _ThumbSignals(QObject):
@@ -641,7 +674,9 @@ def short_figure(fig: str) -> str:
 
 
 def big_preview(r) -> str:
-    """The largest picture we have for a hover tooltip (DAZ .tip.png first)."""
+    """The largest picture we have for a hover tooltip (a fixed picture, then DAZ .tip.png)."""
+    if picfix.fixed_picture(r.id):
+        return picfix.fixed_path(r.id)
     base = os.path.splitext(r.primary_path)[0]
     for cand in (base + ".tip.png", r.primary_path + ".tip.png"):
         if os.path.isfile(cand):
@@ -655,7 +690,7 @@ def big_preview(r) -> str:
 def quick_look_image(r) -> str:
     """Biggest picture for Quick look: DAZ .tip.png, a render, the asset's own image,
     the DAZ product picture, then the thumbnail."""
-    cands = []
+    cands = [picfix.fixed_picture(r.id)]
     if r.type != "product":
         base = os.path.splitext(r.primary_path)[0]
         cands += [base + ".tip.png", r.primary_path + ".tip.png", render.rendered_path(r.id)]
@@ -688,7 +723,7 @@ class QuickLook(QDialog):
         scr = self.win.screen().availableGeometry()
         box = QSize(int(scr.width() * 0.6), int(scr.height() * 0.7))
         path = quick_look_image(r)
-        clip = r.primary_path if r.type == "video" else (r.meta or {}).get("clip")
+        clip = picfix.clip_for(r)
         pm = QPixmap(path) if path else QPixmap()
         self.img.setMinimumSize(0, 0)
         if self.win.d_preview.is_playing():       # one clip at a time
@@ -1152,6 +1187,8 @@ class MainWindow(QMainWindow):
         self.scan_worker: ScanWorker | None = None
         self.analyze_worker: AnalyzeWorker | None = None
         self.render_worker: RenderWorker | None = None
+        self.fix_worker: PictureFixWorker | None = None
+        self._fix_name = ""
         self.online_win = None
         self.filter = self._blank_filter()
         self.current: Row | None = None
@@ -1200,13 +1237,14 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
+        QTimer.singleShot(20000, self._auto_fix)      # flagged earlier and not finished
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
 
     @staticmethod
     def _blank_filter():
         return {"types": [], "subtype": None, "library_id": None, "favorites": False,
-                "collection_id": None, "dir_prefix": None, "extra": ""}
+                "collection_id": None, "dir_prefix": None, "extra": "", "picture_fix": None}
 
     def _ensure_special_libraries(self):
         for key in ("created_dir", "downloads_dir"):
@@ -1247,6 +1285,15 @@ class MainWindow(QMainWindow):
         self._act(t, "Render thumbnails for selection (Blender)", self.render_selected,
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
+        t.addSeparator()
+        self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
+                  QKeySequence("Ctrl+Shift+F"))
+        self._act(t, "Fix all flagged pictures now", lambda: self.start_picture_fix(retry=True))
+        self._act(t, "Stop fixing pictures", self.stop_picture_fix)
+        self.auto_fix_action = QAction("Start fixing as soon as a picture is flagged", self, checkable=True,
+                                       checked=bool(self.settings.get("auto_fix_pictures", True)))
+        self.auto_fix_action.toggled.connect(self._toggle_auto_fix)
+        t.addAction(self.auto_fix_action)
         t.addSeparator()
         self._act(t, "Tag / rate selection...", self.bulk_tag, QKeySequence("Ctrl+Shift+T"))
         self._act(t, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
@@ -1920,6 +1967,14 @@ class MainWindow(QMainWindow):
         QTreeWidgetItem(lib, ["All assets  (%s)" % _n(total)]).setData(0, Qt.UserRole, ("all", None))
         QTreeWidgetItem(lib, ["\u2605 Favorites"]).setData(0, Qt.UserRole, ("fav", None))
         QTreeWidgetItem(lib, ["Recently used"]).setData(0, Qt.UserRole, ("recent", None))
+        fixes = picfix.counts(self.index, listed=True)
+        n_open = fixes.get("waiting", 0) + fixes.get("failed", 0)
+        if n_open:
+            QTreeWidgetItem(lib, ["Flagged for picture fix  (%s)" % _n(n_open)]).setData(
+                0, Qt.UserRole, ("picfix", "open"))
+        if fixes.get("done"):
+            QTreeWidgetItem(lib, ["Fixed pictures  (%s)" % _n(fixes["done"])]).setData(
+                0, Qt.UserRole, ("picfix", "done"))
         for t, label in TYPE_LABELS.items():
             if not counts.get(t) and t in ("poser", "video"):
                 continue
@@ -2127,6 +2182,8 @@ class MainWindow(QMainWindow):
         elif kind == "sub":
             self.filter["types"] = [val[0]]
             self.filter["subtype"] = val[1]
+        elif kind == "picfix":
+            self.filter["picture_fix"] = val
         elif kind == "lib":
             self.filter["library_id"] = val
         elif kind == "dir":
@@ -2241,7 +2298,7 @@ class MainWindow(QMainWindow):
             text=query, types=types, subtype=subtype, figure=self.fit_combo.currentData(),
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
-            collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
+            collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         if self.group_combo.currentData() == "products":
@@ -2315,6 +2372,7 @@ class MainWindow(QMainWindow):
                              lambda n=n: self.rate_rows(self.selected_rows(), n))
             menu.addAction("Tag all items...", self.bulk_tag)
             menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
+            self._add_fix_menu(menu, self.picture_rows())
             menu.exec(self.view.viewport().mapToGlobal(pos))
             return
         rows = self.selected_rows()
@@ -2366,6 +2424,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Move to folder...", lambda: self.move_rows(rows, None))
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
         menu.addSeparator()
+        self._add_fix_menu(menu, rows)
         menu.addAction("Render thumbnail (Blender)", self.render_selected)
         menu.addAction("Export as asset pack...", lambda: self.export_pack(rows))
         if self.settings.get("team_dir"):
@@ -2574,7 +2633,7 @@ class MainWindow(QMainWindow):
                     any(w in os.path.basename(f).lower() for w in ("preview", "sphere", "cube",
                                                                     "flat", "thumb", "render")):
                 self.previews.append(f)
-        clip = r.primary_path if r.type == "video" else (r.meta or {}).get("clip")
+        clip = picfix.clip_for(r)
         self.previews.insert(0, "")      # 0 = the generated / rendered thumbnail
         if not r.preview and len(self.previews) == 1:
             self.previews = []
@@ -3089,6 +3148,115 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ render
     def render_selected(self):
         self._render([r for r in self.selected_rows() if r.type in BLENDER_TYPES])
+
+    # ------------------------------------------------------------ better pictures (AI Motion)
+    def picture_rows(self) -> list[Row]:
+        """The selected cards themselves: a product card stands for its own cover here."""
+        rows = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
+        return [r for r in rows if r is not None] or ([self.current] if self.current else [])
+
+    def _add_fix_menu(self, menu, rows):
+        if not rows:
+            return
+        fm = menu.addMenu("Fix picture" if len(rows) == 1 else "Fix pictures (%s)" % _n(len(rows)))
+        fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(rows))
+        if any((r.meta or {}).get("product_image") for r in rows if r.type != "product"):
+            fm.addAction("Use the product cover instead", lambda: self.flag_pictures(rows, "cover"))
+        fm.addAction("Choose a better picture...", lambda: self.choose_picture(rows))
+        fm.addSeparator()
+        known = [r for r in rows if picfix.info(self.index, r.id) is not None]
+        a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
+        a.setEnabled(bool(known))
+
+    def flag_pictures(self, rows, mode="auto", source=""):
+        if not rows:
+            return
+        n = picfix.flag(self.index, rows, mode, source)
+        self.reload_sidebar()
+        self.statusBar().showMessage("Picture fix: %s flagged" % _n(n), 5000)
+        self._auto_fix()
+
+    def choose_picture(self, rows):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a better picture", rows[0].dir,
+                                              "Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)")
+        if path:
+            self.flag_pictures(rows, "file", path)
+
+    def restore_pictures(self, rows):
+        ids = [r.id for r in rows]
+        picfix.restore(self.index, ids)
+        self._pictures_changed(ids)
+        self.reload_sidebar()
+        self.refresh()
+        self.statusBar().showMessage("Picture restored: %s" % _n(len(ids)), 5000)
+
+    def _pictures_changed(self, ids):
+        self.model.invalidate(ids)
+        for a in ids:
+            self.model.blurred.pop(a, None)
+        self.view.viewport().update()
+        if self.current is not None and self.current.id in ids:
+            if self.preview_i == 0:
+                self._show_preview_image()
+
+    def _toggle_auto_fix(self, on):
+        self.settings["auto_fix_pictures"] = bool(on)
+        config.save(self.settings)
+        if on:
+            self._auto_fix()
+
+    def _auto_fix(self):
+        if self.settings.get("auto_fix_pictures", True):
+            self.start_picture_fix()
+
+    def start_picture_fix(self, retry=False):
+        if retry:
+            picfix.retry_failed(self.index)
+        if self.fix_worker and self.fix_worker.isRunning():
+            return                      # it picks up newly flagged pictures by itself
+        if not picfix.counts(self.index).get("waiting"):
+            if retry:
+                self.statusBar().showMessage("Picture fix: nothing is flagged. Right-click items > Fix picture.", 6000)
+            return
+        w = self.fix_worker = PictureFixWorker(
+            render.find_blender(self.settings.get("blender_exe", "")) or "",
+            int(self.settings.get("render_size", 384)), self.settings.get("render_engine", "auto"),
+            self.settings.get("preview_shape", "sphere"))
+        w.started_one.connect(self._fix_started)
+        w.message.connect(lambda t: self.statusBar().showMessage("Picture fix: %s  %s" % (self._fix_name, t)))
+        w.done_one.connect(self._fix_one_done)
+        w.finished.connect(self._fix_finished)
+        w.start()
+
+    def stop_picture_fix(self):
+        if self.fix_worker and self.fix_worker.isRunning():
+            self.fix_worker._stop = True
+            self.statusBar().showMessage("Picture fix: stopping, the rest stays flagged", 5000)
+
+    def _fix_started(self, name, left):
+        self._fix_name = name
+        self.statusBar().showMessage("Picture fix: %s  (%s to go)" % (name, _n(left)))
+
+    def _fix_one_done(self, asset_id, state, note):
+        applog.log("picture fix %s: %s (%s)" % (state, asset_id, note))
+        if state == "done":
+            self._pictures_changed([asset_id])
+
+    def _fix_finished(self):
+        ok, bad = self.fix_worker.result
+        self.reload_sidebar()
+        if self.filter.get("picture_fix"):
+            self.refresh()
+        if ok or bad:
+            msg = "Picture fix: %s fixed" % _n(ok)
+            if bad:
+                why = self.index.conn.execute("SELECT note FROM picture_fixes WHERE state='failed' "
+                                              "ORDER BY changed DESC LIMIT 1").fetchone()
+                msg += ", %s could not be fixed (%s)" % (_n(bad), why[0] if why else "")
+            self.statusBar().showMessage(msg, 15000)
+        # flagged in the moment the list had just run empty
+        if not self.fix_worker._stop and picfix.counts(self.index).get("waiting"):
+            QTimer.singleShot(500, self._auto_fix)
 
     def render_all(self):
         rows = self.index.search(types=["model", "material"], limit=100000)
@@ -3738,4 +3906,7 @@ class MainWindow(QMainWindow):
         if self.render_worker and self.render_worker.isRunning():
             self.render_worker._stop = True
             self.render_worker.wait(3000)
+        if self.fix_worker and self.fix_worker.isRunning():
+            self.fix_worker._stop = True
+            self.fix_worker.wait(5000)
         super().closeEvent(e)

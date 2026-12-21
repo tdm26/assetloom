@@ -174,13 +174,17 @@ def material_swatch(maps: dict, size: int) -> Image.Image | None:
 def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = False) -> str:
     """Create (or reuse) the cached thumbnail for an index row; returns its path."""
     out = thumb_path(thumb_dir, row.id, size)
+    from .picfix import fixed_picture
+    fixed = fixed_picture(row.id)          # a better picture made by "Fix picture" always wins
+    if fixed and os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(fixed):
+        return out
     rendered = os.path.join(thumb_dir, "rendered", row.id + ".png")
     has_render = os.path.exists(rendered)
     src_mtime = max(row.mtime or 0, os.path.getmtime(rendered) if has_render else 0)
-    if os.path.exists(out) and os.path.getmtime(out) >= src_mtime:
+    if not fixed and os.path.exists(out) and os.path.getmtime(out) >= src_mtime:
         return out
-    img = None
-    if has_render and (prefer_render or not row.preview):
+    img = _open_any(fixed) if fixed else None
+    if img is None and has_render and (prefer_render or not row.preview):
         img = _open_any(rendered)
     if img is None and row.preview:
         img = _open_any(row.preview)

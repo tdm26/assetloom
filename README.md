@@ -1,8 +1,18 @@
-# AssetLoom 0.7.12
+# AssetLoom 0.8.0
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.8.0: fix blurry and badly cut pictures
+
+- Select one or many items, right-click > **Fix pictures** (Ctrl+Shift+F). Each one goes on a list and is fixed in the background, one after the other.
+- It uses a bigger picture the item already has, cuts empty borders away, and otherwise has **AI Motion Studio** (its Image Studio, through your own ComfyUI) sharpen and enlarge the picture to 1024 pixels. Blender doesn't need to be open. The AI only sharpens: it doesn't repaint or add anything.
+- Models and materials without any picture are rendered in Blender. Clips get their black bars cut and small ones are enlarged (needs ffmpeg).
+- Or pick **Use the product cover instead** or **Choose a better picture...**
+- **Your library files are never changed.** Fixed pictures are kept in `~/.assetloom/fixed`; **Restore original picture** brings the old one back.
+- The sidebar shows **Flagged for picture fix** and **Fixed pictures**. Tools menu: fix all flagged now, stop, and whether fixing starts by itself.
+- Blender is also found when it is installed in an unusual folder or drive.
 
 ## New in 0.7.12
 
