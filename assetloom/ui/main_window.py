@@ -1732,6 +1732,39 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(i)
         self.page_actions[i].setChecked(True)
 
+    def show_in_list(self):
+        """Scroll the list back to the selected item's card."""
+        r = self.current
+        if r is None:
+            return
+        if r.id in self.model.pos:
+            ix = self.model.index(self.model.pos[r.id])
+            self.view.setCurrentIndex(ix)
+            self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
+            self.view.setFocus()
+        else:
+            self.reveal_asset(r.id)
+
+    def go_back(self):
+        """Back to the item looked at before this one, and to its place in the list."""
+        while self._trail:
+            aid = self._trail.pop()
+            if self.current is not None and aid == self.current.id:
+                continue
+            self._trail_skip = True
+            try:
+                if aid in self.model.pos:
+                    ix = self.model.index(self.model.pos[aid])
+                    self.view.setCurrentIndex(ix)
+                    self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
+                    self.view.setFocus()
+                else:
+                    self.reveal_asset(aid)
+            finally:
+                self._trail_skip = False
+            break
+        self.b_back.setEnabled(bool(self._trail))
+
     def reveal_asset(self, asset_id):
         """Jump to an asset in the Local view."""
         self.show_page(0)
@@ -1745,7 +1778,7 @@ class MainWindow(QMainWindow):
         if r.id in self.model.pos:
             ix = self.model.index(self.model.pos[r.id])
             self.view.setCurrentIndex(ix)
-            self.view.scrollTo(ix)
+            self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
 
     def _select_sidebar(self, data) -> bool:
         for it in self._iter_tree():
@@ -1850,6 +1883,21 @@ class MainWindow(QMainWindow):
         row.addWidget(self.b_open)
         row.addWidget(self.b_reveal)
         lay.addLayout(row)
+        row = QHBoxLayout()
+        self.b_locate = QPushButton("Show in list")
+        self.b_locate.setToolTip("Scroll the list back to this item's card (Ctrl+L)")
+        self.b_locate.setShortcut("Ctrl+L")
+        self.b_locate.clicked.connect(self.show_in_list)
+        self.b_back = QPushButton("\u25c0 Back")
+        self.b_back.setToolTip("Go back to the item you looked at before this one (Alt+Left)")
+        self.b_back.setShortcut("Alt+Left")
+        self.b_back.clicked.connect(self.go_back)
+        self.b_back.setEnabled(False)
+        row.addWidget(self.b_locate)
+        row.addWidget(self.b_back)
+        lay.addLayout(row)
+        self._trail: list[str] = []      # items looked at before the current one
+        self._trail_skip = False
 
         lay.addWidget(self._heading("Properties"))
         form = QFormLayout()
@@ -2547,11 +2595,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ details
     def show_details(self, ix):
         r = ix.data(Qt.UserRole) if ix and ix.isValid() else None
+        prev = getattr(self, "current", None)
+        if (prev is not None and r is not None and prev.id != r.id and prev.type != "product"
+                and not getattr(self, "_trail_skip", False) and hasattr(self, "_trail")):
+            if not self._trail or self._trail[-1] != prev.id:
+                self._trail.append(prev.id)
+                del self._trail[:-50]
+            self.b_back.setEnabled(True)
         self.current = r
         if r is not None and getattr(self, "compat_panel", None) is not None and self.compat_panel.isVisible():
             self.compat_panel.set_row(r)
         has = r is not None
-        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.d_fav, self.d_tags,
+        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
                     self.d_rating):
             wdg.setEnabled(has)
         self.b_light.setVisible(bool(has and r.type == "hdri"))
