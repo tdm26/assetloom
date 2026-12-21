@@ -91,6 +91,12 @@ class SettingsDialog(QDialog):
             self.assign.addItem(label, k)
         self.assign.setCurrentIndex(max(0, self.assign.findData(self.s.get("blender_material_assign"))))
         f.addRow("Blender: put materials on", self.assign)
+        self.scroll_rows = QDoubleSpinBox(minimum=0.1, maximum=5.0, decimals=2, singleStep=0.25,
+                                          value=float(self.s.get("scroll_rows", 0.5)))
+        self.scroll_rows.setSuffix(" rows of cards per wheel step")
+        self.scroll_rows.setToolTip("How far one step of the mouse wheel moves the grid.\n"
+                                    "0.5 = half a row (default), 1 = one row, 3 = the old behaviour.")
+        f.addRow("Mouse wheel scrolls", self.scroll_rows)
         tabs.addTab(g, "General")
         # apps
         a = QWidget()
@@ -126,7 +132,6 @@ class SettingsDialog(QDialog):
             self.dz_height.addItem(label, k)
         self.dz_height.setCurrentIndex(max(0, self.dz_height.findData(self.s.get("daz_height"))))
         f.addRow("Height maps as", self.dz_height)
-        from PySide6.QtWidgets import QDoubleSpinBox
         self.dz_tiles = QDoubleSpinBox(minimum=0.01, maximum=1000, decimals=2, singleStep=0.5,
                                        value=float(self.s.get("daz_tiles", 1.0)))
         f.addRow("Texture tiles", self.dz_tiles)
@@ -202,6 +207,7 @@ class SettingsDialog(QDialog):
 
     def result_settings(self) -> dict:
         s = dict(self.s)
+        s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
                  downloads_dir=self.downloads.text(), blender_material_assign=self.assign.currentData(),
                  blender_exe=self.blender.text(), render_engine=self.engine.currentText(),

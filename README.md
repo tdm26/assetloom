@@ -1,8 +1,13 @@
-# AssetLoom 0.7.8
+# AssetLoom 0.7.9
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.7.9
+
+- The mouse wheel moves the grid half a row of cards per step instead of three rows, and scrolling is smooth (by pixel).
+- **Settings > General > Mouse wheel scrolls** sets your own speed, from 0.1 to 5 rows of cards per wheel step.
 
 ## New in 0.7.8
 

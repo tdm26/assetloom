@@ -26,6 +26,7 @@ DEFAULTS = {
     "daz_exe": "",
     "blender_exe": "",
     "sort": "name",
+    "scroll_rows": 0.5,      # rows of cards one mouse-wheel step moves the grid
     "blender_material_assign": "selected",   # selected | new_plane | none
     # DAZ Studio material / model options (sent with every DAZ job)
     "daz_target": "selected",        # selected surfaces (or all) | all

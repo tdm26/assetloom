@@ -537,6 +537,33 @@ class AssetView(QListView):
     def __init__(self, main):
         super().__init__()
         self.main = main
+        # by pixel, not by row: by row one wheel step jumped three whole rows of cards
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(40)
+        self._wheel_left = 0.0
+
+    def wheel_step(self) -> float:
+        """Pixels one mouse-wheel step moves the grid (Settings > General > Mouse wheel)."""
+        try:
+            rows = float(self.main.settings.get("scroll_rows", 0.5))
+        except (TypeError, ValueError):
+            rows = 0.5
+        return max(0.05, min(5.0, rows)) * max(40, self.gridSize().height() or self.iconSize().width() + 62)
+
+    def wheelEvent(self, e):
+        if e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            return super().wheelEvent(e)
+        if not e.pixelDelta().isNull():          # touchpad: already in pixels
+            move = float(e.pixelDelta().y())
+        else:
+            move = e.angleDelta().y() / 120.0 * self.wheel_step()
+        if not move:
+            return super().wheelEvent(e)
+        move += self._wheel_left                  # keep fractions of a pixel for the next step
+        self._wheel_left = move - int(move)
+        sb = self.verticalScrollBar()
+        sb.setValue(sb.value() - int(move))
+        e.accept()
 
     def fit_columns(self):
         """Spread the columns over the full width, so there is no empty strip on the right."""
