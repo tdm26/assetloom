@@ -1,0 +1,84 @@
+import gzip, json, os
+from assetloom import missing
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+DUF = {
+    "asset_info": {"id": "/People/Genesis%208%20Female/Clothing/V/MAT/01-Club%20Wear%20Panty.duf",
+                   "type": "preset_material"},
+    "image_library": [{"map": [{"url": "/Runtime/Textures/V/ISClubWear/panty_01.jpg"}]}],
+    "scene": {"animations": [{"url": "name://@selection#materials:?uv_set",
+                              "keys": [[0, "/data/AF/Club%20Wear/Club%20Wear%20Panty/UV%20Sets/AF/Base/default.dsf#default"]]}],
+              "materials": [{"url": "#Panty", "geometry": "/data/AF/Club%20Wear/Club%20Wear%20Panty/Panty.dsf#Panty"}]},
+}
+
+
+def make(tmp_path, zipped=False):
+    root = tmp_path / "lib"
+    f = root / "People/Genesis 8 Female/Clothing/V/MAT/01-Club Wear Panty.duf"
+    f.parent.mkdir(parents=True)
+    data = json.dumps(DUF, indent=1).encode()
+    f.write_bytes(gzip.compress(data) if zipped else data)
+    tex = root / "Runtime/textures/V/ISClubWear/PANTY_01.JPG"      # other case than the reference
+    tex.parent.mkdir(parents=True)
+    tex.write_bytes(b"x")
+    return root, f
+
+
+def test_references_and_missing(tmp_path):
+    for zipped in (False, True):
+        root, f = make(tmp_path / str(zipped), zipped)
+        refs = missing.references(str(f))
+        assert refs == ["Runtime/Textures/V/ISClubWear/panty_01.jpg",
+                        "data/AF/Club Wear/Club Wear Panty/UV Sets/AF/Base/default.dsf",
+                        "data/AF/Club Wear/Club Wear Panty/Panty.dsf"]
+        res = missing.check_file(str(f), missing.Resolver([str(root)]))
+        assert res["refs"] == 3 and len(res["missing"]) == 2      # the texture is there
+        g = res["needs"][0]
+        assert (g["vendor"], g["product"], len(g["files"])) == ("AF", "Club Wear", 2)
+        assert missing.describe(g) == "Club Wear by AF (product files, 2 missing)"
+
+
+def test_found_in_a_second_library(tmp_path):
+    root, f = make(tmp_path)
+    other = tmp_path / "other"
+    for rel in ("data/AF/Club Wear/Club Wear Panty/UV Sets/AF/Base/default.dsf",
+                "data/AF/Club Wear/Club Wear Panty/Panty.dsf"):
+        p = other / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    assert missing.check_file(str(f), missing.Resolver([str(root), str(other)]))["missing"] == []
+
+
+def test_stored_results_and_filter(tmp_path):
+    root, f = make(tmp_path)
+    ix = Index(str(tmp_path / "db.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    todo = missing.unchecked(ix)
+    assert len(todo) == 1
+    aid, path = todo[0]
+    res = missing.check_file(path, missing.Resolver([str(root)]))
+    missing.store(ix, [(aid, res, os.path.getmtime(path))])
+    assert missing.unchecked(ix) == [] and missing.missing_ids(ix) == {aid}
+    assert missing.counts(ix) == (1, 1) and missing.stored(ix, aid)["n"] == 2
+    assert missing.wanted_products(ix) == [("Club Wear", "AF", 1)]
+    assert [r.id for r in ix.search(missing="only")] == [aid] and ix.search(missing="complete") == []
+
+
+def test_store_list_and_links():
+    from assetloom import missing as m
+    assert m.stores({}) == list(m.DEFAULT_STORES)
+    assert m.clean_store("", "https://www.Renderosity.com/") == ("renderosity.com", "renderosity.com")
+    assert m.clean_store("Shop", "https://shop.example.com/find?q={query}") == (
+        "Shop", "https://shop.example.com/find?q={query}")
+    assert m.clean_store("x", "not a site") is None and m.clean_store("x", "javascript:alert(1)") is None
+    own = {"store_sites": [{"name": "Shop", "url": "https://shop.example.com/find?q={query}"},
+                           {"name": "bad", "url": "ftp://x"}]}
+    assert m.stores(own) == [("Shop", "https://shop.example.com/find?q={query}")]
+    assert m.search_url("https://shop.example.com/find?q={query}", "Club Wear", "AF") == \
+        "https://shop.example.com/find?q=Club+Wear+AF"
+    u = m.search_url("daz3d.com", "Club Wear", "AF")
+    assert u.startswith("https://duckduckgo.com/?q=") and "site%3Adaz3d.com" in u
+    assert "site%3Ashop.example.com" in m.search_all_url(m.stores(own), "Club Wear")
+    assert m.stores({"store_sites": []}) == []

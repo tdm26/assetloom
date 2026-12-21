@@ -198,6 +198,39 @@ class SettingsDialog(QDialog):
         self.upd_repo.setPlaceholderText("owner/assetloom")
         f.addRow("GitHub releases from", self.upd_repo)
         tabs.addTab(ai, "AI and updates")
+        # where to get missing products
+        from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem
+        from .. import missing as _missing
+        self._missing = _missing
+        self._QTableWidgetItem = QTableWidgetItem
+        st = QWidget()
+        sl = QVBoxLayout(st)
+        tip = QLabel("When an item is missing files, AssetLoom offers a search for the product at each of "
+                     "these stores. Add your own: type a site such as <b>renderosity.com</b>, or a full "
+                     "search address with <b>{query}</b> where the product name goes, for example "
+                     "<b>https://www.example.com/search?q={query}</b>. The first six are shown beside "
+                     "each missing product.")
+        tip.setWordWrap(True)
+        sl.addWidget(tip)
+        self.stores = QTableWidget(0, 2)
+        self.stores.setHorizontalHeaderLabels(["Name", "Site or search address"])
+        self.stores.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.stores.horizontalHeader().setStretchLastSection(True)
+        self.stores.verticalHeader().setVisible(False)
+        for name, where in _missing.stores(self.s):
+            self._add_store(name, where)
+        sl.addWidget(self.stores, 1)
+        row = QHBoxLayout()
+        for text, fn in (("Add site", lambda: self._add_store("", "", edit=True)),
+                         ("Remove", self._remove_store), ("Move up", lambda: self._move_store(-1)),
+                         ("Move down", lambda: self._move_store(1)),
+                         ("Restore the built-in list", self._default_stores)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        sl.addLayout(row)
+        tabs.addTab(st, "Where to get it")
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -205,8 +238,52 @@ class SettingsDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
+    def _add_store(self, name, where, edit=False):
+        n = self.stores.rowCount()
+        self.stores.insertRow(n)
+        self.stores.setItem(n, 0, self._QTableWidgetItem(name))
+        self.stores.setItem(n, 1, self._QTableWidgetItem(where))
+        if edit:
+            self.stores.setCurrentCell(n, 0)
+            self.stores.editItem(self.stores.item(n, 0))
+
+    def _remove_store(self):
+        n = self.stores.currentRow()
+        if n >= 0:
+            self.stores.removeRow(n)
+
+    def _move_store(self, step):
+        n = self.stores.currentRow()
+        m = n + step
+        if n < 0 or m < 0 or m >= self.stores.rowCount():
+            return
+        for c in (0, 1):
+            a, b = self.stores.takeItem(n, c), self.stores.takeItem(m, c)
+            self.stores.setItem(n, c, b)
+            self.stores.setItem(m, c, a)
+        self.stores.setCurrentCell(m, 0)
+
+    def _default_stores(self):
+        self.stores.setRowCount(0)
+        for name, where in self._missing.DEFAULT_STORES:
+            self._add_store(name, where)
+
+    def store_rows(self) -> list:
+        out = []
+        for n in range(self.stores.rowCount()):
+            a, b = self.stores.item(n, 0), self.stores.item(n, 1)
+            c = self._missing.clean_store(a.text() if a else "", b.text() if b else "")
+            if c:
+                out.append(c)
+        return out
+
     def result_settings(self) -> dict:
         s = dict(self.s)
+        rows = self.store_rows()
+        if rows == list(self._missing.DEFAULT_STORES):
+            s.pop("store_sites", None)
+        else:
+            s["store_sites"] = [{"name": n, "url": w} for n, w in rows]
         s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
                  downloads_dir=self.downloads.text(), blender_material_assign=self.assign.currentData(),

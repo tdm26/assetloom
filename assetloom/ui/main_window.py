@@ -8,6 +8,7 @@ import os
 from collections import OrderedDict
 import shutil
 import sys
+import time
 import zipfile
 
 from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject, QRect,
@@ -15,6 +16,7 @@ from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject,
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
                            QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QTextBrowser,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
@@ -22,7 +24,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bridge, config, fileops, picfix, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bridge, config, fileops, missing, picfix, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -280,6 +282,40 @@ class RenderWorker(QThread):
                                     shape=self.shape)
 
 
+class MissingWorker(QThread):
+    """Reads DAZ items and looks up the files each one needs (see missing.py)."""
+    batch = Signal(list)           # [(asset id, result, file time)]
+    progress = Signal(int, int)
+
+    def __init__(self, todo, roots):
+        super().__init__()
+        self.todo, self.roots = list(todo), list(roots)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        from .. import missing
+        res = missing.Resolver(self.roots)
+        out, last = [], time.time()
+        for i, (aid, path) in enumerate(self.todo):
+            if self._stop:
+                break
+            try:
+                out.append((aid, missing.check_file(path, res), os.path.getmtime(path)))
+            except Exception:
+                # unreadable now (drive asleep, broken file): left unchecked, tried again later
+                pass
+            if len(out) >= 200 or time.time() - last > 2:
+                self.batch.emit(out)
+                self.progress.emit(i + 1, len(self.todo))
+                out, last = [], time.time()
+        if out:
+            self.batch.emit(out)
+        self.progress.emit(len(self.todo), len(self.todo))
+
+
 class PictureFixWorker(QThread):
     """Works through the pictures flagged with "Fix picture"."""
     started_one = Signal(str, int)      # name, how many are still waiting
@@ -404,6 +440,7 @@ class AssetModel(QAbstractListModel):
         self.requested: set[str] = set()
         self._failed: dict[str, int] = {}
         self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
+        self.missing_ids: set[str] = set()  # DAZ items that need files which are not installed
         self.blurred: dict[str, QIcon] = {}
         self._prod_blur: dict[str, bool] = {}
         self._prio = 0
@@ -481,6 +518,9 @@ class AssetModel(QAbstractListModel):
                 lines.append(_h.escape("Fits: " + m["figure"]))
             if m.get("smart"):
                 lines.append(_h.escape("Smart Content: " + m["smart"].replace("/", " > ")))
+            if r.id in self.missing_ids:
+                lines.append("<b style='color:#f08060'>Needs files that are not installed "
+                             "(see Missing files on the right)</b>")
             if r.tags:
                 lines.append(_h.escape("Tags: " + r.tags))
             img = None if self.is_blurred(r) else big_preview(r)
@@ -977,6 +1017,17 @@ class CardDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(br, 4, 4)
             painter.setPen(QColor("#f0b060"))
             painter.drawText(br, Qt.AlignCenter, badge)
+        row = index.data(Qt.UserRole)
+        if row is not None and row.id in getattr(index.model(), "missing_ids", ()):
+            mr = QRect(img_rect.x() + 4, img_rect.y() + 4, 22, 22)     # top left: files missing
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(200, 60, 40, 235))
+            painter.drawEllipse(mr)
+            mf = QFont(option.font)
+            mf.setBold(True)
+            painter.setFont(mf)
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(mr, Qt.AlignCenter, "!")
         name = index.data(Qt.DisplayRole) or ""
         sub = index.data(SUBTITLE_ROLE) or ""
         tx = QRect(img_rect.x(), img_rect.bottom() + 4, img_rect.width(), 18)   # under the picture
@@ -1302,6 +1353,11 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
         t.addSeparator()
+        self._act(t, "Check for missing files: this list", lambda: self.start_missing_check(False))
+        self._act(t, "Check for missing files: whole library", lambda: self.start_missing_check(True))
+        self._act(t, "Stop checking for missing files", self.stop_missing_check)
+        self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        t.addSeparator()
         self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
                   QKeySequence("Ctrl+Shift+F"))
         self._act(t, "Fix all flagged pictures now", lambda: self.start_picture_fix(retry=True))
@@ -1494,6 +1550,13 @@ class MainWindow(QMainWindow):
                                     "yourself when the app gets one wrong.")
         self.adult_combo.setCurrentIndex(max(0, self.adult_combo.findData(self.settings.get("adult_filter"))))
         self.adult_combo.currentIndexChanged.connect(self._adult_changed)
+        self.missing_combo = QComboBox()
+        for key, label in ((None, "Files: Any"), ("only", "Missing files"), ("complete", "Complete")):
+            self.missing_combo.addItem(label, key)
+        self.missing_combo.setToolTip("DAZ items that need files which are not in any of your libraries\n"
+                                      "(for example an add-on whose base product is not installed).\n"
+                                      "Only items that were checked are listed: Tools > Check for missing files.")
+        self.missing_combo.currentIndexChanged.connect(self.refresh)
         self.group_combo = QComboBox()
         self.group_combo.addItem("Show: Items", "items")
         self.group_combo.addItem("Show: Products", "products")
@@ -1513,7 +1576,7 @@ class MainWindow(QMainWindow):
         holder = QWidget()
         row = FlowLayout(holder, spacing=6)   # wraps onto a second line on small screens
         for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo,
-                  self.ext_combo, self.tile_combo, self.adult_combo, self.reset_btn):
+                  self.ext_combo, self.tile_combo, self.adult_combo, self.missing_combo, self.reset_btn):
             row.addWidget(w)
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
@@ -1539,7 +1602,7 @@ class MainWindow(QMainWindow):
 
     def reset_filters(self):
         for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.fit_combo,
-                  self.cat_combo):
+                  self.cat_combo, self.missing_combo):
             c.blockSignals(True)
             c.setCurrentIndex(0)
             c.blockSignals(False)
@@ -1732,6 +1795,162 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(i)
         self.page_actions[i].setChecked(True)
 
+    # ------------------------------------------------------------ missing files
+    def _missing_html(self, res) -> str:
+        import html as _h
+        if res is None:
+            return "<span style='color:#999'>Checking\u2026</span>"
+        if not res.get("n"):
+            return ("<span style='color:#7c7'>Complete: all %d files this item needs are installed.</span>"
+                    % res.get("refs", 0)) if res.get("refs") else \
+                "<span style='color:#999'>This item does not need other files.</span>"
+        out = ["<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
+               "<br>DAZ Studio will report them as missing. Usually the base product is not installed:"
+               % (res["n"], res["refs"])]
+        for g in res["needs"][:6]:
+            name = _h.escape(g["product"] or "(unknown product)")
+            by = (" by " + _h.escape(g["vendor"])) if g["vendor"] else ""
+            st = missing.stores(self.settings)
+            links = " \u00b7 ".join('<a style="color:#8ab4f8" href="%s">%s</a>' % (
+                _h.escape(missing.search_url(site, g["product"], g["vendor"])), _h.escape(label))
+                for label, site in st[:6])
+            every = '<a style="color:#8ab4f8" href="%s">all stores</a>' % _h.escape(
+                missing.search_all_url(st, g["product"], g["vendor"]))
+            files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
+            more = ("<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)) if len(g["files"]) > 4 else ""
+            out.append("<br><b>%s</b>%s <span style='color:#999'>(%s, %d missing)</span><br>"
+                       "Look for it: %s \u00b7 %s<br><span style='color:#999'>%s%s</span>"
+                       % (name, by, g["kind"], len(g["files"]), links, every, files, more))
+        if len(res["needs"]) > 6:
+            out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
+        return "".join(out)
+
+    def _show_missing(self, r):
+        """The Missing files part of the details panel, for the selected item."""
+        ok = (r is not None and r.type == "daz"
+              and r.primary_path.lower().endswith(missing.CHECKABLE))
+        for wdg in (self.d_miss_head, self.d_miss, self.b_miss_copy, self.b_miss_again):
+            wdg.setVisible(ok)
+        self._miss_result = None
+        if not ok:
+            return
+        res = missing.stored(self.index, r.id)
+        if res is None:
+            self.d_miss.setText(self._missing_html(None))
+            self.b_miss_copy.setEnabled(False)
+            self._check_missing_current()
+        else:
+            self._miss_result = res
+            self.d_miss.setText(self._missing_html(res))
+            self.b_miss_copy.setEnabled(bool(res["n"]))
+
+    def _check_missing_current(self, force=False):
+        r = self.current
+        if r is None or r.id in self._miss_jobs:
+            return
+        if force:
+            self.d_miss.setText(self._missing_html(None))
+        w = MissingWorker([(r.id, r.primary_path)], self.daz_library_roots())
+        self._miss_jobs[r.id] = w
+        w.batch.connect(self._missing_batch)
+        w.finished.connect(lambda aid=r.id: self._miss_jobs.pop(aid, None))
+        w.start()
+
+    def _missing_batch(self, results):
+        missing.store(self.index, results)
+        changed = False
+        for aid, res, _m in results:
+            had = aid in self.model.missing_ids
+            if res["missing"] and not had:
+                self.model.missing_ids.add(aid)
+                changed = True
+            elif not res["missing"] and had:
+                self.model.missing_ids.discard(aid)
+                changed = True
+            if self.current is not None and self.current.id == aid:
+                self._show_missing(self.current)
+        if changed:
+            self.view.viewport().update()
+
+    def _copy_missing(self):
+        res, r = self._miss_result, self.current
+        if not res or r is None:
+            return
+        lines = ["%s  (%s)" % (r.name, r.primary_path), ""]
+        for g in res["needs"]:
+            lines.append(missing.describe(g))
+            lines += ["    /" + f for f in g["files"]]
+        QApplication.clipboard().setText("\n".join(lines))
+        self.statusBar().showMessage("Copied the list of missing files", 4000)
+
+    def start_missing_check(self, whole_library: bool):
+        w = getattr(self, "missing_worker", None)
+        if w is not None and w.isRunning():
+            self.statusBar().showMessage("Already checking for missing files", 4000)
+            return
+        ids = None
+        if not whole_library:
+            rows = self.model.rows
+            ids = list(getattr(rows, "ids", None) or [x.id for x in rows])
+        todo = missing.unchecked(self.index, ids)
+        if not todo:
+            done, bad = missing.counts(self.index)
+            self.statusBar().showMessage("Everything here is checked already: %s items, %s with missing files"
+                                         % (_n(done), _n(bad)), 8000)
+            return
+        self.missing_worker = w = MissingWorker(todo, self.daz_library_roots())
+        w.batch.connect(self._missing_batch)
+        w.progress.connect(lambda i, n: self.statusBar().showMessage(
+            "Checking for missing files: %s of %s" % (_n(i), _n(n))))
+        w.finished.connect(self._missing_finished)
+        applog.log("missing files: checking %d items" % len(todo))
+        w.start()
+
+    def _missing_finished(self):
+        done, bad = missing.counts(self.index)
+        applog.log("missing files: %d items checked so far, %d with missing files" % (done, bad))
+        self.statusBar().showMessage("Checked %s items: %s need files that are not installed "
+                                     "(filter: Missing files)" % (_n(done), _n(bad)), 15000)
+        if self.missing_combo.currentData():
+            self.refresh()
+
+    def stop_missing_check(self):
+        w = getattr(self, "missing_worker", None)
+        if w is not None and w.isRunning():
+            w.stop()
+
+    def show_wanted_products(self):
+        import html as _h
+        done, bad = missing.counts(self.index)
+        want = missing.wanted_products(self.index)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("What do I need to get?")
+        dlg.resize(720, 560)
+        v = QVBoxLayout(dlg)
+        tb = QTextBrowser()
+        tb.setOpenExternalLinks(True)
+        rows = ["<p>%s items checked, %s need files that are not installed. Products those files "
+                "belong to, most needed first. The links search that store for the name; nothing "
+                "is downloaded by AssetLoom.</p>" % (_n(done), _n(bad))]
+        if not want:
+            rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
+                        "Check for missing files to check more.</p>")
+        st = missing.stores(self.settings)
+        for product, vendor, n in want:
+            links = " \u00b7 ".join('<a href="%s">%s</a>' % (
+                _h.escape(missing.search_url(site, product, vendor)), _h.escape(label)) for label, site in st[:6])
+            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s</span><br>%s "
+                        "\u00b7 <a href=\"%s\">all stores</a></p>"
+                        % (_h.escape(product or "(unknown product)"),
+                           (" by " + _h.escape(vendor)) if vendor else "", _n(n), "" if n == 1 else "s",
+                           links, _h.escape(missing.search_all_url(st, product, vendor))))
+        tb.setHtml("".join(rows))
+        v.addWidget(tb)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        dlg.exec()
+
     def show_in_list(self):
         """Scroll the list back to the selected item's card."""
         r = self.current
@@ -1855,6 +2074,27 @@ class MainWindow(QMainWindow):
                       "(pick the app under 'Drag to').", wordWrap=True)
         hint.setStyleSheet("color:#777;font-size:11px")
         lay.addWidget(hint)
+        self.d_miss_head = self._heading("Missing files")
+        lay.addWidget(self.d_miss_head)
+        self.d_miss = QLabel("")
+        self.d_miss.setWordWrap(True)
+        self.d_miss.setTextFormat(Qt.RichText)
+        self.d_miss.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.d_miss.setOpenExternalLinks(True)
+        lay.addWidget(self.d_miss)
+        mrow = QHBoxLayout()
+        self.b_miss_copy = QPushButton("Copy list")
+        self.b_miss_copy.setToolTip("Copy the missing files and the products they belong to")
+        self.b_miss_copy.clicked.connect(self._copy_missing)
+        self.b_miss_again = QPushButton("Check again")
+        self.b_miss_again.setToolTip("Look again, for example after installing the product")
+        self.b_miss_again.clicked.connect(lambda: self._check_missing_current(force=True))
+        mrow.addWidget(self.b_miss_copy)
+        mrow.addWidget(self.b_miss_again)
+        mrow.addStretch(1)
+        lay.addLayout(mrow)
+        self._miss_result = None
+        self._miss_jobs: dict[str, MissingWorker] = {}
         row = QHBoxLayout()
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)
@@ -2372,7 +2612,7 @@ class MainWindow(QMainWindow):
             bits.append("products")
         for name, combo in (("works", self.app_combo), ("type", self.type_combo), ("fits", self.fit_combo),
                             ("category", self.cat_combo), ("ext", self.ext_combo), ("tiling", self.tile_combo),
-                            ("adult", self.adult_combo)):
+                            ("adult", self.adult_combo), ("missing", self.missing_combo)):
             if combo.currentData() is not None:
                 bits.append("%s=%s" % (name, combo.currentData()))
         if self.search.text().strip():
@@ -2406,13 +2646,14 @@ class MainWindow(QMainWindow):
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
-            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(),
+            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         if self.group_combo.currentData() == "products":
             ids = getattr(rows, "ids", None)
             rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
         keep = self.current.id if self.current else None
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
+        self.model.missing_ids = missing.missing_ids(self.index)
         self.model.set_rows(rows)
         self._win_timer.start()
         if keep and keep in self.model.pos:
@@ -2625,6 +2866,7 @@ class MainWindow(QMainWindow):
         if r is not None and getattr(self, "compat_panel", None) is not None and self.compat_panel.isVisible():
             self.compat_panel.set_row(r)
         has = r is not None
+        self._show_missing(r if has and r.type != "product" else None)
         for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
                     self.d_rating):
             wdg.setEnabled(has)
@@ -4013,6 +4255,10 @@ class MainWindow(QMainWindow):
             self.watcher.stop()
         self.settings["sort"] = self.sort_combo.currentData()
         config.save(self.settings)
+        for w in [getattr(self, "missing_worker", None)] + list(getattr(self, "_miss_jobs", {}).values()):
+            if w and w.isRunning():
+                w.stop()
+                w.wait(2000)
         for w in (self.scan_worker, self.analyze_worker):
             if w and w.isRunning():
                 w.stop()

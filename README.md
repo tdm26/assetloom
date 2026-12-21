@@ -4,6 +4,14 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.5
+
+- **Missing files.** A DAZ item often needs files from another product (a texture add-on needs the base clothing, for example). AssetLoom now reads which files an item needs and looks for them in your DAZ libraries:
+  - Select an item: the details panel shows **Missing files** right under the send buttons, with the product and vendor the missing files belong to (for example "Club Wear by AF") and the files themselves. **Copy list** copies it, **Check again** looks once more after you install something.
+  - Cards with missing files get a red **!** in the corner, and the **Files** filter shows only those, or only complete items.
+  - **Tools > Check for missing files** checks the current list or the whole library in the background (about 30 items a second on a hard drive; it remembers what it checked, so it can be stopped and continued). **Tools > What do I need to get?** lists every missing product, most needed first.
+- **Where to get it.** Beside each missing product are search links for stores: the DAZ 3D store and product index, Renderosity, RenderHub, CGTrader and others. **Settings > Where to get it** lets you add your own sites (a site name such as `renderosity.com`, or a search address with `{query}` where the product name goes), remove sites and change their order.
+
 ## New in 0.8.4
 
 - When the list takes long to refresh, the log (Help > Open log) now says which view it was: sort order, filters, product view, and whether a search was used (not the words typed). This is to track down the remaining slow spots.

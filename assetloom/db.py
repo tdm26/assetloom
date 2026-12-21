@@ -222,6 +222,8 @@ class Index:
         self.conn.executescript(SCHEMA)
         from .picfix import ensure_table
         ensure_table(self)
+        from . import missing as _missing
+        _missing.ensure_table(self)
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(user_data)")}
         if "rating" not in cols:      # added in 0.5
             self.conn.execute("ALTER TABLE user_data ADD COLUMN rating INTEGER DEFAULT 0")
@@ -485,7 +487,8 @@ class Index:
                dir_prefix: str | None = None, tileable: bool | None = None,
                works_with: str | None = None, figure: str | None = None,
                lazy: bool = False, hide_copies: bool = False,
-               adult: str | None = None, picture_fix: str | None = None) -> list[Row]:
+               adult: str | None = None, picture_fix: str | None = None,
+               missing: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py).
 
         ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
@@ -567,6 +570,9 @@ class Index:
         if collection_id:
             where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
             args.append(collection_id)
+        if missing in ("only", "complete"):     # checked DAZ items with / without missing files
+            where.append("a.id IN (SELECT asset_id FROM missing_files WHERE n %s 0)"
+                         % (">" if missing == "only" else "="))
         if picture_fix:        # "open": still to do or failed, "done": has a fixed picture
             where.append("a.id IN (SELECT asset_id FROM picture_fixes WHERE state %s 'done')"
                          % ("=" if picture_fix == "done" else "<>"))
