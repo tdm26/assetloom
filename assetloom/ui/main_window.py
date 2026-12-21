@@ -950,17 +950,26 @@ class CardDelegate(QStyledItemDelegate):
 
 
 class InnerList(QListWidget):
-    """A list inside the scrolling details panel. The wheel over it scrolls this list
-    only: at its first or last entry the panel around it stays where it is."""
+    """A list inside the scrolling details panel. The wheel scrolls this list only while
+    the mouse is on its scrollbar or the strip right beside it; over the rest of the list
+    the wheel keeps scrolling the panel, so going down the panel never gets stuck here."""
+    STRIP = 56      # pixels beside the scrollbar that belong to the list
 
     def __init__(self):
         super().__init__()
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(16)
+        self.setToolTip("Wheel next to this list's scrollbar scrolls the list;\n"
+                        "anywhere else it scrolls the panel")
 
     def wheelEvent(self, e):
-        super().wheelEvent(e)
-        e.accept()
+        sb = self.verticalScrollBar()
+        near_bar = e.position().x() >= self.viewport().width() - self.STRIP
+        if near_bar and sb.maximum() > 0:
+            super().wheelEvent(e)
+            e.accept()          # at its first or last entry the panel stays where it is
+        else:
+            e.ignore()          # handed to the panel around it
 
 
 class SideTree(QTreeWidget):
