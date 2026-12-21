@@ -109,8 +109,6 @@ def needs(missing: list[str]) -> list[dict]:
         elif low[:2] == ["runtime", "textures"] and len(parts) >= 4:
             vendor, kind = parts[2], "textures"
             product = parts[3] if len(parts) >= 5 else ""
-        elif len(parts) >= 2:
-            product = parts[-2]
         key = (vendor.lower(), product.lower(), kind)
         g = groups.setdefault(key, {"vendor": vendor, "product": product, "kind": kind, "files": []})
         g["files"].append(rel)
@@ -121,15 +119,38 @@ def check_file(path: str, resolver: Resolver) -> dict:
     """{'refs': files needed, 'missing': [paths not found], 'needs': grouped by product}."""
     refs = references(path)
     missing = [r for r in refs if not resolver.exists(r)]
-    return {"refs": len(refs), "missing": missing, "needs": needs(missing)}
+    groups = needs(missing)
+    if any(g["kind"] == "file" for g in groups):
+        # A file outside the product folders (/resources/x.jpg) does not say which product it is
+        # from. The item's other files do: most of them belong to its own product.
+        own = [g for g in needs(refs) if g["kind"] != "file" and g["product"]]
+        own.sort(key=lambda g: (g["kind"] != "product files", -len(g["files"])))
+        for g in groups:
+            if g["kind"] == "file" and own:
+                g["guess"] = {"vendor": own[0]["vendor"], "product": own[0]["product"]}
+    return {"refs": len(refs), "missing": missing, "needs": groups}
+
+
+def lookup(group: dict):
+    """(product, vendor, sure) to search for, or None when nothing tells which product it is."""
+    if group.get("kind") != "file" and group.get("product"):
+        return group["product"], group.get("vendor", ""), True
+    g = group.get("guess")
+    if g and g.get("product"):
+        return g["product"], g.get("vendor", ""), False
+    return None
 
 
 def describe(group: dict) -> str:
     """'Club Wear by AF (product files, 3 missing)'."""
+    n = len(group["files"])
+    if group.get("kind") == "file":
+        look = lookup(group)
+        return "Files outside any product folder (%d missing%s)" % (
+            n, ", probably part of %s%s" % (look[0], " by " + look[1] if look[1] else "") if look else "")
     name = group["product"] or "(unknown product)"
     if group["vendor"]:
         name += " by " + group["vendor"]
-    n = len(group["files"])
     return "%s (%s, %d missing)" % (name, group["kind"], n)
 
 
@@ -188,10 +209,17 @@ def wanted_products(index, limit: int = 200) -> list[tuple[str, str, int]]:
     tally: dict[tuple, int] = {}
     names: dict[tuple, tuple] = {}
     for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0"):
+        seen = set()
         for g in json.loads(js or "[]"):
-            key = (g["product"].lower(), g["vendor"].lower())
+            look = lookup(g)
+            if not look:
+                continue
+            key = (look[0].lower(), look[1].lower())
+            if key in seen:
+                continue
+            seen.add(key)
             tally[key] = tally.get(key, 0) + 1
-            names[key] = (g["product"], g["vendor"])
+            names[key] = (look[0], look[1])
     top = sorted(tally.items(), key=lambda kv: -kv[1])[:limit]
     return [(names[k][0], names[k][1], n) for k, n in top]
 

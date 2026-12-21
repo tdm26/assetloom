@@ -1804,23 +1804,34 @@ class MainWindow(QMainWindow):
             return ("<span style='color:#7c7'>Complete: all %d files this item needs are installed.</span>"
                     % res.get("refs", 0)) if res.get("refs") else \
                 "<span style='color:#999'>This item does not need other files.</span>"
+        sure = any(g.get("kind") != "file" for g in res["needs"])
         out = ["<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
-               "<br>DAZ Studio will report them as missing. Usually the base product is not installed:"
-               % (res["n"], res["refs"])]
+               "<br>DAZ Studio will report them as missing.%s"
+               % (res["n"], res["refs"], " Usually the base product is not installed:" if sure else "")]
+        st = missing.stores(self.settings)
         for g in res["needs"][:6]:
-            name = _h.escape(g["product"] or "(unknown product)")
-            by = (" by " + _h.escape(g["vendor"])) if g["vendor"] else ""
-            st = missing.stores(self.settings)
-            links = " \u00b7 ".join('<a style="color:#8ab4f8" href="%s">%s</a>' % (
-                _h.escape(missing.search_url(site, g["product"], g["vendor"])), _h.escape(label))
-                for label, site in st[:6])
-            every = '<a style="color:#8ab4f8" href="%s">all stores</a>' % _h.escape(
-                missing.search_all_url(st, g["product"], g["vendor"]))
+            look = missing.lookup(g)
             files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
             more = ("<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)) if len(g["files"]) > 4 else ""
-            out.append("<br><b>%s</b>%s <span style='color:#999'>(%s, %d missing)</span><br>"
-                       "Look for it: %s \u00b7 %s<br><span style='color:#999'>%s%s</span>"
-                       % (name, by, g["kind"], len(g["files"]), links, every, files, more))
+            where = ""
+            if look:
+                links = " \u00b7 ".join('<a style="color:#8ab4f8" href="%s">%s</a>' % (
+                    _h.escape(missing.search_url(site, look[0], look[1])), _h.escape(label))
+                    for label, site in st[:6])
+                every = '<a style="color:#8ab4f8" href="%s">all stores</a>' % _h.escape(
+                    missing.search_all_url(st, look[0], look[1]))
+                where = "Look for it: %s \u00b7 %s<br>" % (links, every) if st else ""
+            title = "<b>%s</b>%s" % (_h.escape(look[0]), (" by " + _h.escape(look[1])) if look[1] else "") if look else ""
+            if g.get("kind") == "file":
+                n = len(g["files"])
+                head = ("<b>%d file%s outside any product folder</b><br><span style='color:#999'>The path does "
+                        "not say which product %s from.</span> " % (n, "" if n == 1 else "s", "it is" if n == 1 else "they are"))
+                head += ("Probably part of %s, which this item's other files belong to.<br>" % title) if look else \
+                    "<span style='color:#999'>It may come with DAZ Studio or a shared resource pack.</span><br>"
+            else:
+                head = "%s <span style='color:#999'>(%s, %d missing)</span><br>" % (
+                    title or "<b>(unknown product)</b>", g["kind"], len(g["files"]))
+            out.append("<br>%s%s<span style='color:#999'>%s%s</span>" % (head, where, files, more))
         if len(res["needs"]) > 6:
             out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
         return "".join(out)
@@ -1843,6 +1854,12 @@ class MainWindow(QMainWindow):
             self._miss_result = res
             self.d_miss.setText(self._missing_html(res))
             self.b_miss_copy.setEnabled(bool(res["n"]))
+            if res["n"] and self._miss_fresh.get(r.id, 0) < time.time() - 20:
+                # look again: the product may have been installed since
+                self._miss_fresh[r.id] = time.time()
+                if len(self._miss_fresh) > 500:
+                    self._miss_fresh.clear()
+                self._check_missing_current()
 
     def _check_missing_current(self, force=False):
         r = self.current
@@ -1882,6 +1899,25 @@ class MainWindow(QMainWindow):
             lines += ["    /" + f for f in g["files"]]
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("Copied the list of missing files", 4000)
+
+    def _recheck_flagged(self):
+        """After a scan: look again at the items flagged as missing files, something may be installed now."""
+        w = getattr(self, "missing_worker", None)
+        if (w is not None and w.isRunning()) or not self.model.missing_ids:
+            return
+        ids = list(self.model.missing_ids)[:20000]
+        todo = []
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            todo += [(a, p) for a, p in self.index.conn.execute(
+                "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
+        if not todo:
+            return
+        self.missing_worker = w = MissingWorker(todo, self.daz_library_roots())
+        w.batch.connect(self._missing_batch)
+        w.finished.connect(lambda: applog.log("missing files: looked again at %d flagged items, %d still missing files"
+                                              % (len(todo), len(self.model.missing_ids))))
+        w.start()
 
     def start_missing_check(self, whole_library: bool):
         w = getattr(self, "missing_worker", None)
@@ -2095,6 +2131,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(mrow)
         self._miss_result = None
         self._miss_jobs: dict[str, MissingWorker] = {}
+        self._miss_fresh: dict[str, float] = {}
         row = QHBoxLayout()
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)
@@ -3390,6 +3427,7 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setEnabled(True)
         import time as _t
         self._scan_ended = _t.time()
+        self._recheck_flagged()
         applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
         for w in self._scan_workers:

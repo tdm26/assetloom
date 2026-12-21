@@ -82,3 +82,13 @@ def test_store_list_and_links():
     assert u.startswith("https://duckduckgo.com/?q=") and "site%3Adaz3d.com" in u
     assert "site%3Ashop.example.com" in m.search_all_url(m.stores(own), "Club Wear")
     assert m.stores({"store_sites": []}) == []
+
+
+def test_loose_file_is_not_named_as_a_product():
+    from assetloom import missing as m
+    gs = m.needs(["resources/grunge_d.jpg"])
+    assert gs[0]["kind"] == "file" and gs[0]["product"] == "" and m.lookup(gs[0]) is None
+    gs[0]["guess"] = {"vendor": "AF", "product": "Club Wear"}
+    assert m.lookup(gs[0]) == ("Club Wear", "AF", False)
+    assert "probably part of Club Wear by AF" in m.describe(gs[0])
+    assert m.lookup({"kind": "file", "product": "resources", "vendor": "", "files": ["resources/x.jpg"]}) is None
