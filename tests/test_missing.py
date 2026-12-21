@@ -107,3 +107,13 @@ def test_daz_studio_resources_are_not_counted(tmp_path):
     assert m.real_groups(r["needs"]) == [] and m.studio_files(r["needs"]) == ["resources/grunge_d.jpg"]
     old = [{"vendor": "", "product": "", "kind": "file", "files": ["resources/grunge_d.jpg"]}]
     assert m.real_groups(old) == []
+
+
+def test_daz_own_products_are_named_one_folder_deeper():
+    from assetloom import missing as m
+    g = m.needs(["data/Daz 3D/Genesis 8/Victoria 8_1 Eyebrows/Victoria 81 Eyebrows.dsf"])[0]
+    assert (g["product"], g["vendor"]) == ("Victoria 8.1 Eyebrows", "Daz 3D")
+    g = m.needs(["data/DAZ 3D/Genesis 8/Female/Morphs/DAZ 3D/Base/x.dsf"])[0]
+    assert g["product"] == "Genesis 8 Female"
+    g = m.needs(["data/DAZ 3D/Genesis 8/Female 8_1/UV Sets/x.dsf"])[0]
+    assert g["product"] == "Genesis 8 Female 8.1"

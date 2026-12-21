@@ -106,6 +106,13 @@ def needs(missing: list[str]) -> list[dict]:
         kind = "file"
         if low[0] == "data" and len(parts) >= 4:
             vendor, product, kind = parts[1], parts[2], "product files"
+            if low[1] == "daz 3d" and low[2].startswith("genesis") and len(parts) >= 5:
+                # DAZ's own products sit one folder deeper, under the figure they are for:
+                # data/DAZ 3D/Genesis 8/Victoria 8_1 Eyebrows/...; the figure itself is
+                # data/DAZ 3D/Genesis 8/Female/...
+                sub = parts[3]
+                product = "%s %s" % (parts[2], sub) if sub.lower().split(" ")[0] in ("female", "male") else sub
+                product = re.sub(r"(?<=\d)_(?=\d)", ".", product)
         elif low[:2] == ["runtime", "textures"] and len(parts) >= 4:
             vendor, kind = parts[2], "textures"
             product = parts[3] if len(parts) >= 5 else ""
