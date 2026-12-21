@@ -314,6 +314,21 @@ def blurred_icon(icon: QIcon, size: int = 256) -> QIcon:
     return out
 
 
+def count_text(window: tuple[int, int], total: int, noun: str = "item") -> str:
+    """The line under the grid: 'Showing 25 - 36 of 35,056 items'."""
+    plural = noun + ("" if total == 1 else "s")
+    if total <= 0:
+        return "No %ss to show" % noun
+    lo, hi = window
+    if hi >= total or lo < 0 or lo > hi:        # not known yet: the total alone
+        if lo == 0 and hi >= total and total > 400:
+            return "%s %s" % (_n(total), plural)
+        lo, hi = max(0, lo), total - 1
+    if lo == 0 and hi == total - 1:
+        return "Showing all %s %s" % (_n(total), plural)
+    return "Showing %s \u2013 %s of %s %s" % (_n(lo + 1), _n(hi + 1), _n(total), plural)
+
+
 def visible_rows(view) -> tuple[int, int]:
     """First and last row on screen. The corners of the grid are often empty (the tiles
     are centred, with gaps between them), so the tiles are looked for across the whole
@@ -1508,6 +1523,12 @@ class MainWindow(QMainWindow):
         ml.setSpacing(0)
         ml.addWidget(self._build_filter_bar())
         ml.addWidget(self.view, 1)
+        self.count_label = QLabel("")
+        self.count_label.setAlignment(Qt.AlignCenter)
+        self.count_label.setStyleSheet("color:#aaa; padding:4px; border-top:1px solid #333;")
+        self.count_label.setToolTip("The cards on screen now, out of everything the current folder, "
+                                    "search and filters show")
+        ml.addWidget(self.count_label)
         self._set_icon_size(self.size_slider.value())
         split.addWidget(mid)
         split.addWidget(self._build_details())
@@ -1858,6 +1879,9 @@ class MainWindow(QMainWindow):
         if win != self.model.window:
             self.model.window = win
             self.view.viewport().update()    # tiles skipped under the old window ask again
+        if hasattr(self, "count_label"):
+            noun = "product" if self.group_combo.currentData() == "products" else "item"
+            self.count_label.setText(count_text(win, self.model.rowCount(), noun))
 
     def _toggle_copies(self, hide: bool):
         self.settings["hide_copies"] = bool(hide)

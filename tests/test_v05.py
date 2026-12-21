@@ -853,3 +853,13 @@ def test_adult_filter(tmp_path):
     assert names("only") == ["one"]
     ix.replace_library_assets(lib, scan_root(str(root)))
     assert ix.last_diff == 0 and names("only") == ["one"]
+
+
+def test_count_line_under_the_grid():
+    from assetloom.ui.main_window import count_text
+    assert count_text((24, 35), 35056) == "Showing 25 \u2013 36 of 35,056 items"
+    assert count_text((0, 5), 6) == "Showing all 6 items"
+    assert count_text((0, 0), 1) == "Showing all 1 item"
+    assert count_text((0, 1 << 30), 0) == "No items to show"
+    assert count_text((0, 1 << 30), 250000) == "250,000 items"
+    assert count_text((2, 3), 10, "product") == "Showing 3 \u2013 4 of 10 products"
