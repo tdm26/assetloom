@@ -1282,6 +1282,15 @@ class MainWindow(QMainWindow):
             self.tile_combo.addItem(label, key)
         self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
+        self.adult_combo = QComboBox()
+        for key, label in ((None, "Content: All"), ("hide", "Hide adult content"),
+                           ("only", "Only adult content")):
+            self.adult_combo.addItem(label, key)
+        self.adult_combo.setToolTip("Adult (18+) items are recognised from the words in their name, "
+                                    "folder, product and store.\nRight-click an item to mark it "
+                                    "yourself when the app gets one wrong.")
+        self.adult_combo.setCurrentIndex(max(0, self.adult_combo.findData(self.settings.get("adult_filter"))))
+        self.adult_combo.currentIndexChanged.connect(self._adult_changed)
         self.group_combo = QComboBox()
         self.group_combo.addItem("Show: Items", "items")
         self.group_combo.addItem("Show: Products", "products")
@@ -1301,7 +1310,7 @@ class MainWindow(QMainWindow):
         holder = QWidget()
         row = FlowLayout(holder, spacing=6)   # wraps onto a second line on small screens
         for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo,
-                  self.ext_combo, self.tile_combo, self.reset_btn):
+                  self.ext_combo, self.tile_combo, self.adult_combo, self.reset_btn):
             row.addWidget(w)
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
@@ -1314,6 +1323,16 @@ class MainWindow(QMainWindow):
         row.addWidget(self.sort_combo)
         lay.addWidget(holder)
         return bar
+
+    def _adult_changed(self):
+        # kept between sessions and left alone by "Reset filters": it is a preference
+        self.settings["adult_filter"] = self.adult_combo.currentData()
+        save_settings(self.settings)
+        self.refresh()
+
+    def mark_adult_rows(self, rows, adult):
+        self.index.set_adult([r.id for r in rows], adult)
+        self.refresh()
 
     def reset_filters(self):
         for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.fit_combo,
@@ -2075,7 +2094,7 @@ class MainWindow(QMainWindow):
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"],
-            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(),
+            tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         if self.group_combo.currentData() == "products":
             ids = getattr(rows, "ids", None)
@@ -2160,6 +2179,10 @@ class MainWindow(QMainWindow):
         menu.addAction("Copy asset name", lambda: QApplication.clipboard().setText(
             "\n".join(x.name for x in rows)))
         menu.addSeparator()
+        am = menu.addMenu("Adult content")
+        am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
+        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
+        am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))

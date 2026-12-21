@@ -226,6 +226,11 @@ class Index:
         # a library that holds the same files as another one (a backup, a server copy)
         if "mirror_of" not in {r[1] for r in self.conn.execute("PRAGMA table_info(libraries)")}:
             self.conn.execute("ALTER TABLE libraries ADD COLUMN mirror_of INTEGER")
+        # adult (18+) content: a guess from words (assets.adult), overruled per item (user_data.adult)
+        if "adult" not in {r[1] for r in self.conn.execute("PRAGMA table_info(assets)")}:
+            self.conn.execute("ALTER TABLE assets ADD COLUMN adult INTEGER DEFAULT 0")
+        if "adult" not in cols:
+            self.conn.execute("ALTER TABLE user_data ADD COLUMN adult INTEGER")
         self.conn.commit()
 
     def checkpoint(self) -> None:
@@ -382,7 +387,9 @@ class Index:
                 self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _gone)")
                 self.conn.executemany("DELETE FROM assets WHERE id=?", gone)
             self.conn.executemany(
-                "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "INSERT OR REPLACE INTO assets (id, library_id, type, subtype, name, dir, primary_path, "
+                "files, maps, formats, exts, preview, resolution, size, mtime, meta, added) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
             self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
             had = {r[0] for r in self.conn.execute(
@@ -396,7 +403,44 @@ class Index:
         for i, in gone + changed:
             self._json_cache.pop(i, None)
         self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
+        self.mark_adult(lib_id)
         return len(seen)
+
+    def mark_adult(self, lib_id: int) -> int:
+        """Work out which items of a library are adult content (see adult.py). Kept apart
+        from the scan result, so it never counts as a change. Returns how many are."""
+        from .adult import mark
+        lib = self.conn.execute("SELECT path FROM libraries WHERE id=?", (lib_id,)).fetchone()
+        n = len((lib["path"] if lib else "").rstrip("\\/")) + 1
+        items, was = [], {}
+        for r in self.conn.execute(
+                "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
+                "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
+                "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?", (lib_id,)):
+            items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
+            was[r[0]] = 1 if r[8] else 0
+        adult = mark(items)
+        diff = [(1 if i in adult else 0, i) for i, w in was.items() if w != (1 if i in adult else 0)]
+        if diff:
+            with self.conn:
+                self.conn.executemany("UPDATE assets SET adult=? WHERE id=?", diff)
+            self._stamp_now = ""
+        return len(adult)
+
+    def set_adult(self, asset_ids, adult: bool | None) -> None:
+        """The user's own word on an item: adult, not adult, or None for the app's guess."""
+        if isinstance(asset_ids, str):
+            asset_ids = [asset_ids]
+        with self.conn:
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET adult=? WHERE asset_id=?",
+                                  (None if adult is None else int(bool(adult)), aid))
+
+    def adult_count(self) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+            "WHERE COALESCE(u.adult, a.adult, 0) = 1").fetchone()[0]
 
     def _parsed(self, r: sqlite3.Row):
         """JSON columns, decoded once per asset version (refreshes re-use them)."""
@@ -429,7 +473,8 @@ class Index:
                sort: str = "name", limit: int = 1000000, collection_id: int | None = None,
                dir_prefix: str | None = None, tileable: bool | None = None,
                works_with: str | None = None, figure: str | None = None,
-               lazy: bool = False, hide_copies: bool = False) -> list[Row]:
+               lazy: bool = False, hide_copies: bool = False,
+               adult: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py).
 
         ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
@@ -468,6 +513,8 @@ class Index:
         ww = q.works_with or works_with
         if ww:
             where.append(WORKS_WITH_SQL[ww])
+        if adult in ("hide", "only"):     # None shows everything
+            where.append("COALESCE(u.adult, a.adult, 0) = %d" % (adult == "only"))
         tile = q.tileable if q.tileable is not None else tileable
         if tile is not None:
             where.append("a.id IN (SELECT asset_id FROM asset_props WHERE tileable = ?)")
@@ -580,10 +627,16 @@ class Index:
                 return got.split(" ") if got else []
             # The start view (everything, by name) is the same list until a scan writes
             # something, so it is kept like the sidebar counts instead of sorted again.
-            plain = (len(where) == (1 if hide_copies and q.copies is None else 0)
+            by_adult = adult in ("hide", "only")
+            plain = (len(where) == (1 if hide_copies and q.copies is None else 0) + by_adult
                      and len(args) == 1 and limit >= 1000000
                      and sort in ("name", "newest", "size", "type"))
-            return LazyRows(self, self._cached("ids|%s|%d" % (sort, bool(where)), run) if plain else run())
+            key = "ids|%s|%d" % (sort, len(where) > by_adult)
+            if by_adult:     # the user's own marks change this list without a scan
+                key += "|%s|%s" % (adult, "-".join(str(x) for x in self.conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(adult), 0), COALESCE(SUM(rowid * (adult + 1)), 0) "
+                    "FROM user_data WHERE adult IS NOT NULL").fetchone()))
+            return LazyRows(self, self._cached(key, run) if plain else run())
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
 
     def get_many(self, ids: list[str]) -> list[Row]:

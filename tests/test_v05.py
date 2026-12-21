@@ -812,3 +812,42 @@ def test_card_title_number_names():
     assert card_title("01", None) == "01"
     assert card_title("Breast Shape", "Anything") == "Breast Shape"
     assert card_title("007 Adult Animation", "X") == "007 Adult Animation"
+
+
+def test_adult_words():
+    from assetloom.adult import is_adult as a, mark
+    assert a("AdultDazAnimation") and a("Golden Palace G8F") and a("x", "Renderotica")
+    assert a("People/Genesis 9/Poses/Nude Beach/01.duf")
+    for ok in ("Essex House", "Cocktail Dress", "Breast Shape", "Analog Clock", "Titan Assets",
+               "MUA Full Look 017 Orange Nude", "Flats Acc Strap Only"):
+        assert not a(ok), ok
+    # a pack where most items say so marks the plainly named ones in it too
+    items = [("a%d" % i, "People/G9/Poses/Vendor/Pack/Sex pose %d.duf" % i) for i in range(4)]
+    items += [("b%d" % i, "People/G9/Poses/Vendor/Pack/0%d.duf" % i) for i in range(3)]
+    items += [("c%d" % i, "People/G9/Poses/Other/Walk/0%d.duf" % i) for i in range(6)]
+    got = mark(items)
+    assert {"a0", "b0", "b2"} <= got and not any(i.startswith("c") for i in got)
+
+
+def test_adult_filter(tmp_path):
+    import os
+    from assetloom.db import Index
+    root = tmp_path / "lib"
+    for rel in ("People/Genesis 9/Poses/V/Sex Poses/one.duf", "People/Genesis 9/Poses/V/Walk/two.duf",
+                "People/Genesis 9/Poses/V/Walk/three.duf"):
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('{"asset_info":{"type":"preset_pose"}}')
+    ix = Index(str(tmp_path / "db.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    names = lambda mode: sorted(r.name.lower() for r in ix.search(adult=mode, lazy=True))
+    assert names(None) == ["one", "three", "two"]
+    assert names("hide") == ["three", "two"] and names("only") == ["one"]
+    two = [r for r in ix.search() if r.name.lower() == "two"][0]
+    ix.set_adult(two.id, True)
+    assert names("only") == ["one", "two"] and names("hide") == ["three"]
+    ix.set_adult(two.id, None)
+    assert names("only") == ["one"]
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert ix.last_diff == 0 and names("only") == ["one"]

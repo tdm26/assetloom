@@ -1,8 +1,15 @@
-# AssetLoom 0.7.5
+# AssetLoom 0.7.6
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.7.6
+
+- **Adult content filter** beside the other filters: "Content: All", "Hide adult content" or "Only adult content". The choice is remembered between sessions and "Reset filters" leaves it alone.
+- Adult items are recognised from the words in their name, folder, product, store and category. A product or vendor folder where at least half the items are adult counts as adult as a whole, so poses named only "01" inside an adult pack are caught too.
+- It is a guess from words, so it can miss items or catch one wrongly. Right-click an item (or a selection) > **Adult content** to mark it as adult or not adult yourself; your mark always wins.
+- The library is read once more after this update to fill this in (about a minute and a half on a 250,000-item library). Sidebar counts are not changed by the filter.
 
 ## New in 0.7.5
 
