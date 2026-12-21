@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
                                QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle,
                                QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
+                               QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, applog, bridge, config, fileops, missing, picfix, render, services, sync, thumbs
@@ -282,28 +283,295 @@ class RenderWorker(QThread):
                                     shape=self.shape)
 
 
-class MissingWorker(QThread):
-    """Reads DAZ items and looks up the files each one needs (see missing.py)."""
-    batch = Signal(list)           # [(asset id, result, file time)]
+class PackWorker(QThread):
+    """Counts morph packs' files, or parks / restores packs, off the UI thread."""
+    measured = Signal(object)
+    moved = Signal(object, str)          # pack, error text ("" when fine)
     progress = Signal(int, int)
 
-    def __init__(self, todo, roots):
+    def __init__(self, packs, vault, mode="measure"):
         super().__init__()
-        self.todo, self.roots = list(todo), list(roots)
+        self.packs, self.vault, self.mode = list(packs), vault, mode
         self._stop = False
 
     def stop(self):
         self._stop = True
 
     def run(self):
-        from .. import missing
+        from .. import morphpacks
+        for i, p in enumerate(self.packs):
+            if self._stop:
+                break
+            try:
+                if self.mode == "measure":
+                    self.measured.emit(morphpacks.measure(p, self.vault))
+                else:
+                    (morphpacks.park if self.mode == "park" else morphpacks.restore)(p, self.vault)
+                    self.moved.emit(p, "")
+            except Exception as e:
+                if self.mode != "measure":
+                    self.moved.emit(p, str(e))
+            self.progress.emit(i + 1, len(self.packs))
+
+
+class MorphPacksDialog(QDialog):
+    """Park the morph packs you are not using so figures load faster; restore them any time."""
+
+    COLS = ("Pack", "By", "Figure", "State", "Files", "Size")
+
+    def __init__(self, win):
+        super().__init__(win)
+        from .. import morphpacks
+        self.mp, self.win = morphpacks, win
+        self.setWindowTitle("Morph packs")
+        self.resize(940, 640)
+        self.packs, self.worker, self.counter = [], None, None
+        v = QVBoxLayout(self)
+        note = QLabel("DAZ Studio reads every installed morph each time a figure loads. Park the packs you "
+                      "are not using and figures load faster. A parked pack is moved to a vault folder "
+                      "next to your library, never deleted, and AssetLoom brings it back when you send "
+                      "something that needs it.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        top = QHBoxLayout()
+        self.lib = QComboBox()
+        for lib, vault in win.morph_vaults():
+            self.lib.addItem(lib, (lib, vault))
+        self.fig = QComboBox()
+        self.state = QComboBox()
+        for label, key in (("All packs", ""), ("Installed", "in"), ("Parked", "out")):
+            self.state.addItem(label, key)
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("Search packs and vendors")
+        self.find.setClearButtonEnabled(True)
+        for wdg, stretch in ((self.lib, 2), (self.fig, 1), (self.state, 0), (self.find, 2)):
+            top.addWidget(wdg, stretch)
+        v.addLayout(top)
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.setSortingEnabled(True)
+        v.addWidget(self.table, 1)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.setVisible(False)
+        v.addWidget(self.bar)
+        row = QHBoxLayout()
+        self.b_park = QPushButton("Park selected")
+        self.b_back = QPushButton("Restore selected")
+        self.b_all = QPushButton("Restore everything")
+        self.b_sml = QPushButton("Open Smart Morph Loader")
+        self.b_sml.setVisible(bool(morphpacks.find_manager(win.settings)))
+        self.auto = QComboBox()
+        for label, key in (("Ask before restoring a parked pack", "ask"),
+                           ("Restore parked packs without asking", "always"),
+                           ("Never restore when sending", "never")):
+            self.auto.addItem(label, key)
+        self.auto.setCurrentIndex(max(0, self.auto.findData(win.settings.get("morph_auto_restore", "ask"))))
+        self.auto.setToolTip("What Send to DAZ does when the item needs a parked pack")
+        close = QPushButton("Close")
+        for b in (self.b_park, self.b_back, self.b_all, self.b_sml):
+            row.addWidget(b)
+        row.addStretch(1)
+        row.addWidget(self.auto)
+        row.addWidget(close)
+        v.addLayout(row)
+        self.b_park.clicked.connect(lambda: self.move_selected("park"))
+        self.b_back.clicked.connect(lambda: self.move_selected("restore"))
+        self.b_all.clicked.connect(self.restore_all)
+        self.b_sml.clicked.connect(self.open_manager)
+        close.clicked.connect(self.accept)
+        self.auto.currentIndexChanged.connect(self._save_auto)
+        self.lib.currentIndexChanged.connect(self.reload)
+        for c in (self.fig, self.state):
+            c.currentIndexChanged.connect(self.refill)
+        self.find.textChanged.connect(self.refill)
+        self.table.itemSelectionChanged.connect(self._buttons)
+        self.reload()
+
+    # -- data
+    def vault(self) -> str:
+        d = self.lib.currentData()
+        return d[1] if d else ""
+
+    def reload(self):
+        self._stop_workers()
+        d = self.lib.currentData()
+        self.packs = self.mp.list_packs(d[0], d[1]) if d else []
+        cur = self.fig.currentData()
+        self.fig.blockSignals(True)
+        self.fig.clear()
+        self.fig.addItem("All figures", "")
+        for f in sorted({p.figure for p in self.packs}):
+            self.fig.addItem(f, f)
+        self.fig.setCurrentIndex(max(0, self.fig.findData(cur)))
+        self.fig.blockSignals(False)
+        self.refill()
+        self.counter = PackWorker(self.packs, self.vault(), "measure")
+        self.counter.measured.connect(self._measured)
+        self.counter.finished.connect(self._summary)
+        self.counter.start()
+
+    def shown(self):
+        fig, st, q = self.fig.currentData(), self.state.currentData(), self.find.text().strip().lower()
+        return [p for p in self.packs
+                if (not fig or p.figure == fig)
+                and (not st or p.parked == (st == "out"))
+                and (not q or q in p.product.lower() or q in p.vendor.lower())]
+
+    def refill(self):
+        rows = self.shown()
+        t = self.table
+        t.setSortingEnabled(False)
+        t.setRowCount(len(rows))
+        self._row = {}
+        for i, p in enumerate(rows):
+            first = QTableWidgetItem(p.product)
+            first.setData(Qt.UserRole, p)
+            t.setItem(i, 0, first)
+            t.setItem(i, 1, QTableWidgetItem(p.vendor))
+            t.setItem(i, 2, QTableWidgetItem(p.figure))
+            self._row[p.key] = first
+            for c in (3, 4, 5):
+                t.setItem(i, c, QTableWidgetItem(""))
+            self._paint(p)
+        t.setSortingEnabled(True)
+        self._summary()
+        self._buttons()
+
+    def _paint(self, p):
+        first = self._row.get(p.key)
+        if first is None:
+            return
+        r = first.row()
+        st = self.table.item(r, 3)
+        st.setText("Parked" if p.parked else ("Always installed" if p.protected else "Installed"))
+        st.setForeground(QColor("#e0a040" if p.parked else ("#999999" if p.protected else "#77cc77")))
+        if p.files >= 0:
+            for c, val, text in ((4, p.files, _n(p.files)), (5, p.size, human_size(p.size))):
+                it = self.table.item(r, c)
+                it.setData(Qt.DisplayRole, text)
+                it.setData(Qt.UserRole, val)
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+    def _measured(self, p):
+        self._paint(p)
+
+    def _summary(self):
+        ins = [p for p in self.packs if not p.parked]
+        out = [p for p in self.packs if p.parked]
+        files = sum(max(p.files, 0) for p in ins)
+        counting = any(p.files < 0 for p in self.packs)
+        self.info.setText(
+            "%s packs: %s installed, %s parked. DAZ Studio reads %s morph files from the installed packs%s. "
+            "Vault: %s" % (_n(len(self.packs)), _n(len(ins)), _n(len(out)), _n(files),
+                           " (still counting)" if counting else "", self.vault()))
+
+    def selected(self):
+        return [self.table.item(i.row(), 0).data(Qt.UserRole)
+                for i in self.table.selectionModel().selectedRows()]
+
+    def _buttons(self):
+        sel = self.selected()
+        busy = self.worker is not None
+        self.b_park.setEnabled(not busy and any(not p.parked and not p.protected for p in sel))
+        self.b_back.setEnabled(not busy and any(p.parked for p in sel))
+        self.b_all.setEnabled(not busy and any(p.parked for p in self.packs))
+
+    def _save_auto(self):
+        self.win.settings["morph_auto_restore"] = self.auto.currentData()
+        config.save(self.win.settings)
+
+    # -- moving
+    def move_selected(self, mode):
+        sel = self.selected()
+        todo = [p for p in sel if (p.parked if mode == "restore" else not p.parked and not p.protected)]
+        self.run_move(todo, mode)
+
+    def restore_all(self):
+        self.run_move([p for p in self.packs if p.parked], "restore")
+
+    def run_move(self, todo, mode):
+        if not todo or self.worker is not None:
+            return
+        if mode == "park" and len(todo) > 1:
+            if QMessageBox.question(
+                    self, APP_NAME, "Park %d morph packs?\n\nThey are moved to\n%s\nand can be restored "
+                    "any time. Figures already loaded in DAZ Studio keep their morphs until the scene "
+                    "is reloaded." % (len(todo), self.vault())) != QMessageBox.Yes:
+                return
+        self._errors = []
+        self.bar.setRange(0, len(todo))
+        self.bar.setValue(0)
+        self.bar.setVisible(True)
+        self.worker = w = PackWorker(todo, self.vault(), mode)
+        w.moved.connect(self._moved)
+        w.progress.connect(lambda a, b: self.bar.setValue(a))
+        w.finished.connect(self._move_done)
+        self._buttons()
+        w.start()
+
+    def _moved(self, p, err):
+        if err:
+            self._errors.append("%s: %s" % (p.product, err))
+        self._paint(p)
+
+    def _move_done(self):
+        self.worker = None
+        self.bar.setVisible(False)
+        self.refill()
+        self.win.morph_packs_changed()
+        if self._errors:
+            QMessageBox.warning(self, APP_NAME, "Some packs could not be moved:\n\n" + "\n".join(self._errors[:12]))
+
+    def open_manager(self):
+        exe = self.mp.find_manager(self.win.settings)
+        if exe:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(exe))
+
+    def _stop_workers(self):
+        for w in (self.counter, self.worker):
+            if w is not None:
+                w.stop()
+                w.wait(4000)
+        self.counter = None
+
+    def done(self, r):
+        if self.worker is not None:      # a move is running: let it finish first
+            self.worker.wait()
+        self._stop_workers()
+        super().done(r)
+
+
+class MissingWorker(QThread):
+    """Reads DAZ items and looks up the files each one needs (see missing.py)."""
+    batch = Signal(list)           # [(asset id, result, file time)]
+    progress = Signal(int, int)
+
+    def __init__(self, todo, roots, vaults=()):
+        super().__init__()
+        self.todo, self.roots, self.vaults = list(todo), list(roots), list(vaults)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        from .. import missing, morphpacks
         res = missing.Resolver(self.roots)
+        parked = morphpacks.Parked(self.vaults)
         out, last = [], time.time()
         for i, (aid, path) in enumerate(self.todo):
             if self._stop:
                 break
             try:
-                out.append((aid, missing.check_file(path, res), os.path.getmtime(path)))
+                out.append((aid, missing.check_file(path, res, parked), os.path.getmtime(path)))
             except Exception:
                 # unreadable now (drive asleep, broken file): left unchecked, tried again later
                 pass
@@ -1357,6 +1625,7 @@ class MainWindow(QMainWindow):
         self._act(t, "Check for missing files: whole library", lambda: self.start_missing_check(True))
         self._act(t, "Stop checking for missing files", self.stop_missing_check)
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
         self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
                   QKeySequence("Ctrl+Shift+F"))
@@ -1808,12 +2077,19 @@ class MainWindow(QMainWindow):
         if studio:
             note = ("<br><span style='color:#999'>Not checked: %s, which comes with DAZ Studio itself and "
                     "is not part of a product.</span>" % _h.escape(", ".join(studio[:3])))
+        for g in missing.parked_groups(res.get("needs") or []):
+            note += ("<br><span style='color:#e0a040'><b>Parked morph pack:</b> %s by %s (%d file%s).</span> "
+                     "<a style='color:#8ab4f8' href='assetloom:restore'>Restore it now</a>"
+                     % (_h.escape(g["product"]), _h.escape(g["vendor"]), len(g["files"]),
+                        "" if len(g["files"]) == 1 else "s"))
         real = missing.real_groups(res.get("needs") or [])
         if not res.get("n") or not real:
-            n_ok = res.get("refs", 0) - len(studio)
+            n_ok = res.get("refs", 0) - len(studio) - sum(
+                len(g["files"]) for g in missing.parked_groups(res.get("needs") or []))
             return (("<span style='color:#7c7'>Complete: all %d product files this item needs are installed.</span>"
                      % n_ok) if n_ok > 0 else
-                    "<span style='color:#999'>This item does not need other files.</span>") + note
+                    ("" if missing.parked_groups(res.get("needs") or []) else
+                     "<span style='color:#999'>This item does not need other files.</span>")) + note
         res = dict(res, needs=real, n=sum(len(g["files"]) for g in real))
         sure = any(g.get("kind") != "file" for g in res["needs"])
         out = ["<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
@@ -1872,7 +2148,8 @@ class MainWindow(QMainWindow):
             self._miss_result = res
             self.d_miss.setText(self._missing_html(res))
             self.b_miss_copy.setEnabled(bool(res["n"] and missing.real_groups(res["needs"])))
-            if res["n"] and self._miss_fresh.get(r.id, 0) < time.time() - 20:
+            if (res["n"] or missing.parked_groups(res["needs"])) \
+                    and self._miss_fresh.get(r.id, 0) < time.time() - 20:
                 # look again: the product may have been installed since
                 self._miss_fresh[r.id] = time.time()
                 if len(self._miss_fresh) > 500:
@@ -1885,7 +2162,7 @@ class MainWindow(QMainWindow):
             return
         if force:
             self.d_miss.setText(self._missing_html(None))
-        w = MissingWorker([(r.id, r.primary_path)], self.missing_roots())
+        w = MissingWorker([(r.id, r.primary_path)], self.missing_roots(), self.morph_vaults())
         self._miss_jobs[r.id] = w
         w.batch.connect(self._missing_batch)
         w.finished.connect(lambda aid=r.id: self._miss_jobs.pop(aid, None))
@@ -1918,6 +2195,101 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("Copied the list of missing files", 4000)
 
+    def _missing_link(self, href: str):
+        if href.startswith("assetloom:restore"):
+            r = self.current
+            if r is not None and self.restore_parked_for([r], ask=False):
+                self._check_missing_current(force=True)
+        else:
+            QDesktopServices.openUrl(QUrl(href))
+
+    # ---- morph packs
+    def morph_vaults(self):
+        """(library, vault folder) for each DAZ content library."""
+        from .. import morphpacks
+        return morphpacks.vaults_for(self.daz_library_roots(), self.settings)
+
+    def show_morph_packs(self):
+        if not self.morph_vaults():
+            QMessageBox.information(self, APP_NAME, "Add a DAZ content library first.")
+            return
+        MorphPacksDialog(self).exec()
+
+    def morph_packs_changed(self):
+        """Packs were parked or restored: look again at the items flagged as missing files."""
+        self._miss_fresh.clear()
+        if self.current is not None:
+            self._show_missing(self.current)
+            self._check_missing_current(force=True)
+        try:
+            self._recheck_flagged()
+        except Exception:
+            pass
+
+    def restore_parked_for(self, rows, ask=True) -> bool:
+        """Before sending to DAZ Studio: bring back the parked morph packs these items need.
+        Returns False when the user cancelled the send."""
+        from .. import morphpacks
+        mode = self.settings.get("morph_auto_restore", "ask") if ask else "always"
+        if mode == "never":
+            return True
+        parked = morphpacks.Parked(self.morph_vaults())
+        if not parked:
+            return True
+        need = {}
+        for r in rows:
+            if r is None or not r.primary_path.lower().endswith(missing.CHECKABLE):
+                continue
+            try:
+                for p in morphpacks.parked_for(missing.references(r.primary_path), parked):
+                    need.setdefault(p.key, p)
+            except Exception:
+                pass
+        if not need:
+            return True
+        packs = list(need.values())
+        names = "\n".join("  %s by %s" % (p.product, p.vendor) for p in packs[:10])
+        if len(packs) > 10:
+            names += "\n  ... and %d more" % (len(packs) - 10)
+        if mode == "ask":
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setIcon(QMessageBox.Question)
+            box.setText("This needs %s that %s parked:\n\n%s\n\nRestore %s now so DAZ Studio can load it?" % (
+                "a morph pack" if len(packs) == 1 else "%d morph packs" % len(packs),
+                "is" if len(packs) == 1 else "are", names, "it" if len(packs) == 1 else "them"))
+            yes = box.addButton("Restore", QMessageBox.AcceptRole)
+            always = box.addButton("Always restore", QMessageBox.AcceptRole)
+            skip = box.addButton("Send without", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec()
+            hit = box.clickedButton()
+            if hit is skip:
+                return True
+            if hit is always:
+                self.settings["morph_auto_restore"] = "always"
+                config.save(self.settings)
+            elif hit is not yes:
+                return False
+        errors, done = [], 0
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for p in packs:
+                try:
+                    morphpacks.restore(p, parked.vault_for(p))
+                    done += 1
+                    applog.log("restored parked morph pack %s / %s" % (p.vendor, p.product))
+                except Exception as e:
+                    errors.append("%s: %s" % (p.product, e))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "Could not restore:\n\n" + "\n".join(errors[:10]))
+        if done:
+            self.statusBar().showMessage("Restored %d parked morph pack%s." % (done, "" if done == 1 else "s"), 6000)
+            self.morph_packs_changed()
+        return True
+
     def missing_roots(self):
         """Where a DAZ item's files can be: the content libraries, and DAZ Studio's own program
         folder, which holds the files that come with DAZ Studio itself (/resources/...)."""
@@ -1944,7 +2316,7 @@ class MainWindow(QMainWindow):
                 "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
         if not todo:
             return
-        self.missing_worker = w = MissingWorker(todo, self.missing_roots())
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
         w.batch.connect(self._missing_batch)
         w.finished.connect(lambda: applog.log("missing files: looked again at %d flagged items, %d still missing files"
                                               % (len(todo), len(self.model.missing_ids))))
@@ -1965,7 +2337,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Everything here is checked already: %s items, %s with missing files"
                                          % (_n(done), _n(bad)), 8000)
             return
-        self.missing_worker = w = MissingWorker(todo, self.missing_roots())
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
         w.batch.connect(self._missing_batch)
         w.progress.connect(lambda i, n: self.statusBar().showMessage(
             "Checking for missing files: %s of %s" % (_n(i), _n(n))))
@@ -2147,7 +2519,7 @@ class MainWindow(QMainWindow):
         self.d_miss.setWordWrap(True)
         self.d_miss.setTextFormat(Qt.RichText)
         self.d_miss.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        self.d_miss.setOpenExternalLinks(True)
+        self.d_miss.linkActivated.connect(self._missing_link)
         lay.addWidget(self.d_miss)
         mrow = QHBoxLayout()
         self.b_miss_copy = QPushButton("Copy list")
@@ -3178,6 +3550,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, {
                 "blender": "Blender can't open this asset type.",
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
+            return
+        if host == "daz" and not self.restore_parked_for(ok):
             return
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
                 "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \

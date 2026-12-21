@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.14
+- **Morph packs** (Tools > Morph packs): park the morph packs you are not using so figures load faster in DAZ Studio, and restore them any time. Parked packs are moved to a vault folder beside the library, never deleted. The vault has the same layout and journal as Smart Morph Loader (`SmartMorphLoader_Disabled`), so both tools see the same parked packs.
+- AssetLoom knows what is parked: an item that needs a parked pack says so in its details (with "Restore it now") instead of being flagged as missing files.
+- **Send to DAZ** checks first: if the item needs a parked pack it asks to restore it (or restores without asking, your choice), then sends.
+
 ## New in 0.8.13
 
 - **DAZ Studio 6: new script "AssetLoom Listener (stay running)".** In DAZ Studio 6 the normal Listener stops watching when its script ends, so Send to DAZ only loaded when the Listener was run again. The new script keeps running in the background (DAZ Studio stays usable) and loads what you send right away. Run it again to stop it.

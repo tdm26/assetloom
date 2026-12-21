@@ -122,16 +122,28 @@ def needs(missing: list[str]) -> list[dict]:
     return sorted(groups.values(), key=lambda g: (-len(g["files"]), g["product"].lower()))
 
 
-def check_file(path: str, resolver: Resolver) -> dict:
-    """{'refs': files needed, 'missing': [paths not found], 'needs': grouped by product}."""
+def check_file(path: str, resolver: Resolver, parked=None) -> dict:
+    """{'refs': files needed, 'missing': [paths not found], 'needs': grouped by product}.
+    ``parked`` (morphpacks.Parked): files in a parked morph pack are noted, not missing."""
     refs = references(path)
     absent = [r for r in refs if not resolver.exists(r)]
+    held: dict[str, dict] = {}
+    if parked:
+        rest = []
+        for r in absent:
+            pk = parked.find(r)
+            if pk is None:
+                rest.append(r)
+            else:
+                held.setdefault(pk.key, {"vendor": pk.vendor, "product": pk.product, "kind": PARKED,
+                                         "rel": pk.rel, "library": pk.library, "files": []})["files"].append(r)
+        absent = rest
     # /resources/... names a file that comes with DAZ Studio itself, not with a product: even a
     # vendor's own presets name such files. Not finding one in the content libraries says
     # nothing about the item, so it is noted but not counted as missing.
     studio = [r for r in absent if is_studio_file(r)]
     missing = [r for r in absent if not is_studio_file(r)]
-    groups = needs(missing)
+    groups = needs(missing) + list(held.values())
     if studio:
         groups.append({"vendor": "", "product": "", "kind": STUDIO, "files": studio})
     if any(g["kind"] == "file" for g in groups):
@@ -146,6 +158,7 @@ def check_file(path: str, resolver: Resolver) -> dict:
 
 
 STUDIO = "comes with DAZ Studio"
+PARKED = "parked morph pack"
 
 
 def is_studio_file(rel: str) -> bool:
@@ -154,17 +167,22 @@ def is_studio_file(rel: str) -> bool:
 
 def real_groups(groups) -> list:
     """The groups that count as missing (not the files that come with DAZ Studio itself)."""
-    return [g for g in groups if g.get("kind") != STUDIO
+    return [g for g in groups if g.get("kind") not in (STUDIO, PARKED)
             and not (g.get("kind") == "file" and all(is_studio_file(f) for f in g["files"]))]
 
 
 def studio_files(groups) -> list:
-    return [f for g in groups if g not in real_groups(groups) for f in g["files"]]
+    return [f for g in groups if g not in real_groups(groups) and g.get("kind") != PARKED
+            for f in g["files"]]
+
+
+def parked_groups(groups) -> list:
+    return [g for g in groups if g.get("kind") == PARKED]
 
 
 def lookup(group: dict):
     """(product, vendor, sure) to search for, or None when nothing tells which product it is."""
-    if group.get("kind") == STUDIO:
+    if group.get("kind") in (STUDIO, PARKED):
         return None
     if group.get("kind") != "file" and group.get("product"):
         return group["product"], group.get("vendor", ""), True
@@ -179,6 +197,8 @@ def describe(group: dict) -> str:
     n = len(group["files"])
     if group.get("kind") == STUDIO:
         return "Comes with DAZ Studio, not checked (%d)" % n
+    if group.get("kind") == PARKED:
+        return "Parked morph pack: %s by %s (%d files)" % (group["product"], group["vendor"], n)
     if group.get("kind") == "file":
         look = lookup(group)
         return "Files outside any product folder (%d missing%s)" % (
