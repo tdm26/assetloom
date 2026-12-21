@@ -1518,7 +1518,7 @@ class MainWindow(QMainWindow):
         self.folder_search = QLineEdit(placeholderText="Search folder...")
         self.folder_search.setClearButtonEnabled(True)
         self.folder_search.setFixedWidth(200)
-        self.folder_search.textChanged.connect(lambda: self.search_timer.start())
+        self.folder_search.textChanged.connect(lambda: self.search_timer.start(180))
         top.addWidget(self.folder_search)
         lay.addLayout(top)
         self.type_combo = QComboBox()
@@ -1780,6 +1780,9 @@ class MainWindow(QMainWindow):
         # jumps back to Local so the results are actually visible
         if text and self.stack.currentIndex() != 0:
             self.show_page(0)
+        # one letter matches most of a big library and takes seconds to list: give the second
+        # letter time to arrive before searching
+        self.search_timer.setInterval(900 if len(text.strip()) == 1 else 180)
         self.search_timer.start()
 
     def show_page(self, i: int):
