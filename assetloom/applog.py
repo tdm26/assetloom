@@ -35,15 +35,20 @@ def log(msg: str) -> None:
 
 
 @contextmanager
-def timed(what: str, slow: float = SLOW_SECONDS):
-    """Log ``what`` when it takes longer than ``slow`` seconds."""
+def timed(what, slow: float = SLOW_SECONDS):
+    """Log ``what`` (text, or a function that gives it afterwards) when it takes longer
+    than ``slow`` seconds."""
     t = time.perf_counter()
     try:
         yield
     finally:
         took = time.perf_counter() - t
         if took >= slow:
-            log("slow %.1fs  %s" % (took, what))
+            try:
+                note = what() if callable(what) else what
+            except Exception:
+                note = "?"
+            log("slow %.1fs  %s" % (took, note))
 
 
 def install_excepthook() -> None:

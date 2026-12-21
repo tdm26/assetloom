@@ -2362,8 +2362,27 @@ class MainWindow(QMainWindow):
         self.settings["thumb_size"] = v
 
     def refresh(self):
-        with applog.timed("refresh"):
+        with applog.timed(lambda: "refresh  " + self._view_note()):
             return self._refresh()
+
+    def _view_note(self) -> str:
+        """What the list was showing, for the log: which filters, not what was typed."""
+        bits = ["%d rows" % self.model.rowCount(), "sort " + str(self.sort_combo.currentData())]
+        if self.group_combo.currentData() == "products":
+            bits.append("products")
+        for name, combo in (("works", self.app_combo), ("type", self.type_combo), ("fits", self.fit_combo),
+                            ("category", self.cat_combo), ("ext", self.ext_combo), ("tiling", self.tile_combo),
+                            ("adult", self.adult_combo)):
+            if combo.currentData() is not None:
+                bits.append("%s=%s" % (name, combo.currentData()))
+        if self.search.text().strip():
+            bits.append("search (%d chars)" % len(self.search.text().strip()))
+        if self.folder_search.text().strip():
+            bits.append("folder search")
+        kind = (self.filter or {}).get("kind") if isinstance(self.filter, dict) else None
+        if kind:
+            bits.append("view " + str(kind))
+        return ", ".join(bits)
 
     def _refresh(self):
         """Top search box searches everything; the folder box searches inside the
