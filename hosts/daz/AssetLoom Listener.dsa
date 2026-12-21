@@ -12,6 +12,8 @@
 	}
 	var timer = new DzTimer(MainWindow);
 	try { App.assetLoomTimer = timer; } catch (e1) { }
+	var ticks = 0;
+	var started = (new Date()).getTime();
 	timer.objectName = "AssetLoomListenerTimer";
 	timer.interval = 1500;
 	timer.singleShot = false;
@@ -19,9 +21,17 @@
 	connect(timer, "timeout()", function () {
 		if (busy) { return; }
 		busy = true;
+		ticks++;
+		// Written once, a few seconds after this script ended: proof that the timer outlives the
+		// script in this DAZ Studio version. If the line never appears, use "AssetLoom Listener
+		// (stay running)" instead.
+		if (ticks == 4) { alLog("listener timer is alive " + Math.round(((new Date()).getTime() - started) / 1000) + " s after start"); }
 		try { alProcessQueue(); } catch (e) { alErr("listener", e); }
 		busy = false;
 	});
+	// Keep the timer and its function reachable after the script ends (DAZ Studio 6 runs each
+	// script in its own scope and would otherwise throw them away).
+	try { (Function("return this")()).assetLoomListener = { timer: timer, tick: function () { return ticks; } }; } catch (e2) { }
 	timer.start();
 	alProcessQueue();
 	alLog("Listener " + AL_VERSION + " started, watching " + alQueueDir());

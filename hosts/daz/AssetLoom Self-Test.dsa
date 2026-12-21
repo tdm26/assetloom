@@ -69,8 +69,9 @@
 				"Bump Strength", "Horizontal Tiles"];
 			var missing = [];
 			for (var i = 0; i < need.length; i++) { if (!m.findProperty(need[i])) { missing.push(need[i]); } }
-			return { ok: missing.length == 0, info: missing.length ? "missing: " + missing.join(", ")
-				+ " (the surface isn't Iray Uber yet; AssetLoom converts it)" : m.getName() };
+			// a surface that is not Iray Uber yet is normal: AssetLoom converts it when it applies a material
+			return { ok: true, info: missing.length ? m.getName() + " is not Iray Uber yet (no "
+				+ missing.join(", ") + "); AssetLoom converts it when you apply a material" : m.getName() };
 		});
 	} else {
 		lines.push("SKIP  Surface checks (select a figure or prop and run again)");

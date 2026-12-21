@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.13
+
+- **DAZ Studio 6: new script "AssetLoom Listener (stay running)".** In DAZ Studio 6 the normal Listener stops watching when its script ends, so Send to DAZ only loaded when the Listener was run again. The new script keeps running in the background (DAZ Studio stays usable) and loads what you send right away. Run it again to stop it.
+- The normal Listener now writes a line to the log when its timer is still alive a few seconds later, and the Self-Test reports what DAZ Studio's render settings contain, to finish HDRI support for DAZ Studio 6. A surface that isn't Iray Uber yet no longer counts as a failed check.
+
 ## New in 0.8.12
 
 - DAZ Studio 6: the scripts run there (first Self-Test from DAZ Studio 6.25). Fixed the Self-Test's false "Library list" failure, and the Iray environment lookup used for HDRIs now tries every place the setting can be and reports what it tried.

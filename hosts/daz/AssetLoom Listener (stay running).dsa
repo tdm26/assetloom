@@ -1,0 +1,58 @@
+// DAZ Script
+// AssetLoom Listener (stay running): for DAZ Studio versions where the normal Listener stops
+// when its script ends (DAZ Studio 6). This script keeps running in the background and loads
+// whatever you send from AssetLoom. DAZ Studio stays usable. Run it again to stop it.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	var beat = alHome() + "/queue/daz.listening";
+	var stop = alHome() + "/queue/daz.stop";
+	function writeFile(path, text) {
+		var f = new DzFile(path);
+		if (f.open(DzFile.WriteOnly | DzFile.Truncate)) { f.write(text); f.close(); return true; }
+		return false;
+	}
+	function readFile(path) {
+		var f = new DzFile(path);
+		if (!f.exists() || !f.open(DzFile.ReadOnly)) { return ""; }
+		var t = f.read(); f.close();
+		return String(t);
+	}
+	function removeFile(path) { try { new DzDir(alHome() + "/queue").remove(path.split("/").pop()); } catch (e) { } }
+	var now = (new Date()).getTime();
+	new DzDir(alHome()).mkpath("queue/daz");
+	var last = parseInt(readFile(beat), 10);
+	if (last && now - last < 6000) {
+		// one is running already: this second run is the off switch
+		writeFile(stop, String(now));
+		alLog("Listener (stay running): asked the running one to stop");
+		MessageBox.information("AssetLoom stopped listening.\n\nRun this script again to start it.", "AssetLoom", "&OK");
+		return;
+	}
+	if (typeof processEvents != "function" || typeof sleep != "function") {
+		alLog("Listener (stay running): processEvents/sleep are not available in this DAZ Studio");
+		MessageBox.information("This DAZ Studio can't keep a script running in the background.\n"
+			+ "Use 'AssetLoom Import Queue' after each Send to DAZ instead.", "AssetLoom", "&OK");
+		return;
+	}
+	removeFile(stop);
+	writeFile(beat, String(now));
+	alLog("Listener (stay running) " + AL_VERSION + " started, watching " + alQueueDir());
+	MessageBox.information("AssetLoom is now listening.\nAssets you send with 'Send to DAZ' will load "
+		+ "into this scene while DAZ Studio is open.\n\nRun this script again to stop it.", "AssetLoom", "&OK");
+	var lastLook = 0, loaded = 0;
+	while (true) {
+		processEvents();
+		sleep(40);
+		var t = (new Date()).getTime();
+		if (t - lastLook < 1500) { continue; }
+		lastLook = t;
+		if (new DzFile(stop).exists()) { break; }
+		writeFile(beat, String(t));
+		try { loaded += alProcessQueue(); } catch (e) { alErr("listener (stay running)", e); }
+	}
+	removeFile(stop);
+	removeFile(beat);
+	alLog("Listener (stay running) stopped after loading " + loaded + " item(s)");
+})();

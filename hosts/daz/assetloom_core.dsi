@@ -122,6 +122,31 @@ function alProp(mat, names) {
 	return null;
 }
 
+function alFindProp(obj, name) {
+	// DAZ Studio 6 does not always find a property by the name DAZ Studio 4 used: try the label too.
+	var p = null;
+	try { p = obj.findProperty(name); } catch (e) { p = null; }
+	if (!p) { try { p = obj.findPropertyByLabel(name); } catch (e2) { p = null; } }
+	return p;
+}
+
+function alDescribe(obj) {
+	// "DzEnvironmentOptions 'Environment Options': Environment Mode, Environment Map, ..." for reports
+	var out = "";
+	try { out += obj.className ? obj.className() : ""; } catch (e) { }
+	try { out += " '" + (obj.getLabel ? obj.getLabel() : obj.name) + "'"; } catch (e1) { }
+	var names = [];
+	try {
+		var n = obj.getNumProperties();
+		for (var i = 0; i < n && i < 14; i++) {
+			var pr = obj.getProperty(i);
+			names.push(pr.name + (pr.getLabel && pr.getLabel() != pr.name ? " (" + pr.getLabel() + ")" : ""));
+		}
+		out += ": " + names.join(", ") + (n > 14 ? ", ... " + n + " in all" : "");
+	} catch (e2) { out += ": properties not readable (" + e2 + ")"; }
+	return out;
+}
+
 function alSetValue(prop, v) {
 	if (!prop) { return; }
 	try { prop.setValue(v); } catch (e) { alLog("could not set " + prop.getLabel() + ": " + e); }
@@ -313,7 +338,7 @@ function alEnvironmentElements() {
 	alEnvNotes = [];
 	function take(obj, from) {
 		try {
-			if (obj && obj.findProperty && obj.findProperty("Environment Map")) {
+			if (obj && alFindProp(obj, "Environment Map")) {
 				for (var k = 0; k < out.length; k++) { if (out[k] === obj) { return; } }
 				out.push(obj);
 				alEnvNotes.push(from + ": found");
@@ -324,7 +349,10 @@ function alEnvironmentElements() {
 		var n = 0;
 		try { n = list ? list.length : 0; } catch (e) { n = 0; }
 		alEnvNotes.push(from + ": " + n + " element(s)");
-		for (var j = 0; j < n; j++) { take(list[j], from + "[" + j + "]"); }
+		for (var j = 0; j < n; j++) {
+			take(list[j], from + "[" + j + "]");
+			alEnvNotes.push(from + "[" + j + "] is " + alDescribe(list[j]));
+		}
 	}
 	try {
 		var nodes = Scene.getNodeList();
@@ -358,11 +386,11 @@ function alSetHdri(asset) {
 	}
 	var tex = App.getImageMgr().getImage(asset.primary);
 	for (var i = 0; i < els.length; i++) {
-		var p = els[i].findProperty("Environment Map");
+		var p = alFindProp(els[i], "Environment Map");
 		try { p.setValue(tex); } catch (e) { try { p.setMap(tex); } catch (e2) { } }
-		var mode = els[i].findProperty("Environment Mode");
+		var mode = alFindProp(els[i], "Environment Mode");
 		if (mode) { alSetValue(mode, 0); }   // Dome and Scene
-		alSetValue(els[i].findProperty("Draw Dome"), true);
+		alSetValue(alFindProp(els[i], "Draw Dome"), true);
 	}
 	return "Environment set to " + asset.name;
 }

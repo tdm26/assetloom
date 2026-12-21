@@ -152,7 +152,7 @@ def test_build_daz_scripts(tmp_path):
                                        home="C:/Users/me/.assetloom")
     names = sorted(os.path.basename(f) for f in files)
     assert names == ["AssetLoom Browser.dsa", "AssetLoom Compatibility Probe.dsa", "AssetLoom Import Queue.dsa",
-                     "AssetLoom Listener.dsa", "AssetLoom Self-Test.dsa",
+                     "AssetLoom Listener (stay running).dsa", "AssetLoom Listener.dsa", "AssetLoom Self-Test.dsa",
                      "AssetLoom Send to Blender.dsa"]
     for f in files:
         text = open(f, encoding="utf-8").read()
