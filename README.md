@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.12
+
+- DAZ Studio 6: the scripts run there (first Self-Test from DAZ Studio 6.25). Fixed the Self-Test's false "Library list" failure, and the Iray environment lookup used for HDRIs now tries every place the setting can be and reports what it tried.
+
 ## New in 0.8.11
 
 - When several DAZ Studio versions are installed, AssetLoom now picks the newest one (DAZ Studio 6 before 4.x) wherever it needs DAZ Studio's folder. Set a different one under Settings > DAZ Studio if you want.

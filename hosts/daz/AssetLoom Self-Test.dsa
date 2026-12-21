@@ -33,7 +33,8 @@
 	});
 	check("Library list for the Browser (daz_index.json)", function () {
 		var idx = alReadJson(alHome() + "/daz_index.json");
-		return { ok: !!(idx && idx.assets), info: idx ? idx.assets.length + " assets" : "missing: rescan in the app" };
+		var list = idx ? (idx.rows || idx.assets) : null;
+		return { ok: !!list, info: list ? list.length + " assets" : "missing: rescan in the app" };
 	});
 	check("JSON parsing", function () { return JSON.parse('{"a":[1]}').a[0] == 1; });
 	check("Log file is writable", function () {
@@ -51,8 +52,10 @@
 	check("Image manager", function () { return !!App.getImageMgr(); });
 	check("Iray environment settings", function () {
 		var els = alEnvironmentElements();
+		for (var q = 0; q < alEnvNotes.length; q++) { alLog("environment: " + alEnvNotes[q]); }
 		return { ok: els.length > 0, info: els.length ? els.length + " found" :
-			"not found: open Render Settings > Environment once" };
+			"not found (only needed for sending HDRIs): open Render Settings > Environment once. Tried: "
+			+ alEnvNotes.join("; ") };
 	});
 	var node = Scene.getPrimarySelection();
 	if (node) {

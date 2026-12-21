@@ -303,18 +303,50 @@ function alLoadModel(asset, o) {
 }
 
 // ------------------------------------------------------------------ hdri
+var alEnvNotes = [];
+
 function alEnvironmentElements() {
+	// The Iray environment (dome, HDRI map) lives on a render settings element. Where that
+	// element is reachable differs between DAZ Studio versions, so every known place is tried
+	// and what each one gave is kept in alEnvNotes for the self-test report.
 	var out = [], i;
-	var nodes = Scene.getNodeList();
-	for (i = 0; i < nodes.length; i++) {
-		if (nodes[i].findProperty("Environment Map")) { out.push(nodes[i]); }
+	alEnvNotes = [];
+	function take(obj, from) {
+		try {
+			if (obj && obj.findProperty && obj.findProperty("Environment Map")) {
+				for (var k = 0; k < out.length; k++) { if (out[k] === obj) { return; } }
+				out.push(obj);
+				alEnvNotes.push(from + ": found");
+			}
+		} catch (e) { alEnvNotes.push(from + ": " + e); }
+	}
+	function takeAll(list, from) {
+		var n = 0;
+		try { n = list ? list.length : 0; } catch (e) { n = 0; }
+		alEnvNotes.push(from + ": " + n + " element(s)");
+		for (var j = 0; j < n; j++) { take(list[j], from + "[" + j + "]"); }
 	}
 	try {
-		var els = App.getRenderMgr().getRenderElementObjects();
-		for (i = 0; i < els.length; i++) {
-			if (els[i].findProperty && els[i].findProperty("Environment Map")) { out.push(els[i]); }
+		var nodes = Scene.getNodeList();
+		for (i = 0; i < nodes.length; i++) { take(nodes[i], "scene node " + nodes[i].getLabel()); }
+	} catch (e0) { alEnvNotes.push("scene nodes: " + e0); }
+	var mgr = null;
+	try { mgr = App.getRenderMgr(); } catch (e1) { alEnvNotes.push("render manager: " + e1); }
+	if (mgr) {
+		try { takeAll(mgr.getRenderElementObjects(), "render manager elements"); }
+		catch (e2) { alEnvNotes.push("render manager elements: " + e2); }
+		var rends = [];
+		try { rends.push(mgr.getActiveRenderer()); } catch (e3) { alEnvNotes.push("active renderer: " + e3); }
+		try { rends.push(mgr.findRenderer("DzIrayRenderer")); } catch (e4) { alEnvNotes.push("Iray renderer: " + e4); }
+		for (i = 0; i < rends.length; i++) {
+			var r = rends[i];
+			if (!r) { continue; }
+			try { takeAll(r.getRenderElementObjects(), "renderer " + i + " elements"); }
+			catch (e5) { alEnvNotes.push("renderer " + i + " elements: " + e5); }
+			try { take(r.getPropertyHolder(), "renderer " + i + " property holder"); }
+			catch (e6) { alEnvNotes.push("renderer " + i + " property holder: " + e6); }
 		}
-	} catch (e) { }
+	}
 	return out;
 }
 
