@@ -18,6 +18,14 @@ from .render import find_blender
 
 
 # ------------------------------------------------------------------ DAZ Studio
+def _daz_rank(exe: str):
+    """Sort key: the DAZ Studio version in the folder name (DAZStudio6 before DAZStudio4),
+    release builds before beta / public builds."""
+    name = os.path.basename(os.path.dirname(exe)).lower()
+    m = re.search(r"(\d+)", name)
+    return (int(m.group(1)) if m else 0, 0 if ("beta" in name or "public" in name) else 1)
+
+
 def find_daz(configured: str = "") -> str | None:
     if configured and os.path.isfile(configured):
         return configured
@@ -26,20 +34,29 @@ def find_daz(configured: str = "") -> str | None:
         try:
             import winreg
             for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-                for key in (r"SOFTWARE\DAZ\Studio4", r"SOFTWARE\DAZ\Studio4 Public Build",
-                            r"SOFTWARE\DAZ\Studio4 Beta"):
+                try:
+                    daz = winreg.OpenKey(hive, r"SOFTWARE\DAZ")
+                except OSError:
+                    continue
+                i = 0
+                while True:                      # Studio4, Studio6, "Studio4 Public Build", ...
                     try:
-                        k = winreg.OpenKey(hive, key)
-                        path, _t = winreg.QueryValueEx(k, "InstallPath")
+                        sub = winreg.EnumKey(daz, i)
+                    except OSError:
+                        break
+                    i += 1
+                    if not sub.lower().startswith("studio"):
+                        continue
+                    try:
+                        path, _t = winreg.QueryValueEx(winreg.OpenKey(daz, sub), "InstallPath")
                         cands.append(os.path.join(path, "DAZStudio.exe"))
                     except OSError:
                         pass
         except ImportError:
             pass
         for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),):
-            cands.append(os.path.join(base, "DAZ 3D", "DAZStudio4", "DAZStudio.exe"))
-            cands += glob.glob(os.path.join(base, "DAZ 3D", "DAZStudio4*", "DAZStudio.exe"))
             cands += glob.glob(os.path.join(base, "DAZ 3D", "DAZStudio*", "DAZStudio.exe"))
+        cands = sorted(dict.fromkeys(cands), key=_daz_rank, reverse=True)   # newest first
     elif sys.platform == "darwin":
         cands += glob.glob("/Applications/DAZ 3D/DAZStudio4*/DAZStudio.app/Contents/MacOS/DAZStudio")
     for c in cands:

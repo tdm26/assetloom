@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.11
+
+- When several DAZ Studio versions are installed, AssetLoom now picks the newest one (DAZ Studio 6 before 4.x) wherever it needs DAZ Studio's folder. Set a different one under Settings > DAZ Studio if you want.
+
 ## New in 0.8.10
 
 - Missing files: DAZ's own products are named correctly. Their files sit one folder deeper (`data/DAZ 3D/Genesis 8/Victoria 8_1 Eyebrows/...`), so the missing product now reads "Victoria 8.1 Eyebrows by Daz 3D" instead of "Genesis 8", and the store links search for that.
