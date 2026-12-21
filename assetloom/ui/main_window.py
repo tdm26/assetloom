@@ -934,6 +934,20 @@ class CardDelegate(QStyledItemDelegate):
         return QSize(s + 24, s + 52)
 
 
+class InnerList(QListWidget):
+    """A list inside the scrolling details panel. The wheel over it scrolls this list
+    only: at its first or last entry the panel around it stays where it is."""
+
+    def __init__(self):
+        super().__init__()
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(16)
+
+    def wheelEvent(self, e):
+        super().wheelEvent(e)
+        e.accept()
+
+
 class SideTree(QTreeWidget):
     """Sidebar that accepts asset drops: onto a folder = move, onto a collection = add."""
     assets_dropped = Signal(object, list)   # item data, asset ids
@@ -1764,7 +1778,7 @@ class MainWindow(QMainWindow):
 
         self.d_files_head = self._heading("Files")
         lay.addWidget(self.d_files_head)
-        self.d_files = QListWidget()
+        self.d_files = InnerList()
         self.d_files.setIconSize(QSize(36, 36))
         self.d_files.setMinimumHeight(180)
         self.d_files.setDragEnabled(True)
@@ -1774,7 +1788,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.d_files)
         self.d_rel_head = self._heading("Related assets")
         lay.addWidget(self.d_rel_head)
-        self.d_related = QListWidget()
+        self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
         self.d_related.itemClicked.connect(lambda it: self.reveal_asset(it.data(Qt.UserRole)))
