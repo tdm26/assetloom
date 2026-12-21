@@ -367,7 +367,7 @@ class MorphPacksDialog(QDialog):
         self.b_back = QPushButton("Restore selected")
         self.b_all = QPushButton("Restore everything")
         self.b_sml = QPushButton("Open Smart Morph Loader")
-        self.b_sml.setVisible(bool(morphpacks.find_manager(win.settings)))
+        self.b_sml.setVisible(bool(morphpacks.find_manager(win.settings, win.daz_library_roots())))
         self.auto = QComboBox()
         for label, key in (("Ask before restoring a parked pack", "ask"),
                            ("Restore parked packs without asking", "always"),
@@ -531,7 +531,7 @@ class MorphPacksDialog(QDialog):
             QMessageBox.warning(self, APP_NAME, "Some packs could not be moved:\n\n" + "\n".join(self._errors[:12]))
 
     def open_manager(self):
-        exe = self.mp.find_manager(self.win.settings)
+        exe = self.mp.find_manager(self.win.settings, self.win.daz_library_roots())
         if exe:
             QDesktopServices.openUrl(QUrl.fromLocalFile(exe))
 

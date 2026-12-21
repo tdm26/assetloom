@@ -44,7 +44,9 @@ class Pack:
 
     @property
     def product_id(self) -> str:
-        return "folder-01-%s-%s" % (_slug(self.vendor), _slug(self.product))
+        # as Smart Morph Loader names it: "01_DazWraps" / "Demon's Souls Remake" ->
+        # folder-01-dazwraps-demon-s-souls-remake
+        return "folder-%s-%s" % (_slug(self.vendor), _slug(self.product))
 
 
 def _slug(s: str) -> str:
@@ -308,9 +310,17 @@ def vaults_for(libraries, settings=None) -> list[tuple[str, str]]:
     return [(lib, custom.get(os.path.normcase(lib)) or default_vault(lib)) for lib in libraries]
 
 
-def find_manager(settings=None) -> str:
-    """Smart Morph Loader's own manager program, when it is installed."""
+def find_manager(settings=None, libraries=()) -> str:
+    """Smart Morph Loader's own manager program, when it is installed. Its launcher script
+    in the library's Scripts folder names where the program is."""
     cands = [(settings or {}).get("sml_manager", "")]
+    for lib in libraries:
+        try:
+            text = open(os.path.join(lib, "Scripts", "Smart Morph Loader", "Open Smart Morph Loader.dsa"),
+                        encoding="utf-8", errors="replace").read()
+            cands += [m.replace("\\\\", "\\") for m in re.findall(r'"([A-Za-z]:[^"]*sml_manager\.exe)"', text)]
+        except OSError:
+            pass
     pf = os.environ.get("ProgramFiles", r"C:\Program Files")
     for ver in ("DAZStudio6", "DAZStudio4"):
         cands.append(os.path.join(pf, "DAZ 3D", ver, "plugins", "sml_manager.exe"))

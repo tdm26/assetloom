@@ -27,7 +27,8 @@ def test_park_and_restore_round_trip(tmp_path):
     packs = mp.list_packs(lib, vault)
     assert [(p.vendor, p.parked) for p in packs] == [("DAZ 3D", False), ("DazWraps", False), ("Zev0", False)]
     re9 = packs[1]
-    assert re9.product_id == "folder-01-dazwraps-resident-evil-9"
+    assert re9.product_id == "folder-dazwraps-resident-evil-9"
+    assert mp.Pack(lib, "", "", "01_DazWraps", "Demon's Souls Remake").product_id == "folder-01-dazwraps-demon-s-souls-remake"
     assert mp.measure(re9, vault).files == 2
     assert mp.park(re9, vault) == 2
     # same place Smart Morph Loader uses
@@ -88,3 +89,12 @@ def test_parked_files_are_not_missing(tmp_path):
     # without the vault it would have been reported as missing
     mp.park(mp.list_packs(lib, vault)[1], vault)
     assert len(missing.check_file(duf, missing.Resolver([lib]))["missing"]) == 1
+
+
+def test_manager_found_from_launcher_script(tmp_path):
+    lib, vault, _ = make(tmp_path)
+    exe = tmp_path / "sml_manager.exe"; exe.write_text("x")
+    d = tmp_path / "My DAZ 3D Library" / "Scripts" / "Smart Morph Loader"; d.mkdir(parents=True)
+    (d / "Open Smart Morph Loader.dsa").write_text('var a = "C:\\\\none\\\\sml_manager.exe";')
+    assert mp.find_manager({}, [lib]) == ""
+    assert mp.find_manager({"sml_manager": str(exe)}, [lib]) == str(exe)
