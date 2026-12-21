@@ -818,7 +818,9 @@ def test_adult_words():
     from assetloom.adult import is_adult as a, mark
     assert a("AdultDazAnimation") and a("Golden Palace G8F") and a("x", "Renderotica")
     assert a("People/Genesis 9/Poses/Nude Beach/01.duf")
-    for ok in ("Essex House", "Cocktail Dress", "Breast Shape", "Analog Clock", "Titan Assets",
+    for yes in ("Breast Shape", "Nipples Size", "Butt Lift", "People/Genesis 8 Female/Anatomy/X/a.duf"):
+        assert a(yes), yes
+    for ok in ("Essex House", "Cocktail Dress", "Button Shirt", "Titan Armor", "Glass Bottle", "Analog Clock", "Genesis 9 Hands", "Titan Assets",
                "MUA Full Look 017 Orange Nude", "Flats Acc Strap Only"):
         assert not a(ok), ok
     # a pack where most items say so marks the plainly named ones in it too

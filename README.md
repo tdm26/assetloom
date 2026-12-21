@@ -1,8 +1,16 @@
-# AssetLoom 0.7.7
+# AssetLoom 0.7.8
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.7.8
+
+- Fixed: after a jump with the scrollbar, cards could stay blank while the hover picture showed. The app lost track of which rows were on screen (the corners of the grid are empty since the tiles are centred), and skipped their pictures. Cards now load wherever you scroll.
+- A picture that could not be made at first (drive busy) is tried again twice.
+- Adult filter: private body parts count as adult too (breasts, nipples, butt, DAZ "Anatomy" folders).
+- New filter entry **All, blur adult content**: everything stays in the list, adult cards are blurred and their hover picture is left out. Product cards are not blurred yet.
+- The library is read once more after this update to apply the new word list.
 
 ## New in 0.7.7
 

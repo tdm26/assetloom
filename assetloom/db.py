@@ -440,6 +440,12 @@ class Index:
                 self.conn.execute("UPDATE user_data SET adult=? WHERE asset_id=?",
                                   (None if adult is None else int(bool(adult)), aid))
 
+    def adult_ids(self) -> set:
+        """Ids of all adult items (the app's guess, overruled by the user's own marks)."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+            "WHERE COALESCE(u.adult, a.adult, 0) = 1")}
+
     def adult_count(self) -> int:
         return self.conn.execute(
             "SELECT COUNT(*) FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "

@@ -192,7 +192,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 5
+SCAN_REV = 6
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 

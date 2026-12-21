@@ -304,6 +304,46 @@ class ThumbJob(QRunnable):
         self.signals.done.emit(self.row.id, p)
 
 
+def blurred_icon(icon: QIcon, size: int = 256) -> QIcon:
+    """The picture shrunk to a few pixels and blown up again: shapes and colours only."""
+    pm = icon.pixmap(size, size)
+    small = pm.scaled(10, 10, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    pm = small.scaled(size, size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    out = QIcon(pm)
+    out.addPixmap(pm, QIcon.Selected)
+    return out
+
+
+def visible_rows(view) -> tuple[int, int]:
+    """First and last row on screen. The corners of the grid are often empty (the tiles
+    are centred, with gaps between them), so the tiles are looked for across the whole
+    width; when none is found nothing is treated as off screen."""
+    vp = view.viewport().rect()
+
+    def row_at(y):
+        for x in range(vp.left() + 6, vp.right(), 20):
+            r = view.indexAt(QPoint(x, y)).row()
+            if r >= 0:
+                return r
+        return -1
+
+    top = bot = -1
+    for y in range(vp.top() + 4, vp.bottom(), 24):
+        top = row_at(y)
+        if top >= 0:
+            break
+    for y in range(vp.bottom() - 4, vp.top(), -24):
+        for x in range(vp.right() - 6, vp.left(), -20):
+            bot = view.indexAt(QPoint(x, y)).row()
+            if bot >= 0:
+                break
+        if bot >= 0:
+            break
+    if top < 0 or bot < 0:
+        return (0, 1 << 30)
+    return (top, max(top, bot))
+
+
 # ---------------------------------------------------------------- model
 class AssetModel(QAbstractListModel):
     THUMB_RES = 256
@@ -314,6 +354,9 @@ class AssetModel(QAbstractListModel):
         self.pos: dict[str, int] = {}
         self.icons: "OrderedDict[str, QIcon]" = OrderedDict()   # LRU, capped (27k icons = GBs)
         self.requested: set[str] = set()
+        self._failed: dict[str, int] = {}
+        self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
+        self.blurred: dict[str, QIcon] = {}
         self._prio = 0
         self.window = (0, 1 << 30)     # rows on screen, set by the view as it scrolls
         self.pool = QThreadPool.globalInstance()
@@ -331,6 +374,8 @@ class AssetModel(QAbstractListModel):
         ids = getattr(rows, "ids", None)     # lazy results already know their ids
         self.pos = {x: i for i, x in enumerate(ids)} if ids is not None else \
             {r.id: i for i, r in enumerate(rows)}
+        self.window = (0, 1 << 30)     # until the view says which rows are on screen
+        self._failed.clear()
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -352,6 +397,13 @@ class AssetModel(QAbstractListModel):
                     self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
                 return self.blank
             self.icons.move_to_end(r.id)
+            if r.id in self.blur_ids:
+                b = self.blurred.get(r.id)
+                if b is None:
+                    if len(self.blurred) > self.ICON_CACHE:
+                        self.blurred.clear()
+                    b = self.blurred[r.id] = blurred_icon(icon)
+                return b
             return icon
         if role == Qt.ToolTipRole:
             import html as _h
@@ -367,7 +419,7 @@ class AssetModel(QAbstractListModel):
                 lines.append(_h.escape("Smart Content: " + m["smart"].replace("/", " > ")))
             if r.tags:
                 lines.append(_h.escape("Tags: " + r.tags))
-            img = big_preview(r)
+            img = None if r.id in self.blur_ids else big_preview(r)
             pic = ('<img src="%s" width="256"><br>' % QUrl.fromLocalFile(img).toString()) \
                 if img and os.path.isfile(img) else ""
             return "<div>%s%s</div>" % (pic, "<br>".join(lines))
@@ -389,8 +441,21 @@ class AssetModel(QAbstractListModel):
     def _thumb_ready(self, asset_id: str, path: str):
         if path == "-":           # skipped: ask again if it comes back into view
             self.requested.discard(asset_id)
+            i = self.pos.get(asset_id)
+            lo, hi = self.window
+            if i is not None and lo - 60 <= i <= hi + 60:
+                # it is on screen after all (the view moved back, or the list changed
+                # while the job waited): draw the tile again, which asks once more
+                ix = self.index(i)
+                self.dataChanged.emit(ix, ix, [Qt.DecorationRole])
+            return
+        if not path:              # could not be made now (drive busy, file locked): one more try later
+            self._failed[asset_id] = self._failed.get(asset_id, 0) + 1
+            if self._failed[asset_id] <= 2:
+                QTimer.singleShot(4000, lambda a=asset_id: self._retry(a))
             return
         if path:
+            self.blurred.pop(asset_id, None)
             pm = QPixmap(path)
             icon = QIcon(pm)
             icon.addPixmap(pm, QIcon.Selected)    # no blue/orange tint on selected tiles
@@ -398,6 +463,13 @@ class AssetModel(QAbstractListModel):
             while len(self.icons) > self.ICON_CACHE:
                 old, _ = self.icons.popitem(last=False)
                 self.requested.discard(old)
+        i = self.pos.get(asset_id)
+        if i is not None:
+            ix = self.index(i)
+            self.dataChanged.emit(ix, ix, [Qt.DecorationRole])
+
+    def _retry(self, asset_id: str):
+        self.requested.discard(asset_id)
         i = self.pos.get(asset_id)
         if i is not None:
             ix = self.index(i)
@@ -479,6 +551,9 @@ class AssetView(QListView):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.fit_columns()
+        t = getattr(self.main, "_win_timer", None)
+        if t is not None:
+            t.start()
 
     def keyPressEvent(self, e):
         # Space would otherwise toggle the selection; F would jump to an item starting with F
@@ -1283,8 +1358,8 @@ class MainWindow(QMainWindow):
         self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
         self.adult_combo = QComboBox()
-        for key, label in ((None, "Content: All"), ("hide", "Hide adult content"),
-                           ("only", "Only adult content")):
+        for key, label in ((None, "Content: All"), ("blur", "All, blur adult content"),
+                           ("hide", "Hide adult content"), ("only", "Only adult content")):
             self.adult_combo.addItem(label, key)
         self.adult_combo.setToolTip("Adult (18+) items are recognised from the words in their name, "
                                     "folder, product and store.\nRight-click an item to mark it "
@@ -1358,7 +1433,10 @@ class MainWindow(QMainWindow):
         self.view = AssetView(self)
         self.view.setModel(self.model)
         self._win_timer = QTimer(self, singleShot=True, interval=30, timeout=self._update_window)
-        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._win_timer.start())
+        # straight away, not on a timer: a thumbnail job that starts in the same moment
+        # must already see the new rows, or a jump with the scrollbar leaves tiles blank
+        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._update_window())
+        self.view.verticalScrollBar().rangeChanged.connect(lambda *_a: self._win_timer.start())
         self.view.setItemDelegate(CardDelegate(self.view))
         self.view.setMouseTracking(True)
         self.view.setViewMode(QListView.IconMode)
@@ -1735,14 +1813,10 @@ class MainWindow(QMainWindow):
     def _update_window(self):
         """Tell the thumbnail jobs which rows are on screen, so a fast scroll doesn't
         leave thousands of off-screen thumbnails queued ahead of the visible ones."""
-        vp = self.view.viewport().rect()
-        top = self.view.indexAt(vp.topLeft() + QPoint(4, 4)).row()
-        bot = self.view.indexAt(QPoint(vp.right() - 4, vp.bottom() - 4)).row()
-        if top < 0:
-            top = 0
-        if bot < 0:
-            bot = top + 400
-        self.model.window = (top, bot)
+        win = visible_rows(self.view)
+        if win != self.model.window:
+            self.model.window = win
+            self.view.viewport().update()    # tiles skipped under the old window ask again
 
     def _toggle_copies(self, hide: bool):
         self.settings["hide_copies"] = bool(hide)
@@ -2100,7 +2174,9 @@ class MainWindow(QMainWindow):
             ids = getattr(rows, "ids", None)
             rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
         keep = self.current.id if self.current else None
+        self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.set_rows(rows)
+        self._win_timer.start()
         if keep and keep in self.model.pos:
             self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
         self._update_crumbs(bool(text_all))

@@ -14,6 +14,8 @@ gens futa futanari futalicious dicktator testicle testicles scrotum foreskin
 cum cumshot creampie orgasm blowjob handjob footjob titjob boobjob fellatio cunnilingus
 fuck fucking fucked masturbation masturbating threesome foursome gangbang orgy
 doggystyle intercourse backshots sexpose sexposes sextoy sextoys slut whore milf
+breast breasts boob boobs boobies tit tits titties nipple nipples areola areolae areolas
+butt butts buttocks booty ass pubic crotch cleavage anatomy anatomical
 renderotica xcite condom condoms glans hymen missionary squirt squirting
 """.split())
 # word beginnings
