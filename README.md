@@ -4,6 +4,9 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.16
+- **Missing files are checked automatically.** The whole library is checked in the background, starting shortly after the app opens and again after each scan, so new items are covered too. Progress shows at the bottom right; what is done is saved as it goes, so closing the app loses nothing. Use the filter **Files: Missing files** or Tools > "What do I need to get?" to look through the results. Tools > "Check for missing files automatically" turns it off.
+
 ## New in 0.8.15
 - Morph packs: journal entries now name products the way Smart Morph Loader (Studio Edition) does, and the "Open Smart Morph Loader" button finds the manager from its launcher script in the library.
 

@@ -554,9 +554,10 @@ class MissingWorker(QThread):
     batch = Signal(list)           # [(asset id, result, file time)]
     progress = Signal(int, int)
 
-    def __init__(self, todo, roots, vaults=()):
+    def __init__(self, todo, roots, vaults=(), gentle=False):
         super().__init__()
         self.todo, self.roots, self.vaults = list(todo), list(roots), list(vaults)
+        self.gentle = gentle             # background check: leave the drive room for other work
         self._stop = False
 
     def stop(self):
@@ -575,6 +576,8 @@ class MissingWorker(QThread):
             except Exception:
                 # unreadable now (drive asleep, broken file): left unchecked, tried again later
                 pass
+            if self.gentle:
+                time.sleep(0.004)
             if len(out) >= 200 or time.time() - last > 2:
                 self.batch.emit(out)
                 self.progress.emit(i + 1, len(self.todo))
@@ -1624,6 +1627,11 @@ class MainWindow(QMainWindow):
         self._act(t, "Check for missing files: this list", lambda: self.start_missing_check(False))
         self._act(t, "Check for missing files: whole library", lambda: self.start_missing_check(True))
         self._act(t, "Stop checking for missing files", self.stop_missing_check)
+        self.act_miss_auto = t.addAction("Check for missing files automatically")
+        self.act_miss_auto.setCheckable(True)
+        self.act_miss_auto.setChecked(bool(self.settings.get("missing_auto", True)))
+        self.act_miss_auto.setToolTip("Checks the whole library in the background and keeps up with new items")
+        self.act_miss_auto.toggled.connect(self._toggle_missing_auto)
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
         self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
@@ -2322,8 +2330,66 @@ class MainWindow(QMainWindow):
                                               % (len(todo), len(self.model.missing_ids))))
         w.start()
 
+    def _toggle_missing_auto(self, on: bool):
+        self.settings["missing_auto"] = bool(on)
+        config.save(self.settings)
+        self._miss_auto_idle = False
+        w = getattr(self, "missing_worker", None)
+        if on:
+            self._auto_missing_tick()
+        elif w is not None and w.isRunning() and getattr(w, "gentle", False):
+            w.stop()
+            self.miss_status.setText("")
+
+    def _auto_missing_tick(self):
+        """The whole library is checked for missing files in the background, a bit at a time:
+        after start, after each scan, and whenever new or changed items turn up. What is
+        done is saved as it goes, so closing the app loses nothing."""
+        if not self.settings.get("missing_auto", True):
+            return
+        w = getattr(self, "missing_worker", None)
+        scanning = bool(self.scan_worker and self.scan_worker.isRunning())
+        if w is not None and w.isRunning():
+            if scanning and getattr(w, "gentle", False):
+                w.stop()                 # the scan goes first; picked up again afterwards
+            return
+        if scanning or self._miss_auto_idle:
+            return
+        todo = missing.unchecked(self.index)
+        if not todo:
+            self._miss_auto_idle = True  # until the next scan
+            self._missing_status_done()
+            return
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults(), gentle=True)
+        w.batch.connect(self._missing_batch)
+        w.progress.connect(lambda i, n: self.miss_status.setText(
+            "Missing-files check: %s of %s \u00b7 %s flagged" % (_n(i), _n(n), _n(len(self.model.missing_ids)))))
+        w.finished.connect(self._auto_missing_finished)
+        applog.log("missing files: background check of %d items" % len(todo))
+        self._miss_auto_before = missing.counts(self.index)[0]
+        self.miss_status.setText("Missing-files check: starting, %s items" % _n(len(todo)))
+        w.start()
+
+    def _auto_missing_finished(self):
+        done, bad = missing.counts(self.index)
+        applog.log("missing files: background check paused or done, %d checked so far, %d with missing files"
+                   % (done, bad))
+        w = getattr(self, "missing_worker", None)
+        if done == getattr(self, "_miss_auto_before", -1) and not getattr(w, "_stop", False):
+            self._miss_auto_idle = True  # what is left cannot be read now: try again after the next scan
+        self._missing_status_done()
+        if self.missing_combo.currentData():
+            self.refresh()
+
+    def _missing_status_done(self):
+        done, bad = missing.counts(self.index)
+        self.miss_status.setText("Missing files: %s of %s checked items" % (_n(bad), _n(done)) if done else "")
+
     def start_missing_check(self, whole_library: bool):
         w = getattr(self, "missing_worker", None)
+        if w is not None and w.isRunning() and getattr(w, "gentle", False) and not whole_library:
+            w.stop()                     # this list goes first; the background check resumes later
+            w.wait(5000)
         if w is not None and w.isRunning():
             self.statusBar().showMessage("Already checking for missing files", 4000)
             return
@@ -2536,6 +2602,17 @@ class MainWindow(QMainWindow):
         self._miss_jobs: dict[str, MissingWorker] = {}
         self._miss_fresh: dict[str, float] = {}
         QTimer.singleShot(15000, self._recheck_flagged)   # results from an older version
+        self.miss_status = QLabel("")
+        self.miss_status.setStyleSheet("color:#999; padding:0 8px")
+        self.miss_status.setToolTip("Background check for DAZ items whose files are not installed. "
+                                    "See them with the filter Files: Missing files.")
+        self.statusBar().addPermanentWidget(self.miss_status)
+        self._miss_auto_idle = False
+        self._miss_auto_timer = QTimer(self)
+        self._miss_auto_timer.setInterval(90000)
+        self._miss_auto_timer.timeout.connect(self._auto_missing_tick)
+        self._miss_auto_timer.start()
+        QTimer.singleShot(45000, self._auto_missing_tick)
         row = QHBoxLayout()
         self.d_fav = QCheckBox("Favorite")
         self.d_fav.toggled.connect(self._toggle_fav)
@@ -3834,6 +3911,8 @@ class MainWindow(QMainWindow):
         import time as _t
         self._scan_ended = _t.time()
         self._recheck_flagged()
+        self._miss_auto_idle = False
+        QTimer.singleShot(20000, self._auto_missing_tick)
         applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
         for w in self._scan_workers:
