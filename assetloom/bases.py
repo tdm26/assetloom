@@ -433,8 +433,11 @@ class Finder:
         if not fig or not need.surfaces or any(b.id in self.selected for b in bases) \
                 or any(_generation(b) in ("", fig) for b in bases):
             return None
-        own = [c for c in near if _generation(c) == fig and self._covers(c, need)]
-        return min(own, key=self._rank(row, False)) if own else None
+        kinds = {b.subtype for b in bases}
+        own = [c for c in near if _generation(c) == fig and self._covers(c, need)
+               and (c.subtype != "Prop" or "Prop" in kinds)]        # a loose shoe is not the worn pair
+        rank = self._rank(row, False)
+        return min(own, key=lambda c: (c.subtype not in kinds, rank(c))) if own else None
 
     def _covers(self, row, need: Need) -> bool:
         return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}
