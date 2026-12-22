@@ -4,6 +4,17 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.19
+
+- **One click changes the clothing, every time.** When the same piece was added to a figure more than once, a style
+  went to the older copy and the one you see stayed as it was. Now every visible copy on that figure gets the style.
+- **Send without the window.** Tick "Don't show this window again" and materials go to DAZ Studio straight away. "Show
+  what goes to DAZ before sending" in the right panel switches it back on. The window still opens when an item is not
+  installed or not recognised.
+- Clothing sent while something the figure wears is selected is fitted to the figure, not to that piece.
+- What you had selected in DAZ Studio stays selected after a style is applied.
+- Items whose picture is newer than their file are no longer read again after every scan.
+
 ## New in 0.8.18
 
 - **Styles for clothing that is already on the figure.** With the person selected in DAZ Studio, a style now goes

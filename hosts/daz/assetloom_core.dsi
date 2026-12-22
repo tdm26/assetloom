@@ -474,21 +474,47 @@ function alLoadDaz(asset) {
 	// a material sent while the person is selected belongs on what they wear
 	var surfaces = sub == "Material Preset" ? alPresetSurfaces(asset.primary) : [], before = null;
 	if (surfaces.length && sel && !alSharesSurface(sel, surfaces)) {
-		var worn = alWearersOf(surfaces, sel, null);
-		if (worn.length == 1) {
-			alSelectOnly(worn);
+		var worn = alOneKind(alWearersOf(surfaces, sel, null), sel);
+		if (worn.length) {
 			sel = worn[0];
+			alSelectOnly([sel]);
 			picked = alLabel(sel);
 		} else if (alSurfaceNames(sel).length) {
 			return "Not applied: " + asset.name + " changes " + surfaces.slice(0, 3).join(", ") + ", which "
 				+ alLabel(sel) + " does not have. Select the item it is for in the scene, then send it again.";
 		}
 	}
-	if (surfaces.length && sel) { before = alLookOf([sel]); }
+	// a piece that was added twice sits in the same place: every copy gets the look
+	var on = [sel], there = null;
+	if (surfaces.length && sel && alIsWorn(sel)) {
+		var copies = alCopiesFor(alOneKind(alWearersOf(surfaces, sel, null), sel), sel);
+		on = [];
+		for (var c = 0; c < copies.length; c++) { on.push(copies[c][0]); }
+		if (!on.length) { on = [sel]; }
+	}
+	if (surfaces.length && sel) { before = alLookOf(on); }
+	if (fits && sel) {
+		// clothing is fitted to the person, also when something they wear is selected
+		var person = alPersonFor(sel);
+		if (person && !alSameNode(person, sel)) { alSelectOnly([person]); }
+	}
+	if (sub == "Prop" || sub == "Accessory") { there = alNodeSet(); }
 	// merge=true adds to the scene; presets apply to the current selection
-	var ok = App.getContentMgr().openFile(asset.primary, true);
+	var ok = false;
+	for (var t = 0; t < on.length; t++) {
+		if (on.length > 1) { alSelectOnly([on[t]]); }
+		ok = App.getContentMgr().openFile(asset.primary, true) || ok;
+	}
 	if (!ok) { return "Could not load " + asset.name; }
-	if (before && before.known && alLookOf([sel]).text == before.text) {
+	if (on.length > 1) { alSelectOnly([sel]); }
+	if (there) {
+		// a style sent next is for the thing you just added
+		var now = Scene.getNodeList();
+		for (var w = 0; w < now.length; w++) {
+			if (!there[now[w].elementID] && !alIsBone(now[w])) { alSelectOnly([now[w]]); break; }
+		}
+	}
+	if (before && before.known && alLookOf(on).text == before.text) {
 		note += " Nothing changed on " + alLabel(sel) + ": it may have this look already.";
 	}
 	var verb = needs ? "Applied " : "Loaded ";
@@ -641,16 +667,17 @@ function alSameFigure(a, b) {
 	return !ga || !gb || ga == gb;
 }
 
-// What the presets of a set go on, when it is in the scene already: [] when it is not.
+// What the presets of a set go on, when it is in the scene already: a list of nodes for each copy
+// of the item, [] when it is not there.
 function alSetInScene(set, looks, sel) {
 	var i, j, list = Scene.getNodeList();
 	if (set.figure) {
 		var want = "";
 		for (i = 0; i < set.nodes.length && !want; i++) { want = alFigureName({ name: set.nodes[i], inherits: function () { return false; } }); }
 		var who = alPersonFor(sel);
-		if (who && alSameFigure(alFigureName(who), want)) { return [who]; }
+		if (who && alSameFigure(alFigureName(who), want)) { return [[who]]; }
 		var figs = alSceneFigures();
-		for (i = 0; i < figs.length; i++) { if (alSameFigure(alFigureName(figs[i]), want)) { return [figs[i]]; } }
+		for (i = 0; i < figs.length; i++) { if (alSameFigure(alFigureName(figs[i]), want)) { return [[figs[i]]]; } }
 		return [];
 	}
 	var names = [];
@@ -661,21 +688,88 @@ function alSetInScene(set, looks, sel) {
 	var found = alNodesNamed(names, set.dirs, list), have = {};
 	if (!found.length && set.bases.length && !set.nodes.length) {
 		var byLabel = alNodeByLabel(set.bases[0].name);
-		if (byLabel) { return [byLabel]; }
+		if (byLabel) { return [[byLabel]]; }
 	}
 	for (i = 0; i < found.length; i++) { have["k" + alNodeKey(found[i].name)] = 1; }
 	for (i = 0; i < names.length; i++) {
 		if (!have["k" + alNodeKey(names[i])]) { return alOtherVersionInScene(set, looks, sel); }
 	}
-	// the same item more than once in the scene: the selected one, else the selected person's
-	var person = sel ? alPersonFor(sel) : null, out = [], at = {};
+	return alCopiesFor(found, sel);
+}
+
+function alSameNode(a, b) {
+	return !!a && !!b && (a == b || (a.elementID !== undefined && a.elementID == b.elementID));
+}
+
+function alIsShown(node) {
+	try { return node.isVisible() !== false; } catch (e) { return true; }
+}
+
+function alIsWorn(node) {
+	try { return !!node.getFollowTarget(); } catch (e) { return false; }
+}
+
+// "found" can hold the same item several times: pants that were added twice sit in the same place
+// on one person, and changing only one of them can leave the look you see as it was. So all shown
+// copies on the selected person count. Returns one list of nodes per copy; [] when the item
+// is in the scene, but not on the selected person.
+function alCopiesFor(found, sel) {
+	var i, person = sel ? alPersonFor(sel) : null, mine = [], loose = [], picked = null;
 	for (i = 0; i < found.length; i++) {
+		var who = alPersonFor(found[i]);
+		if (alSameNode(found[i], sel)) { picked = found[i]; }
+		if (!person || alSameNode(who, person)) { mine.push(found[i]); }
+		else if (!who) { loose.push(found[i]); }
+	}
+	var use = mine.length ? mine : loose;
+	if (picked) {
+		// a hidden copy, or something that stands on its own: only the one you selected
+		if (!alIsShown(picked) || !alIsWorn(picked)) { use = alCopyWith(found, picked); }
+	} else if (use.length && !alIsWorn(use[0])) { use = alCopyWith(found, use[0]); }
+	else {
+		var shown = [];
+		for (i = 0; i < use.length; i++) { if (alIsShown(use[i])) { shown.push(use[i]); } }
+		if (shown.length) { use = shown; }
+	}
+	if (picked && alIsShown(picked) && alIsWorn(picked)) {
+		var seen = [picked];
+		for (i = 0; i < use.length; i++) { if (alIsShown(use[i]) && !alSameNode(use[i], picked)) { seen.push(use[i]); } }
+		use = seen;
+	}
+	var copies = [], count = {};
+	for (i = 0; i < use.length; i++) {
+		var k = "k" + alNodeKey(use[i].name), n = count[k] || 0;
+		count[k] = n + 1;
+		if (!copies[n]) { copies[n] = []; }
+		copies[n].push(use[i]);
+	}
+	return copies;
+}
+
+// The item "one" and the first of each other piece in the list.
+function alCopyWith(found, one) {
+	var out = [one], have = {};
+	have["k" + alNodeKey(one.name)] = 1;
+	for (var i = 0; i < found.length; i++) {
 		var k = "k" + alNodeKey(found[i].name);
-		var score = found[i] == sel ? 2 : (person && alPersonFor(found[i]) == person ? 1 : 0);
-		if (at[k] === undefined) { at[k] = { i: out.length, s: score }; out.push(found[i]); }
-		else if (score > at[k].s) { out[at[k].i] = found[i]; at[k].s = score; }
+		if (!have[k]) { have[k] = 1; out.push(found[i]); }
 	}
 	return out;
+}
+
+// Of these items, the ones that are the same item as the selected one; all when they are all the
+// same; [] when it is not clear which is meant.
+function alOneKind(list, sel) {
+	var i, key = "", out = [];
+	for (i = 0; i < list.length; i++) { if (alSameNode(list[i], sel)) { key = alNodeKey(sel.name); } }
+	if (!key && list.length) { key = alNodeKey(list[0].name); }
+	else if (!list.length) { return []; }
+	var picked = false;
+	for (i = 0; i < list.length; i++) {
+		if (alNodeKey(list[i].name) == key) { out.push(list[i]); }
+		if (alSameNode(list[i], sel)) { picked = true; }
+	}
+	return picked || out.length == list.length ? out : [];
 }
 
 // The same product's piece for another figure (Genesis 9 pants, where the style names the
@@ -687,20 +781,20 @@ function alOtherVersionInScene(set, looks, sel) {
 	}
 	var m = String((set.dirs || [])[0] || "").match(/^\/data\/[^\/]+\/[^\/]+\//);
 	if (!m || !surfaces.length) { return []; }
-	var list = alWearersOf(surfaces, sel, m[0]);
-	for (i = 0; i < list.length; i++) { if (list[i] == sel) { return [sel]; } }
-	return list.length == 1 ? list : [];
+	var list = alOneKind(alWearersOf(surfaces, sel, m[0]), sel);
+	return list.length ? alCopiesFor(list, sel) : [];
 }
 
 function alLoadSet(set) {
 	var sel = Scene.getPrimarySelection(), person = alPersonFor(sel);
-	var looks = set.looks || [], said = [], failed = [], same = [], done = 0, first = null;
+	var looks = set.looks || [], said = [], failed = [], same = [], done = 0, first = null, loaded = false;
 	var baseNames = [];
 	for (var b = 0; b < set.bases.length; b++) { baseNames.push(set.bases[b].name); }
 	var item = baseNames.join(" + ");
 	for (var l = 0; l < Math.max(looks.length, 1); l++) {
-		var look = looks[l] || [], here = [], fresh = false, i, p;
-		if (l == 0 && !set.add) { here = alSetInScene(set, looks, sel); }
+		var look = looks[l] || [], copies = [], here = [], fresh = false, i, p, c;
+		if (l == 0 && !set.add) { copies = alSetInScene(set, looks, sel); }
+		if (copies.length) { here = copies[0]; }
 		if (!here.length && !set.bases.length) {
 			// AssetLoom could not tell which item it is for: only what you selected yourself will do
 			if (!sel) {
@@ -726,19 +820,34 @@ function alLoadSet(set) {
 			fresh = true;
 			if (set.figure) { person = here[0]; }
 		}
-		if (l == 0) { said.push(fresh ? "Loaded " + item : (item ? item + " was already in the scene" : "Used the selected item")); }
+		if (!copies.length) { copies = [here]; }
+		if (l == 0) {
+			said.push(fresh ? "Loaded " + item : (item ? item + " was already in the scene"
+				+ (copies.length > 1 ? " " + copies.length + " times, all changed" : "") : "Used the selected item"));
+			loaded = fresh;
+		}
 		var names = [];
 		for (p = 0; p < look.length; p++) {
-			var on = alNodesNamed(look[p].nodes || [], null, here);
-			if (!on.length) { on = [here[0]]; }
-			// saved from the whole figure: DAZ Studio finds the pieces by name below it
-			if (look[p].root && looks.length == 1 && person) { on = [person]; }
-			alSelectOnly(on);
-			var was = alLookOf(here);
-			if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
+			var opened = false, changed = false, known = true, on = here;
+			for (c = 0; c < copies.length; c++) {
+				on = alNodesNamed(look[p].nodes || [], null, copies[c]);
+				if (!on.length) { on = [copies[c][0]]; }
+				// saved from the whole figure: DAZ Studio finds the pieces by name below it
+				var whole = look[p].root && looks.length == 1 && person;
+				if (whole) { on = [person]; }
+				alSelectOnly(on);
+				var was = alLookOf(copies[c]);
+				if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
+					opened = true;
+					if (!was.known) { known = false; }
+					else if (alLookOf(copies[c]).text != was.text) { changed = true; }
+				}
+				if (whole) { break; }
+			}
+			if (opened) {
 				names.push(look[p].asset.name);
 				done++;
-				if (was.known && alLookOf(here).text == was.text) { same.push(look[p].asset.name + " on " + alLabel(on[0])); }
+				if (known && !changed) { same.push(look[p].asset.name + " on " + alLabel(on[0])); }
 			}
 			else { failed.push(look[p].asset.name); }
 		}
@@ -752,7 +861,8 @@ function alLoadSet(set) {
 		}
 		if (l == 0) { first = here[0]; }
 	}
-	if (first) { alSelectOnly([first]); }
+	// what you had selected stays selected, unless the item is new
+	if (first) { alSelectOnly([sel && !loaded ? sel : first]); }
 	return said.join("; ") + (looks.length > 1 ? " (copies after the first are hidden in the Scene pane)" : "") + "."
 		+ (failed.length ? " Could not load " + failed.join(", ") + "." : "")
 		+ (same.length ? " Nothing changed for " + same.join(", ") + ": it may have that look already." : "");
