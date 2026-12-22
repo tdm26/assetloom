@@ -1011,6 +1011,38 @@ function alApply(asset, opts) {
 	return "DAZ Studio can't use " + asset.type + " assets";
 }
 
+// DAZ Studio 6 (Filament view) keeps drawing the old material until the view moves.
+// Move the view's camera by a hair and put it back, so a new look shows at once.
+var alRefreshing = false;
+function alRefreshView() {
+	if (alRefreshing || typeof processEvents != "function" || typeof sleep != "function") { return false; }
+	alRefreshing = true;
+	try {
+		var cam = MainWindow.getViewportMgr().getActiveViewport().get3DViewport().getCamera();
+		// away from frame 0, moving a camera that is part of the scene would add a key to its animation
+		var nodes = Scene.getNodeList();
+		for (var i = 0; i < nodes.length; i++) {
+			if (alSameNode(nodes[i], cam) && Number(Scene.getTime()) != 0) { alRefreshing = false; return false; }
+		}
+		var was = cam.getWSPos(), x = was.x, y = was.y, z = was.z;
+		cam.setWSPos(new DzVec3(x + 0.01, y, z));
+		processEvents();
+		sleep(60);
+		processEvents();
+		// if you moved the view meanwhile, it is drawn already and stays where you put it
+		var now = cam.getWSPos();
+		if (Math.abs(now.x - x - 0.01) < 0.002 && Math.abs(now.y - y) < 0.002 && Math.abs(now.z - z) < 0.002) {
+			cam.setWSPos(new DzVec3(x, y, z));
+			processEvents();
+		}
+		alRefreshing = false;
+		return true;
+	} catch (e) {
+		alRefreshing = false;
+		alErr("redraw the view", e);
+		return false;
+	}
+}
 function alProcessQueue() {
 	var qdir = alQueueDir();
 	var dir = new DzDir(qdir);
@@ -1041,6 +1073,7 @@ function alProcessQueue() {
 			done++;
 		}
 	}
+	if (done) { alRefreshView(); }
 	return done;
 }
 // ---- end core ----

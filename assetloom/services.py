@@ -246,7 +246,7 @@ def installed_daz_script_version(dest_dir: str) -> str | None:
 
 
 # the first scripts that put styles on the right piece of clothing (import_set, on every copy)
-DAZ_LISTENER_NEEDED = (0, 8, 19)
+DAZ_LISTENER_NEEDED = (0, 8, 20)
 
 
 def old_daz_listener(home: str | None = None) -> str:

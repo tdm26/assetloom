@@ -146,9 +146,23 @@ M.scene.sel = fig;
   M.scene.nodes = [body]; M.scene.sel = body; m = alApply(one, {}); console.log(m); assert(/^Not applied/.test(m)); assert.equal(body.mats[0].props['Base Color'].v, null);
   App.getContentMgr = cm;
 }
+// the view is nudged after a send, so DAZ Studio 6 draws the new look
+{
+  const cam = new M.Node('Perspective View'); cam.pos = { x: 5, y: 6, z: 7 }; const moves = []; let user = null;
+  cam.setWSPos = p => { cam.pos = { x: p.x, y: p.y, z: p.z }; moves.push(p.x); };
+  global.DzVec3 = function (x, y, z) { this.x = x; this.y = y; this.z = z; };
+  global.MainWindow = { getViewportMgr: () => ({ getActiveViewport: () => ({ get3DViewport: () => ({ getCamera: () => cam }) }) }) };
+  global.processEvents = () => { if (user) { cam.pos = user; user = null; } }; global.sleep = () => {}; let time = 0; Scene.getTime = () => time;
+  assert.equal(alRefreshView(), true); assert.deepEqual(moves, [5.01, 5]); assert.deepEqual(cam.pos, { x: 5, y: 6, z: 7 });
+  user = { x: 50, y: 6, z: 7 }; alRefreshView(); assert.equal(cam.pos.x, 50);       // you are turning the view: it is left alone
+  const had = M.scene.nodes; M.scene.nodes = [cam]; time = 160; moves.length = 0;
+  assert.equal(alRefreshView(), false); assert.equal(moves.length, 0);              // no key on an animated scene camera
+  time = 0; assert.equal(alRefreshView(), true); M.scene.nodes = had; moves.length = 0; global.viewMoves = moves;
+}
 // queue
 const q = alQueueDir(); fs.mkdirSync(q, {recursive:true});
 fs.writeFileSync(q+'/0001.json', JSON.stringify({asset:{type:'daz', name:'Pose', primary:'/lib/Pose.duf'}, options:{}}));
 fs.writeFileSync(q+'/0002.json', '{broken');
 console.log('queue done:', alProcessQueue(), fs.readdirSync(q), fs.readdirSync(q+'/failed'));
+assert.equal(viewMoves.length, 2);
 console.log('ALL DAZ MOCK CHECKS PASSED');

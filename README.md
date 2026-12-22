@@ -4,6 +4,13 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.20
+
+- **New looks show at once in DAZ Studio 6.** A material was applied on the first click, but DAZ Studio kept drawing the
+  old one until you moved the view. AssetLoom now makes it redraw after every send, and your view stays where it was.
+  If you look through a camera from your scene and are not on frame 0, move the view yourself: AssetLoom leaves that
+  camera alone so it does not add a key to its animation.
+
 ## New in 0.8.19
 
 - **One click changes the clothing, every time.** When the same piece was added to a figure more than once, a style
