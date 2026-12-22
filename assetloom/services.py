@@ -48,6 +48,23 @@ def row_dict(r) -> dict:
             "author": r.meta.get("author", "")}
 
 
+def daz_roots(index) -> list[str]:
+    """Every DAZ content library folder the app knows about."""
+    from . import classify, dazmeta
+    cands = [r["path"] for r in index.libraries() if r["kind"] == "daz"]
+    for (pp,) in index.conn.execute(
+            "SELECT primary_path FROM assets WHERE type='daz' GROUP BY dir LIMIT 300"):
+        root = classify.daz_library_root(pp)
+        if root:
+            cands.append(root)
+    cands += dazmeta.find_daz_content_dirs()
+    out = []
+    for c in cands:
+        if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
+            out.append(c)
+    return out
+
+
 def export_daz_index(index, path: str | None = None, thumb_dir: str | None = None) -> str:
     """Write the library list the in-DAZ AssetLoom Browser reads (DAZ Script can't open
     SQLite). Only assets DAZ Studio can use are listed.
@@ -80,7 +97,10 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
             i = t[value] = len(t)
         return i
 
+    from . import bases
+    bases.ensure_tables(index)
     rows, extra = [], {}
+    wants, made = {}, {}        # preset row -> item it is for; item -> its row
     from types import SimpleNamespace
     from .db import WORKS_WITH_SQL
     # only the columns the Browser needs: 250,000 full rows take 20 s, this takes 3
@@ -91,11 +111,12 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
            "json_extract(a.meta, '$.product'), "
            "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE json_extract(a.meta, '$.res_maps') END, "
            "COALESCE(json_extract(a.meta, '$.fits_name'), json_extract(a.meta, '$.fits_item')), "
-           "u.favorite, u.rating, u.tags FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+           "u.favorite, u.rating, u.tags, json_extract(a.meta, '$.item_id'), "
+           "json_extract(a.meta, '$.fits_item') FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
            "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
            "ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
     for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
-         fits, fav, rating, tags) in index.conn.execute(sql):
+         fits, fav, rating, tags, item_id, fits_item) in index.conn.execute(sql):
         if typ not in types:
             continue
         r = SimpleNamespace(
@@ -139,7 +160,24 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
             }.items() if v}
         if fits:        # the one item a preset was made for: the Browser applies it there
             extra[str(len(rows))] = {"made_for": fits.rstrip("/").rsplit("/", 1)[-1]}
+            if fits_item and typ == "daz" and sub in bases.VARIATIONS:
+                wants[len(rows)] = fits_item
+        elif item_id and typ == "daz" and sub not in bases.NOT_LOADERS and item_id not in made:
+            made[item_id] = (len(rows), aid)
         rows.append(row)
+
+    # the Browser loads the item a preset was made for together with it
+    named = set()
+    for i, item_id in wants.items():
+        if item_id in made:
+            at, base_id = made[item_id]
+            extra[str(i)]["base"] = at
+            if at not in named:
+                named.add(at)
+                got = index.conn.execute("SELECT items FROM daz_loads WHERE asset_id=?", (base_id,)).fetchone()
+                nodes = [x["node"] for x in _json.loads(got[0])][:12] if got else []
+                if nodes:
+                    extra.setdefault(str(at), {})["nodes"] = nodes
 
     def table(name: str) -> list[str]:
         return [k for k, _ in sorted(tables[name].items(), key=lambda kv: kv[1])]

@@ -4,6 +4,17 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.17
+
+- **A material or style brings its item to DAZ Studio.** When you send a colour, texture or style, AssetLoom works out which item it was made for and sends that item with it. The item is loaded first, fitted to your figure, and the styles go on it. If the item is already in your scene it is not loaded again.
+- **You see everything first.** A window lists the base item, the styles you selected and why that item was picked. Untick what you don't want, or choose another version of the item.
+- **Several colours for one item**: each gets its own copy of the item, so none replaces another. Copies after the first are hidden in DAZ Studio's Scene pane. Small settings such as an opacity go on every copy. You can switch this off in the window.
+- **Not installed?** The style is held back, and the window names the product you need with store links.
+- **Not sure?** When the files do not say which item a style is for, you can choose it. Otherwise it is only applied to an item in the scene that it names or that you selected.
+- The match comes from the files themselves (UV map, item name, product file, surfaces), so texture add-ons from another vendor find their item too. For that, AssetLoom reads your loadable DAZ items once in the background after this update.
+- The AssetLoom Browser inside DAZ Studio also loads the item, for styles whose product file says what they were made for.
+- **After updating, run the AssetLoom Listener script in DAZ Studio again.** An older listener that is still running loads the item but not its styles.
+
 ## New in 0.8.16
 - **Missing files are checked automatically.** The whole library is checked in the background, starting shortly after the app opens and again after each scan, so new items are covered too. Progress shows at the bottom right; what is done is saved as it goes, so closing the app loses nothing. Use the filter **Files: Missing files** or Tools > "What do I need to get?" to look through the results. Tools > "Check for missing files automatically" turns it off.
 

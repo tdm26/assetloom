@@ -31,7 +31,7 @@
 		for (var q = 0; q < arr.length; q++) { if (arr[q] == v) { return q; } }
 		return -1;
 	}
-	function inflate(i) {
+	function inflate(i, plain) {
 		var r = all[i];
 		var dir = D[r[1]];
 		var file = at(r, 2) ? r[2] : r[0] + ".duf";
@@ -49,6 +49,7 @@
 			category: C[at(r, 6)] };
 		var x = X["" + i];
 		if (x) { for (var k in x) { a[k] = x[k]; } }
+		if (a.base !== undefined && !plain) { a.base = inflate(a.base, true); } else { a.base = null; }
 		return a;
 	}
 	var cfg = new DzAppSettings("AssetLoom/Browser");
@@ -230,6 +231,7 @@
 		}
 		info.text = a.name + "\n" + (a.category ? a.category.split("/").join(" / ") : (a.subtype || a.type)) +
 			(a.product ? "\nProduct: " + a.product : "") +
+			(a.base ? "\nNeeds: " + a.base.name + " (loaded too if it is not in the scene)" : "") +
 			(a.figure ? "\nFits: " + a.figure : "") + "\n" + (a.dir || "");
 		var res = [];
 		if (a.res_maps) { for (var r in a.res_maps) { if (r != "default") { res.push(r); } } }
@@ -272,7 +274,8 @@
 		var msg;
 		beginUndo();
 		try {
-			msg = alApply(a, options(a));
+			msg = a.base ? alLoadSet({ bases: [a.base], nodes: a.base.nodes || [], dirs: [], figure: false,
+				looks: [[{ asset: a, nodes: [] }]] }) : alApply(a, options(a));
 			acceptUndo("AssetLoom: " + a.name);
 		} catch (e) {
 			cancelUndo();

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bridge, config, fileops, missing, picfix, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -33,6 +33,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchH
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView
+from . import transfer
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -585,6 +586,37 @@ class MissingWorker(QThread):
         if out:
             self.batch.emit(out)
         self.progress.emit(len(self.todo), len(self.todo))
+
+
+class LoadsWorker(QThread):
+    """Reads what each loadable DAZ item puts in the scene, so a material can be matched to the
+    item it belongs to, also when that is in another product (see bases.py)."""
+    batch = Signal(list)           # [(asset id, items, file time)]
+    progress = Signal(int, int)
+
+    def __init__(self, todo):
+        super().__init__()
+        self.todo, self._stop = list(todo), False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        out, last = [], time.time()
+        for i, (aid, path) in enumerate(self.todo):
+            if self._stop:
+                break
+            try:
+                out.append((aid, bases.read_loader(path), os.path.getmtime(path)))
+            except Exception:
+                pass                     # drive asleep or file gone: tried again after the next scan
+            time.sleep(0.002)
+            if len(out) >= 200 or time.time() - last > 2:
+                self.batch.emit(out)
+                self.progress.emit(i + 1, len(self.todo))
+                out, last = [], time.time()
+        if out:
+            self.batch.emit(out)
 
 
 class PictureFixWorker(QThread):
@@ -2333,7 +2365,7 @@ class MainWindow(QMainWindow):
     def _toggle_missing_auto(self, on: bool):
         self.settings["missing_auto"] = bool(on)
         config.save(self.settings)
-        self._miss_auto_idle = False
+        self._miss_auto_idle = self._loads_done = False
         w = getattr(self, "missing_worker", None)
         if on:
             self._auto_missing_tick()
@@ -2341,11 +2373,41 @@ class MainWindow(QMainWindow):
             w.stop()
             self.miss_status.setText("")
 
+    def _loads_tick(self) -> bool:
+        """Read the contents of loadable DAZ items in the background. True while that is busy."""
+        w = getattr(self, "loads_worker", None)
+        scanning = bool(self.scan_worker and self.scan_worker.isRunning())
+        if w is not None and w.isRunning():
+            if scanning:
+                w.stop()
+            return True
+        if scanning or self._loads_done:
+            return False
+        todo = bases.unread(self.index)
+        if not todo or len(todo) == getattr(self, "_loads_before", -1):
+            self._loads_done = True      # until the next scan
+            return False
+        self._loads_before = len(todo)
+        self.loads_worker = w = LoadsWorker(todo)
+        w.batch.connect(lambda got: bases.store_loads(self.index, got))
+        w.progress.connect(lambda i, n: self.miss_status.setText(
+            "Matching materials to items: %s of %s" % (_n(i), _n(n))))
+        w.finished.connect(self._loads_finished)
+        applog.log("base items: reading %d loadable DAZ items" % len(todo))
+        w.start()
+        return True
+
+    def _loads_finished(self):
+        applog.log("base items: pass finished, %d still unread" % len(bases.unread(self.index)))
+        self.miss_status.setText("")
+        self._schedule_daz_index()       # the in-DAZ Browser list names the items too
+        QTimer.singleShot(2000, self._auto_missing_tick)
+
     def _auto_missing_tick(self):
         """The whole library is checked for missing files in the background, a bit at a time:
         after start, after each scan, and whenever new or changed items turn up. What is
         done is saved as it goes, so closing the app loses nothing."""
-        if not self.settings.get("missing_auto", True):
+        if self._loads_tick() or not self.settings.get("missing_auto", True):
             return
         w = getattr(self, "missing_worker", None)
         scanning = bool(self.scan_worker and self.scan_worker.isRunning())
@@ -2607,7 +2669,7 @@ class MainWindow(QMainWindow):
         self.miss_status.setToolTip("Background check for DAZ items whose files are not installed. "
                                     "See them with the filter Files: Missing files.")
         self.statusBar().addPermanentWidget(self.miss_status)
-        self._miss_auto_idle = False
+        self._miss_auto_idle = self._loads_done = False
         self._miss_auto_timer = QTimer(self)
         self._miss_auto_timer.setInterval(90000)
         self._miss_auto_timer.timeout.connect(self._auto_missing_tick)
@@ -3628,21 +3690,47 @@ class MainWindow(QMainWindow):
                 "blender": "Blender can't open this asset type.",
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
             return
-        if host == "daz" and not self.restore_parked_for(ok):
-            return
+        groups, copies = [], False
+        if host == "daz":
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                need_base = any(bases.is_variation(r) for r in ok)
+                resolver = missing.Resolver(self.missing_roots()) if need_base else None
+            finally:
+                QApplication.restoreOverrideCursor()
+            if need_base:
+                got = transfer.confirm(self, ok, resolver)
+                if got is None:
+                    return
+                groups, ok, copies = got
+            if not self.restore_parked_for(ok + [r for g, vs in groups for r in g.bases + [v.row for v in vs]]):
+                return
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
                 "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \
             if host == "blender" else self.daz_options()
-        for r in ok:
+        # a person first, then what they wear, then loose presets that go on the selection
+        first = [r for r in ok if r.type == "daz" and r.subtype in ("Figure", "Character")]
+        rest = [r for r in ok if r not in first]
+        sent = len(ok) + sum(len(g.bases) + len(vs) for g, vs in groups)
+
+        def send_row(r):
             o = dict(opts)
             res = self.model.drag_resolution
             if res and res in (r.meta.get("res_maps") or {}):
                 o["resolution"] = res
             bridge.send(r, host, o)
             self.index.touch(r.id)
+        for r in first:
+            send_row(r)
+        for g, vs in groups:
+            bases.send(g, vs, copies, opts)
+            for r in g.bases + [v.row for v in vs]:
+                self.index.touch(r.id)
+        for r in rest:
+            send_row(r)
         self.statusBar().showMessage(
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
-                len(ok), "Blender" if host == "blender" else "DAZ Studio",
+                sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
 
     def daz_options(self) -> dict:
@@ -3911,7 +3999,7 @@ class MainWindow(QMainWindow):
         import time as _t
         self._scan_ended = _t.time()
         self._recheck_flagged()
-        self._miss_auto_idle = False
+        self._miss_auto_idle = self._loads_done = False
         QTimer.singleShot(20000, self._auto_missing_tick)
         applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
@@ -4341,20 +4429,7 @@ class MainWindow(QMainWindow):
         AddonInstallDialog(path, self).exec()
 
     def daz_library_roots(self) -> list[str]:
-        from .. import classify as C
-        cands = [r["path"] for r in self.index.libraries() if r["kind"] == "daz"]
-        for (pp,) in self.index.conn.execute(
-                "SELECT primary_path FROM assets WHERE type='daz' GROUP BY dir LIMIT 300"):
-            root = C.daz_library_root(pp)
-            if root:
-                cands.append(root)
-        from .. import dazmeta
-        cands += dazmeta.find_daz_content_dirs()
-        out = []
-        for c in cands:
-            if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
-                out.append(c)
-        return out
+        return services.daz_roots(self.index)
 
     def export_daz_scripts(self):
         DazInstallDialog(self).exec()
@@ -4778,7 +4853,7 @@ class MainWindow(QMainWindow):
             self.watcher.stop()
         self.settings["sort"] = self.sort_combo.currentData()
         config.save(self.settings)
-        for w in [getattr(self, "missing_worker", None)] + list(getattr(self, "_miss_jobs", {}).values()):
+        for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None)] + list(getattr(self, "_miss_jobs", {}).values()):
             if w and w.isRunning():
                 w.stop()
                 w.wait(2000)

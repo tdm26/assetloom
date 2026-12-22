@@ -43,8 +43,11 @@ function alErr(where, e) {
 // The Genesis figure of the current selection (a bone, the figure, or something
 // conformed to it), as the same names AssetLoom uses: "Genesis 9", "Genesis 8.1 Female".
 function alFigureOfSelection() {
+	return alFigureName(Scene.getPrimarySelection());
+}
+
+function alFigureName(node) {
 	try {
-		var node = Scene.getPrimarySelection();
 		if (!node) { return ""; }
 		if (node.inherits("DzBone")) { node = node.getSkeleton(); }
 		for (var hop = 0; hop < 4 && node; hop++) {
@@ -475,6 +478,164 @@ function alLoadDaz(asset) {
 	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
 }
 
+// ------------------------------------------------------------------ an item with its styles
+// A material preset needs the item it colours. AssetLoom sends both in one job (import_set):
+// the item is loaded first unless it is already in the scene, then each preset goes on it.
+
+// "Pants_6076", "Pants-1" and "Pants" are the same item.
+function alNodeKey(name) {
+	return String(name || "").replace(/([_\-]\d+)+$/, "").toLowerCase();
+}
+
+function alIsBone(node) {
+	try { return node.inherits("DzBone"); } catch (e) { return false; }
+}
+
+// The file a scene item came from, lower case ("" when this DAZ Studio does not say).
+function alNodeFile(node) {
+	var uri = "";
+	try { uri = String(node.getAssetUri().toString()); } catch (e1) {
+		try { uri = String(node.assetUri); } catch (e2) { uri = ""; }
+	}
+	try { uri = decodeURIComponent(uri); } catch (e3) { }
+	uri = uri.toLowerCase();
+	return uri.indexOf("/data/") >= 0 ? uri.substring(uri.indexOf("/data/")) : "";
+}
+
+// Scene items with one of these names. "dirs" are the data folders of the same items: when DAZ
+// Studio tells where an item came from, one of another product with the same name is left out.
+function alNodesNamed(names, dirs, list) {
+	var want = {}, out = [], i;
+	for (i = 0; i < names.length; i++) { want["k" + alNodeKey(names[i])] = 1; }
+	for (i = 0; i < list.length; i++) {
+		if (alIsBone(list[i]) || !want["k" + alNodeKey(list[i].name)]) { continue; }
+		var file = alNodeFile(list[i]), ok = !file || !dirs || !dirs.length;
+		for (var d = 0; d < (dirs || []).length && !ok; d++) { ok = file.indexOf(dirs[d] + "/") == 0; }
+		if (ok) { out.push(list[i]); }
+	}
+	return out;
+}
+
+function alSelectOnly(nodes) {
+	try { Scene.selectAllNodes(false); } catch (e) { }
+	for (var i = nodes.length - 1; i > 0; i--) {
+		try { nodes[i].select(true); } catch (e2) { }
+	}
+	Scene.setPrimarySelection(nodes.length ? nodes[0] : null);
+}
+
+// The person a node is, belongs to or is worn by; the only person in the scene when nothing is selected.
+function alPersonFor(node) {
+	try {
+		if (node && node.inherits("DzBone")) { node = node.getSkeleton(); }
+		for (var hop = 0; hop < 6 && node; hop++) {
+			var up = node.getFollowTarget ? node.getFollowTarget() : null;
+			if (!up) { up = node.getNodeParent ? node.getNodeParent() : null; }
+			if (up && up.inherits("DzBone")) { up = up.getSkeleton(); }
+			if (!up) { break; }
+			node = up;
+		}
+		if (node && alGeneration(alFigureName(node))) { return node; }
+	} catch (e) { }
+	var figs = [], all = alSceneFigures();
+	for (var i = 0; i < all.length; i++) { if (alGeneration(alFigureName(all[i]))) { figs.push(all[i]); } }
+	return figs.length == 1 ? figs[0] : null;
+}
+
+function alSameFigure(a, b) {
+	if (!alGeneration(a) || alGeneration(a) != alGeneration(b)) { return false; }
+	var ga = /female/i.test(a) ? "f" : (/male/i.test(a) ? "m" : ""), gb = /female/i.test(b) ? "f" : (/male/i.test(b) ? "m" : "");
+	return !ga || !gb || ga == gb;
+}
+
+// What the presets of a set go on, when it is in the scene already: [] when it is not.
+function alSetInScene(set, looks, sel) {
+	var i, j, list = Scene.getNodeList();
+	if (set.figure) {
+		var want = "";
+		for (i = 0; i < set.nodes.length && !want; i++) { want = alFigureName({ name: set.nodes[i], inherits: function () { return false; } }); }
+		var who = alPersonFor(sel);
+		if (who && alSameFigure(alFigureName(who), want)) { return [who]; }
+		var figs = alSceneFigures();
+		for (i = 0; i < figs.length; i++) { if (alSameFigure(alFigureName(figs[i]), want)) { return [figs[i]]; } }
+		return [];
+	}
+	var names = [];
+	for (i = 0; i < looks.length; i++) {
+		for (j = 0; j < looks[i].length; j++) { names = names.concat(looks[i][j].nodes || []); }
+	}
+	if (!names.length) { names = set.nodes.length ? [set.nodes[0]] : []; }
+	var found = alNodesNamed(names, set.dirs, list), have = {};
+	if (!found.length && set.bases.length && !set.nodes.length) {
+		var byLabel = alNodeByLabel(set.bases[0].name);
+		if (byLabel) { return [byLabel]; }
+	}
+	for (i = 0; i < found.length; i++) { have["k" + alNodeKey(found[i].name)] = 1; }
+	for (i = 0; i < names.length; i++) { if (!have["k" + alNodeKey(names[i])]) { return []; } }
+	// the same item twice in the scene: the selected one, and what is worn by the same person
+	for (i = 0; i < found.length; i++) { if (found[i] == sel) { found.splice(i, 1); found.unshift(sel); break; } }
+	return found;
+}
+
+function alLoadSet(set) {
+	var sel = Scene.getPrimarySelection(), person = alPersonFor(sel);
+	var looks = set.looks || [], said = [], failed = [], done = 0, first = null;
+	var baseNames = [];
+	for (var b = 0; b < set.bases.length; b++) { baseNames.push(set.bases[b].name); }
+	var item = baseNames.join(" + ");
+	for (var l = 0; l < Math.max(looks.length, 1); l++) {
+		var look = looks[l] || [], here = [], fresh = false, i, p;
+		if (l == 0 && !set.add) { here = alSetInScene(set, looks, sel); }
+		if (!here.length && !set.bases.length) {
+			// AssetLoom could not tell which item it is for: only what you selected yourself will do
+			if (!sel) {
+				return "Not applied: " + (look.length ? look[0].asset.name : "the preset") + " needs its own item. "
+					+ "Load and select that item in the scene, then send it again.";
+			}
+			here = [sel];
+		}
+		if (!here.length) {
+			var before = alNodeSet();
+			for (b = 0; b < set.bases.length; b++) {
+				alSelectOnly(person && !set.figure ? [person] : []);
+				alLoadDaz(set.bases[b]);
+			}
+			var nodes = Scene.getNodeList();
+			for (i = 0; i < nodes.length; i++) {
+				if (!before[nodes[i].elementID] && !alIsBone(nodes[i])) { here.push(nodes[i]); }
+			}
+			if (!here.length) {
+				return "Could not load " + item + (done ? " again" : "") + ", so its styles were not applied"
+					+ (done ? " to another copy" : "") + ".";
+			}
+			fresh = true;
+			if (set.figure) { person = here[0]; }
+		}
+		if (l == 0) { said.push(fresh ? "Loaded " + item : (item ? item + " was already in the scene" : "Used the selected item")); }
+		var names = [];
+		for (p = 0; p < look.length; p++) {
+			var on = alNodesNamed(look[p].nodes || [], null, here);
+			if (!on.length) { on = [here[0]]; }
+			// saved from the whole figure: DAZ Studio finds the pieces by name below it
+			if (look[p].root && looks.length == 1 && person) { on = [person]; }
+			alSelectOnly(on);
+			if (App.getContentMgr().openFile(look[p].asset.primary, true)) { names.push(look[p].asset.name); done++; }
+			else { failed.push(look[p].asset.name); }
+		}
+		if (names.length) { said.push((looks.length > 1 ? "copy " + (l + 1) + ": " : "applied ") + names.join(", ")); }
+		if (fresh && looks.length > 1) {
+			for (i = 0; i < here.length; i++) {
+				try { if (names.length) { here[i].setLabel(alLabel(here[i]) + " - " + names[names.length > 1 ? 0 : names.length - 1]); } } catch (e1) { }
+				// worn copies sit in the same place: only the first is shown
+				if (l > 0) { try { here[i].setVisible(false); } catch (e2) { } }
+			}
+		}
+		if (l == 0) { first = here[0]; }
+	}
+	if (first) { alSelectOnly([first]); }
+	return said.join("; ") + (looks.length > 1 ? " (copies after the first are hidden in the Scene pane)" : "") + "."
+		+ (failed.length ? " Could not load " + failed.join(", ") + "." : "");
+}
 
 // ------------------------------------------------------------------ compatibility (AssetLoom 0.7)
 // Morph modifiers DAZ Studio actually loaded onto a node: name, label, file, visible.
@@ -639,7 +800,8 @@ function alProcessQueue() {
 		try {
 			var job = alReadJson(qdir + "/" + files[i]);
 			if (!job) { continue; }
-			msg = job.action == "apply_mod" ? alApplyMod(job.mod) : alApply(job.asset, job.options);
+			msg = job.action == "apply_mod" ? alApplyMod(job.mod)
+				: (job.action == "import_set" ? alLoadSet(job.set) : alApply(job.asset, job.options));
 		} catch (e) {
 			msg = alErr("job " + files[i], e);
 			failed = true;

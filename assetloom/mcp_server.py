@@ -19,7 +19,7 @@ try:                                    # MCP Python SDK 2.x
 except ImportError:                     # MCP Python SDK 1.x
     from mcp.server.fastmcp import FastMCP as _Server
 
-from . import bridge, config, create_textures, online, services
+from . import bases, bridge, config, create_textures, missing, online, services
 from .query import __doc__ as QUERY_HELP
 
 INSTRUCTIONS = (
@@ -125,6 +125,20 @@ def send_to_daz(asset_id: str, resolution: str = "", all_surfaces: bool = False,
             "height": height, "tiles": tiles, "units": units}
     if resolution and resolution.upper() in (r.meta.get("res_maps") or {}):
         opts["resolution"] = resolution.upper()
+    if bases.is_variation(r):
+        groups, _plain = bases.plan(idx(), [r], missing.Resolver(services.daz_roots(idx())))
+        if groups:
+            g = groups[0]
+            if g.status == "missing":
+                need = ", ".join(missing.describe(p) for p in g.products)
+                return "Not sent: %s belongs to an item that is not installed. Needed: %s." % (r.name, need)
+            bases.send(g, g.variations, False, opts)
+            idx().touch(r.id)
+            if g.status == "unknown":
+                return ("Queued %s for DAZ Studio. Which item it belongs to is not known, so it is only applied "
+                        "to an item that is selected in the scene." % r.name)
+            return "Queued %s for DAZ Studio, with %s (loaded first if it is not in the scene)." % (
+                r.name, " + ".join(b.name for b in g.bases))
     bridge.send(r, "daz", opts)
     idx().touch(r.id)
     return "Queued %s for DAZ Studio." % r.name
