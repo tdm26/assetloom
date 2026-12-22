@@ -2,6 +2,7 @@
 window that took long enough to feel stuck. It is what to send when reporting a problem."""
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 import time
@@ -49,6 +50,41 @@ def timed(what, slow: float = SLOW_SECONDS):
             except Exception:
                 note = "?"
             log("slow %.1fs  %s" % (took, note))
+
+
+def watch_crashes() -> None:
+    """A crash inside Qt or a driver ends the app without a Python error. Its trace goes to
+    ``crash.log`` next to the log, and the next start says that the last run did not end normally."""
+    global _crash_file
+    p = os.path.join(config.HOME, "logs", "crash.log")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.exists(p) and os.path.getsize(p) > MAX_BYTES:
+            os.remove(p)
+        _crash_file = open(p, "a", encoding="utf-8")
+        _crash_file.write("%s  start\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        _crash_file.flush()
+        faulthandler.enable(_crash_file)
+    except (OSError, RuntimeError):
+        pass
+
+
+_crash_file = None           # faulthandler writes to it for as long as the app runs
+
+
+def running_mark(on: bool) -> bool:
+    """Note that the app is running (or has closed). True when an earlier run left its mark."""
+    p = os.path.join(config.HOME, "logs", "running")
+    left = os.path.exists(p)
+    try:
+        if on:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+        elif left:
+            os.remove(p)
+    except OSError:
+        pass
+    return left
 
 
 def install_excepthook() -> None:

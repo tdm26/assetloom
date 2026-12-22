@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 
 from dataclasses import dataclass, field
 from urllib.parse import unquote
@@ -396,7 +398,11 @@ class Finder:
                 if figure or keys[0].startswith("n:"):       # one person, or one named item, is enough
                     break
             if bases:
-                return "ready", bases, why, [c for c in first if c.id != bases[0].id]
+                rest = [c for c in first if c.id != bases[0].id]
+                own = None if figure else self._own_version(row, need, bases, near)
+                if own is not None:
+                    return "ready", [own], "Same product, made for the same figure", bases + rest
+                return "ready", bases, why, rest
             if keys[0].startswith("d:") and self.resolver is not None \
                     and not any(self.resolver.exists(f.strip("/")) for f in need.files):
                 return "missing", [], "", []
@@ -421,6 +427,20 @@ class Finder:
             return "ready", only[:1], "This is the only item in the same product", only[1:12]
         return "unknown", [], "", near[:30]
 
+    def _own_version(self, row, need: Need, bases, near):
+        """Vendors ship one outfit for several figures and reuse the style files as they are, so
+        the Genesis 9 style still names the Genesis 8 pants. The piece next to the style, for the
+        style's own figure and with the same surfaces, is the one it goes on."""
+        fig = _generation(row)
+        if not fig or not need.surfaces or any(b.id in self.selected for b in bases) \
+                or any(_generation(b) in ("", fig) for b in bases):
+            return None
+        kinds = {b.subtype for b in bases}
+        own = [c for c in near if _generation(c) == fig and self._covers(c, need)
+               and (c.subtype != "Prop" or "Prop" in kinds)]        # a loose shoe is not the worn pair
+        rank = self._rank(row, False)
+        return min(own, key=lambda c: (c.subtype not in kinds, rank(c))) if own else None
+
     def _covers(self, row, need: Need) -> bool:
         return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}
 
@@ -432,6 +452,12 @@ _SHELVES = {"people", "props", "environments", "clothing", "hair", "characters",
             "vehicles", "figures", "wardrobe", "architecture", "shader presets", "genesis 9",
             "genesis 8 female", "genesis 8 male", "genesis 3 female", "genesis 3 male", "genesis 2 female",
             "genesis 2 male", "genesis", "animals", "my library", "footwear"}
+
+
+def _generation(row) -> str:
+    """'9' for Genesis 9, '8' for Genesis 8 and 8.1 Female: clothing fits within a generation."""
+    m = re.match(r"genesis\s*(\d*)", str((row.meta or {}).get("figure") or ""), re.I)
+    return (m.group(1) or "1") if m else ""
 
 
 def is_variation(row) -> bool:
@@ -581,7 +607,8 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "bases": [job_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
-        "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root} for v in look]
+        "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
+                    "surfaces": sorted(v.need.surfaces)[:200]} for v in look]
                   for look in looks],
     }
 
@@ -592,3 +619,51 @@ def send(g: Group, variations, copies: bool, options: dict, queue_dir: str | Non
     first = g.bases[0] if g.bases else variations[0].row
     return bridge.send(first, "daz", options, queue_dir, action="import_set",
                        extra={"set": job_set(g, variations, copies)})
+
+
+# ------------------------------------------------------------------ reading in a separate process
+class Reader:
+    """read_loader() in a helper process, one file at a time. Large files take seconds to parse,
+    and in the app itself the window would stand still for that long."""
+
+    def __init__(self):
+        flags = 0x08000000 | 0x00004000 if sys.platform.startswith("win") else 0   # no window, low priority
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "assetloom.bases"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="ascii", creationflags=flags,
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def read(self, path: str) -> list[dict]:
+        """Raises OSError when the helper died on this file."""
+        self.proc.stdin.write(json.dumps(path) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            raise OSError("the reader stopped (code %s)" % self.proc.wait(5))
+        return json.loads(line)
+
+    def close(self) -> None:
+        try:
+            self.proc.stdin.close()          # the helper ends when its input does
+        except OSError:
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def main() -> int:
+    """Paths in, their contents out, one JSON line each."""
+    for line in sys.stdin:
+        try:
+            got = read_loader(json.loads(line))
+        except Exception:
+            got = []
+        sys.stdout.write(json.dumps(got) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

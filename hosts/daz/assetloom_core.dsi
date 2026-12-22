@@ -471,9 +471,26 @@ function alLoadDaz(asset) {
 				+ alFigureOfSelection() + ".";
 		}
 	}
+	// a material sent while the person is selected belongs on what they wear
+	var surfaces = sub == "Material Preset" ? alPresetSurfaces(asset.primary) : [], before = null;
+	if (surfaces.length && sel && !alSharesSurface(sel, surfaces)) {
+		var worn = alWearersOf(surfaces, sel, null);
+		if (worn.length == 1) {
+			alSelectOnly(worn);
+			sel = worn[0];
+			picked = alLabel(sel);
+		} else if (alSurfaceNames(sel).length) {
+			return "Not applied: " + asset.name + " changes " + surfaces.slice(0, 3).join(", ") + ", which "
+				+ alLabel(sel) + " does not have. Select the item it is for in the scene, then send it again.";
+		}
+	}
+	if (surfaces.length && sel) { before = alLookOf([sel]); }
 	// merge=true adds to the scene; presets apply to the current selection
 	var ok = App.getContentMgr().openFile(asset.primary, true);
 	if (!ok) { return "Could not load " + asset.name; }
+	if (before && before.known && alLookOf([sel]).text == before.text) {
+		note += " Nothing changed on " + alLabel(sel) + ": it may have this look already.";
+	}
 	var verb = needs ? "Applied " : "Loaded ";
 	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
 }
@@ -514,6 +531,82 @@ function alNodesNamed(names, dirs, list) {
 		if (ok) { out.push(list[i]); }
 	}
 	return out;
+}
+
+// Names of an item's surfaces.
+function alSurfaceNames(node) {
+	var out = [];
+	try {
+		var shape = node.getObject().getCurrentShape();
+		for (var i = 0; i < shape.getNumMaterials(); i++) { out.push(String(shape.getMaterial(i).name)); }
+	} catch (e) { }
+	return out;
+}
+
+// Does this item have every one of these surfaces?
+function alHasSurfaces(node, surfaces) {
+	var have = {}, own = alSurfaceNames(node), i;
+	for (i = 0; i < own.length; i++) { have["k" + own[i].toLowerCase()] = 1; }
+	for (i = 0; i < surfaces.length; i++) { if (!have["k" + String(surfaces[i]).toLowerCase()]) { return false; } }
+	return surfaces.length > 0;
+}
+
+function alSharesSurface(node, surfaces) {
+	for (var i = 0; i < surfaces.length; i++) { if (alHasSurfaces(node, [surfaces[i]])) { return true; } }
+	return false;
+}
+
+// The surfaces a material preset changes; [] when it can't be read here (compressed files) or
+// when it names several items itself.
+function alPresetSurfaces(path) {
+	var out = [];
+	try {
+		var scene = alReadJson(path).scene, mats = scene.materials || [];
+		if (scene.nodes && scene.nodes.length) { return []; }
+		for (var i = 0; i < mats.length; i++) { out = out.concat(mats[i].groups || []); }
+	} catch (e) { }
+	return out;
+}
+
+// Worn or placed items with all these surfaces, on the same person as "sel". "product" keeps to
+// items of one product ("/data/vendor/product/"); an item of unknown origin is left out then.
+function alWearersOf(surfaces, sel, product) {
+	var out = [], list = Scene.getNodeList(), person = alPersonFor(sel);
+	for (var i = 0; i < list.length; i++) {
+		if (alIsBone(list[i]) || list[i] == person || !alHasSurfaces(list[i], surfaces)) { continue; }
+		if (person && list[i] != sel && alPersonFor(list[i]) != person) { continue; }
+		if (product && alNodeFile(list[i]).indexOf(product) != 0) { continue; }
+		out.push(list[i]);
+	}
+	return out;
+}
+
+// How the surfaces of these items look, as text, to tell whether a preset did anything.
+function alLookOf(nodes) {
+	var parts = [], count = 0;
+	for (var n = 0; n < nodes.length; n++) {
+		try {
+			var shape = nodes[n].getObject().getCurrentShape();
+			for (var i = 0; i < shape.getNumMaterials(); i++) {
+				var text = alMaterialText(shape.getMaterial(i));
+				if (text) { count++; }
+				parts.push(text);
+			}
+		} catch (e) { }
+	}
+	return { known: count > 0, text: parts.join("\n") };
+}
+
+function alMaterialText(mat) {
+	var parts = [], total = 0;
+	try { total = Math.min(mat.getNumProperties(), 300); } catch (e) { return ""; }
+	for (var p = 0; p < total; p++) {
+		var prop = mat.getProperty(p), v = "";
+		try { v = String(prop.getValue()); } catch (e1) { }
+		try { if (prop.isMappable() && prop.getMapValue()) { v += "@" + prop.getMapValue().getFilename(); } } catch (e2) { }
+		parts.push(v);
+	}
+	return parts.join("|");
 }
 
 function alSelectOnly(nodes) {
@@ -571,15 +664,37 @@ function alSetInScene(set, looks, sel) {
 		if (byLabel) { return [byLabel]; }
 	}
 	for (i = 0; i < found.length; i++) { have["k" + alNodeKey(found[i].name)] = 1; }
-	for (i = 0; i < names.length; i++) { if (!have["k" + alNodeKey(names[i])]) { return []; } }
-	// the same item twice in the scene: the selected one, and what is worn by the same person
-	for (i = 0; i < found.length; i++) { if (found[i] == sel) { found.splice(i, 1); found.unshift(sel); break; } }
-	return found;
+	for (i = 0; i < names.length; i++) {
+		if (!have["k" + alNodeKey(names[i])]) { return alOtherVersionInScene(set, looks, sel); }
+	}
+	// the same item more than once in the scene: the selected one, else the selected person's
+	var person = sel ? alPersonFor(sel) : null, out = [], at = {};
+	for (i = 0; i < found.length; i++) {
+		var k = "k" + alNodeKey(found[i].name);
+		var score = found[i] == sel ? 2 : (person && alPersonFor(found[i]) == person ? 1 : 0);
+		if (at[k] === undefined) { at[k] = { i: out.length, s: score }; out.push(found[i]); }
+		else if (score > at[k].s) { out[at[k].i] = found[i]; at[k].s = score; }
+	}
+	return out;
+}
+
+// The same product's piece for another figure (Genesis 9 pants, where the style names the
+// Genesis 8 ones), when it is in the scene already and has all the surfaces.
+function alOtherVersionInScene(set, looks, sel) {
+	var surfaces = [], i;
+	for (i = 0; i < looks.length; i++) {
+		for (var j = 0; j < looks[i].length; j++) { surfaces = surfaces.concat(looks[i][j].surfaces || []); }
+	}
+	var m = String((set.dirs || [])[0] || "").match(/^\/data\/[^\/]+\/[^\/]+\//);
+	if (!m || !surfaces.length) { return []; }
+	var list = alWearersOf(surfaces, sel, m[0]);
+	for (i = 0; i < list.length; i++) { if (list[i] == sel) { return [sel]; } }
+	return list.length == 1 ? list : [];
 }
 
 function alLoadSet(set) {
 	var sel = Scene.getPrimarySelection(), person = alPersonFor(sel);
-	var looks = set.looks || [], said = [], failed = [], done = 0, first = null;
+	var looks = set.looks || [], said = [], failed = [], same = [], done = 0, first = null;
 	var baseNames = [];
 	for (var b = 0; b < set.bases.length; b++) { baseNames.push(set.bases[b].name); }
 	var item = baseNames.join(" + ");
@@ -619,7 +734,12 @@ function alLoadSet(set) {
 			// saved from the whole figure: DAZ Studio finds the pieces by name below it
 			if (look[p].root && looks.length == 1 && person) { on = [person]; }
 			alSelectOnly(on);
-			if (App.getContentMgr().openFile(look[p].asset.primary, true)) { names.push(look[p].asset.name); done++; }
+			var was = alLookOf(here);
+			if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
+				names.push(look[p].asset.name);
+				done++;
+				if (was.known && alLookOf(here).text == was.text) { same.push(look[p].asset.name + " on " + alLabel(on[0])); }
+			}
 			else { failed.push(look[p].asset.name); }
 		}
 		if (names.length) { said.push((looks.length > 1 ? "copy " + (l + 1) + ": " : "applied ") + names.join(", ")); }
@@ -634,7 +754,8 @@ function alLoadSet(set) {
 	}
 	if (first) { alSelectOnly([first]); }
 	return said.join("; ") + (looks.length > 1 ? " (copies after the first are hidden in the Scene pane)" : "") + "."
-		+ (failed.length ? " Could not load " + failed.join(", ") + "." : "");
+		+ (failed.length ? " Could not load " + failed.join(", ") + "." : "")
+		+ (same.length ? " Nothing changed for " + same.join(", ") + ": it may have that look already." : "");
 }
 
 // ------------------------------------------------------------------ compatibility (AssetLoom 0.7)
@@ -713,14 +834,8 @@ function alSnapshot(fig) {
 			}
 			var shape = obj.getCurrentShape();
 			for (var k = 0; k < shape.getNumMaterials(); k++) {
-				var mat = shape.getMaterial(k), parts = [];
-				for (var p = 0; p < Math.min(mat.getNumProperties(), 300); p++) {
-					var prop = mat.getProperty(p), v = "";
-					try { v = String(prop.getValue()); } catch (e5) { }
-					try { if (prop.isMappable() && prop.getMapValue()) { v += "@" + prop.getMapValue().getFilename(); } } catch (e6) { }
-					parts.push(v);
-				}
-				snap.mats[node.name + "/" + mat.name] = parts.join("|");
+				var mat = shape.getMaterial(k);
+				snap.mats[node.name + "/" + mat.name] = alMaterialText(mat);
 			}
 		} catch (e2) { }
 	}
