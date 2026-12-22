@@ -189,7 +189,7 @@ def test_old_listener_is_noticed(tmp_path):
     os.utime(beat, (1, 1))
     assert services.old_daz_listener(str(tmp_path)) == ""
     beat.write_text("2")
-    log.write_text(log.read_text() + "y  Listener (stay running) 0.8.19 started, watching q\n")
+    log.write_text(log.read_text() + "y  Listener (stay running) 0.8.20 started, watching q\n")
     assert services.old_daz_listener(str(tmp_path)) == ""
 
 
