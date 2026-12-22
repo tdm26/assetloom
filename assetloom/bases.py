@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 
 from dataclasses import dataclass, field
 from urllib.parse import unquote
@@ -617,3 +619,51 @@ def send(g: Group, variations, copies: bool, options: dict, queue_dir: str | Non
     first = g.bases[0] if g.bases else variations[0].row
     return bridge.send(first, "daz", options, queue_dir, action="import_set",
                        extra={"set": job_set(g, variations, copies)})
+
+
+# ------------------------------------------------------------------ reading in a separate process
+class Reader:
+    """read_loader() in a helper process, one file at a time. Large files take seconds to parse,
+    and in the app itself the window would stand still for that long."""
+
+    def __init__(self):
+        flags = 0x08000000 | 0x00004000 if sys.platform.startswith("win") else 0   # no window, low priority
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "assetloom.bases"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="ascii", creationflags=flags,
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def read(self, path: str) -> list[dict]:
+        """Raises OSError when the helper died on this file."""
+        self.proc.stdin.write(json.dumps(path) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            raise OSError("the reader stopped (code %s)" % self.proc.wait(5))
+        return json.loads(line)
+
+    def close(self) -> None:
+        try:
+            self.proc.stdin.close()          # the helper ends when its input does
+        except OSError:
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def main() -> int:
+    """Paths in, their contents out, one JSON line each."""
+    for line in sys.stdin:
+        try:
+            got = read_loader(json.loads(line))
+        except Exception:
+            got = []
+        sys.stdout.write(json.dumps(got) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

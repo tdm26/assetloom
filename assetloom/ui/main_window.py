@@ -602,19 +602,25 @@ class LoadsWorker(QThread):
         self._stop = True
 
     def run(self):
-        out, last = [], time.time()
+        out, last, reader, died = [], time.time(), None, 0
         for i, (aid, path) in enumerate(self.todo):
-            if self._stop:
+            if self._stop or died > 5:
                 break
             try:
-                out.append((aid, bases.read_loader(path), os.path.getmtime(path)))
-            except Exception:
-                pass                     # drive asleep or file gone: tried again after the next scan
-            time.sleep(0.002)
+                when = os.path.getmtime(path)
+                if reader is None and not getattr(sys, "frozen", False):
+                    reader = bases.Reader()
+                out.append((aid, reader.read(path) if reader else bases.read_loader(path), when))
+            except Exception as e:       # drive asleep or file gone: tried again after the next scan
+                if reader is not None and reader.proc.poll() is not None:
+                    applog.log("base items: %s at %s" % (e, path))
+                    reader, died = None, died + 1
             if len(out) >= 200 or time.time() - last > 2:
                 self.batch.emit(out)
                 self.progress.emit(i + 1, len(self.todo))
                 out, last = [], time.time()
+        if reader is not None:
+            reader.close()
         if out:
             self.batch.emit(out)
 

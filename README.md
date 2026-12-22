@@ -15,6 +15,9 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 - **Old Listener check.** If DAZ Studio is still running the Listener from before an update, AssetLoom tells you to
   restart it and does not send.
 
+- **Smoother first start after the update.** Reading which item each file loads now happens in a separate process, so
+  very large files no longer make the window stand still. If the app ever stops by itself, the log says so.
+
 ## New in 0.8.17
 
 - **A material or style brings its item to DAZ Studio.** When you send a colour, texture or style, AssetLoom works out which item it was made for and sends that item with it. The item is loaded first, fitted to your figure, and the styles go on it. If the item is already in your scene it is not loaded again.

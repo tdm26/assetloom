@@ -145,6 +145,30 @@ def test_style_shared_by_two_figures_goes_on_its_own_version(lib):
     assert "Pants G8" in [o.name for o in g9.options]          # can still be picked in the window
 
 
+def test_reading_in_a_helper_process(lib):
+    _ix, _res, root = lib
+    r = bases.Reader()
+    p = str(root / C / "Dress.duf")
+    assert r.read(p) == bases.read_loader(p) != [] and r.read(str(root / "gone \u00e9.duf")) == []
+    r.proc.kill()
+    r.proc.wait(5)
+    with pytest.raises(OSError):
+        r.read(p)
+        r.read(p)
+    r.close()
+
+
+def test_window_reads_all_items(lib):
+    pytest.importorskip("PySide6.QtWidgets")
+    from assetloom.ui.main_window import LoadsWorker
+    ix, _res, _root = lib
+    todo, got = bases.unread(ix), []
+    w = LoadsWorker(todo)
+    w.batch.connect(got.extend)
+    w.run()
+    assert sorted(g[0] for g in got) == sorted(t[0] for t in todo) and all(g[1] for g in got)
+
+
 def test_old_listener_is_noticed(tmp_path):
     from assetloom import services
     (tmp_path / "queue").mkdir()
