@@ -1,0 +1,594 @@
+"""Which item a DAZ material or style preset belongs to, and what to send with it.
+
+A material preset only recolours something that is already in the scene. To send "Pants Red"
+usefully, DAZ Studio also needs the pants. This module works out the item a preset was made
+for (its *base*) from what the files say, in this order:
+
+1. the UV set or mesh the preset names: ``/data/<vendor>/<product>/<item>/UV Sets/...``
+2. the scene item a hierarchical preset names: ``name://@selection/<node name>:``
+3. the vendor's own product file ("made for", ``fits_item``)
+4. the surfaces the preset changes, compared with the items of the same product
+
+and finds the library item that loads it. Nothing here changes a DAZ file; it only reads.
+What each loadable item contains is kept in the library database (``daz_loads``), filled in
+by a background pass and on demand, so a texture add-on finds its base in another product.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+
+from dataclasses import dataclass, field
+from urllib.parse import unquote
+
+from . import dazfile, missing
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS daz_loads (        -- what each loadable DAZ item puts in the scene
+    asset_id TEXT PRIMARY KEY,
+    mtime REAL NOT NULL,
+    items TEXT NOT NULL                       -- JSON: [{dir, node, surfaces}]
+);
+CREATE TABLE IF NOT EXISTS daz_load_keys (    -- "d:/data/v/p/item" or "n:node name"
+    key TEXT NOT NULL, asset_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_load_keys ON daz_load_keys(key);
+CREATE INDEX IF NOT EXISTS ix_load_keys_id ON daz_load_keys(asset_id);
+"""
+
+# library categories that only change something; everything else can put an item in the scene
+NOT_LOADERS = ("Material Preset", "Shader Preset", "Layered Image", "Shape Preset", "Properties Preset",
+               "Pose", "Expression", "Morph", "Render Settings", "Camera", "Light", "Animation", "Script",
+               "Simulation", "dForce", "Support", "UV Set", "Scene")
+VARIATIONS = ("Material Preset", "Shader Preset", "Layered Image", "Shape Preset", "Properties Preset",
+              "Visibility Preset", "UV Set")
+MATERIAL_TYPES = ("preset_material", "preset_hierarchical_material")
+VARIATION_TYPES = MATERIAL_TYPES + ("preset_shader", "preset_layered_image", "preset_shape",
+                                    "preset_properties", "preset_visibility", "preset_uv")
+_FIGURE_DIR = re.compile(r"^/data/daz 3d/genesis[^/]*/", re.I)
+_FIGURE_NODE = re.compile(r"^genesis\d*([._]\d)?((fe)?male|eyes|mouth|tears?|eyelashes)?$", re.I)
+_BONE = re.compile(r"^(hip|pelvis|spine\d?|abdomen\w*|chest\w*|neck\w*|head|[lr]_?(thigh|shin|foot|toe|metatarsal|"
+                   r"heel|collar|shoulder|shldr|upperarm|forearm|hand|index|mid|ring|pinky|thumb|carpal|pectoral|"
+                   r"eye|bigtoe|smalltoe|ear)\w*)$", re.I)
+_BODY_DIR = re.compile(r"^/data/daz 3d/genesis( \d)?/(base|(fe)?male[^/]*)$", re.I)
+_PLAIN_FIGURE = re.compile(r"^genesis[ \d.]*(( basic)? (fe)?male)?( 8\.1)?( basic)?$", re.I)
+_WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anatomy|wardrobe)[\\/]", re.I)
+_NODE = re.compile(r"^name://@selection/([^:#?/]+)")
+_CHANNEL = re.compile(r"^name://@selection[^#]*#materials/([^:]+):\?(.*)$")
+
+
+# ------------------------------------------------------------------ reading files
+def node_key(name: str) -> str:
+    """The same item can be 'Pants', 'Pants_6076' (its file number) or 'Pants-1' (its place in
+    a saved scene)."""
+    return re.sub(r"([_\-]\d+)+$", "", unquote(name or "")).strip().lower()
+
+
+def item_dir(rel: str) -> str:
+    """'/data/AF/Club Wear/Panty/UV Sets/AF/Base/default.dsf' -> '/data/af/club wear/panty'.
+    '' for files that do not belong to an item (DAZ Studio's own shader definitions)."""
+    p = "/" + unquote(rel).replace("\\", "/").strip("/").lower()
+    if not p.startswith("/data/") or p.startswith("/data/daz 3d/built-in content/"):
+        return ""
+    for part in ("/uv sets/", "/morphs/"):
+        if part in p:
+            return p.split(part, 1)[0]
+    return p.rsplit("/", 1)[0] if p.endswith((".dsf", ".duf")) else ""
+
+
+def _body_key(key: str) -> str:
+    """The key of the person a figure's part belongs to ('genesis 9/genesis 9 eyes' -> base)."""
+    m = re.match(r"^(d:/data/daz 3d/genesis 9)/", key)
+    if m:
+        return m.group(1) + "/base"
+    return re.sub(r"^(n:genesis9)(eyes|mouth|tears?|eyelashes)$", r"\1", key)
+
+
+def is_figure_dir(d: str) -> bool:
+    return bool(_FIGURE_DIR.match(d + "/"))
+
+
+def read_loader(path: str) -> list[dict]:
+    """The items (figures, clothing, props) a .duf puts in the scene, bones left out:
+    [{'dir', 'node', 'surfaces'}]. Empty for presets, scripts and whole scenes."""
+    try:
+        if os.path.getsize(path) > dazfile.MAX_DUF_BYTES:
+            return []
+    except OSError:
+        return []
+    data = dazfile.load_json(path)
+    if not isinstance(data, dict):
+        return []
+    if str((data.get("asset_info") or {}).get("type") or "").startswith("preset"):
+        return []
+    scene = data.get("scene") or {}
+    items, by_file, by_geo = [], {}, {}
+    for n in scene.get("nodes") or []:
+        url = n.get("url") or ""
+        if url.startswith("name:"):
+            continue
+        f, frag, _ = dazfile.split_url(url)
+        if not f.startswith("/data/"):
+            continue
+        it = by_file.get(f)
+        if it is None:
+            it = by_file[f] = {"dir": item_dir(f), "node": frag or n.get("id", ""), "surfaces": []}
+            items.append(it)
+        for g in n.get("geometries") or []:
+            by_geo[g.get("id")] = it
+    for m in scene.get("materials") or []:
+        it = by_geo.get(unquote((m.get("geometry") or "").lstrip("#")))
+        if it is not None:
+            it["surfaces"] += [g for g in m.get("groups") or [] if g not in it["surfaces"]]
+    return [i for i in items if i["dir"]]
+
+
+@dataclass
+class Need:
+    """What a preset says about the item it is for."""
+    type: str = ""
+    files: list = field(default_factory=list)      # library paths of its UV sets and meshes
+    dirs: set = field(default_factory=set)
+    names: list = field(default_factory=list)      # scene items it names, figures left out
+    figures: list = field(default_factory=list)
+    surfaces: set = field(default_factory=set)
+    channels: set = field(default_factory=set)     # (surface, channel) it sets
+
+
+def read_need(path: str) -> Need | None:
+    """None when the file is not a preset that changes an item."""
+    if not path.lower().endswith(".duf"):
+        return None
+    try:
+        if os.path.getsize(path) > dazfile.MAX_DUF_BYTES * 4:
+            return None
+    except OSError:
+        return None
+    data = dazfile.load_json(path)
+    if not isinstance(data, dict):
+        return None
+    n = Need(type=str((data.get("asset_info") or {}).get("type") or "").lower())
+    if n.type not in VARIATION_TYPES:
+        return None
+    scene = data.get("scene") or {}
+
+    def look(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                look(x)
+        elif isinstance(v, list):
+            for x in v:
+                look(x)
+        elif isinstance(v, str) and "/data/" in v[:80]:
+            f = unquote(v[v.index("/data/"):].split("#")[0].split("?")[0])     # keeps upper and lower case
+            d = item_dir(f)
+            # a shader preset may still name the UV set of whatever it was saved from
+            if d and f.lower().endswith(".dsf") and f not in n.files:
+                n.files.append(f)
+                n.dirs.add(d)
+    if n.type != "preset_shader":
+        look(data)
+    for nd in scene.get("nodes") or []:
+        m = _NODE.match(nd.get("url") or "")
+        if m:
+            name = unquote(m.group(1))
+            if _BONE.match(name):
+                continue
+            to = n.figures if _FIGURE_NODE.match(node_key(name)) else n.names
+            if name not in to:
+                to.append(name)
+    for m in scene.get("materials") or []:
+        n.surfaces.update(m.get("groups") or [])
+    for a in scene.get("animations") or []:
+        m = _CHANNEL.match(a.get("url") or "")
+        if m:
+            ch = m.group(2)
+            for tail in ("/image_modification", "/image_file", "/image", "/value", "/current_value"):
+                ch = ch.split(tail)[0]
+            n.channels.add((unquote(m.group(1)), ch))
+            n.surfaces.add(unquote(m.group(1)))       # many presets name their surfaces only here
+    if len(n.dirs) > 1 and any(not is_figure_dir(d) for d in n.dirs) and n.names:
+        # a clothing preset saved with its figure around it: the figure is not what it recolours
+        n.dirs = {d for d in n.dirs if not is_figure_dir(d)}
+    return n
+
+
+# ------------------------------------------------------------------ what each item loads
+def ensure_tables(index) -> None:
+    index.conn.executescript(SCHEMA)
+
+
+_LOADER_SQL = ("a.type = 'daz' AND a.subtype NOT IN (%s) AND lower(substr(a.primary_path, -4)) = '.duf' "
+               "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) "
+               % ",".join("'%s'" % s for s in NOT_LOADERS))
+
+
+def unread(index) -> list[tuple[str, str]]:
+    """(id, path) of loadable items whose contents are not in the database yet, or changed."""
+    ensure_tables(index)
+    return [(r[0], r[1]) for r in index.conn.execute(
+        "SELECT a.id, a.primary_path FROM assets a LEFT JOIN daz_loads l ON l.asset_id = a.id "
+        "WHERE " + _LOADER_SQL + "AND (l.asset_id IS NULL OR l.mtime < a.mtime - 1)")]
+
+
+def store_loads(index, results) -> None:
+    """``results``: (asset_id, read_loader() result, file mtime)."""
+    ensure_tables(index)
+    results = list(results)
+    with index.conn:
+        index.conn.executemany("DELETE FROM daz_load_keys WHERE asset_id=?", [(a,) for a, _i, _m in results])
+        index.conn.executemany("INSERT OR REPLACE INTO daz_loads VALUES (?,?,?)",
+                               [(a, m, json.dumps(i)) for a, i, m in results])
+        index.conn.executemany("INSERT INTO daz_load_keys VALUES (?,?)", [
+            (k, a) for a, items, _m in results
+            for k in sorted({"d:" + i["dir"] for i in items} | {"n:" + node_key(i["node"]) for i in items})])
+
+
+# ------------------------------------------------------------------ finding the base
+@dataclass
+class Variation:
+    row: object
+    need: Need
+    nodes: list = field(default_factory=list)      # names of the scene item it goes on
+    root: bool = False                             # saved from the whole figure: select that
+
+
+@dataclass
+class Group:
+    """One base item with the presets that go on it."""
+    status: str                                    # ready | missing | unknown
+    bases: list = field(default_factory=list)      # library items to load
+    chosen: bool = False                           # the user selected the base too
+    variations: list = field(default_factory=list)
+    why: str = ""
+    nodes: list = field(default_factory=list)      # scene names of the base
+    dirs: list = field(default_factory=list)       # their data folders, same order
+    figure: bool = False                           # the base is a person, not something worn
+    products: list = field(default_factory=list)   # missing.needs() groups to get
+    options: list = field(default_factory=list)    # other items that could be the base
+    hints: list = field(default_factory=list)      # names to show when the base is not known
+
+
+class Finder:
+    """Finds the base of presets, remembering what it read."""
+
+    def __init__(self, index, resolver=None, selected=()):
+        self.index, self.resolver = index, resolver
+        self.selected = {r.id for r in selected}
+        self._items: dict[str, list] = {}
+        self._near: dict[str, list] = {}
+        self._rows = {r.id: r for r in selected}
+        ensure_tables(index)
+
+    def row(self, aid):
+        if aid not in self._rows:
+            self._rows[aid] = self.index.get(aid)
+        return self._rows[aid]
+
+    def items(self, row) -> list[dict]:
+        got = self._items.get(row.id)
+        if got is None:
+            r = self.index.conn.execute("SELECT mtime, items FROM daz_loads WHERE asset_id=?", (row.id,)).fetchone()
+            try:
+                mt = os.path.getmtime(row.primary_path)
+            except OSError:
+                mt = None
+            if mt is None:
+                got = []                           # the file is gone: it can't be loaded
+            elif r and abs(r[0] - mt) < 1:
+                got = json.loads(r[1])
+            else:
+                got = read_loader(row.primary_path)
+                store_loads(self.index, [(row.id, got, mt)])
+            self._items[row.id] = got
+        return got
+
+    def _loaders(self, where: str, args) -> list:
+        ids = [r[0] for r in self.index.conn.execute(
+            "SELECT a.id FROM assets a WHERE " + _LOADER_SQL
+            + "AND a.id NOT IN (SELECT asset_id FROM asset_copies) AND " + where + " LIMIT 250", args)]
+        return [r for r in (self.row(i) for i in ids) if r is not None and self.items(r)]
+
+    def near(self, row) -> list:
+        """Loadable items of the same product, or in the folders above the preset."""
+        m = row.meta or {}
+        key = "%s|%s" % (m.get("product") or "", row.dir)
+        if key in self._near:
+            return self._near[key]
+        out = {}
+        if m.get("product"):
+            for r in self._loaders("json_extract(a.meta, '$.product') = ?", (m["product"],)):
+                out[r.id] = r
+        d = row.dir
+        for _hop in range(6):
+            if not d or os.path.basename(d).lower() in _SHELVES:
+                break
+            for r in self._loaders("a.library_id = ? AND a.dir = ?", (row.library_id, d)):
+                out[r.id] = r
+            d = os.path.dirname(d)
+        self._near[key] = list(out.values())
+        return self._near[key]
+
+    def by_keys(self, keys) -> list:
+        ids = {r[0] for k in keys for r in self.index.conn.execute(
+            "SELECT k.asset_id FROM daz_load_keys k JOIN assets a ON a.id = k.asset_id WHERE k.key=? "
+            "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) "
+            "AND a.id NOT IN (SELECT asset_id FROM asset_copies) LIMIT 2000", (k,))}
+        return [r for r in (self.row(i) for i in ids) if r is not None and self.items(r)]
+
+    @staticmethod
+    def _likeness(c, path: str) -> float:
+        """How many of the words in an item's name stand in the preset's folders and name:
+        '.../Twisted Hoops/Bronze' is for 'SHE Twisted Hoops', not for 'SHE Chunky Hoops'."""
+        words = set(re.findall(r"[a-z0-9]+", c.name.lower()))
+        there = set(re.findall(r"[a-z0-9]+", path.lower()))
+        return len(words & there) / len(words) if words else 0.0
+
+    def _rank(self, row, want_figure: bool):
+        prod = (row.meta or {}).get("product")
+        fits = (row.meta or {}).get("fits_item")
+        fig = (row.meta or {}).get("figure")
+        folder = row.dir
+        path = "/".join(re.split(r"[\\/]", row.primary_path)[-4:])
+
+        def key(c):
+            m = c.meta or {}
+            sub = c.subtype
+            return (c.id not in self.selected, not (fits and m.get("item_id") == fits),
+                    want_figure and not self._has_body(c),
+                    not (prod and m.get("product") == prod),
+                    # a whole-scene file is the last choice; for skins the plain figure is the first
+                    sub == "Scene Subset", want_figure and not _PLAIN_FIGURE.match(c.name.strip()),
+                    bool(m.get("figure") and fig and m["figure"] != fig),
+                    sub in ("Prop", "Accessory", "") and bool(_WORN.search(folder)),
+                    0 if want_figure else -round(self._likeness(c, path), 1),
+                    len(self.items(c)), -len(os.path.commonprefix([c.dir, folder])), len(c.name), c.name)
+        return key
+
+    def _has_body(self, row) -> bool:
+        return any(_BODY_DIR.match(i["dir"]) for i in self.items(row))
+
+    def find(self, row, need: Need) -> tuple[str, list, str, list]:
+        """(status, bases, why, other possible bases)."""
+        near = self.near(row)
+        fits = (row.meta or {}).get("fits_item")
+        chosen = [self._rows[i] for i in self.selected if self._rows[i] is not None and self._rows[i].type == "daz"
+                  and self._rows[i].subtype not in NOT_LOADERS and self.items(self._rows[i])]
+        made = self._loaders("json_extract(a.meta, '$.item_id') = ?", (fits,)) if fits else []
+
+        def pool(*lists):
+            return list({r.id: r for ls in lists for r in ls}.values())
+
+        # 1 and 2: the item's own data folder, or its name in the scene
+        for keys, why in ((["d:" + d for d in sorted(need.dirs)], "Its UV map or mesh belongs to this item"),
+                          (["n:" + node_key(x) for x in need.names], "The preset names this item"),
+                          (["n:" + node_key(x) for x in need.figures] if not need.names else [],
+                           "The preset names this figure")):
+            if not keys:
+                continue
+            figure = all(is_figure_dir(k[2:]) or _FIGURE_NODE.match(k[2:]) for k in keys)
+            if figure:           # eyes and mouths are loaded by the person they belong to
+                keys = sorted({_body_key(k) for k in keys})
+            left, bases, first = set(keys), [], []
+            anywhere = self.by_keys(keys)
+            if keys[0].startswith("n:") and not figure:
+                # names such as "button 1" are used by many vendors: outside the preset's own
+                # product, only an item for the same figure that has all of them counts
+                fig = (row.meta or {}).get("figure")
+                anywhere = [c for c in anywhere if set(keys) <= self._keys(c)
+                            and (c.meta or {}).get("figure") == fig] if len("".join(keys)) > 12 else []
+            cand = pool(chosen, near, made, anywhere)
+            rank = self._rank(row, figure)
+            while left:
+                have = [(c, left & self._keys(c)) for c in cand]
+                have = [(c, k) for c, k in have if k]
+                if figure and any(self._has_body(c) for c, _k in have):
+                    # eyes and mouths come with the person; a file with only those is no base
+                    have = [(c, k) for c, k in have if self._has_body(c)]
+                if not have:
+                    break
+                have.sort(key=lambda ck: (ck[0].id not in self.selected, -len(ck[1]), rank(ck[0])))
+                if not bases:
+                    first = [c for c, k in have if len(k) == len(have[0][1])][:12]
+                bases.append(have[0][0])
+                left -= have[0][1]
+                if figure or keys[0].startswith("n:"):       # one person, or one named item, is enough
+                    break
+            if bases:
+                return "ready", bases, why, [c for c in first if c.id != bases[0].id]
+            if keys[0].startswith("d:") and self.resolver is not None \
+                    and not any(self.resolver.exists(f.strip("/")) for f in need.files):
+                return "missing", [], "", []
+        # 3: the vendor's product file
+        rank = self._rank(row, False)
+        if made:
+            # an outfit's pieces can share one entry: the surfaces tell which piece it is
+            made.sort(key=lambda c: (c.id not in self.selected, not self._covers(c, need), rank(c)))
+            return "ready", made[:1], "The product file says it was made for this item", made[1:12]
+        # 4: surfaces, only within the same product, where the names mean something
+        near = sorted(pool(near, chosen), key=rank)
+        if need.surfaces and need.type != "preset_shader":
+            hit = [c for c in near if self._covers(c, need)]
+            if hit:
+                return "ready", hit[:1], "It changes surfaces this item has", hit[1:12]
+        # a product with a single thing to wear or place: its presets can only be for that,
+        # unless the surface names say otherwise
+        only = [c for c in near if c.subtype != "Scene Subset" and not self._has_body(c)]
+        if _WORN.search(row.dir + "/") and len({tuple(sorted(i["dir"] for i in self.items(c))) for c in only}) == 1 \
+                and need.type != "preset_shape" and (need.type == "preset_shader" or not need.surfaces or not any(
+                    i["surfaces"] for i in self.items(only[0]))):
+            return "ready", only[:1], "This is the only item in the same product", only[1:12]
+        return "unknown", [], "", near[:30]
+
+    def _covers(self, row, need: Need) -> bool:
+        return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}
+
+    def _keys(self, row) -> set:
+        return {"d:" + i["dir"] for i in self.items(row)} | {"n:" + node_key(i["node"]) for i in self.items(row)}
+
+
+_SHELVES = {"people", "props", "environments", "clothing", "hair", "characters", "accessories", "anatomy",
+            "vehicles", "figures", "wardrobe", "architecture", "shader presets", "genesis 9",
+            "genesis 8 female", "genesis 8 male", "genesis 3 female", "genesis 3 male", "genesis 2 female",
+            "genesis 2 male", "genesis", "animals", "my library", "footwear"}
+
+
+def is_variation(row) -> bool:
+    return row.type == "daz" and row.subtype in VARIATIONS
+
+
+def _targets(need: Need, base_items) -> list[str]:
+    """Names of the scene items (among those the base loads) a preset goes on."""
+    out = []
+    for i in base_items:
+        if i["dir"] in need.dirs or (not need.dirs and node_key(i["node"]) in {node_key(x) for x in need.names}):
+            out.append(i["node"])
+    if not out and need.dirs and all(is_figure_dir(d) for d in need.dirs):
+        out = [d.rsplit("/", 1)[1].title().replace(" ", "") for d in sorted(need.dirs)
+               if d.rsplit("/", 1)[1].startswith("genesis")][:1]
+    if not out and need.surfaces:
+        out = [i["node"] for i in base_items if need.surfaces <= set(i["surfaces"])][:1]
+    return out
+
+
+def plan(index, rows, resolver=None) -> tuple[list[Group], list]:
+    """(groups to show and send, items that need no base). Items keep the order of ``rows``."""
+    return plan_with_finder(index, rows, resolver)[:2]
+
+
+def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Finder"]:
+    rows = list({r.id: r for r in rows}.values())
+    finder = Finder(index, resolver, rows)
+    groups: dict[tuple, Group] = {}
+    plain = []
+    for r in rows:
+        need = read_need(r.primary_path) if is_variation(r) else None
+        if need is None:
+            plain.append(r)
+            continue
+        status, bases, why, options = finder.find(r, need)
+        if status == "unknown" and not options and (need.type not in MATERIAL_TYPES or not need.surfaces):
+            plain.append(r)              # a shader, a figure's shape: goes on whatever is selected
+            continue
+        if status == "unknown" and need.type in ("preset_shader", "preset_shape", "preset_properties",
+                                                 "preset_layered_image"):
+            plain.append(r)
+            continue
+        if status == "ready":
+            key = ("ready",) + tuple(b.id for b in bases)
+        elif status == "missing":
+            key = ("missing",) + tuple(sorted(need.dirs))
+        else:
+            key = ("unknown", (r.meta or {}).get("product") or r.dir, tuple(sorted(need.surfaces)))
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = Group(status, list(bases), why=why, options=options)
+            if status == "missing":
+                g.products = missing.needs([f.strip("/") for f in need.files])
+            g.hints = need.names or sorted(need.surfaces)[:4]
+            set_base(finder, g, bases)
+        g.variations.append(Variation(r, need, []))
+        aim(finder, g, g.variations[-1])
+    used = {b.id for g in groups.values() for b in g.bases}
+    for g in groups.values():
+        g.chosen = any(b.id in finder.selected for b in g.bases)
+        incomplete(finder, g, resolver)
+    return list(groups.values()), [r for r in plain if r.id not in used], finder
+
+
+def set_base(finder: Finder, g: Group, bases) -> None:
+    """Use ``bases`` for this group (also when the user picks another one)."""
+    g.bases = list(bases)
+    items = [i for b in g.bases for i in finder.items(b)]
+    g.nodes = [i["node"] for i in items]
+    g.dirs = [i["dir"] for i in items]
+    g.figure = bool(items) and is_figure_dir(items[0]["dir"])
+    if g.bases:
+        g.status = "ready"
+        g.chosen = any(b.id in finder.selected for b in g.bases)
+    for v in g.variations:
+        aim(finder, g, v)
+
+
+def aim(finder: Finder, g: Group, v: Variation) -> None:
+    v.root = bool(v.need.figures) and "hierarchical" in v.need.type
+    v.nodes = _targets(v.need, [i for b in g.bases for i in finder.items(b)]) or \
+        (list(v.need.names) if not g.bases else [])
+
+
+def incomplete(finder: Finder, g: Group, resolver) -> None:
+    """A base whose own mesh is not installed can't be loaded: that is a missing product."""
+    if g.status != "ready" or resolver is None:
+        return
+    for b in g.bases:
+        try:
+            refs = missing.references(b.primary_path)
+        except OSError:
+            continue
+        # only the pieces the chosen presets go on: a missing extra (a hair's fitting doll) is
+        # not a reason to hold everything back
+        aimed = {n for v in g.variations for n in v.nodes}
+        own = {i["dir"] for i in finder.items(b) if not aimed or i["node"] in aimed}
+        lost = [f for f in refs if item_dir(f) in own
+                and "/uv sets/" not in f.lower() and "/morphs/" not in f.lower()
+                and f.lower().endswith(".dsf") and not resolver.exists(f)]
+        if lost:
+            g.status, g.products = "missing", missing.needs(lost)
+            g.why = "%s is in your library, but its own files are not installed" % b.name
+            return
+
+
+# ------------------------------------------------------------------ several styles on one item
+def _clash(a: Need, b: Need) -> bool:
+    """Would one hide the other on the same item? Two colours do; a colour and an opacity
+    setting do not (the small one goes on top of the big one)."""
+    if a.type not in MATERIAL_TYPES or b.type not in MATERIAL_TYPES:
+        return False
+    x, y = a.channels, b.channels
+    if not x or not y:
+        return bool(a.surfaces & b.surfaces)
+    small, big = sorted((len(x), len(y)))
+    return len(x & y) > 0.5 * small and small > 0.5 * big
+
+
+def alternatives(variations) -> list:
+    """The variations that replace each other, so they can't all be seen on one item."""
+    best: list = []
+    for v in variations:
+        same = [w for w in variations if w is v or _clash(v.need, w.need)]
+        if len(same) > len(best):
+            best = same
+    return best if len(best) > 1 else []
+
+
+def styles(variations) -> list[list]:
+    """What to put on each copy of the item: one entry per copy, big presets first so a small
+    one (an opacity setting) is not overwritten."""
+    alts = alternatives(variations)
+    common = [v for v in variations if v not in alts]
+    size = {id(v): -len(v.need.channels or v.need.surfaces) for v in variations}
+    return [sorted(common + ([a] if a else []), key=lambda v: size[id(v)]) for a in (alts or [None])]
+
+
+def job_set(g: Group, variations, copies: bool = False) -> dict:
+    """What alLoadSet in the DAZ scripts needs: the items to load, the names to look for in the
+    scene first, and which presets go on each copy, in order."""
+    from .bridge import job_asset
+    looks = styles(variations) if copies and not g.figure else [
+        sorted(variations, key=lambda v: -len(v.need.channels or v.need.surfaces))]
+    return {
+        "bases": [job_asset(b) for b in g.bases],
+        "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
+        "add": g.chosen,                      # the user picked the item itself: add it in any case
+        "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root} for v in look]
+                  for look in looks],
+    }
+
+
+def send(g: Group, variations, copies: bool, options: dict, queue_dir: str | None = None) -> str:
+    """Queue one group for DAZ Studio as a single job, so the item always comes first."""
+    from . import bridge
+    first = g.bases[0] if g.bases else variations[0].row
+    return bridge.send(first, "daz", options, queue_dir, action="import_set",
+                       extra={"set": job_set(g, variations, copies)})

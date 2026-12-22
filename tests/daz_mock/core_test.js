@@ -57,6 +57,53 @@ console.log(msg); assert.equal(M.scene.sel, dress); assert(/on Summer Dress/.tes
 const fig2 = new M.Node('Genesis 8 Female'); fig2.kind='DzFigure'; M.scene.nodes.push(fig2); M.scene.sel = null;
 msg = alApply({type:'daz', subtype:'Wardrobe', name:'Coat', primary:'/lib/Coat.duf'}, {}); console.log(msg); assert(/^Loaded Coat/.test(msg));
 M.scene.sel = fig;
+// ---- an item with its styles in one job
+{
+  const cm = App.getContentMgr;
+  const files = {};       // file -> nodes it adds
+  App.getContentMgr = () => ({ openFile: (p) => { M.opened.push(p); applied.push([p, M.scene.sel && M.scene.sel.name, M.scene.sel]);
+    if (p.indexOf('gone') >= 0) return false;
+    (files[p] || []).forEach(n => { const x = new M.Node(n); x.kind = 'DzFigure'; x.follow = M.scene.sel; x.setLabel = l => x.label = l;
+      x.setVisible = v => x.hidden = !v; M.scene.nodes.push(x); }); return true; }, findFile: () => '' });
+  Scene.selectAllNodes = () => {};
+  let applied = [];
+  files['/l/Pants.duf'] = ['Pants_6076'];
+  const g9 = new M.Node('Genesis9'); g9.kind = 'DzFigure';
+  const mat = (n) => ({ asset: { type: 'daz', name: n, primary: '/l/' + n + '.duf' }, nodes: ['Pants_6076'] });
+  const set = (looks, o) => Object.assign({ bases: [{ type: 'daz', subtype: 'Wardrobe', name: 'Pants', primary: '/l/Pants.duf' }],
+    nodes: ['Pants_6076'], dirs: ['/data/v/p/pants'], figure: false, looks: looks }, o || {});
+  // not in the scene: loaded first, on the figure, then the colour goes on it
+  M.scene.nodes = [g9]; M.scene.sel = null;
+  let m = alLoadSet(set([[mat('Red'), mat('Opacity')]])); console.log(m);
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Pants.duf', 'Genesis9'], ['/l/Red.duf', 'Pants_6076'], ['/l/Opacity.duf', 'Pants_6076']]);
+  assert(/^Loaded Pants; applied Red, Opacity\./.test(m));
+  // there already: not loaded again, even when the figure is what is selected
+  applied = []; M.scene.sel = g9; m = alLoadSet(set([[mat('Blue')]])); console.log(m);
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Blue.duf', 'Pants_6076']]); assert.equal(M.scene.nodes.length, 2);
+  // an item of the same name from another product is not it
+  M.scene.nodes[1].getAssetUri = () => '/data/other/x/pants/p.dsf#a';
+  applied = []; alLoadSet(set([[mat('Blue')]])); assert.equal(applied[0][0], '/l/Pants.duf');
+  // a copy for each colour; copies after the first are hidden
+  M.scene.nodes = [g9]; M.scene.sel = g9; applied = [];
+  m = alLoadSet(set([[mat('Red')], [mat('Blue')]])); console.log(m);
+  assert.equal(M.scene.nodes.length, 3); assert(!M.scene.nodes[1].hidden && M.scene.nodes[2].hidden);
+  assert.equal(M.scene.nodes[2].label, 'Pants_6076 - Blue'); assert.equal(applied[3][2], M.scene.nodes[2]);
+  assert.equal(applied[2][1], 'Genesis9', 'the second copy is fitted to the figure too');
+  // the item can't be loaded: its colour is not applied to anything else
+  M.scene.nodes = [g9]; M.scene.sel = g9; applied = [];
+  m = alLoadSet(set([[mat('Red')]], { bases: [{ type: 'daz', name: 'Pants', primary: '/l/gone.duf' }] })); console.log(m);
+  assert.equal(applied.length, 1); assert(/Could not load Pants/.test(m));
+  // item not known: only what is in the scene by name, or selected by the user
+  M.scene.sel = null; applied = []; m = alLoadSet({ bases: [], nodes: [], dirs: [], looks: [[mat('Red')]] }); console.log(m);
+  assert.equal(applied.length, 0); assert(/^Not applied/.test(m));
+  // skin: the figure in the scene is used, another generation is not
+  const skin = (n) => ({ bases: [{ type: 'daz', subtype: 'Figure', name: n, primary: '/l/fig.duf' }], nodes: [n], dirs: [], figure: true,
+    looks: [[{ asset: { name: 'Skin', primary: '/l/Skin.duf' }, nodes: [n] }]] });
+  files['/l/fig.duf'] = ['Genesis8Female'];
+  M.scene.sel = null; applied = []; alLoadSet(skin('Genesis9')); assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Skin.duf', 'Genesis9']]);
+  applied = []; alLoadSet(skin('Genesis8Female')); assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/fig.duf', null], ['/l/Skin.duf', 'Genesis8Female']]);
+  App.getContentMgr = cm;
+}
 // queue
 const q = alQueueDir(); fs.mkdirSync(q, {recursive:true});
 fs.writeFileSync(q+'/0001.json', JSON.stringify({asset:{type:'daz', name:'Pose', primary:'/lib/Pose.duf'}, options:{}}));

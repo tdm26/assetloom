@@ -21,38 +21,45 @@ JOB_VERSION = 1
 _seq = itertools.count()
 
 
-def make_job(row, host: str, options: dict | None = None) -> dict:
+def job_asset(row) -> dict:
+    return {
+        "id": row.id,
+        "type": row.type,
+        "subtype": row.subtype,
+        "name": row.name,
+        "primary": row.primary_path,
+        "files": row.files,
+        "maps": row.maps,
+        "formats": row.formats,
+        "materials": row.meta.get("materials", []),
+        "res_maps": row.meta.get("res_maps", {}),
+        "dir": row.dir,
+        # DAZ content: which figure it fits, and the one item a preset was made for
+        "figure": row.meta.get("figure") or "",
+        "made_for": row.meta.get("fits_name")
+        or (row.meta.get("fits_item") or "").rstrip("/").rsplit("/", 1)[-1],
+    }
+
+
+def make_job(row, host: str, options: dict | None = None, action: str = "import",
+             extra: dict | None = None) -> dict:
     return {
         "version": JOB_VERSION,
         "id": uuid.uuid4().hex,
         "created": time.time(),
         "host": host,
-        "action": "import",
-        "asset": {
-            "id": row.id,
-            "type": row.type,
-            "subtype": row.subtype,
-            "name": row.name,
-            "primary": row.primary_path,
-            "files": row.files,
-            "maps": row.maps,
-            "formats": row.formats,
-            "materials": row.meta.get("materials", []),
-            "res_maps": row.meta.get("res_maps", {}),
-            "dir": row.dir,
-            # DAZ content: which figure it fits, and the one item a preset was made for
-            "figure": row.meta.get("figure") or "",
-            "made_for": row.meta.get("fits_name")
-            or (row.meta.get("fits_item") or "").rstrip("/").rsplit("/", 1)[-1],
-        },
+        "action": action,
+        "asset": job_asset(row),
         "options": options or {},
+        **(extra or {}),
     }
 
 
-def send(row, host: str, options: dict | None = None, queue_dir: str | None = None) -> str:
+def send(row, host: str, options: dict | None = None, queue_dir: str | None = None,
+         action: str = "import", extra: dict | None = None) -> str:
     qdir = os.path.join(queue_dir or config.QUEUE_DIR, host)
     os.makedirs(qdir, exist_ok=True)
-    job = make_job(row, host, options)
+    job = make_job(row, host, options, action, extra)
     # sortable name keeps jobs in the order they were sent
     name = "%020d-%04d-%s.json" % (time.time_ns(), next(_seq) % 10000, job["id"][:8])
     path = os.path.join(qdir, name)
