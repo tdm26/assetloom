@@ -2643,6 +2643,13 @@ class MainWindow(QMainWindow):
         btns.addWidget(self.b_blender)
         btns.addWidget(self.b_daz)
         lay.addLayout(btns)
+        self.show_transfer = QCheckBox("Show what goes to DAZ before sending")
+        self.show_transfer.setToolTip("Before a material or style is sent, a window lists its item and every style.\n"
+                                      "Off: it is sent straight away. The window still opens when an item is not\n"
+                                      "installed or not recognised.")
+        self.show_transfer.setChecked(bool(self.settings.get("daz_transfer_window", True)))
+        self.show_transfer.toggled.connect(self.set_transfer_window)
+        lay.addWidget(self.show_transfer)
         hint = QLabel("Tip: drag tiles onto objects in Blender, or onto the DAZ window "
                       "(pick the app under 'Drag to').", wordWrap=True)
         hint.setStyleSheet("color:#777;font-size:11px")
@@ -3740,6 +3747,13 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+
+    def set_transfer_window(self, on: bool):
+        """Switch the window before Send to DAZ on or off (right panel, or in the window itself)."""
+        if bool(self.settings.get("daz_transfer_window", True)) != bool(on):
+            self.settings["daz_transfer_window"] = bool(on)
+            config.save(self.settings)
+        self.show_transfer.setChecked(bool(on))
 
     def _daz_listener_ok(self) -> bool:
         """A listener started before an update keeps running the old scripts, and those would load

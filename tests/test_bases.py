@@ -169,6 +169,13 @@ def test_window_reads_all_items(lib):
     assert sorted(g[0] for g in got) == sorted(t[0] for t in todo) and all(g[1] for g in got)
 
 
+def test_newer_picture_does_not_mean_reading_again(lib):
+    ix, _res, _root = lib
+    ix.conn.execute("UPDATE assets SET mtime = mtime + 500")          # a card picture newer than the .duf
+    bases.store_loads(ix, [(a, bases.read_loader(p), os.path.getmtime(p)) for a, p in bases.unread(ix)])
+    assert bases.unread(ix) == []
+
+
 def test_old_listener_is_noticed(tmp_path):
     from assetloom import services
     (tmp_path / "queue").mkdir()
@@ -182,7 +189,7 @@ def test_old_listener_is_noticed(tmp_path):
     os.utime(beat, (1, 1))
     assert services.old_daz_listener(str(tmp_path)) == ""
     beat.write_text("2")
-    log.write_text(log.read_text() + "y  Listener (stay running) 0.8.18 started, watching q\n")
+    log.write_text(log.read_text() + "y  Listener (stay running) 0.8.19 started, watching q\n")
     assert services.old_daz_listener(str(tmp_path)) == ""
 
 
@@ -215,6 +222,37 @@ def test_window_shows_and_returns_the_choice(lib, monkeypatch):
     next(c for _g, v, c in d._ticks if getattr(v, "row", v).name == "Dress Blue").setCheckState(0, Qt.Unchecked)
     assert d.b_send.text() == "Send 3 items to DAZ Studio" and not d.want_copies()
     app.processEvents()
+
+
+def test_window_can_be_switched_off(lib, monkeypatch):
+    pytest.importorskip("PySide6.QtWidgets")
+    from types import SimpleNamespace
+    from assetloom.ui import transfer
+    ix, res, _ = lib
+    shown = []
+
+    class Dialog:
+        def __init__(self, win, finder, groups, plain, resolver):
+            shown.append([g.status for g in groups])
+            self.skip = SimpleNamespace(isChecked=lambda: True)
+
+        def exec(self):
+            return transfer.QDialog.Accepted
+
+        def chosen(self):
+            return [], []
+
+        def want_copies(self):
+            return False
+    monkeypatch.setattr(transfer, "TransferDialog", Dialog)
+    win = SimpleNamespace(settings={}, index=ix)
+    win.set_transfer_window = lambda on: win.settings.update(daz_transfer_window=on)
+    transfer.confirm(win, rows(ix, "Dress Red"), res)
+    assert len(shown) == 1 and win.settings["daz_transfer_window"] is False
+    groups, _plain, _copies = transfer.confirm(win, rows(ix, "Dress Red"), res)       # ticked: not shown again
+    assert len(shown) == 1 and [b.name for b in groups[0][0].bases] == ["Dress"] and len(groups[0][1]) == 1
+    transfer.confirm(win, rows(ix, "Dress Red", "Silk"), res)                         # not installed: shown
+    assert shown[-1] == ["ready", "missing"]
 
 
 def test_browser_list_names_the_item(tmp_path):

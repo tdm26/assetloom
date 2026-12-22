@@ -109,9 +109,29 @@ M.scene.sel = fig;
   const style = [[{ asset: { type: 'daz', name: 'Style03', primary: '/l/Style03.duf' }, nodes: ['Pants_6076'], surfaces: ['Fabric', 'Metal'] }]];
   M.scene.nodes = [g9, coat, p9]; M.scene.sel = g9; applied = [];
   m = alLoadSet(set(style)); console.log(m);
-  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Style03.duf', 'Pants G9_34']]); assert.equal(M.scene.sel, p9);
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Style03.duf', 'Pants G9_34']]); assert.equal(M.scene.sel, g9, 'your selection is kept');
   // the preset did nothing: that is said, not hidden behind "applied"
   assert(/Nothing changed for Style03/.test(m), m);
+  // TDM, 2026-12-22: the pants were added again, so two pairs sit on the figure; every click must show
+  const p10 = new M.Node('Pants G9_34', [new M.Mat('Metal'), new M.Mat('Fabric')]); p10.kind = 'DzFigure'; p10.follow = p9; p10.getAssetUri = p9.getAssetUri;
+  const g9set = (n) => set([[{ asset: { type: 'daz', name: n, primary: n }, nodes: ['Pants G9_34'], surfaces: ['Fabric', 'Metal'] }]], { nodes: ['Pants G9_34'], dirs: ['/data/v/p/pants g9'] });
+  App.getContentMgr = () => ({ openFile: (p) => { M.scene.sel.mats[1].props['Base Color'].setValue(p); return true; }, findFile: () => '' });
+  M.scene.nodes = [g9, coat, p9, p10];
+  const look = (n) => n.mats[1].props['Base Color'].v;
+  for (const [style, chosen] of [['S2', g9], ['S3', p9], ['S2', p10], ['S3', null], ['S1', coat]]) {
+    M.scene.sel = chosen; m = alLoadSet(g9set(style));
+    assert.equal(look(p9), style); assert.equal(look(p10), style); assert(/2 times, all changed/.test(m), m); assert(!/Nothing changed/.test(m), m);
+  }
+  // a hidden copy is left alone, unless it is the one selected
+  p10.isVisible = () => false; M.scene.sel = g9; alLoadSet(g9set('S5')); assert.equal(look(p9), 'S5'); assert.notEqual(look(p10), 'S5');
+  M.scene.sel = p10; alLoadSet(g9set('S6')); assert.equal(look(p9), 'S5'); assert.equal(look(p10), 'S6');
+  // two of the same thing that nobody wears: only the selected one
+  const t1 = new M.Node('Pants G9_34', p9.mats.map(x => new M.Mat(x.name))), t2 = new M.Node('Pants G9_34', p9.mats.map(x => new M.Mat(x.name)));
+  t1.getAssetUri = t2.getAssetUri = p9.getAssetUri; M.scene.nodes = [t1, t2]; M.scene.sel = t2; alLoadSet(g9set('S7')); assert.equal(look(t1), null); assert.equal(look(t2), 'S7');
+  // clothing added while the pants are selected is fitted to the person, not to the pants
+  let onto = null; App.getContentMgr = () => ({ openFile: () => { onto = M.scene.sel; return true; }, findFile: () => '' });
+  M.scene.nodes = [g9, p9]; M.scene.sel = p9; alApply({ type: 'daz', subtype: 'Wardrobe', name: 'Coat', primary: '/l/Coat.duf' }, {}); assert.equal(onto, g9);
+  M.scene.nodes = [g9, coat, p9]; M.scene.sel = g9;
   App.getContentMgr = () => ({ openFile: () => { M.scene.sel.mats[1].props['Base Color'].setValue('new'); return true; }, findFile: () => '' });
   m = alLoadSet(set(style)); assert(!/Nothing changed/.test(m), m);
   // the same pants on two people: only the selected person's change

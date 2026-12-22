@@ -30,7 +30,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS daz_loads (        -- what each loadable DAZ item puts in the scene
     asset_id TEXT PRIMARY KEY,
     mtime REAL NOT NULL,
-    items TEXT NOT NULL                       -- JSON: [{dir, node, surfaces}]
+    items TEXT NOT NULL,                      -- JSON: [{dir, node, surfaces}]
+    seen REAL                                 -- the library's time for the item then (its picture can be newer)
 );
 CREATE TABLE IF NOT EXISTS daz_load_keys (    -- "d:/data/v/p/item" or "n:node name"
     key TEXT NOT NULL, asset_id TEXT NOT NULL
@@ -199,6 +200,8 @@ def read_need(path: str) -> Need | None:
 # ------------------------------------------------------------------ what each item loads
 def ensure_tables(index) -> None:
     index.conn.executescript(SCHEMA)
+    if "seen" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
+        index.conn.execute("ALTER TABLE daz_loads ADD COLUMN seen REAL")      # databases from 0.8.17/0.8.18
 
 
 _LOADER_SQL = ("a.type = 'daz' AND a.subtype NOT IN (%s) AND lower(substr(a.primary_path, -4)) = '.duf' "
@@ -211,7 +214,7 @@ def unread(index) -> list[tuple[str, str]]:
     ensure_tables(index)
     return [(r[0], r[1]) for r in index.conn.execute(
         "SELECT a.id, a.primary_path FROM assets a LEFT JOIN daz_loads l ON l.asset_id = a.id "
-        "WHERE " + _LOADER_SQL + "AND (l.asset_id IS NULL OR l.mtime < a.mtime - 1)")]
+        "WHERE " + _LOADER_SQL + "AND (l.asset_id IS NULL OR COALESCE(l.seen, l.mtime) < a.mtime - 1)")]
 
 
 def store_loads(index, results) -> None:
@@ -220,8 +223,9 @@ def store_loads(index, results) -> None:
     results = list(results)
     with index.conn:
         index.conn.executemany("DELETE FROM daz_load_keys WHERE asset_id=?", [(a,) for a, _i, _m in results])
-        index.conn.executemany("INSERT OR REPLACE INTO daz_loads VALUES (?,?,?)",
-                               [(a, m, json.dumps(i)) for a, i, m in results])
+        index.conn.executemany(
+            "INSERT OR REPLACE INTO daz_loads (asset_id, mtime, items, seen) "
+            "VALUES (?,?,?,(SELECT mtime FROM assets WHERE id=?))", [(a, m, json.dumps(i), a) for a, i, m in results])
         index.conn.executemany("INSERT INTO daz_load_keys VALUES (?,?)", [
             (k, a) for a, items, _m in results
             for k in sorted({"d:" + i["dir"] for i in items} | {"n:" + node_key(i["node"]) for i in items})])

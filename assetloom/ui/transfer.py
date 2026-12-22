@@ -49,6 +49,12 @@ class TransferDialog(QDialog):
         self.need.setOpenExternalLinks(False)
         self.need.linkActivated.connect(lambda u: QDesktopServices.openUrl(QUrl(u)))
         v.addWidget(self.need)
+        self.skip = QCheckBox("Don't show this window again")
+        self.skip.setToolTip("Materials are sent straight away, with their item. The window still opens when an item "
+                             "is not installed or not recognised. Switch it back on under 'Send to DAZ' in the "
+                             "right panel.")
+        self.skip.setChecked(not win.settings.get("daz_transfer_window", True))
+        v.addWidget(self.skip)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.b_send = bb.addButton("Send", QDialogButtonBox.AcceptRole)
         self.b_send.setDefault(True)
@@ -206,12 +212,16 @@ def _brush(color: str):
 
 def confirm(win, rows, resolver) -> tuple | None:
     """Works out what ``rows`` need. Returns (groups with variations, plain rows, copies), or
-    None when the user cancelled. No window when nothing needs a base item."""
+    None when the user cancelled. No window when nothing needs a base item, or when the user
+    switched it off and every item was found."""
     groups, plain, finder = bases.plan_with_finder(win.index, rows, resolver)
     if not groups:
         return [], plain, False
+    if not win.settings.get("daz_transfer_window", True) and all(g.status == "ready" for g in groups):
+        return [(g, list(g.variations)) for g in groups], plain, True
     dlg = TransferDialog(win, finder, groups, plain, resolver)
     if dlg.exec() != QDialog.Accepted:
         return None
+    win.set_transfer_window(not dlg.skip.isChecked())
     chosen, plain = dlg.chosen()
     return chosen, plain, dlg.want_copies()
