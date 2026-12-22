@@ -245,6 +245,31 @@ def installed_daz_script_version(dest_dir: str) -> str | None:
     return m.group(1) if m else "0"
 
 
+# the first scripts that put styles on the right piece of clothing (import_set, by surfaces)
+DAZ_LISTENER_NEEDED = (0, 8, 18)
+
+
+def old_daz_listener(home: str | None = None) -> str:
+    """Version of the 'stay running' listener that is running in DAZ Studio now, when it is too
+    old for the jobs this app sends. '' when it is new enough, or none is running."""
+    import re as _re
+    import time as _time
+    home = home or config.HOME
+    try:
+        # the listener writes this file every 1.5 seconds; it is busy while it loads something
+        if _time.time() - os.path.getmtime(os.path.join(home, "queue", "daz.listening")) > 30:
+            return ""
+        with open(os.path.join(home, "logs", "daz.log"), "rb") as fh:
+            fh.seek(max(0, os.path.getsize(fh.name) - 400_000))
+            text = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        return ""
+    found = _re.findall(r"Listener \(stay running\) (\d+(?:\.\d+)+) started", text)
+    if found and tuple(int(x) for x in found[-1].split(".")) < DAZ_LISTENER_NEEDED:
+        return found[-1]
+    return ""
+
+
 def refresh_daz_scripts(src_dir: str, dest_dirs) -> list[str]:
     """Bring already-installed DAZ scripts up to this app's version (they must match the
     library list the app writes). Folders without the scripts are left alone."""

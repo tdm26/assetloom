@@ -120,6 +120,48 @@ def test_colours_get_a_copy_each_and_opacity_goes_on_all(lib):
     assert look(bases.job_set(g2, g2.variations, False)) == [["Dress Red", "Dress Blue"]]
 
 
+def test_style_shared_by_two_figures_goes_on_its_own_version(lib):
+    ix, _res, root = lib
+    # one outfit for Genesis 8 and 9; the Genesis 9 folder holds the same style file as Genesis 8
+    old, new = "People/Genesis 8 Female/Clothing/S/Cool", "People/Genesis 9/Clothing/F/Cool"
+    uv = "/data/S/Cool/Pants%20G8/UV%20Sets/S/Base/default.dsf#default"
+    files = {old + "/Pants G8.duf": _loader("Pants G8", "Pants_34", ["Fabric", "Metal"], "S", "Cool"),
+             new + "/Pants G9.duf": _loader("Pants G9", "Pants G9_34", ["Fabric", "Metal"], "S", "Cool"),
+             new + "/Coat G9.duf": _loader("Coat G9", "Coat G9_35", ["Fabric", "Metal"], "S", "Cool"),
+             old + "/Materials/Pants/Pants Old03.duf": _mat("Fabric", FULL, uv),
+             new + "/Materials/Pants/Pants Style03.duf": _mat("Fabric", FULL, uv),
+             "data/S/Cool/Pants G8/UV Sets/S/Base/default.dsf": {}}
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    bases.store_loads(ix, [(a, bases.read_loader(p), os.path.getmtime(p)) for a, p in bases.unread(ix)])
+    g8 = bases.plan(ix, rows(ix, "Pants Old03"))[0][0]
+    g9 = bases.plan(ix, rows(ix, "Pants Style03"))[0][0]
+    assert names(g8)[0] == ["Pants G8"] and names(g9)[0] == ["Pants G9"]
+    look = bases.job_set(g9, g9.variations)["looks"][0][0]
+    assert look["nodes"] == ["Pants G9_34"] and look["surfaces"] == ["Fabric"]
+    assert "Pants G8" in [o.name for o in g9.options]          # can still be picked in the window
+
+
+def test_old_listener_is_noticed(tmp_path):
+    from assetloom import services
+    (tmp_path / "queue").mkdir()
+    (tmp_path / "logs").mkdir()
+    log = tmp_path / "logs/daz.log"
+    log.write_text("x  Listener (stay running) 0.8.14 started, watching q\n")
+    assert services.old_daz_listener(str(tmp_path)) == ""       # none is running
+    beat = tmp_path / "queue/daz.listening"
+    beat.write_text("1")
+    assert services.old_daz_listener(str(tmp_path)) == "0.8.14"
+    os.utime(beat, (1, 1))
+    assert services.old_daz_listener(str(tmp_path)) == ""
+    beat.write_text("2")
+    log.write_text(log.read_text() + "y  Listener (stay running) 0.8.18 started, watching q\n")
+    assert services.old_daz_listener(str(tmp_path)) == ""
+
+
 def test_job_file(lib, tmp_path):
     ix, res, _ = lib
     g = bases.plan(ix, rows(ix, "Dress Red"), res)[0][0]

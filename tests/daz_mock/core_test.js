@@ -102,6 +102,28 @@ M.scene.sel = fig;
   files['/l/fig.duf'] = ['Genesis8Female'];
   M.scene.sel = null; applied = []; alLoadSet(skin('Genesis9')); assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Skin.duf', 'Genesis9']]);
   applied = []; alLoadSet(skin('Genesis8Female')); assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/fig.duf', null], ['/l/Skin.duf', 'Genesis8Female']]);
+  // Genesis 9 pants whose style still names the Genesis 8 ones: found by product and surfaces
+  const p9 = new M.Node('Pants G9_34', [new M.Mat('Metal'), new M.Mat('Fabric')]); p9.kind = 'DzFigure'; p9.follow = g9;
+  p9.getAssetUri = () => '/data/V/P/Pants%20G9/p.dsf#a';
+  const coat = new M.Node('Coat', [new M.Mat('Metal')]); coat.kind = 'DzFigure'; coat.follow = g9;
+  const style = [[{ asset: { type: 'daz', name: 'Style03', primary: '/l/Style03.duf' }, nodes: ['Pants_6076'], surfaces: ['Fabric', 'Metal'] }]];
+  M.scene.nodes = [g9, coat, p9]; M.scene.sel = g9; applied = [];
+  m = alLoadSet(set(style)); console.log(m);
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Style03.duf', 'Pants G9_34']]); assert.equal(M.scene.sel, p9);
+  // the preset did nothing: that is said, not hidden behind "applied"
+  assert(/Nothing changed for Style03/.test(m), m);
+  App.getContentMgr = () => ({ openFile: () => { M.scene.sel.mats[1].props['Base Color'].setValue('new'); return true; }, findFile: () => '' });
+  m = alLoadSet(set(style)); assert(!/Nothing changed/.test(m), m);
+  // the same pants on two people: only the selected person's change
+  const eve = new M.Node('Genesis 9'); eve.kind = 'DzFigure'; const mk = (who) => { const x = new M.Node('Pants_6076', [new M.Mat('Metal'), new M.Mat('Fabric')]); x.kind = 'DzFigure'; x.follow = who; return x; };
+  const pa = mk(g9), pb = mk(eve); M.scene.nodes = [g9, eve, pa, pb]; M.scene.sel = eve;
+  alLoadSet(set(style)); assert.equal(pb.mats[1].props['Base Color'].v, 'new'); assert.equal(pa.mats[1].props['Base Color'].v, null);
+  // a material on its own with the person selected goes on what they wear, or says why not
+  const file = require('os').tmpdir() + '/al_style.duf'; fs.writeFileSync(file, JSON.stringify({ scene: { materials: [{ groups: ['Fabric'] }] } }));
+  const body = new M.Node('Genesis9', [new M.Mat('Torso')]); body.kind = 'DzFigure'; pa.follow = body;
+  M.scene.nodes = [body, pa]; M.scene.sel = body; const one = { type: 'daz', subtype: 'Material Preset', name: 'S', primary: file };
+  m = alApply(one, {}); console.log(m); assert(/^Applied S on Pants_6076/.test(m)); assert.equal(pa.mats[1].props['Base Color'].v, 'new');
+  M.scene.nodes = [body]; M.scene.sel = body; m = alApply(one, {}); console.log(m); assert(/^Not applied/.test(m)); assert.equal(body.mats[0].props['Base Color'].v, null);
   App.getContentMgr = cm;
 }
 // queue

@@ -3691,6 +3691,8 @@ class MainWindow(QMainWindow):
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
             return
         groups, copies = [], False
+        if host == "daz" and not self._daz_listener_ok():
+            return
         if host == "daz":
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
@@ -3732,6 +3734,19 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+
+    def _daz_listener_ok(self) -> bool:
+        """A listener started before an update keeps running the old scripts, and those would load
+        an item without its styles. Nothing is sent to one that can't do it."""
+        old = services.old_daz_listener()
+        if not old:
+            return True
+        applog.log("send to DAZ held: listener %s is still running" % old)
+        QMessageBox.information(self, APP_NAME, (
+            "DAZ Studio is still running the AssetLoom Listener from version %s, which can't put styles on "
+            "clothing correctly.\n\nIn DAZ Studio, run 'AssetLoom Listener (stay running)' once to stop it and "
+            "once more to start the new one. Then send this again.") % old)
+        return False
 
     def daz_options(self) -> dict:
         st = self.settings

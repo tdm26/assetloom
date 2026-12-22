@@ -125,6 +125,10 @@ def send_to_daz(asset_id: str, resolution: str = "", all_surfaces: bool = False,
             "height": height, "tiles": tiles, "units": units}
     if resolution and resolution.upper() in (r.meta.get("res_maps") or {}):
         opts["resolution"] = resolution.upper()
+    old = services.old_daz_listener()
+    if old:
+        return ("Not sent: DAZ Studio is still running the AssetLoom Listener from version %s. Run 'AssetLoom "
+                "Listener (stay running)' there once to stop it and once more to start the new one." % old)
     if bases.is_variation(r):
         groups, _plain = bases.plan(idx(), [r], missing.Resolver(services.daz_roots(idx())))
         if groups:
