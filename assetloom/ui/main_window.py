@@ -1723,6 +1723,7 @@ class MainWindow(QMainWindow):
         self._act(t, "Render thumbnails for selection (Blender)", self.render_selected,
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
+        self._act(t, "Add my library to Blender's Asset Browser...", lambda: self.to_asset_browser())
         t.addSeparator()
         self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
         self._act(t, "Products I never use...", self.show_never_used)
@@ -3462,6 +3463,8 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self._add_fix_menu(menu, rows)
         menu.addAction("Render thumbnail (Blender)", self.render_selected)
+        if any(r.type in ("material", "model", "hdri") for r in rows):
+            menu.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(rows))
         menu.addAction("Export as asset pack...", lambda: self.export_pack(rows))
         if self.settings.get("team_dir"):
             menu.addAction("Publish to team folder", lambda: self.publish_team(rows))
@@ -4880,6 +4883,22 @@ class MainWindow(QMainWindow):
         config.save(self.settings)
         self._show_new_zips()
         self.install_zips(paths)
+
+    def to_asset_browser(self, rows=None):
+        """The given items, or every material, model and HDRI in the library."""
+        from .. import blenderassets
+        from .workflow import BlenderAssetsDialog
+        if rows is None:
+            rows = self.index.search(types=list(blenderassets.TYPES), hide_copies=True)
+        rows = [r for r in rows if r.type in blenderassets.TYPES]
+        exe = render.find_blender(self.settings.get("blender_exe", ""))
+        if not rows:
+            QMessageBox.information(self, APP_NAME, "There are no materials, models or HDRIs here. DAZ items go to "
+                                    "Blender with Send to Blender.")
+        elif not exe:
+            QMessageBox.information(self, APP_NAME, "Set the path to blender.exe in Settings > Blender first.")
+        else:
+            BlenderAssetsDialog(self, rows, exe, resource_dir()).exec()
 
     def export_catalog(self):
         from .workflow import CatalogDialog

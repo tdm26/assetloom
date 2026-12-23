@@ -12,6 +12,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 - **Surprise me** sort order, and `is:unused` or `used:30d` in search.
 - **Export a catalog for my phone**: a page with a picture of every product you own, with search and filters. It works without internet, so you can check it while shopping. Copy the whole folder to the phone.
 - **New zips in Downloads**: AssetLoom can say in the status bar when a DAZ product was downloaded but not installed yet. Switch it on or off in the menu.
+- **Your library in Blender's own Asset Browser** (Tools menu, or right-click items). A hidden Blender turns materials, models and HDRIs into Blender assets with pictures, tags and catalogs such as Materials/Wood. Drag them into any scene, also when AssetLoom is closed. Run it again after adding things: only new and changed items are done. Reinstall the Blender add-on (now 0.5.0) and the AssetLoom library shows up in Blender by itself.
 - Fixed: one damaged .duf file stopped the scan of the whole library.
 
 ## New in 0.9.0: from download to scene, faster

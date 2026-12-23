@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, backup, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, backup, blenderassets, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -760,6 +760,112 @@ class NeverUsedDialog(_Window):
 
 
 # ------------------------------------------------------------------ catalog
+class BlenderAssetsDialog(_Window):
+    """Puts materials, models and HDRIs in Blender's own Asset Browser."""
+
+    def __init__(self, win, rows, blender, resources):
+        super().__init__(win, "Blender Asset Browser", 640, 300)
+        self.rows, self.blender, self.resources = rows, blender, resources
+        self.dest = win.settings.get("blender_assets_dir") or blenderassets.default_dir()
+        n = {k: sum(r.type == k for r in rows) for k in blenderassets.TYPES}
+        lay = QVBoxLayout(self)
+        lab = QLabel("Puts %s, %s and %s in Blender's own Asset Browser, with pictures, tags and catalogs. Drag "
+                     "them into any scene from there, also when AssetLoom is closed. Textures stay where they are. "
+                     "Models are stored again in the folder below. Items that did not change since the last time "
+                     "are skipped." % (plural(n["material"], "material"), plural(n["model"], "model"),
+                                       plural(n["hdri"], "HDRI")))
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        where = QHBoxLayout()
+        self.folder = QLabel(self.dest)
+        self.folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.b_folder = QPushButton("Change...")
+        self.b_folder.clicked.connect(self.pick)
+        where.addWidget(QLabel("Folder:"))
+        where.addWidget(self.folder, 1)
+        where.addWidget(self.b_folder)
+        lay.addLayout(where)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        lay.addWidget(self.bar)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.info)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.b_go = QPushButton("Add to Blender")
+        self.b_go.setEnabled(bool(rows))
+        self.b_go.clicked.connect(self.go)
+        self.b_stop = QPushButton("Stop")
+        self.b_stop.setToolTip("What is done stays; start again later to do the rest")
+        self.b_stop.hide()
+        self.b_stop.clicked.connect(self.halt)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for b in (self.b_go, self.b_stop, close):
+            row.addWidget(b)
+        lay.addLayout(row)
+
+    def pick(self):
+        d = QFileDialog.getExistingDirectory(self, "Where should Blender's assets go?", self.dest)
+        if d:
+            # its own folder, unless an earlier one was picked
+            mine = os.path.exists(os.path.join(d, blenderassets.MANIFEST)) or not os.listdir(d)
+            self.dest = os.path.normpath(d if mine else os.path.join(d, "AssetLoom for Blender"))
+            self.folder.setText(self.dest)
+            self.win.settings["blender_assets_dir"] = self.dest
+            config.save(self.win.settings)
+
+    def halt(self):
+        if self.task:
+            self.task.stop = True
+            self.b_stop.setEnabled(False)
+
+    def go(self):
+        if self.busy():
+            return
+        for b in (self.b_go, self.b_folder):
+            b.setEnabled(False)
+        self.b_stop.setEnabled(True)
+        self.b_stop.show()
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        self.info.setText("Starting Blender in the background...")
+
+        def step(i, n):
+            self.bar.setRange(0, n)
+            self.bar.setValue(i)
+            self.info.setText("%s of %s" % ("{:,}".format(i), "{:,}".format(n)))
+        self.run(lambda task: blenderassets.export(self.rows, self.dest, self.blender, self.resources,
+                                                   progress=task.sig.progress.emit, cancelled=lambda: task.stop),
+                 self._made, step)
+
+    def _made(self, res):
+        self.bar.hide()
+        self.b_stop.hide()
+        for b in (self.b_go, self.b_folder):
+            b.setEnabled(True)
+        if isinstance(res, Exception):
+            self.info.setText("That did not work: %s" % res)
+            return
+        text = "Added %s, %s up to date already." % (plural(res["made"], "item"), "{:,}".format(res["same"]))
+        if res["stopped"]:
+            text = "Stopped. " + text + " Start again to do the rest."
+        if res["failed"]:
+            few = ["%s (%s)" % kv for kv in list(res["failed"].items())[:5]]
+            text += "\n\nBlender could not read %s: %s%s" % (plural(len(res["failed"]), "item"), "; ".join(few),
+                                                            "..." if len(res["failed"]) > 5 else "")
+        self.info.setText(text + "\n\nIn Blender, open an Asset Browser and pick AssetLoom at the top left. Not in the "
+                          "list? Reinstall the AssetLoom add-on (0.5.0), or add this folder in Blender under "
+                          "Preferences > File Paths > Asset Libraries.")
+
+    def closeEvent(self, e):
+        self.halt()
+        super().closeEvent(e)
+
+
 class CatalogDialog(_Window):
     def __init__(self, win):
         super().__init__(win, "Catalog for your phone", 600, 220)
