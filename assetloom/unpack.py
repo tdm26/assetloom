@@ -1,0 +1,72 @@
+"""Unpack .rar and .7z downloads with a program that is on the PC (7-Zip, WinRAR, Windows' tar)."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import config
+
+
+def unpackers() -> list[str]:
+    """Programs that unpack .rar and .7z, best first: 7-Zip, WinRAR's UnRAR, the tar of Windows."""
+    env, out = os.environ, []
+    if sys.platform.startswith("win"):
+        for sub in (r"7-Zip\7z.exe", r"WinRAR\UnRAR.exe"):
+            out += [os.path.join(base, sub) for base in dict.fromkeys(
+                (env.get("ProgramFiles"), env.get("ProgramW6432"), env.get("ProgramFiles(x86)"))) if base]
+        out.append(os.path.join(env.get("SystemRoot", r"C:\Windows"), "System32", "tar.exe"))
+        return [p for p in out if os.path.isfile(p)]
+    return [p for p in map(shutil.which, ("7z", "7zz", "unrar", "bsdtar")) if p]
+
+
+def unpack(path: str, dest: str) -> str:
+    """Unpack with an outside program. Returns an error text or ''."""
+    first = ""
+    for prog in unpackers():
+        err = _unpack_with(prog, path, dest)
+        if not err:
+            return ""
+        first = first or err             # another program may know the format (newer .rar files)
+        if "password" in err:
+            break
+    return first or "To open this file, install 7-Zip (7-zip.org)."
+
+
+def _unpack_with(prog: str, path: str, dest: str) -> str:
+    exe = os.path.basename(prog).lower()
+    if exe.startswith("7z"):
+        cmd = [prog, "x", "-y", "-p-", "-bd", "-o" + dest, "--", path]
+    elif exe.startswith("unrar"):
+        cmd = [prog, "x", "-y", "-p-", "-idq", "--", path, dest + os.sep]
+    else:
+        cmd = [prog, "-xf", path, "-C", dest]
+    kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}    # no console window
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600, **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "Could not unpack it: %s" % e
+    if r.returncode:
+        text = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()
+        if "password" in text.lower() or "encrypted" in text.lower():
+            return "It is protected with a password."
+        last = text.splitlines()[-1][:200] if text else "error %d" % r.returncode
+        return "Could not unpack it, it may be damaged or incomplete (%s)." % last
+    return ""
+
+
+def temp_dir(near: str = "") -> str:
+    base = os.path.join(config.HOME, "unpack")
+    try:
+        os.makedirs(base, exist_ok=True)
+        for e in os.scandir(base):           # left behind when AssetLoom was closed in the middle
+            if e.name.startswith("assetloom-") and time.time() - e.stat().st_mtime > 2 * 86400:
+                shutil.rmtree(e.path, ignore_errors=True)
+        if near and shutil.disk_usage(base).free < 4 * os.path.getsize(near) + (1 << 30):
+            base = os.path.dirname(near)         # not enough room: beside the download
+    except OSError:
+        pass
+    return tempfile.mkdtemp(prefix="assetloom-", dir=base)

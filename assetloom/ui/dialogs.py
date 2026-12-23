@@ -675,7 +675,8 @@ class MCPDialog(QDialog):
 
 SEARCH_HELP = """
 <h3>Pro Search</h3>
-<p>Type words to search names, folders and tags. Combine with filters:</p>
+<p>Type words to search names, folders and tags. Other spellings are found too: "scifi" finds "Sci-Fi",
+"swim suit" finds "Swimsuit", "boots" finds "Boot". Combine with filters:</p>
 <table cellspacing=6>
 <tr><td><b>type:material</b> model hdri daz poser</td><td>asset type</td></tr>
 <tr><td><b>cat:pose</b></td><td>DAZ category (Figure, Wardrobe, Pose, Material Preset...)</td></tr>
@@ -689,6 +690,9 @@ SEARCH_HELP = """
 <tr><td><b>color:red</b> or color:#a05030</td><td>dominant colour</td></tr>
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
 <tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
+<tr><td><b>added:7d</b></td><td>new in the library in the last 7 days</td></tr>
+<tr><td><b>used:30d</b> / <b>is:unused</b></td><td>sent to Blender or DAZ lately / never</td></tr>
+<tr><td><b>note:boots</b> has:note</td><td>words in your own notes</td></tr>
 <tr><td><b>is:fav</b></td><td>favorites</td></tr>
 <tr><td><b>for:blender</b> / <b>for:daz</b></td><td>what Blender or DAZ Studio can load
 (<b>for:blender-only</b>, <b>for:daz-only</b> for what only one of them can)</td></tr>

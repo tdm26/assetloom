@@ -48,4 +48,90 @@ msg = run_job(qj)
 assert "at 50%" in msg, msg
 r = json.load(open(os.path.join(home, "compat", "results", "j1.json")))
 assert r["ok"] and r["diffeo"], r
+
+# Send to Blender: clothing goes on the character in the scene and follows it
+from assetloom_bridge import daztransfer as dt  # noqa: E402
+C = bpy.context
+rig = [o for o in bpy.data.objects if o.type == "ARMATURE"][0]
+body = dt.main_mesh(rig)
+
+
+def slide(prop, value):
+    rig[prop] = value
+    rig.update_tag()
+    dt._refresh_drivers(rig, *[o.data.shape_keys for o in bpy.data.objects if o.type == "MESH" and o.data.shape_keys])
+    C.view_layer.update()
+
+
+def width(ob):
+    return max(v.x for v in dt._mesh_positions(ob, C))
+
+
+r = dt.apply_mod({"kind": "morph", "path": P["body_morph"], "id": "body_Big"}, C, rig, 1.0)      # big before the shirt
+assert r["ok"], r
+rig.location = (2, 1, 0)                          # moved, posed, and with another rig below it
+extra = bpy.data.objects.new("My Prop Rig", bpy.data.armatures.new("My Prop Rig"))
+C.scene.collection.objects.link(extra)
+extra.parent = rig
+C.view_layer.objects.active = body
+shirt_path = minigen._shirt(root)
+assert dt.duf_kind(shirt_path) == "wearable" and dt.duf_kind(P["pose"]) == "pose"
+assert dt.duf_kind(P["material"]) == "material" and dt.duf_kind(P["figure_duf"]) == ""
+msg = dt.send(shirt_path, C)
+assert "follows its poses and" in msg, msg
+shirt = bpy.data.objects["Mini Shirt Mesh"]
+assert shirt.parent == rig and "Mini Shirt" not in bpy.data.objects, [o.name for o in bpy.data.objects]
+assert "My Prop Rig" in bpy.data.objects and extra.parent == rig and not extra.hide_get()
+assert C.view_layer.objects.active == rig and tuple(rig.location) == (2, 1, 0)
+assert (shirt.matrix_world.translation - rig.matrix_world.translation).length < 1e-6
+big = width(shirt)
+slide("body_Big", 0.0)
+assert width(shirt) < big * 0.8, (width(shirt), big)            # the slider moves the shirt with the body
+before = dt._mesh_positions(shirt, C)
+rig.pose.bones["spine1"].rotation_mode = "XYZ"
+rig.pose.bones["spine1"].rotation_euler.x += 0.5
+C.view_layer.update()
+assert dt._moved(before, dt._mesh_positions(shirt, C)) > 0
+bones = len(rig.data.bones)
+msg = dt.send(minigen._shirt(root, "Other Shirt", "g8_"), C)       # made for another figure
+assert "made for another figure" in msg and len(rig.data.bones) == bones, msg
+assert "Other Shirt" in bpy.data.objects and bpy.data.objects["Other Shirt"].parent is None
+
+
+def look(ob):
+    """The material each surface shows."""
+    return {number: mat.name for number, mat in dt._old_look(ob).items()}
+
+
+C.view_layer.objects.active = rig
+was, cloth = look(body), look(shirt)
+assert dt.send(P["material"], C).startswith("Materials changed on MiniGen Mesh;")
+now = look(body)
+assert now[0].startswith("Body") and now[0] != was[0] and now[1] == was[1], (was, now)     # the head keeps its own
+assert look(shirt) == cloth
+dt.send(P["both"], C)
+now = look(body)
+assert now[0].startswith("Body") and now[1].startswith("Head"), now
+
+# a character whose body shape was made in DAZ Studio and has no slider in Blender
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+msg = dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o != body][0]
+plain = width(shirt)
+assert "fitted" not in msg and "compared" not in msg, msg
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+for v in body.data.vertices:
+    v.co.x *= 1.5
+msg = dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o != body][0]
+assert "fitted to the character's own body shape" in msg, msg
+assert width(shirt) > width(body) and width(shirt) > plain * 1.4, (width(shirt), width(body), plain)
+shirt.data.vertices.add(500)                      # dense hair or clothing is not taken for the body
+assert len(shirt.data.vertices) > len(body.data.vertices) and dt.main_mesh(rig) == body
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

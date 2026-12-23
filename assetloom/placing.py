@@ -3,7 +3,7 @@
 A product unpacked one folder too deep leaves "<library>/Props/Runtime/Textures/..." instead of
 "<library>/Runtime/Textures/...", and DAZ Studio reports its files as missing. The files are
 copied to the right place: nothing is moved, replaced or deleted, and each copy is written down
-so it can be taken back. Installed downloads (dazinstall.py) are written down here too."""
+so it can be taken back. Installed downloads are written down here too."""
 from __future__ import annotations
 
 import json

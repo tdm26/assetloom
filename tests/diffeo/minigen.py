@@ -134,6 +134,17 @@ def build(root):
                               "region": "Head", "group": "/Morphs/Head",
                               "morph": {"vertex_count": n, "deltas": {"count": len(deltas), "values": deltas}}}],
         "scene": {"modifiers": [{"id": "head_Wide-1", "url": enc(murl) + "#head_Wide"}]}})
+    curl = "/data/AssetLoom Test/MiniGen/Morphs/Test/body_Big.dsf"
+    deltas = [[i, V[i][0] * 0.5, 0, V[i][2] * 0.5] for i in range(n) if 80 <= V[i][1] < 150]
+    P["body_morph"] = write_json(root, curl, {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc(curl), "type": "modifier"},
+        "modifier_library": [{"id": "body_Big", "name": "body_Big", "parent": u + "#MiniGen",
+                              "presentation": {"type": "Modifier/Shape"},
+                              "channel": {"id": "value", "type": "float", "name": "body_Big", "label": "Body Big",
+                                          "visible": True, "value": 0, "min": 0, "max": 1},
+                              "region": "Torso", "group": "/Morphs/Body",
+                              "morph": {"vertex_count": n, "deltas": {"count": len(deltas), "values": deltas}}}],
+        "scene": {"modifiers": [{"id": "body_Big-1", "url": enc(curl) + "#body_Big"}]}})
     # a morph made for another mesh (vertex count mismatch)
     burl = "/data/AssetLoom Test/MiniGen/Morphs/Test/wrong_Mesh.dsf"
     P["bad_morph"] = write_json(root, burl, {
@@ -161,7 +172,64 @@ def build(root):
                                  "extra": [{"type": "studio/material/uber_iray", "channels": [
                                      {"channel": {"id": "Diffuse Color", "type": "color", "value": [1, 1, 1],
                                                   "image_file": enc(tex)}}]}]}]}})
+    # both surfaces, in the other order than the figure has them
+    P["both"] = write_json(root, "/People/AssetLoom Test/Materials/Two Colors.duf", {
+        "file_version": "0.6.0.0",
+        "asset_info": {"id": enc("/People/AssetLoom Test/Materials/Two Colors.duf"), "type": "preset_material"},
+        "scene": {"materials": [{"id": m, "url": "#" + m, "geometry": "#MiniGen-1", "groups": [m],
+                                 "diffuse": {"channel": {"id": "color", "type": "color", "value": rgb}}}
+                                for m, rgb in (("Head", [0, 1, 0]), ("Body", [0, 0, 1]))]}})
+    P["shirt"] = _shirt(root)
     return P
+
+
+def _shirt(root, name="Mini Shirt", prefix=""):
+    """A conforming shirt around rings 9 to 14, with an extra bone of its own. ``prefix`` renames
+    its bones: then it is made for another figure."""
+    url = "/data/AssetLoom Test/%s/%s.dsf" % (name, name)
+    u, first, last = enc(url), 9, 14
+    V = [[v[0] * 1.1, v[1], v[2] * 1.1] for v in verts()[first * SIDES:(last + 1) * SIDES]]
+    F = [[0, 0] + [i - first * SIDES for i in f[2:]] for f in faces()[first * SIDES:last * SIDES]]
+    bones = [(prefix + b, (prefix + p) if p else None, c, e) for b, p, c, e in BONES[:4]] + \
+        [("shirt_tag", prefix + "spine1", (0, 140, -13), (0, 145, -13))]
+    n = len(V)
+    weights = {}
+    for i, v in enumerate(V):
+        weights.setdefault(prefix + bone_of(v[1]), []).append([i, 1.0])
+    write_json(root, url, {
+        "file_version": "0.6.0.0", "asset_info": {"id": u, "type": "figure"},
+        "geometry_library": [{
+            "id": "Shirt-1", "name": "Shirt", "type": "polygon_mesh", "vertices": {"count": n, "values": V},
+            "polygon_groups": {"count": 1, "values": ["shirt"]},
+            "polygon_material_groups": {"count": 1, "values": ["Cloth"]},
+            "polylist": {"count": len(F), "values": F}, "default_uv_set": u + "#default"}],
+        "uv_set_library": [{"id": "default", "name": "default", "label": "Default UVs", "vertex_count": n,
+                            "uvs": {"count": n, "values": [[(i % SIDES) / SIDES, (i // SIDES) / 6] for i in range(n)]},
+                            "polygon_vertex_indices": []}],
+        "node_library": [{"id": name, "name": name, "type": "figure", "label": name, "rotation_order": "YZX",
+                          "center_point": _ch((0, 0, 0)), "end_point": _ch((0, 180, 0)), "orientation": _ch((0, 0, 0)),
+                          "presentation": {"type": "Follower/Wardrobe"}}] +
+        [{"id": b, "name": b, "type": "bone", "label": b, "parent": "#" + enc(p or name), "rotation_order": "YZX",
+          "center_point": _ch(c), "end_point": _ch(e), "orientation": _ch((0, 0, 0)), "rotation": _ch((0, 0, 0)),
+          "translation": _ch((0, 0, 0)), "scale": _ch((1, 1, 1))} for b, p, c, e in bones],
+        "modifier_library": [{"id": "SkinBinding", "name": "SkinBinding", "parent": "#" + enc(name),
+                              "skin": {"node": "#" + enc(name), "geometry": "#Shirt-1", "vertex_count": n,
+                                       "joints": [{"id": b, "node": "#" + b,
+                                                   "node_weights": {"count": len(weights.get(b, [])),
+                                                                    "values": weights.get(b, [])}}
+                                                  for b, _p, _c, _e in bones]}}],
+        "material_library": [{"id": "Cloth", "name": "Cloth", "type": "studio/material/uber_iray",
+                              "diffuse": {"channel": {"id": "color", "type": "color", "value": [0.1, 0.2, 0.8]}}}]})
+    nodes = [{"id": name, "url": u + "#" + enc(name), "name": name, "label": name,
+              "conform_target": "name://@selection:",
+              "geometries": [{"id": "Shirt-1", "url": u + "#Shirt-1"}]}]
+    nodes += [{"id": b, "url": u + "#" + b, "name": b, "parent": "#" + enc(p or name)} for b, p, _c, _e in bones]
+    duf = "/People/AssetLoom Test/Clothing/%s.duf" % name
+    return write_json(root, duf, {
+        "file_version": "0.6.0.0", "asset_info": {"id": enc(duf), "type": "wearable"},
+        "scene": {"nodes": nodes,
+                  "modifiers": [{"id": "SkinBinding", "url": u + "#SkinBinding", "parent": "#" + enc(name)}],
+                  "materials": [{"id": "Cloth", "url": u + "#Cloth", "geometry": "#Shirt-1", "groups": ["Cloth"]}]}})
 
 
 if __name__ == "__main__":
