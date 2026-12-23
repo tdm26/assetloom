@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS ix_assets_lib ON assets(library_id);
 CREATE INDEX IF NOT EXISTS ix_assets_name ON assets(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS ix_assets_sortname ON assets((ltrim(name, ' !_-.#@~+*()[]') = ''), ltrim(name, ' !_-.#@~+*()[]') COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS ix_assets_libdir ON assets(library_id, dir);
+CREATE INDEX IF NOT EXISTS ix_assets_added ON assets(added DESC, name COLLATE NOCASE, id);
 CREATE INDEX IF NOT EXISTS ix_assets_typesub ON assets(type, subtype);
 -- DAZ facts live in the meta JSON; these make the sidebar counts instant on huge libraries
 CREATE INDEX IF NOT EXISTS ix_m_product ON assets(json_extract(meta, '$.product'));
@@ -679,7 +680,7 @@ class Index:
             by_adult = adult in ("hide", "only")
             plain = (len(where) == (1 if hide_copies and q.copies is None else 0) + by_adult
                      and len(args) == 1 and limit >= 1000000
-                     and sort in ("name", "newest", "size", "type", "product"))
+                     and sort in ("name", "newest", "added", "size", "type", "product"))
             key = "ids|%s|%d" % (sort, len(where) > by_adult)
             if by_adult:     # the user's own marks change this list without a scan
                 key += "|%s|%s" % (adult, "-".join(str(x) for x in self.conn.execute(
@@ -697,7 +698,7 @@ class Index:
         """A filtered list, put in order by a list of the whole library that is known already:
         sorting 250,000 names again for each filter takes seconds. None: sort it the usual way
         (no such list yet, or a scan is changing the library)."""
-        base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
+        base = sort if sort in ("name", "newest", "added", "size", "type", "product") else "name"
         if limit < 1000000 or sort not in (base, "recent", "rating"):
             return None
         full = self._known("ids|%s|%d" % (base, bool(self.hide_copies)))

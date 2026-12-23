@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.10.2
+
+- Fixed: sending a pose, expression or shape preset to a character in Blender set all its other body and face sliders back to zero. The character keeps its shape now. **Reinstall the Blender add-on (now 0.6.1).**
+- "Recently added" order opens at once. In a library with 283,000 items it took almost 6 seconds every time.
+
 ## New in 0.10.1: dress the character in Blender, and a faster library
 
 - **Send clothing or hair to Blender and the character wears it.** With a DAZ character in the Blender scene, *Send to Blender* puts a clothing item on it: it follows the poses and the body sliders the character has in Blender. Select a character first when the scene has more than one. Clothing made for another figure is imported next to it, and AssetLoom says so. A body shape that was made in DAZ Studio, without a slider in Blender, is worked out from the figure's own file, and the clothing is fitted to it. For merged geografts and HD bodies that isn't possible: dress the character in DAZ Studio for those.
