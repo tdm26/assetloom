@@ -173,6 +173,7 @@ class LazyRows:
 
     def __init__(self, index: "Index", ids: list[str]):
         self.index, self.ids = index, ids
+        self.everything = False        # the whole library, no filter
         self._pages: "OrderedDict[int, list[Row]]" = OrderedDict()
 
     def __len__(self) -> int:
@@ -657,6 +658,8 @@ class Index:
             args = [r, r, g, g, b, b] + args
             where.append("cdist < 40000")
             order = "cdist"
+        if not q.color and sort != "product":
+            order += ", a.id"        # equal names, sizes or times: always in the same order
         if where:
             sql.append("WHERE " + " AND ".join(where))
         sql.append("ORDER BY " + order + " LIMIT ?")
@@ -676,13 +679,18 @@ class Index:
             by_adult = adult in ("hide", "only")
             plain = (len(where) == (1 if hide_copies and q.copies is None else 0) + by_adult
                      and len(args) == 1 and limit >= 1000000
-                     and sort in ("name", "newest", "size", "type"))
+                     and sort in ("name", "newest", "size", "type", "product"))
             key = "ids|%s|%d" % (sort, len(where) > by_adult)
             if by_adult:     # the user's own marks change this list without a scan
                 key += "|%s|%s" % (adult, "-".join(str(x) for x in self.conn.execute(
                     "SELECT COUNT(*), COALESCE(SUM(adult), 0), COALESCE(SUM(rowid * (adult + 1)), 0) "
                     "FROM user_data WHERE adult IS NOT NULL").fetchone()))
-            return LazyRows(self, self._cached(key, run) if plain else run())
+            if plain:
+                rows = LazyRows(self, self._cached(key, run))
+                rows.everything = not by_adult
+                return rows
+            ids = self._in_known_order(sort, where, args[:-1], limit)
+            return LazyRows(self, run() if ids is None else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
 
     shuffle = (7919, 1)   # the "Surprise me" order; the same until reshuffle() is called
@@ -727,6 +735,46 @@ class Index:
         if not swap:
             return ""
         return re.sub(r"[^\s\"]+", lambda m: swap.get(m.group(0), m.group(0)), text)
+
+    def _in_known_order(self, sort: str, where: list, args: list, limit: int) -> list[str] | None:
+        """A filtered list, put in order by a list of the whole library that is known already:
+        sorting 250,000 names again for each filter takes seconds. None: sort it the usual way
+        (no such list yet, or a scan is changing the library)."""
+        base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
+        if limit < 1000000 or sort not in (base, "recent", "rating"):
+            return None
+        full = self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
+        if full is None:
+            return None
+        if where:
+            got = self.conn.execute(
+                "SELECT group_concat(a.id, ' ') FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+                "WHERE " + " AND ".join(where), args).fetchone()[0]
+            keep = set(got.split(" ")) if got else set()
+            out = [i for i in full if i in keep]
+            if len(out) != len(keep):        # "Name (2)" copies are not in the whole list
+                return None
+        else:
+            out = full
+        if sort != base:                     # the few items that were used or rated go first
+            rank = {"recent": "last_used", "rating": "rating"}[sort]
+            marks = dict(self.conn.execute(
+                "SELECT asset_id, %s FROM user_data WHERE COALESCE(%s, 0) > 0" % (rank, rank)))
+            first = sorted((i for i in out if i in marks), key=lambda i: -marks[i])
+            out = first + [i for i in out if i not in marks]
+        return out
+
+    def _known(self, key: str):
+        """A cached value when it still holds, else None."""
+        class Unknown(Exception):
+            pass
+
+        def no():
+            raise Unknown
+        try:
+            return self._cached(key, no)
+        except Unknown:
+            return None
 
     def get_many(self, ids: list[str]) -> list[Row]:
         """Rows for these ids, in the same order (ids that are gone give a stub)."""
@@ -812,6 +860,7 @@ class Index:
                 for k in ("figure", "product", "store"):
                     self.daz_groups(k)
                 self.smart_paths()
+                self.extensions()
                 for lib in self.libraries():
                     self.dir_counts(lib["id"])
         finally:
@@ -851,6 +900,9 @@ class Index:
         return out
 
     def extensions(self) -> list[str]:
+        return self._cached("exts", self._extensions)
+
+    def _extensions(self) -> list[str]:
         exts: set[str] = set()
         for (e,) in self.conn.execute("SELECT DISTINCT exts FROM assets"):
             exts.update((e or "").split())

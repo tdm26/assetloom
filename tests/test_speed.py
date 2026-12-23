@@ -1,0 +1,101 @@
+"""Lists come in the same order whether a known order is used or SQL sorts them, and the sidebar
+fills its folders in when they are opened."""
+import os
+
+import pytest
+
+from assetloom import config, missing
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+
+@pytest.fixture
+def lib(tmp_path):
+    root = tmp_path / "My DAZ 3D Library"
+    for d in ("People/Genesis 9/Clothing/V/Dress/Red", "People/Genesis 9/Clothing/V/Dress/Blue", "Props/V/Lamp"):
+        for n in ("b Item", "A item", "!c item", "Item (2)", "Item"):
+            f = root / d / ("%s.duf" % n)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text('{"asset_info": {"id": "/x.duf", "type": "wearable"}, "scene": {}}')
+    (root / "data").mkdir()
+    (root / "Runtime").mkdir()
+    return root
+
+
+def fill(ix, root):
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    missing.ensure_table(ix)
+    return ix
+
+
+@pytest.mark.parametrize("hide", [True, False])
+@pytest.mark.parametrize("sort", ["name", "newest", "size", "type", "recent", "rating", "product"])
+def test_known_order_gives_the_same_list(tmp_path, lib, sort, hide, monkeypatch):
+    ix = fill(Index(str(tmp_path / "db.sqlite")), lib)
+    ix.hide_copies = hide
+    ids = [r[0] for r in ix.conn.execute("SELECT id FROM assets ORDER BY id")]
+    for n, i in enumerate(ids[:4]):
+        ix._ensure_user(i)
+        ix.conn.execute("UPDATE user_data SET last_used=?, rating=? WHERE asset_id=?", (100 + n, n % 3, i))
+    ix.conn.executemany("INSERT INTO missing_files (asset_id, n, refs, needs, mtime, checked) VALUES (?,?,1,'[]',1,1)",
+                        [(i, n % 2) for n, i in enumerate(ids)])
+    calls = [{}, {"missing": "complete"}, {"missing": "only"}, {"text": "item"}, {"text": "blue"}, {"text": "copies:yes"},
+             {"dir_prefix": str(lib / "Props")}]
+
+    def lists():
+        out = []
+        for kw in calls:
+            got = ix.search(lazy=True, sort=sort, hide_copies=hide, **kw)
+            names = {r.id: (r.name.strip(" !").lower() if sort in ("name", "recent", "rating") else r.id) for r in got}
+            out.append((len(got), [names[i] for i in got.ids] if sort in ("name", "recent", "rating") else set(got.ids)))
+        return out
+    for s in ("name", "newest", "size", "type"):
+        ix.search(lazy=True, sort=s, hide_copies=hide)          # now these orders are known
+    fast = lists()
+    monkeypatch.setattr(Index, "_in_known_order", lambda *a: None)
+    slow = lists()
+    if sort in ("recent", "rating"):                             # marked items first, then by name
+        slow = [(n, x[:0]) for n, x in slow]
+        fast = [(n, x[:0]) for n, x in fast]
+    assert fast == slow
+
+
+def test_recent_and_rating_put_marked_items_first(tmp_path, lib):
+    ix = fill(Index(str(tmp_path / "db.sqlite")), lib)
+    ids = list(ix.search(lazy=True).ids)
+    ix.touch(ids[7])
+    ix.touch(ids[3])
+    ix.set_rating([ids[5]], 4)
+    ix.set_rating([ids[9]], 2)
+    r = ix.search(lazy=True, sort="recent").ids
+    assert set(r[:2]) == {ids[3], ids[7]} and r[2:] == [i for i in ids if i not in r[:2]]
+    r = ix.search(lazy=True, sort="rating").ids
+    assert r == [ids[5], ids[9]] + [i for i in ids if i not in (ids[5], ids[9])]
+
+
+def test_sidebar_folders_are_filled_when_opened(tmp_path, lib, monkeypatch):
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    from assetloom.ui import main_window as M
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "db.sqlite"))
+    monkeypatch.setattr(M.config, "DB_PATH", str(tmp_path / "db.sqlite"), raising=False)
+    w = M.MainWindow.__new__(M.MainWindow)
+    widgets.QMainWindow.__init__(w)
+    w.index = fill(Index(str(tmp_path / "db.sqlite")), lib)
+    w.tree = widgets.QTreeWidget()
+    w.tree.itemExpanded.connect(w._fill_node)
+    w._later = {}
+    lib_id = w.index.libraries()[0]["id"]
+    top = widgets.QTreeWidgetItem(w.tree, ["lib"])
+    top.setData(0, M.Qt.UserRole, ("lib", lib_id))
+    counts = w.index.dir_counts(lib_id)
+    w._add_dir_nodes(top, str(lib), counts.keys(), counts)
+    assert top.childCount() == 0
+    top.setExpanded(True)
+    assert [top.child(i).text(0) for i in range(top.childCount())] == ["People  (10)", "Props  (5)"]
+    deep = os.path.join(str(lib), "People", "Genesis 9", "Clothing", "V", "Dress", "Red")
+    it = w._find_node(("dir", deep))
+    assert it is not None and it.text(0) == "Red  (5)" and it.data(0, M.Qt.UserRole) == ("dir", deep)
+    assert it.childIndicatorPolicy() != widgets.QTreeWidgetItem.ShowIndicator
+    assert w._find_node(("dir", deep + "x")) is None
+    app.processEvents()

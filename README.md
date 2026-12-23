@@ -1,10 +1,10 @@
-# AssetLoom 0.10.0
+# AssetLoom 0.10.1
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
-## New in 0.10.0: use what you already own
+## New in 0.10: use what you already own
 
 - **Products I never use** (Tools menu). Lists every product that is in none of your saved scenes and that you never sent, rated, favorited or put in a collection. Put the ones worth another look in a "Try these" collection. Nothing is removed. Add the folders where you save your scenes for a useful answer.
 - **In scenes**: the panel on the right shows which saved scenes use the selected item.
@@ -24,6 +24,11 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 - **Daily backup** of favorites, ratings, tags, collections and saved searches (File > Backups). The last 14 are kept, and they also fit when a library moved to another drive.
 - **Recently added** sort order and `added:7d` in search: what is new in the library, whatever date the files have.
 - Fixed: Ctrl+L did nothing, because "Show in list" and the Online page both used it. Online is now Ctrl+Shift+L.
+
+## New in 0.8.24: faster with big libraries
+
+- Measured on a copy of a library with 283,000 items: the window opens in 0.7 s instead of 3.1 s, the sidebar is rebuilt in 0.15 s instead of 1.2 s, and sorting by last used, the "Files" filter and short searches take 0.3 to 0.6 s instead of 2 to 2.5 s. The Products view opens at once after its first use, until a scan changes something.
+- A scan no longer closes the folders you opened in the sidebar.
 
 ## New in 0.8.22: missing files, with the right link
 
