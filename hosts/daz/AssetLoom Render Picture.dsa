@@ -1,0 +1,235 @@
+// DAZ Script
+// AssetLoom Render Picture: AssetLoom starts DAZ Studio in the background with this script to
+// make a new, sharp picture of an item when its own picture is too small or badly cut.
+//
+// For each item in the job it clears the scene, loads the person the item is worn by (if
+// any), loads the item (a material or style preset brings the item it belongs to first),
+// points a camera at it and renders it with Iray to the file AssetLoom asked for. Nothing in
+// the library is changed. Results go to the JSON file named in the job.
+
+// %%ASSETLOOM_CORE%%
+
+(function () {
+	var jobPath = "";
+	try { if (App.scriptArgs && App.scriptArgs.length) { jobPath = String(App.scriptArgs[0]); } } catch (e0) { }
+	var job = jobPath ? alReadJson(jobPath) : null;
+	var res = { version: AL_VERSION, job: jobPath, started: Date.now() / 1000, items: [], errors: [], notes: [] };
+	var out = job && job.result ? job.result : alHome() + "/compat/render_result.json";
+
+	function save() {
+		try {
+			res.finished = Date.now() / 1000;
+			var f = new DzFile(out + ".part");
+			f.open(DzFile.WriteOnly | DzFile.Truncate);
+			f.write(JSON.stringify(res));
+			f.close();
+			var old = new DzFile(out);
+			if (old.exists()) { old.remove(); }
+			new DzFile(out + ".part").rename(out);
+		} catch (e) { alLog("render save: " + e); }
+	}
+
+	function newNodes(before) {
+		var list = [], nodes = Scene.getNodeList();
+		for (var i = 0; i < nodes.length; i++) {
+			if (!before[nodes[i].elementID] && !alIsBone(nodes[i])) { list.push(nodes[i]); }
+		}
+		return list;
+	}
+
+	function grow(acc, a, z) {
+		if (!a || !z || !(z.x - a.x > 0) || !(z.y - a.y > 0) || z.x - a.x > 100000) { return acc; }
+		if (!acc) { return { lo: new DzVec3(a.x, a.y, a.z), hi: new DzVec3(z.x, z.y, z.z) }; }
+		return { lo: new DzVec3(Math.min(acc.lo.x, a.x), Math.min(acc.lo.y, a.y), Math.min(acc.lo.z, a.z)),
+			hi: new DzVec3(Math.max(acc.hi.x, z.x), Math.max(acc.hi.y, z.y), Math.max(acc.hi.z, z.z)) };
+	}
+
+	function boxOf(nodes) {
+		// the mesh as it is shown (fitted to the person), not the bones it follows
+		var acc = null, i, b;
+		for (i = 0; i < nodes.length; i++) {
+			try {
+				var o = nodes[i].getObject();
+				if (!o) { continue; }
+				try { o.forceCacheUpdate(nodes[i], false); } catch (e0) { }
+				var g = o.getCachedGeom(), vb = null;
+				// the points themselves: a box the item reports can include the bones it follows
+				try {
+					var nv = g.getNumVertices(), step = Math.max(1, Math.floor(nv / 20000));
+					for (var v = 0; v < nv; v += step) {
+						var pt = g.getVertex(v);
+						vb = grow(vb, pt, new DzVec3(pt.x + 0.001, pt.y + 0.001, pt.z + 0.001));
+					}
+				} catch (eV) { res.notes.push(alLabel(nodes[i]) + " points: " + eV); }
+				b = g ? g.getBoundingBox() : o.getBoundingBox();
+				acc = vb ? grow(acc, vb.lo, vb.hi) : grow(acc, b.min, b.max);
+			} catch (e) { res.notes.push(alLabel(nodes[i]) + " mesh box: " + e); }
+		}
+		if (acc) { return acc; }
+		for (i = 0; i < nodes.length; i++) {
+			try { b = nodes[i].getWSBoundingBox(); acc = grow(acc, b.min, b.max); } catch (e1) { }
+		}
+		return acc;
+	}
+
+	function headOf(person) {
+		// a person's own look (skin, make-up): a portrait, not the whole body
+		try {
+			var sk = person.getSkeleton ? person.getSkeleton() : person;
+			var head = sk.findBone("head");
+			if (!head) { return null; }
+			var b = head.getWSBoundingBox();
+			var c = head.getWSPos();
+			return grow(null, new DzVec3(c.x - 13, c.y - 8, c.z - 12), new DzVec3(c.x + 13, c.y + 22, c.z + 12)) ||
+				grow(null, b.min, b.max);
+		} catch (e) { res.notes.push("head: " + e); return null; }
+	}
+
+	function camera(box, it) {
+		var cam = new DzBasicCamera();
+		cam.setLabel("AssetLoom Picture Camera");
+		Scene.addNode(cam);
+		var c = new DzVec3((box.lo.x + box.hi.x) / 2, (box.lo.y + box.hi.y) / 2, (box.lo.z + box.hi.z) / 2);
+		var w = box.hi.x - box.lo.x, h = box.hi.y - box.lo.y, d = box.hi.z - box.lo.z;
+		var fov = 0;
+		try { fov = cam.getFieldOfView(); } catch (e) { fov = 0; }
+		if (!(fov > 0.05 && fov < 3)) { fov = 2 * Math.atan(18 / 65); }
+		// the whole item in a square picture, with a small border
+		var span = Math.max(w, h) * (it.margin || 1.15);
+		var dist = span / 2 / Math.tan(fov / 2) + d / 2;
+		// low, wide things (a pair of shoes, a rug) are seen better from a little above
+		var up = (it.view == "above" || h < 0.45 * w) ? 0.4 : 0.08;
+		cam.setWSPos(new DzVec3(c.x, c.y + dist * up, c.z + dist));
+		try { cam.aimAt(c); } catch (e1) { res.notes.push("aimAt: " + e1); }
+		return cam;
+	}
+
+	function irayLimits(renderer, it) {
+		var holders = [];
+		try { holders.push(renderer.getPropertyHolder()); } catch (e) { }
+		try {
+			var els = App.getRenderMgr().getRenderElementObjects();
+			for (var i = 0; i < els.length; i++) { holders.push(els[i]); }
+		} catch (e1) { }
+		var want = [["Max Time", it.seconds || 120], ["Max Time (secs)", it.seconds || 120],
+			["Max Samples", it.samples || 1500], ["Post Denoiser Available", true], ["Post Denoiser Enable", true],
+			["Post Denoiser Start Iteration", 8]];
+		var set = [];
+		for (var h = 0; h < holders.length; h++) {
+			for (var k = 0; k < want.length; k++) {
+				var p = alFindProp(holders[h], want[k][0]);
+				if (!p) { continue; }
+				try { p.setValue(want[k][1]); set.push(want[k][0]); } catch (e2) { }
+			}
+		}
+		return set;
+	}
+
+	function render(cam, it) {
+		var mgr = App.getRenderMgr();
+		var renderer = mgr.findRenderer("DzIrayRenderer") || mgr.getActiveRenderer();
+		try { mgr.setActiveRenderer(renderer); } catch (e) { }
+		var limits = irayLimits(renderer, it);
+		var size = new Size(it.size || 1024, it.size || 1024);
+		var opt = mgr.getRenderOptions();
+		try { opt.isAspectConstrained = false; } catch (e1) { }
+		try { opt.imageSize = size; } catch (e2) { }
+		try { opt.renderImgToId = DzRenderOptions.DirectToFile; } catch (e3) { }
+		try { opt.renderImgFilename = it.out; } catch (e4) { }
+		try { opt.isCurrentFrameRender = true; } catch (e5) { }
+		try { opt.renderType = DzRenderOptions.Normal; } catch (e6) { }
+		var ok = false, how = "";
+		try {
+			var handler = new DzImageRenderHandler(size, Scene.getTime(), it.out);
+			ok = renderer.render(handler, cam, opt);
+			how = "image handler";
+		} catch (e7) { res.notes.push("image handler: " + e7); }
+		if (!new DzFile(it.out).exists()) {
+			try {
+				var vp = MainWindow.getViewportMgr().getActiveViewport().get3DViewport();
+				vp.setCamera(cam);
+			} catch (e8) { res.notes.push("viewport camera: " + e8); }
+			try { ok = mgr.doRender(opt); how = "render manager"; } catch (e9) { res.notes.push("doRender: " + e9); }
+		}
+		return { ok: new DzFile(it.out).exists(), how: how, limits: limits };
+	}
+
+	try {
+		if (!job) { throw "No job file at " + jobPath; }
+		alLog("Render pictures: " + (job.items || []).length + " items");
+		// this DAZ Studio instance has settings of its own: tell it where the libraries are
+		var cm = App.getContentMgr(), dirs = job.content_dirs || [], added = 0;
+		for (var d = 0; d < dirs.length; d++) {
+			try { cm.addContentDirectory(dirs[d], false); added++; } catch (eD) { res.notes.push("library " + dirs[d] + ": " + eD); }
+		}
+		try { res.notes.push("libraries: " + added + " given, " + cm.getNumContentDirectories() + " known"); } catch (eN) { }
+		var items = job.items || [];
+		for (var i = 0; i < items.length; i++) {
+			var it = items[i], r = { id: it.id, out: it.out, ok: false, message: "" }, t0 = Date.now();
+			try {
+				Scene.clear();
+				var before = alNodeSet(), person = null;
+				if (it.figure) {
+					if (!App.getContentMgr().openFile(it.figure, false)) { throw "could not open " + it.figure; }
+					var figs = alSceneFigures();
+					person = figs.length ? figs[0] : null;
+					if (person) { alSelectOnly([person]); }
+				}
+				var mid = alNodeSet();
+				r.message = it.set ? alLoadSet(it.set) : alLoadDaz(it.asset);
+				var shown = newNodes(mid);
+				if (!shown.length && person) { shown = [person]; }
+				if (!shown.length) { shown = newNodes(before); }
+				if (!shown.length) { throw "nothing to see after loading: " + r.message; }
+				if (it.portrait && !person) {
+					var figs2 = alSceneFigures();
+					person = figs2.length ? figs2[0] : null;
+				}
+				var worn = [], k;
+				if (it.portrait && person) { shown = [person]; }
+				for (k = 0; k < shown.length; k++) { if (!person || !alSameNode(shown[k], person)) { worn.push(shown[k]); } }
+				var box = null;
+				if (worn.length && person && !it.show_person) {
+					// clothing keeps the shape it has on the person, without the person
+					var keep = {}, all = Scene.getNodeList();
+					for (k = 0; k < worn.length; k++) { keep[worn[k].elementID] = 1; }
+					for (k = 0; k < all.length; k++) {
+						if (!keep[all[k].elementID] && !alIsBone(all[k])) { try { all[k].setVisible(false); } catch (e2) { } }
+					}
+					box = boxOf(worn);
+				} else if (!worn.length && person) {
+					box = headOf(person);
+				}
+				if (!box) { box = boxOf(worn.length ? worn : shown); }
+				if (!box) { throw "the item has no size in the scene"; }
+				r.box = [box.lo.x, box.lo.y, box.lo.z, box.hi.x, box.hi.y, box.hi.z];
+				try { var wb = null; for (k = 0; k < shown.length; k++) { var q = shown[k].getWSBoundingBox(); wb = grow(wb, q.min, q.max); }
+					if (wb) { r.ws = [wb.lo.x, wb.lo.y, wb.lo.z, wb.hi.x, wb.hi.y, wb.hi.z]; } } catch (e9) { r.ws = String(e9); }
+				var cam = camera(box, it);
+				try { var cp = cam.getWSPos(); r.cam = [cp.x, cp.y, cp.z]; } catch (e8) { }
+				var got = render(cam, it);
+				r.ok = got.ok;
+				r.how = got.how;
+				r.limits = got.limits;
+				r.nodes = [];
+				for (var n = 0; n < shown.length && n < 8; n++) { r.nodes.push(alLabel(shown[n])); }
+				if (!r.ok) { r.message += " | DAZ Studio rendered no picture"; }
+			} catch (e1) {
+				r.message = "Error: " + e1 + (r.message ? " (" + r.message + ")" : "");
+			}
+			r.seconds = (Date.now() - t0) / 1000;
+			res.items.push(r);
+			save();
+		}
+	} catch (e) {
+		res.errors.push(String(e));
+		alLog("Render pictures failed: " + e);
+	}
+	save();
+	alLog("Render pictures done: " + res.items.length + " items");
+	if (job && job.quit) {
+		try { App.delayedExit(); } catch (e5) {
+			try { MainWindow.close(); } catch (e6) { }
+		}
+	}
+})();

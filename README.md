@@ -4,6 +4,12 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.8.21: render a picture again in DAZ Studio (up to 4K)
+
+- Right-click DAZ items > Fix picture > **Render it again in DAZ Studio** > 4K, 2K or 1K. AssetLoom starts its own DAZ Studio in the background (an open DAZ Studio is not disturbed), loads the item and renders a new, sharp picture with Iray. The detail is real, not made up by an AI.
+- A material or style preset brings the item it belongs to. Clothing, shoes and hair are fitted to their figure, which is then hidden, so the picture shows the item itself. A character or skin gets a portrait.
+- Your files are never changed; Restore original picture brings the old one back. About 4 minutes per item at 4K, 1 minute at 1K. Poses, morphs and similar items can't be rendered. An item whose own files are missing renders empty or without its textures, and is marked as failed when nothing was drawn.
+
 ## New in 0.8.20
 
 - **New looks show at once in DAZ Studio 6.** A material was applied on the first click, but DAZ Studio kept drawing the

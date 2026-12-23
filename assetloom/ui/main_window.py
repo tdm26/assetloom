@@ -631,9 +631,9 @@ class PictureFixWorker(QThread):
     message = Signal(str)
     done_one = Signal(str, str, str)    # asset id, state, what was done
 
-    def __init__(self, blender, size, engine, shape):
+    def __init__(self, blender, size, engine, shape, daz=""):
         super().__init__()
-        self.blender, self.size, self.engine, self.shape = blender, size, engine, shape
+        self.blender, self.size, self.engine, self.shape, self.daz = blender, size, engine, shape, daz
         self.result = (0, 0)
         self._stop = False
 
@@ -651,7 +651,7 @@ class PictureFixWorker(QThread):
             self.result = picfix.run_queue(
                 idx, self.blender, resource_dir(), on_start=self.started_one.emit,
                 on_done=self.done_one.emit, on_message=self.message.emit,
-                cancelled=lambda: self._stop, render=self._render)
+                cancelled=lambda: self._stop, render=self._render, daz_exe=self.daz)
         except Exception as exc:
             applog.log("ERROR picture fix: %r" % exc)
         finally:
@@ -4165,6 +4165,12 @@ class MainWindow(QMainWindow):
         if any((r.meta or {}).get("product_image") for r in rows if r.type != "product"):
             fm.addAction("Use the product cover instead", lambda: self.flag_pictures(rows, "cover"))
         fm.addAction("Choose a better picture...", lambda: self.choose_picture(rows))
+        daz = [r for r in rows if r.type == "daz"]
+        if daz:
+            rm = fm.addMenu("Render it again in DAZ Studio")
+            for size, label in ((4096, "4K (best, about 4 minutes each)"), (2048, "2K (about 2 minutes each)"),
+                                (1024, "1K (quick, about 1 minute each)")):
+                rm.addAction(label, lambda s=size: self.flag_pictures(daz, "render", str(s)))
         fm.addSeparator()
         known = [r for r in rows if picfix.info(self.index, r.id) is not None]
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
@@ -4223,12 +4229,16 @@ class MainWindow(QMainWindow):
         w = self.fix_worker = PictureFixWorker(
             render.find_blender(self.settings.get("blender_exe", "")) or "",
             int(self.settings.get("render_size", 384)), self.settings.get("render_engine", "auto"),
-            self.settings.get("preview_shape", "sphere"))
+            self.settings.get("preview_shape", "sphere"), self._daz_exe())
         w.started_one.connect(self._fix_started)
         w.message.connect(lambda t: self.statusBar().showMessage("Picture fix: %s  %s" % (self._fix_name, t)))
         w.done_one.connect(self._fix_one_done)
         w.finished.connect(self._fix_finished)
         w.start()
+
+    def _daz_exe(self) -> str:
+        from ..hostenv import find_daz
+        return find_daz(self.settings.get("daz_exe", "")) or ""
 
     def stop_picture_fix(self):
         if self.fix_worker and self.fix_worker.isRunning():

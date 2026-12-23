@@ -320,11 +320,11 @@ class AIMotion:
 
 
 # ---------------------------------------------------------------- one item
-def _save(img: Image.Image, asset_id: str) -> None:
+def _save(img: Image.Image, asset_id: str, side: int = SIDE) -> None:
     os.makedirs(fixed_dir(), exist_ok=True)
-    if max(img.size) > SIDE:
+    if max(img.size) > side:
         img = img.copy()
-        img.thumbnail((SIDE, SIDE), Image.LANCZOS)
+        img.thumbnail((side, side), Image.LANCZOS)
     tmp = fixed_path(asset_id) + ".tmp"
     img.save(tmp, "PNG")
     os.replace(tmp, fixed_path(asset_id))
@@ -475,8 +475,81 @@ def fix_row(row, mode: str, source: str, enlarge, render=None, cancelled=None) -
         (clip_note, what, *img.size) + _size(fixed_path(row.id)))
 
 
+def _render_batch(index, first, resource_dir: str, daz_exe: str, on_start, on_done, cancelled,
+                  renderer=None) -> tuple[int, int]:
+    """Every waiting "render again" item, in one DAZ Studio run (it takes a while to start)."""
+    from . import picrender
+    jobs = index.conn.execute("SELECT * FROM picture_fixes WHERE state='waiting' AND mode='render' "
+                              "ORDER BY changed LIMIT 40").fetchall() or [first]
+    ok = bad = 0
+    items, byid = [], {}
+    tmp = os.path.join(fixed_dir(), "render")
+    os.makedirs(tmp, exist_ok=True)
+
+    def done(job, state, note):
+        nonlocal ok, bad
+        if not _finish(index, job, state, note):
+            if info(index, job["asset_id"]) is None:
+                restore(index, [job["asset_id"]])
+            return
+        ok += state == "done"
+        bad += state == "failed"
+        thumbs.drop_for(config.THUMB_DIR, [job["asset_id"]])
+        if on_done:
+            on_done(job["asset_id"], state, note)
+
+    for job in jobs:
+        row = index.get(job["asset_id"])
+        size = int(job["source"] or 4096)
+        if row is None:
+            done(job, "failed", "This item is no longer in the library.")
+            continue
+        if not daz_exe:
+            done(job, "failed", "DAZ Studio was not found. Set it in Settings, then retry.")
+            continue
+        it, why = picrender.job_item(index, row, os.path.join(tmp, "%s.png" % row.id), size)
+        if it is None:
+            done(job, "failed", why)
+            continue
+        items.append(it)
+        byid[row.id] = (job, row, size)
+    if not items:
+        return ok, bad
+    names = {i["id"]: byid[i["id"]][1].name for i in items}
+    if on_start:
+        on_start("%s in DAZ Studio" % (names[items[0]["id"]] if len(items) == 1 else "%d items" % len(items)),
+                 counts(index).get("waiting", 0))
+
+    def one(aid, r):
+        job, row, size = byid[aid]
+        try:
+            if not r.get("ok"):
+                raise FixError("DAZ Studio could not render it: %s" % (r.get("message") or "no picture"))
+            img = _load(r["out"])
+            if img.mode == "RGBA" and img.getchannel("A").getbbox() is None:
+                raise FixError("DAZ Studio rendered an empty picture: the item's own files may be missing.")
+            _save(img, aid, size)
+            note = "Rendered again in DAZ Studio, %d x %d (%s)" % (*img.size, r.get("message", "")[:160])
+            done(job, "done", note)
+        except Exception as exc:
+            done(job, "failed", str(exc)[:400])
+        finally:
+            try:
+                os.remove(os.path.join(tmp, "%s.png" % aid))
+            except OSError:
+                pass
+
+    got = (renderer or picrender.run)(items, daz_exe, resource_dir, cancelled=cancelled, on_item=one)
+    if not cancelled():
+        for aid in byid:
+            if aid not in got:
+                done(byid[aid][0], "failed", "DAZ Studio stopped before rendering it (see logs/render-daz.log).")
+    return ok, bad
+
+
 def run_queue(index, blender_exe: str, resource_dir: str, on_start=None, on_done=None,
-              on_message=None, cancelled=None, enlarge=None, render=None) -> tuple[int, int]:
+              on_message=None, cancelled=None, enlarge=None, render=None, daz_exe: str = "",
+              renderer=None) -> tuple[int, int]:
     """Work through the flagged items; returns (fixed, failed). Items flagged while it runs are
     picked up too. A stopped run leaves the rest waiting."""
     ensure_table(index)
@@ -488,6 +561,10 @@ def run_queue(index, blender_exe: str, resource_dir: str, on_start=None, on_done
             job = _next(index)
             if job is None:
                 break
+            if job["mode"] == "render":
+                a, b = _render_batch(index, job, resource_dir, daz_exe, on_start, on_done, cancelled, renderer)
+                ok, bad = ok + a, bad + b
+                continue
             row = SimpleNamespace(**json.loads(job["snap"])) if job["snap"] else index.get(job["asset_id"])
             if on_start:
                 on_start(row.name if row else "", counts(index).get("waiting", 0))
