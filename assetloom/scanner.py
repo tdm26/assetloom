@@ -528,7 +528,10 @@ def name_made_for(out: list) -> None:
 def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
-              duf_reader: Callable[[str], dict] = C.read_duf_info) -> list[Asset]:
+              duf_reader: Callable[[str], dict] = C.read_duf_info,
+              listing=None, named: Iterable[str] = ()) -> list[Asset] | None:
+    """All assets below root. With ``listing`` (see listing.py) only folders that changed since it
+    was made, and those in ``named``, are opened; None when nothing changed at all."""
     root = os.path.abspath(root)
     out: list[Asset] = []
     stats: dict = {}
@@ -556,7 +559,15 @@ def scan_root(root: str, include_dsf: bool = False,
         return read_file(p)
 
     skipped = [0]
-    for d, names in walk(root, include_dsf, progress, cancelled, stats_out=stats):
+    if listing is not None:
+        first = not listing.dirs
+        pairs = list(listing.walk(named, progress, cancelled, stats,
+                                  workers=16 if is_network_path(root) else 4))
+        if not first and not listing.changed and not (cancelled and cancelled()):
+            return None
+    else:
+        pairs = walk(root, include_dsf, progress, cancelled, stats_out=stats)
+    for d, names in pairs:
         out.extend(group_directory(d, names, root, reader, include_dsf))
     out.sort(key=lambda a: a.primary.lower())      # folders are listed in parallel: fix the order
     for a in out:

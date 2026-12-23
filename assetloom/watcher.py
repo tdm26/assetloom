@@ -63,6 +63,7 @@ class LibraryWatcher:
         self.poll_interval = poll_interval
         self._pending: dict[int, float] = {}
         self.samples: dict[int, list[str]] = {}
+        self.folders: dict[int, set | None] = {}     # where the changes were; None: too many to name
         self._lock = threading.Lock()
         self._observers = []
         self._stop = threading.Event()
@@ -95,12 +96,20 @@ class LibraryWatcher:
                     # thumbnail pass read every file, which used to start the next rescan.
                     if ev.is_directory or not really_modified(p):
                         return
-                watcher.touch(lib_id, "%s %s" % (ev.event_type, p))
+                src = ev.src_path.decode(errors="ignore") if isinstance(ev.src_path, bytes) else ev.src_path
+                watcher.touch(lib_id, "%s %s" % (ev.event_type, p), {os.path.dirname(p), os.path.dirname(src)})
         return H()
 
-    def touch(self, lib_id: int, what: str = "") -> None:
+    MAX_FOLDERS = 5000
+
+    def touch(self, lib_id: int, what: str = "", folders: set | None = None) -> None:
         with self._lock:
             self._pending[lib_id] = time.time()
+            have = self.folders.setdefault(lib_id, set())
+            if have is not None:
+                have.update(folders or ())
+                if folders is None or len(have) > self.MAX_FOLDERS:
+                    self.folders[lib_id] = None
             if what:
                 seen = self.samples.setdefault(lib_id, [])
                 if len(seen) < 3 and what not in seen:
@@ -110,6 +119,11 @@ class LibraryWatcher:
         """A few of the changes that were seen for this library (for the log)."""
         with self._lock:
             return self.samples.pop(lib_id, [])
+
+    def take_folders(self, lib_id: int) -> set | None:
+        """The folders that changed since this was last asked, or None when they aren't known."""
+        with self._lock:
+            return self.folders.pop(lib_id, None)
 
     def start(self, libraries: list[tuple[int, str]]) -> int:
         if not self.available:
