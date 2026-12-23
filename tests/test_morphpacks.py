@@ -91,7 +91,8 @@ def test_parked_files_are_not_missing(tmp_path):
     assert len(missing.check_file(duf, missing.Resolver([lib]))["missing"]) == 1
 
 
-def test_manager_found_from_launcher_script(tmp_path):
+def test_manager_found_from_launcher_script(tmp_path, monkeypatch):
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "none"))        # it may be installed on this PC
     lib, vault, _ = make(tmp_path)
     exe = tmp_path / "sml_manager.exe"; exe.write_text("x")
     d = tmp_path / "My DAZ 3D Library" / "Scripts" / "Smart Morph Loader"; d.mkdir(parents=True)

@@ -1,0 +1,612 @@
+"""Install downloaded zip files into a DAZ content library, and take them out again.
+
+Stores pack DAZ products in different ways: DAZ's own zips hold everything under ``Content/``,
+others start with ``data`` and ``Runtime``, or hide those two folders deep, or put several zips
+in one. ``read_zip`` finds the part that belongs in the library. Nothing outside the chosen
+library is ever written, an existing file is never lost (a replaced one is kept for undo), and
+every install leaves a record so it can be undone."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import zipfile
+import zlib
+from dataclasses import dataclass, field
+
+from . import classify, config, unpack
+
+# folders that stand at the top of a content library
+TOPS = {"data", "runtime", "people", "props", "environments", "light presets", "shader presets", "scripts",
+        "render presets", "render settings", "camera presets", "cameras", "lights", "animals", "figures",
+        "vehicles", "scenes", "scene builder", "scene subsets", "presets", "aniblocks", "general", "materials",
+        "poses", "characters", "architecture", "wardrobe"}
+SURE = {"data", "runtime", "people"}
+DAZ_EXT = {".duf", ".dsf", ".dsa", ".dse", ".dsb", ".dsx", ".daz"} | set(classify.POSER_EXTS)
+OTHER_EXT = set(classify.MODEL_EXTS) | set(classify.IMAGE_EXTS) | set(classify.HDRI_EXTS)
+ARCHIVES = (".zip", ".rar", ".7z")
+_SCRIPTS = {".dsa", ".dse", ".dsb"}
+# what a "Runtime" folder of content holds; DAZ Studio only looks for it at the top of the library
+_RUNTIME = {"textures", "geometries", "libraries", "support", "morphs", "python", "reflection maps", "weightmaps", "ui"}
+# programs have no place in a content library
+_REFUSED = (".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".lnk", ".dll", ".reg", ".hta", ".jar")
+_BAD_PART = re.compile(r'[<>:"|?*\x00-\x1f]|[. ]$')
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+_JUNK = re.compile(r"(^|/)(__macosx|\.ds_store|thumbs\.db|desktop\.ini)(/|$)", re.I)
+
+NEW, INSTALLED, PARTLY, CHANGED = "new", "installed", "partly", "changed"
+
+
+@dataclass
+class Entry:
+    arc: str            # name inside the zip
+    rel: str            # path inside the library
+    size: int
+    crc: int
+    inner: str = ""     # the zip inside the zip it is in
+
+
+@dataclass
+class Package:
+    path: str
+    name: str = ""
+    kind: str = "daz"                     # daz | other | bad | packed (rar or 7z, not looked into yet)
+    temp: str = ""                        # folder with the unpacked rar or 7z, see forget()
+    source: str = ""                      # the zip to read from when it is not ``path``
+    problem: str = ""
+    entries: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)      # read-me files, promo pictures
+    status: str = NEW
+    found_in: str = ""                    # the library it is already in
+    have: int = 0
+    differ: int = 0
+
+    @property
+    def size(self) -> int:
+        return sum(e.size for e in self.entries)
+
+
+class InstallError(Exception):
+    pass
+
+
+class Cancelled(InstallError):
+    pass
+
+
+def safe_rel(rel: str) -> str:
+    """The path when it stays inside the folder it is unpacked to and Windows can store it, else ''."""
+    rel = rel.replace("\\", "/")
+    if rel.startswith("/") or re.match(r"^[a-zA-Z]:", rel):
+        return ""
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." or _BAD_PART.search(p) or _RESERVED.match(p) for p in parts):
+        return ""
+    return "/".join(parts)
+
+
+def pretty_name(path: str) -> str:
+    """'IM00012345-01_WinterCoat.zip' -> 'Winter Coat'."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    stem = re.sub(r"^IM\d{6,}-\d+[_\-]", "", stem)
+    stem = re.sub(r"\s*\(\d+\)$", "", stem)
+    stem = stem.replace("_", " ")
+    stem = re.sub(r"(?<=[a-z])for(?=[A-Z])", " for ", stem)              # NeonCoatforGenesis9
+    stem = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=Genesis)(?=\d)", " ", stem)
+    stem = re.sub(r"\bd Force\b", "dForce", stem)
+    return re.sub(r"\s+", " ", stem).strip() or os.path.basename(path)
+
+
+def _dsx_name(z: zipfile.ZipFile, names) -> str:
+    """The product's real name from its own product file, when the zip has one."""
+    for n in names:
+        low = n.lower()
+        if low.endswith("supplement.dsx") or (low.endswith(".dsx") and "runtime/support/" in low):
+            try:
+                if z.getinfo(n).file_size > 20_000_000:
+                    continue
+                m = re.search(rb'<ProductName\s+VALUE="([^"]+)"', z.read(n))
+            except (OSError, RuntimeError, zipfile.BadZipFile, zlib.error, NotImplementedError):
+                continue
+            if m:
+                import html
+                return html.unescape(m.group(1).decode("utf-8", "ignore")).strip()
+    return ""
+
+
+def _library_prefixes(names: list[str]) -> list[str]:
+    """The folders inside the zip that match a content library ('' = the zip itself), best first."""
+    votes: dict[str, set] = {}
+    for n in names:
+        parts = n.split("/")
+        low = [p.lower() for p in parts[:-1]]
+        # "Poses/People/Genesis 9/...": the pack's own folder is called Poses, People is the real top
+        i = next((i for i, p in enumerate(low) if p in SURE),
+                 next((i for i, p in enumerate(low) if p in TOPS), None))
+        if i is not None:
+            votes.setdefault("/".join(parts[:i]), set()).add(low[i])
+    good = [(p, t) for p, t in votes.items()
+            if t & SURE or any(os.path.splitext(n)[1].lower() in DAZ_EXT for n in names
+                               if n.startswith(p + "/" if p else ""))]
+    return [p for p, _t in sorted(good, key=lambda pt: (-len(pt[1] & SURE), -len(pt[1]), pt[0].count("/"), pt[0]))]
+
+
+def _sort_files(infos, inner: str, pkg: Package) -> bool:
+    """Fill ``pkg.entries`` from the files of one zip when it holds DAZ content."""
+    by_name = {i.filename.replace("\\", "/"): i for i in infos}
+    names = list(by_name)
+    heads = []
+    for prefix in _library_prefixes(names):
+        head = prefix + "/" if prefix else ""
+        heads.append((head, {n[len(head):].split("/")[0].lower() for n in names if n.startswith(head)
+                             and "/" in n[len(head):] and os.path.splitext(n)[1].lower() in DAZ_EXT} | SURE))
+    if not heads:
+        return False
+    first = heads[0]
+    for n in names:
+        rel = ""
+        for head, daz_tops in heads:         # a download can hold a library folder for each part
+            r = n[len(head):] if n.startswith(head) else ""
+            top = r.split("/")[0].lower() if "/" in r else ""
+            if top and (top in TOPS or ((head, daz_tops) == first and top in daz_tops)):
+                rel = r
+                break
+        if not rel or n.lower().endswith(_REFUSED):
+            pkg.skipped.append(n)
+            continue
+        ok = safe_rel(rel)
+        if not ok:
+            raise InstallError("It contains a file name that is not allowed: %s" % n[:120])
+        parts = ok.split("/")
+        if parts[0].lower() not in SURE:     # packed wrongly by its maker: Props/Runtime/Textures/...
+            deep = next((k for k in range(1, len(parts) - 2)
+                         if parts[k].lower() == "runtime" and parts[k + 1].lower() in _RUNTIME), 0)
+            ok = "/".join(parts[deep:])
+        i = by_name[n]
+        pkg.entries.append(Entry(i.filename, ok, i.file_size, i.CRC, inner))
+    return bool(pkg.entries)
+
+
+def _repack(folder: str, out: str, depth: int = 0) -> None:
+    """The files of a folder as one plain zip; archives in it become zips inside that zip."""
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        for base, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+            for f in files:
+                p = os.path.join(base, f)
+                if os.path.islink(p):
+                    continue
+                rel = os.path.relpath(p, folder)
+                if f.lower().endswith((".rar", ".7z")) and depth < 2:
+                    sub, packed = p + "-files", p + "-files.zip"
+                    os.makedirs(sub)
+                    err = unpack.unpack(p, sub)
+                    if err:
+                        raise InstallError(err)
+                    _repack(sub, packed, depth + 1)
+                    z.write(packed, rel + ".zip")
+                    shutil.rmtree(sub, ignore_errors=True)
+                    os.remove(packed)
+                else:
+                    z.write(p, rel)
+                os.remove(p)                 # so it is on the drive only once
+
+
+def open_packed(path: str) -> Package:
+    """Unpack a .rar or .7z (or a zip that only holds one) to a temporary folder and read that.
+    Call ``forget`` when it is installed or not wanted."""
+    temp = ""
+    try:
+        temp = unpack.temp_dir(path)
+        files = os.path.join(temp, "files")
+        os.makedirs(files)
+        if path.lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                z.extractall(files)
+        else:
+            err = unpack.unpack(path, files)
+            if err:
+                raise InstallError(err)
+        source = os.path.join(temp, "content.zip")
+        _repack(files, source)
+        shutil.rmtree(files, ignore_errors=True)
+        pkg = read_zip(source, name=pretty_name(path))
+        pkg.path, pkg.source, pkg.temp = path, source, temp
+        if pkg.kind == "packed":
+            pkg.kind, pkg.problem = "bad", "No DAZ content, models or textures in it"
+    except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error) as exc:
+        pkg = Package(path, pretty_name(path), kind="bad", temp=temp,
+                      problem=str(exc) if isinstance(exc, InstallError) else "Could not unpack it (%s)" % exc)
+    if pkg.kind == "bad":
+        forget(pkg)
+    return pkg
+
+
+def forget(pkg: Package) -> None:
+    """Remove what was unpacked for this download."""
+    if pkg.temp:
+        shutil.rmtree(pkg.temp, ignore_errors=True)
+        pkg.temp = pkg.source = ""
+        if pkg.kind != "bad":
+            pkg.kind, pkg.entries = "packed", []
+
+
+def fills(pkg: Package, wanted: set) -> int:
+    """How many of the missing files (library paths, lower case) this download holds."""
+    return len({e.rel.lower() for e in pkg.entries} & wanted) if pkg.kind == "daz" else 0
+
+
+def _open_inner(z: zipfile.ZipFile, name: str):
+    tmp = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
+    with z.open(name) as src:
+        shutil.copyfileobj(src, tmp, 1024 * 1024)
+    tmp.seek(0)
+    return zipfile.ZipFile(tmp)
+
+
+def read_zip(path: str, name: str = "") -> Package:
+    """What a downloaded file holds and where its files go. Never raises: a file that can't be
+    used comes back with kind 'bad' and the reason in ``problem``."""
+    pkg = Package(path, name or pretty_name(path))
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".rar", ".7z"):
+        pkg.kind = "packed"
+        return pkg
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = [i for i in z.infolist() if not i.is_dir() and not _JUNK.search(i.filename)]
+            if any(i.flag_bits & 1 for i in infos):
+                raise InstallError("It is protected with a password")
+            # add-ons have a "data" folder too, which must not end up in a DAZ library
+            exts = {os.path.splitext(i.filename)[1].lower() for i in infos}
+            if any(i.filename.lower().endswith(("blender_manifest.toml", "__init__.py")) for i in infos) \
+                    and not exts & (DAZ_EXT - _SCRIPTS):
+                raise InstallError("It is a Blender add-on: install it in Blender's Preferences")
+            found = _sort_files(infos, "", pkg)
+            pkg.name = _dsx_name(z, [i.filename for i in infos]) or pkg.name
+            inner = [i for i in infos if i.filename.lower().endswith(".zip")]
+            outer = found
+            for i in inner:                  # the product's other parts, or all of it
+                try:
+                    with _open_inner(z, i.filename) as sub:
+                        subs = [s for s in sub.infolist() if not s.is_dir() and not _JUNK.search(s.filename)]
+                        if any(s.flag_bits & 1 for s in subs):
+                            raise InstallError("It is protected with a password")
+                        if _sort_files(subs, i.filename, pkg):
+                            found = True
+                            if len(inner) == 1 and not outer:
+                                pkg.name = _dsx_name(sub, [s.filename for s in subs]) or pkg.name
+                except (InstallError, zipfile.BadZipFile):
+                    if not outer:
+                        raise
+                    pkg.skipped.append(i.filename)
+            if not found and exts & {".rar", ".7z"}:
+                pkg.kind, pkg.skipped = "packed", []
+                return pkg
+            if not found and exts & _SCRIPTS and not exts & OTHER_EXT - set(classify.IMAGE_EXTS):
+                found = True                 # loose scripts, with their icons
+                folder = "Scripts/" + (re.sub(r'[<>:"/\\|?*]', "_", pkg.name).strip(". ") or "Download")
+                for i in infos:
+                    ok = safe_rel(i.filename)
+                    if ok and not ok.lower().endswith(_REFUSED):
+                        pkg.entries.append(Entry(i.filename, folder + "/" + ok, i.file_size, i.CRC))
+            if not found:
+                use = [i for i in infos if os.path.splitext(i.filename)[1].lower() in OTHER_EXT]
+                if not use:
+                    raise InstallError("No DAZ content, models or textures in it")
+                pkg.kind, pkg.skipped = "other", []
+                for i in infos:
+                    if i.filename.lower().endswith(_REFUSED):
+                        pkg.skipped.append(i.filename)
+                        continue
+                    ok = safe_rel(i.filename)
+                    if not ok:
+                        raise InstallError("It contains a file name that is not allowed: %s" % i.filename[:120])
+                    pkg.entries.append(Entry(i.filename, ok, i.file_size, i.CRC))
+                tops = {e.rel.split("/")[0] for e in pkg.entries}
+                if len(tops) != 1 or any("/" not in e.rel for e in pkg.entries):
+                    folder = re.sub(r'[<>:"/\\|?*]', "_", pkg.name).strip(". ") or "Download"
+                    for e in pkg.entries:
+                        e.rel = folder + "/" + e.rel
+    except InstallError as exc:
+        pkg.kind, pkg.problem, pkg.entries = "bad", str(exc), []
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, zlib.error, ValueError) as exc:
+        pkg.kind, pkg.entries = "bad", []
+        pkg.problem = "The file is damaged or not finished downloading (%s)" % exc
+    # the same file twice (a zip with a copy for each figure): the last one counts
+    pkg.entries = list({e.rel.lower(): e for e in pkg.entries}.values())
+    return pkg
+
+
+class Folders:
+    """File sizes per folder, each folder listed once. Upper and lower case do not matter."""
+
+    def __init__(self):
+        self._dirs: dict[str, dict] = {}
+
+    def _list(self, d: str) -> dict:
+        got = self._dirs.get(d)
+        if got is None:
+            got = {}
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            got[e.name.lower()] = (e.name, -1 if e.is_dir() else e.stat().st_size)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            self._dirs[d] = got
+        return got
+
+    def find(self, root: str, rel: str) -> tuple[str, int]:
+        """(real path, size), size -2 when the file is not there. The path keeps the names of
+        folders that exist already, so 'Runtime/textures' does not become a second folder."""
+        cur, parts = root, rel.split("/")
+        for i, p in enumerate(parts):
+            hit = self._list(cur).get(p.lower())
+            if hit is None:
+                return os.path.join(cur, *parts[i:]), -2
+            cur = os.path.join(cur, hit[0])
+            if i == len(parts) - 1:
+                return cur, hit[1]
+        return cur, -2
+
+
+def compare(pkg: Package, roots, folders: Folders | None = None) -> Package:
+    """Set ``status``: is it installed in one of the libraries already?"""
+    folders = folders or Folders()
+    pkg.status, pkg.have, pkg.differ, pkg.found_in = NEW, 0, 0, ""
+    for root in roots:
+        have = differ = 0
+        for e in pkg.entries:
+            size = folders.find(root, e.rel)[1]
+            if size >= 0:
+                have += 1
+                differ += size != e.size
+        if have > pkg.have:
+            pkg.have, pkg.differ, pkg.found_in = have, differ, root
+    if pkg.entries and pkg.have == len(pkg.entries):
+        pkg.status = CHANGED if pkg.differ else INSTALLED
+    elif pkg.have > 0.2 * len(pkg.entries):       # a few shared files (a common shader) don't count
+        pkg.status = PARTLY
+    return pkg
+
+
+def find_archives(folder: str, limit: int = 2000) -> list[str]:
+    """Zip files in a folder and the folders right below it, newest first."""
+    out = []
+    for depth_dir in [folder] + [e.path for e in _dirs(folder)]:
+        try:
+            with os.scandir(depth_dir) as it:
+                out += [(e.stat().st_mtime, e.path) for e in it
+                        if e.is_file() and e.name.lower().endswith(ARCHIVES)]
+        except OSError:
+            continue
+    return [p for _t, p in sorted(out, reverse=True)[:limit]]
+
+
+def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancelled=None) -> list[Package]:
+    """Zips that came into ``folder`` after ``since`` and hold content that is not installed."""
+    out, folders = [], Folders()
+    for p in find_archives(folder, 300):
+        if cancelled and cancelled():
+            break
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        # the browser may still be writing a file that changed a moment ago
+        if max(st.st_mtime, st.st_ctime) <= since or time.time() - st.st_mtime < 20:
+            continue
+        pkg = read_zip(p)
+        if pkg.kind == "daz" and compare(pkg, roots, folders).status == NEW:
+            out.append(pkg)
+        elif pkg.kind == "other" and other and compare(pkg, [other], folders).status == NEW \
+                and any(os.path.splitext(e.rel)[1].lower() in classify.MODEL_EXTS for e in pkg.entries):
+            out.append(pkg)
+    return out
+
+
+def _dirs(folder):
+    try:
+        with os.scandir(folder) as it:
+            return [e for e in it if e.is_dir() and not e.name.startswith((".", "$"))]
+    except OSError:
+        return []
+
+
+# ------------------------------------------------------------------ installing
+def records_dir() -> str:
+    return os.path.join(config.HOME, "installs")
+
+
+def _crc(path: str) -> int:
+    c = 0
+    with open(path, "rb") as fh:
+        while True:
+            b = fh.read(1024 * 1024)
+            if not b:
+                return c
+            c = zlib.crc32(b, c)
+
+
+def _save(rec: dict) -> None:
+    d = os.path.join(records_dir(), rec["id"])
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, "install.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, ensure_ascii=False)
+    os.replace(tmp, os.path.join(d, "install.json"))
+
+
+def install(pkg: Package, root: str, replace: bool = False, progress=None, cancelled=None) -> dict:
+    """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
+    swapped (the old one is stored with the record). When anything goes wrong, or it is
+    cancelled, everything done so far is taken back and InstallError is raised."""
+    if pkg.kind in ("bad", "packed") or not pkg.entries:
+        raise InstallError(pkg.problem or "Nothing to install")
+    os.makedirs(root, exist_ok=True)
+    free = shutil.disk_usage(root).free
+    if pkg.size * 1.05 + 200_000_000 > free:
+        raise InstallError("Not enough space on the drive: %.1f GB needed, %.1f GB free" % (
+            pkg.size / 1e9, free / 1e9))
+    base = rid = time.strftime("%Y%m%d-%H%M%S")
+    n = 1
+    while os.path.exists(os.path.join(records_dir(), rid)):
+        rid, n = "%s-%d" % (base, n), n + 1
+    rec = {"id": rid, "name": pkg.name, "zip": pkg.path, "root": root, "time": time.time(), "kind": pkg.kind,
+           "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False}
+    _save(rec)
+    store = os.path.join(records_dir(), rid, "replaced")
+    folders, total, did = Folders(), pkg.size or 1, 0
+    real_root = os.path.realpath(root)
+    outer = None
+    part = ""
+    try:
+        outer = zipfile.ZipFile(pkg.source or pkg.path)
+        for inner in dict.fromkeys(e.inner for e in pkg.entries):
+            z = _open_inner(outer, inner) if inner else outer
+            try:
+                for e in (x for x in pkg.entries if x.inner == inner):
+                    if cancelled and cancelled():
+                        raise Cancelled("Cancelled")
+                    dest, size = folders.find(root, e.rel)
+                    rel = os.path.relpath(dest, root).replace("\\", "/")
+                    if size == -1:
+                        raise InstallError("A folder is in the way of a file: %s" % dest)
+                    if size >= 0:
+                        if size == e.size and _crc(dest) == e.crc:
+                            rec["same"].append(rel)
+                            did += e.size
+                            continue
+                        if not replace:
+                            rec["kept"].append(rel)
+                            did += e.size
+                            continue
+                    new_dirs, d = [], os.path.dirname(dest)
+                    while not os.path.isdir(d):
+                        new_dirs.append(d)
+                        d = os.path.dirname(d)
+                    rp = os.path.realpath(d)
+                    if rp != real_root and not rp.startswith(real_root.rstrip("\\/") + os.sep):
+                        raise InstallError("This folder leads outside the library: %s" % d)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    rec["folders"] += [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
+                    part = dest + ".assetloom-part"
+                    with z.open(e.arc) as src, open(part, "wb") as out:
+                        while True:
+                            b = src.read(1024 * 1024)
+                            if not b:
+                                break
+                            out.write(b)
+                            did += len(b)
+                            if progress:
+                                progress(min(1.0, did / total))
+                            if cancelled and cancelled():
+                                raise Cancelled("Cancelled")
+                    if size >= 0:
+                        keep = os.path.join(store, *rel.split("/"))
+                        os.makedirs(os.path.dirname(keep), exist_ok=True)
+                        shutil.copy2(dest, keep)
+                        rec["replaced"].append([rel, e.size, e.crc])
+                    else:
+                        rec["created"].append([rel, e.size, e.crc])
+                    os.replace(part, dest)
+                    part = ""
+            finally:
+                if inner:
+                    z.close()
+        rec["done"] = True
+        _save(rec)
+        return rec
+    except BaseException as exc:
+        if part:
+            _quiet_remove(part)
+        _take_back(rec, delete=_quiet_remove, protected=set())
+        shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
+        if isinstance(exc, (InstallError, KeyboardInterrupt, SystemExit)):
+            raise
+        raise InstallError("Could not install it: %s" % exc) from exc
+    finally:
+        if outer is not None:
+            outer.close()
+
+
+def _quiet_remove(p: str) -> None:
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def _take_back(rec: dict, delete, protected: set) -> dict:
+    """Remove what an install added and put replaced files back. Files that were changed since,
+    or that a later install also needs, stay."""
+    root, out = rec["root"], {"removed": 0, "restored": 0, "left": []}
+    store = os.path.join(records_dir(), rec["id"], "replaced")
+    for key, rows in (("created", rec["created"]), ("replaced", rec["replaced"])):
+        for rel, size, crc in rows:
+            p = os.path.join(root, *rel.split("/"))
+            try:
+                ours = os.path.getsize(p) == size and _crc(p) == crc
+            except OSError:
+                ours = None            # gone already
+            if ours is False or (ours and rel.lower() in protected):
+                out["left"].append(rel)
+                continue
+            if key == "created":
+                if ours:
+                    delete(p)
+                    out["removed"] += 1
+            else:
+                old = os.path.join(store, *rel.split("/"))
+                if os.path.exists(old):
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    shutil.copy2(old, p)
+                    out["restored"] += 1
+    for rel in sorted(set(rec["folders"]), key=lambda r: -r.count("/")):
+        try:
+            os.rmdir(os.path.join(root, *rel.split("/")))        # only when it is empty
+        except OSError:
+            pass
+    return out
+
+
+def installs() -> list[dict]:
+    """Records of earlier installs, newest first."""
+    out = []
+    try:
+        names = os.listdir(records_dir())
+    except OSError:
+        return []
+    for n in names:
+        try:
+            with open(os.path.join(records_dir(), n, "install.json"), encoding="utf-8") as fh:
+                rec = json.load(fh)
+            if rec.get("id") == n and rec.get("root"):
+                out.append(rec)
+        except (OSError, ValueError, AttributeError):
+            continue
+    return sorted(out, key=lambda r: r.get("time", 0), reverse=True)
+
+
+def undo(rec: dict, delete=None) -> dict:
+    """Take an install out of the library. Files go to the Recycle Bin."""
+    if delete is None:
+        from . import fileops
+        delete = lambda p: fileops.trash([p])       # noqa: E731
+    if not os.path.isdir(rec["root"]):
+        raise InstallError("The library folder is not available: %s" % rec["root"])
+    protected = set()
+    for other in installs():
+        if other["id"] != rec["id"] and os.path.normcase(other["root"]) == os.path.normcase(rec["root"]):
+            protected.update(r.lower() for r in other.get("same", []))
+            protected.update(r[0].lower() for r in other.get("replaced", []))
+    out = _take_back(rec, delete, protected)
+    shutil.rmtree(os.path.join(records_dir(), rec["id"]), ignore_errors=True)
+    return out

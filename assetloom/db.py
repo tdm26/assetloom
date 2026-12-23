@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Iterable
 
+from . import spelling
 from .query import fts_terms, parse as parse_query
 from .scanner import Asset
 
@@ -157,6 +158,14 @@ def _fts_words(subtype: str, meta: dict) -> str:
     return " ".join(parts)
 
 
+def _fts_tags(tags, note) -> str:
+    """Your own tags and note, as the search sees them."""
+    return ((tags or "") + "\n" + note) if note else (tags or "")
+
+
+FTS_TAGS_SQL = "COALESCE(u.tags, '') || CASE WHEN COALESCE(u.note, '') = '' THEN '' ELSE char(10) || u.note END"
+
+
 class LazyRows:
     """A read-only list of search results that loads rows a page at a time."""
     PAGE = 256
@@ -234,6 +243,8 @@ class Index:
         # adult (18+) content: a guess from words (assets.adult), overruled per item (user_data.adult)
         if "adult" not in {r[1] for r in self.conn.execute("PRAGMA table_info(assets)")}:
             self.conn.execute("ALTER TABLE assets ADD COLUMN adult INTEGER DEFAULT 0")
+        if "note" not in cols:        # added in 0.10
+            self.conn.execute("ALTER TABLE user_data ADD COLUMN note TEXT DEFAULT ''")
         if "adult" not in cols:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN adult INTEGER")
         self.conn.commit()
@@ -366,7 +377,8 @@ class Index:
             if prev is not None and prev[:-1] == body:
                 continue
             if tags is None:
-                tags = {r[0]: r[1] for r in self.conn.execute("SELECT asset_id, tags FROM user_data")}
+                tags = {r[0]: _fts_tags(r[1], r[2]) for r in self.conn.execute(
+                    "SELECT asset_id, tags, note FROM user_data")}
             if prev is not None:
                 changed.append((aid,))
                 if len(self.diff_samples) < 3:      # for the log: what a rescan saw differently
@@ -498,10 +510,11 @@ class Index:
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
-        terms = fts_terms(q.words) + ['"%s"' % p.replace('"', "") for p in q.phrases]
+        words = spelling.expand(q.words, self.fuzzy)
+        terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
-            args.append(" ".join(terms))
+            args.append(" AND ".join(terms))
         ex = fts_terms(q.exclude)
         if ex:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
@@ -559,6 +572,18 @@ class Index:
         if q.newer_than is not None:
             where.append("a.mtime >= ?")
             args.append(time.time() - q.newer_than)
+        if q.added_within is not None:
+            where.append("a.added >= ?")
+            args.append(time.time() - q.added_within)
+        if q.used_within is not None:
+            where.append("u.last_used >= ?")
+            args.append(time.time() - q.used_within)
+        if q.unused:
+            where.append("COALESCE(u.last_used, 0) = 0")
+        for nt in q.notes:
+            where.append("COALESCE(u.note, '') != '' AND instr(LOWER(u.note), ?) > 0" if nt
+                         else "COALESCE(u.note, '') != ''")
+            args += [nt.lower()] if nt else []
         if q.older_than is not None:
             where.append("a.mtime <= ?")
             args.append(time.time() - q.older_than)
@@ -617,7 +642,8 @@ class Index:
             where.append("a.id IN (SELECT asset_id FROM asset_copies)")
         elif q.copies is False or (hide_copies and q.copies is None):
             where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
-        order = {"name": NAME_ORDER, "newest": "a.mtime DESC",
+        order = {"name": NAME_ORDER, "newest": "a.mtime DESC", "added": "a.added DESC, a.name COLLATE NOCASE",
+                 "random": "(a.rowid * %d + %d) %% 1000003" % self.shuffle,
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
                  "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
@@ -706,6 +732,49 @@ class Index:
             return self._cached(key, no)
         except Unknown:
             return None
+
+    shuffle = (7919, 1)   # the "Surprise me" order; the same until reshuffle() is called
+
+    def reshuffle(self) -> None:
+        import random
+        self.shuffle = (random.randrange(1000, 1000003), random.randrange(1000003))
+
+    fuzzy = True          # accept other spellings of the typed words (see spelling.py)
+
+    def vocabulary(self) -> list[tuple[str, int]]:
+        """Every word in the library with the number of items that have it."""
+        def run():
+            self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.assets_words "
+                              "USING fts5vocab('main', 'assets_fts', 'row')")
+            return [(r[0], r[1]) for r in self.conn.execute(
+                "SELECT term, doc FROM temp.assets_words WHERE length(term) BETWEEN 4 AND 24 "
+                "AND term NOT GLOB '*[0-9]*'")]
+        return self._cached("words", run)
+
+    def corrected(self, text: str) -> str:
+        """The search text with words the library doesn't have replaced by the closest ones it
+        has, or '' when there is nothing to correct. Filters (type:, tag:...) are left alone."""
+        q = parse_query(text)
+        swap = {}
+        for w in q.words:
+            expr = spelling.expand([w], True)
+            if not expr:
+                continue
+            # product files have typing mistakes too: a word only a few items have still counts as
+            # one when the word next to it is far more common
+            n = len(self.conn.execute(
+                "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 6", (expr,)).fetchall())
+            if n > 5:
+                continue
+            near = spelling.closest(w, self.vocabulary())
+            if n and (not near or dict(self.vocabulary())[near] < 50 * n):
+                continue
+            if not near:
+                return ""
+            swap[w] = near
+        if not swap:
+            return ""
+        return re.sub(r"[^\s\"]+", lambda m: swap.get(m.group(0), m.group(0)), text)
 
     def get_many(self, ids: list[str]) -> list[Row]:
         """Rows for these ids, in the same order (ids that are gone give a stub)."""
@@ -853,7 +922,23 @@ class Index:
         with self.conn:
             self._ensure_user(asset_id)
             self.conn.execute("UPDATE user_data SET tags=? WHERE asset_id=?", (tags, asset_id))
-            self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (tags, asset_id))
+            note = self.conn.execute("SELECT note FROM user_data WHERE asset_id=?", (asset_id,)).fetchone()[0]
+            self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (_fts_tags(tags, note), asset_id))
+
+    def note(self, asset_id: str) -> str:
+        r = self.conn.execute("SELECT note FROM user_data WHERE asset_id=?", (asset_id,)).fetchone()
+        return (r[0] if r else "") or ""
+
+    def set_note(self, asset_id: str, note: str) -> None:
+        """Your own remark on an item ("needs the boots morph"); plain searches find its words."""
+        note = (note or "").strip()
+        if note == self.note(asset_id):
+            return
+        with self.conn:
+            self._ensure_user(asset_id)
+            self.conn.execute("UPDATE user_data SET note=? WHERE asset_id=?", (note, asset_id))
+            tags = self.conn.execute("SELECT tags FROM user_data WHERE asset_id=?", (asset_id,)).fetchone()[0]
+            self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (_fts_tags(tags, note), asset_id))
 
     def set_rating(self, asset_ids, rating: int) -> None:
         if isinstance(asset_ids, str):
@@ -899,7 +984,7 @@ class Index:
             self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", [(a,) for _t, a in pairs])
             self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
             self.conn.execute(
-                "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, COALESCE(u.tags, '') "
+                "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, " + FTS_TAGS_SQL + " "
                 "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
                 "WHERE a.id IN (SELECT id FROM _ids)")
 

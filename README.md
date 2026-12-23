@@ -1,20 +1,34 @@
-# AssetLoom 0.8.24
+# AssetLoom 0.10.1
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
-## New in 0.8.24: faster with big libraries
+## New in 0.10.1: faster with big libraries
 
 - Measured on a copy of a library with 283,000 items: the window opens in 0.7 s instead of 3.1 s, the sidebar is rebuilt in 0.15 s instead of 1.2 s, and sorting by last used, the "Files" filter and short searches take 0.3 to 0.6 s instead of 2 to 2.5 s. The Products view opens at once after its first use, until a scan changes something.
 - A scan no longer closes the folders you opened in the sidebar.
 
-## New in 0.8.23: install DAZ downloads
+## New in 0.10.0: use what you already own
 
-- *File > Install DAZ downloads* (Ctrl+I), or drop .zip, .rar or .7z files on the window. Every file goes to the folder where DAZ Studio looks for it, whatever way the download was packed: with a "Content" or "My Library" folder, the product's name around it, or archives inside an archive.
-- You see beforehand how many files each download has, how many you have already, and how many of your **missing files** it holds. After the install the library is scanned and those items are checked again.
-- Files you have are never replaced. Programs (.exe, .bat...) are left out. *Tools > Undo the last install* takes an install back.
-- .rar and .7z need 7-Zip, WinRAR, or the tar that comes with Windows 10 and 11.
+- **Products I never use** (Tools menu). Lists every product that is in none of your saved scenes and that you never sent, rated, favorited or put in a collection. Put the ones worth another look in a "Try these" collection. Nothing is removed. Add the folders where you save your scenes for a useful answer.
+- **In scenes**: the panel on the right shows which saved scenes use the selected item.
+- **Notes.** Write a note on any item. The search finds words in it, `note:word` searches notes only and `has:note` lists every item with one. Notes are in the daily backup.
+- **Surprise me** sort order, and `is:unused` or `used:30d` in search.
+- **Export a catalog for my phone**: a page with a picture of every product you own, with search and filters. It works without internet, so you can check it while shopping. Copy the whole folder to the phone.
+- **New zips in Downloads**: AssetLoom can say in the status bar when a DAZ product was downloaded but not installed yet. Switch it on or off in the menu.
+- **Your library in Blender's own Asset Browser** (Tools menu, or right-click items). A hidden Blender turns materials, models and HDRIs into Blender assets with pictures, tags and catalogs such as Materials/Wood. Drag them into any scene, also when AssetLoom is closed. Run it again after adding things: only new and changed items are done. Reinstall the Blender add-on (now 0.5.0) and the AssetLoom library shows up in Blender by itself.
+- Fixed: one damaged .duf file stopped the scan of the whole library.
+
+## New in 0.9.0: from download to scene, faster
+
+- **Install downloads** (File menu, Ctrl+I, or drop them on the window). AssetLoom finds the part of a download that belongs in your DAZ library, however the store packed it, and unpacks it there. Point it at your Downloads folder and it lists every download with what is installed already, partly, or not at all. Textures and models go to your AssetLoom downloads folder. A file you already have with other contents is kept unless you tick Replace. **Undo** takes a product out again (files go to the Recycle Bin) and puts replaced files back. It also has everything the 0.8.23 window did: .rar and .7z files (with 7-Zip, WinRAR, or the tar that comes with Windows), and how many of your **missing files** a download holds. Loose DAZ scripts go to the library's Scripts folder, and Blender add-ons are recognized instead of installed.
+- **What does this scene use?** (Tools menu, or right-click a DAZ item > What does it use?). Lists every product in one or more saved scenes, the library items behind them and what is missing, with store searches. Turn the list into a collection, or copy it for the credits of a render.
+- **Do I already own this?** (Tools menu, Ctrl+Shift+O). Paste product names, store links or a whole wishlist, and see what is in your library, also when you only have it for another figure. Links are not opened. It knows what is installed, not what you bought and never installed.
+- **Search forgives spelling.** "scifi", "sci-fi" and "sci fi" find the same items, so do "swimsuit" and "swim suit", "boots" and "boot". When nothing matches because of a typing mistake, the closest words are searched and the line above the grid says so.
+- **Daily backup** of favorites, ratings, tags, collections and saved searches (File > Backups). The last 14 are kept, and they also fit when a library moved to another drive.
+- **Recently added** sort order and `added:7d` in search: what is new in the library, whatever date the files have.
+- Fixed: Ctrl+L did nothing, because "Show in list" and the Online page both used it. Online is now Ctrl+Shift+L.
 
 ## New in 0.8.22: missing files, with the right link
 
@@ -586,7 +600,8 @@ assetloom/
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from
   placing.py         copies files from the wrong library folder to the right one
-  dazinstall.py      installs downloaded DAZ products (zip, rar, 7z)
+  zipinstall.py      installs downloads and takes them out again
+  unpack.py          unpacks .rar and .7z with a program on the PC
   watcher.py         folder watching with debounced rescans
   updates.py         GitHub Releases update check
   services.py        shared operations

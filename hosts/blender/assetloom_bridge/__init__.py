@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 4, 0),
+    "version": (0, 5, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -206,7 +206,38 @@ def _move_failed(path):
         pass
 
 
+_library_seen = [0.0]
+
+
+def add_asset_library():
+    """Add the folder AssetLoom writes assets to (blender_assets.json) to Blender's asset libraries."""
+    path = os.path.join(home_dir(), "blender_assets.json")
+    try:
+        stamp = os.path.getmtime(path)
+    except OSError:
+        return False
+    if stamp == _library_seen[0]:
+        return False
+    _library_seen[0] = stamp
+    with open(path, "r", encoding="utf-8") as fh:
+        info = json.load(fh)
+    libs = bpy.context.preferences.filepaths.asset_libraries
+
+    def same(a, b):
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    if any(same(bpy.path.abspath(lib.path), info["directory"]) for lib in libs):
+        return False
+    libs.new(name=info["name"], directory=info["directory"])
+    bpy.context.preferences.is_dirty = True         # Blender saves it on exit (Auto-Save Preferences)
+    print("[AssetLoom] added the asset library", info["directory"])
+    return True
+
+
 def _timer():
+    try:
+        add_asset_library()
+    except Exception:
+        traceback.print_exc()
     p = prefs()
     if p is not None and not p.listen:
         return 2.0
@@ -426,7 +457,7 @@ class ASSETLOOM_OT_drop(_ImportOptions, bpy.types.Operator):
         return {"FINISHED"}
 
 
-class ASSETLOOM_FH_drop(bpy.types.FileHandler):
+class ASSETLOOM_FH_drop(getattr(bpy.types, "FileHandler", object)):     # new in Blender 4.1; build_assets.py runs in 4.0 too
     bl_idname = "ASSETLOOM_FH_drop"
     bl_label = "AssetLoom asset"
     bl_import_operator = "assetloom.drop_asset"

@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 import re
+import zlib
 
 MODEL_EXTS = {
     ".fbx", ".obj", ".gltf", ".glb", ".blend", ".usd", ".usda", ".usdc", ".usdz",
@@ -189,7 +190,7 @@ def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
                     raw = gz.read(max_bytes)
             else:
                 raw = fh.read(max_bytes)
-    except OSError:
+    except (OSError, EOFError, zlib.error):       # a damaged file must not stop a whole scan
         return {}
     text = raw.decode("utf-8", errors="ignore")
     info: dict = {}
