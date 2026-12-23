@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
 
 from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, placing, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
+from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchHelpDialog,
@@ -165,9 +166,12 @@ class ScanWorker(QThread):
     progress = Signal(str)
     library_done = Signal(int, int)
 
-    def __init__(self, lib_rows, include_dsf: bool):
+    def __init__(self, lib_rows, include_dsf: bool, quick: dict | None = None):
+        """``quick``: library id -> folders that changed. Those libraries get a quick scan (see
+        listing.py) when an earlier scan left a listing of their folders."""
         super().__init__()
         self.libs = [(r["id"], r["path"]) for r in lib_rows]
+        self.quick = quick or {}
         self.include_dsf = include_dsf
         self._stop = False
         self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
@@ -187,10 +191,24 @@ class ScanWorker(QThread):
                 continue
             import time as _t
             t0 = _t.time()
+            saved = os.path.join(config.HOME, "listing-%d.bin" % lib_id)
+            # a library that was removed and added again has a listing from before, but no items
+            filled = idx.conn.execute("SELECT 1 FROM assets WHERE library_id=? LIMIT 1", (lib_id,)).fetchone()
+            listing = Listing.load(saved, path, self.include_dsf) if filled and lib_id in self.quick else None
+            quick = listing is not None
+            listing = listing or Listing(path, self.include_dsf)
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
-                               cancelled=lambda: self._stop, duf_reader=cache)
+                               cancelled=lambda: self._stop, duf_reader=cache,
+                               listing=listing, named=self.quick.get(lib_id) or ())
             if self._stop:
                 break
+            how = "looked at %d changed folders of" % listing.opened if quick else "scanned"
+            if assets is None:
+                self.diffs[lib_id] = 0
+                applog.log("%s %s in %.0fs: nothing new" % (how, path, _t.time() - t0))
+                self._keep(listing, saved)
+                continue
+            read_took = _t.time() - t0
             cache.flush()
             n = idx.replace_library_assets(lib_id, assets)
             self.diffs[lib_id] = idx.last_diff
@@ -202,7 +220,9 @@ class ScanWorker(QThread):
                 applog.log("%d items got a different picture, %d old thumbnails dropped"
                            % (len(idx.picture_changed), dropped))
                 idx.picture_changed.clear()
-            applog.log("scanned %s: %d items in %.0fs, %d changed" % (path, n, _t.time() - t0, idx.last_diff))
+            applog.log("%s %s: %d items in %.0fs (%.0fs reading), %d changed" % (
+                how, path, n, _t.time() - t0, read_took, idx.last_diff))
+            self._keep(listing, saved)       # only now: the library holds what the listing says
             self.library_done.emit(lib_id, n)
         try:        # sidebar counts, worked out here so the window does not freeze for them
             if not self._stop:
@@ -214,6 +234,17 @@ class ScanWorker(QThread):
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
         idx.conn.close()
+
+    @staticmethod
+    def _keep(listing, path):
+        try:
+            listing.save(path)
+        except Exception as exc:         # no room, no rights: the next scan is a full one
+            applog.log("folder listing not saved: %r" % exc)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 class AnalyzeWorker(QThread):
@@ -4368,9 +4399,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Refreshing the library for this update (runs once)...", 8000)
         self.rescan(then=done)
 
-    def rescan(self, only: int | None = None, then=None):
+    def rescan(self, only: int | None = None, then=None, quick: set | None = None):
         """Scan all libraries, or one. Requests made while a scan runs are queued and
-        run right after it, so no folder's scan is ever dropped."""
+        run right after it, so no folder's scan is ever dropped. ``quick``: the folders that
+        changed, when they are known; the others are then not opened again."""
         libs = [r for r in self.index.libraries() if only in (None, False) or r["id"] == only]
         if only in (None, False):
             # a folder that is a copy of another one is not scanned again with "Rescan":
@@ -4385,14 +4417,14 @@ class MainWindow(QMainWindow):
         if self.scan_worker and self.scan_worker.isRunning():
             self.scan_queue.update(r["id"] for r in libs)
             return
-        self._start_scan(libs)
+        self._start_scan(libs, {only: quick} if quick is not None else None)
 
-    def _start_scan(self, libs):
+    def _start_scan(self, libs, quick=None):
         import time as _t
         if not getattr(self, "_scan_began", 0):
             self._scan_began = _t.time()
         self.rescan_btn.setEnabled(False)
-        self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")))
+        self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")), quick)
         self._scan_workers.append(self.scan_worker)
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
         self._set_progress(-1, "Assets syncing...")
@@ -5044,13 +5076,15 @@ class MainWindow(QMainWindow):
             lib = self.index.library_for_path(rec["root"])
             lib_id = lib["id"] if lib is not None else self.index.add_library(
                 rec["root"], kind="daz" if rec.get("kind") == "daz" else "general")
-            libs[lib_id] = True
+            files = [f[0] for f in rec.get("created", []) + rec.get("replaced", [])]
+            libs.setdefault(lib_id, set()).update(
+                os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
 
         def shown():
             if show:
                 self.search.setText("added:1h")
-        for i, lib_id in enumerate(libs):
-            self.rescan(only=lib_id, then=shown if i == len(libs) - 1 else None)
+        for i, (lib_id, folders) in enumerate(libs.items()):
+            self.rescan(only=lib_id, then=shown if i == len(libs) - 1 else None, quick=folders)
 
     def show_scene_use(self, paths=()):
         from .workflow import SceneDialog
@@ -5354,6 +5388,8 @@ class MainWindow(QMainWindow):
                 continue
             n = self._watch_fruitless[lib_id] = self._watch_fruitless.get(lib_id, 0) + 1
             pause = self.WATCH_MUTE[min(n, len(self.WATCH_MUTE)) - 1]
+            if getattr(self, "_scan_took", 60) < 10:      # a quick look costs little: be back sooner
+                pause = min(pause, 60 * n)
             self._watch_mute[lib_id] = _t.time() + pause
             applog.log("library %s: rescan found nothing new (%d in a row), next look at its changes in %d min"
                        % (lib_id, n, pause // 60))
@@ -5384,7 +5420,7 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("Files changed, updating library...", 3000)
         self._watch_scans.add(lib_id)
-        self.rescan(lib_id)
+        self.rescan(lib_id, quick=self.watcher.take_folders(lib_id) if self.watcher else None)
 
     # updates
     def check_updates(self, quiet=True):
