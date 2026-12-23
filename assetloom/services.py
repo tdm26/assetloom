@@ -51,7 +51,14 @@ def row_dict(r) -> dict:
 def daz_roots(index) -> list[str]:
     """Every DAZ content library folder the app knows about."""
     from . import classify, dazmeta
-    cands = [r["path"] for r in index.libraries() if r["kind"] == "daz"]
+    def is_library(d):
+        try:
+            return {"data", "runtime"} <= {n.lower() for n in os.listdir(d)}
+        except OSError:
+            return False
+
+    libs = index.libraries()
+    cands = [r["path"] for r in libs if r["kind"] == "daz" or is_library(r["path"])]
     for (pp,) in index.conn.execute(
             "SELECT primary_path FROM assets WHERE type='daz' GROUP BY dir LIMIT 300"):
         root = classify.daz_library_root(pp)
@@ -59,7 +66,13 @@ def daz_roots(index) -> list[str]:
             cands.append(root)
     cands += dazmeta.find_daz_content_dirs()
     out = []
+    whole = [os.path.normcase(os.path.normpath(c)) for c in cands if is_library(c)]
     for c in cands:
+        # "<library>/Props" with a data folder in it is a product unpacked in the wrong place:
+        # DAZ Studio does not look there, so it is no library of its own
+        n = os.path.normcase(os.path.normpath(c))
+        if any(n != w and n.startswith(w.rstrip("\\/") + os.sep) for w in whole):
+            continue
         if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
             out.append(c)
     return out

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import time
 
 HOME = os.environ.get("ASSETLOOM_HOME") or os.path.join(os.path.expanduser("~"), ".assetloom")
 DB_PATH = os.path.join(HOME, "library.sqlite")
@@ -67,6 +69,15 @@ def load() -> dict:
 
 def save(settings: dict) -> None:
     ensure_dirs()
+    if not all(k in settings for k in ("created_dir", "downloads_dir", "sort")):
+        # not the app's whole settings: add to what is saved, never replace it
+        settings = {**load(), **settings}
+    try:                                 # the settings as they were before today's first change
+        bak = SETTINGS_PATH + ".bak"
+        if not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400:
+            shutil.copyfile(SETTINGS_PATH, bak)
+    except OSError:
+        pass
     tmp = SETTINGS_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(settings, fh, indent=2)

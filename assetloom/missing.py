@@ -22,25 +22,37 @@ CREATE TABLE IF NOT EXISTS missing_files (
     refs INTEGER NOT NULL,        -- how many files the item needs
     needs TEXT NOT NULL,          -- JSON: see needs()
     mtime REAL NOT NULL,          -- the item's file time when it was checked
-    checked REAL NOT NULL
+    checked REAL NOT NULL,
+    seen REAL,                    -- the library's time for the item then (its picture can be newer)
+    rev INTEGER                   -- RULES_REV of the check
 );
 CREATE INDEX IF NOT EXISTS ix_missing_n ON missing_files(n);
 """
 
+# Raise it when the rules for what counts as missing change: flagged items are then checked again.
+RULES_REV = 2
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
 # any quoted "/path/to/file.ext" or "/path/file.ext#part", wherever it stands in the file
 _REF = re.compile(r'"(/[^"#?\r\n\\]{2,400}?\.(?:%s))(?:[#?][^"\r\n]*)?"' % _EXT, re.I)
-_SELF = re.compile(r'"asset_info"\s*:\s*\{\s*"id"\s*:\s*"([^"#]+)')
+_ID = re.compile(r'"id"\s*:\s*"(/[^"#]+)')
+
+
+def own_path(text: str) -> str:
+    """The path a DAZ file gives as its own ("asset_info" > "id"), lower case. It is the name the
+    file had when its maker saved it, so it often no longer exists: it is not a needed file.
+    Some DAZ versions write other entries (contributor, revision) before it."""
+    i = text.find('"asset_info"')
+    m = _ID.search(text, i, i + 4000) if i >= 0 else None
+    return unquote(m.group(1)).strip("/").lower() if m else ""
 
 
 def references(path: str) -> list[str]:
     """Files this DAZ file points at, as paths inside a content library
     ('data/AF/Club Wear/.../default.dsf'), each once, in order of first use."""
     text, _ = read_text(path)
-    own = _SELF.search(text)
-    own = unquote(own.group(1)).strip("/").lower() if own else ""
+    own = own_path(text)
     seen, out = set(), []
     for m in _REF.finditer(text):
         rel = unquote(m.group(1)).strip("/")
@@ -60,6 +72,17 @@ class Resolver:
         self.roots = [r for r in dict.fromkeys(roots) if r and os.path.isdir(r)]
         self._hit: dict[str, bool] = {}
         self._dirs: dict[str, dict[str, str] | None] = {}
+        self._nested = None
+
+    def misplaced(self, rel: str) -> str:
+        """The file's full path when it is on the drive in the wrong place: in a data or Runtime
+        folder further down in a library, where DAZ Studio does not look. Else ''."""
+        if self._nested is None:
+            self._nested = [n for r in self.roots for n in nested_roots(r)]
+        for n in self._nested:
+            if self._in_root(n, rel):
+                return os.path.join(n, *rel.split("/"))
+        return ""
 
     def _listing(self, d: str):
         got = self._dirs.get(d)
@@ -93,6 +116,42 @@ class Resolver:
             if len(self._hit) > 400000:
                 self._hit.clear()
         return hit
+
+
+_NESTED: dict[str, tuple[float, list[str]]] = {}
+
+
+def _subdirs(d: str) -> list[str]:
+    try:
+        return [e.name for e in os.scandir(d) if e.is_dir()]
+    except OSError:
+        return []
+
+
+def nested_roots(root: str, keep: float = 300.0) -> list[str]:
+    """Folders inside a content library, up to two levels down, that hold a data or Runtime folder
+    of their own ("<library>/Content", "<library>/Props"): what is left when a product was
+    unpacked into the wrong folder."""
+    got = _NESTED.get(root)
+    if got and time.time() - got[0] < keep:
+        return got[1]
+    out, level = [], [(root, _subdirs(root))]
+    if not {n.lower() for n in level[0][1]} & {"data", "runtime"}:
+        level = []                       # not a content library (DAZ Studio's program folder)
+    for _depth in range(2):
+        nxt = []
+        for d, names in level:
+            for n in names:
+                if n.lower() in ("data", "runtime", "scripts"):
+                    continue
+                p = os.path.join(d, n)
+                kids = _subdirs(p)
+                if {k.lower() for k in kids} & {"data", "runtime"}:
+                    out.append(p)
+                nxt.append((p, kids))
+        level = nxt
+    _NESTED[root] = (time.time(), out)
+    return out
 
 
 def needs(missing: list[str]) -> list[dict]:
@@ -142,8 +201,16 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     # vendor's own presets name such files. Not finding one in the content libraries says
     # nothing about the item, so it is noted but not counted as missing.
     studio = [r for r in absent if is_studio_file(r)]
-    missing = [r for r in absent if not is_studio_file(r)]
+    author = [r for r in absent if is_author_path(r)]
+    missing = [r for r in absent if not is_studio_file(r) and not is_author_path(r)]
     groups = needs(missing) + list(held.values())
+    for g in groups:
+        if g["kind"] != PARKED:
+            found = {f: p for f in g["files"] for p in [resolver.misplaced(f)] if p}
+            if found:
+                g["found"] = found
+    if author:
+        groups.append({"vendor": "", "product": "", "kind": AUTHOR, "files": author})
     if studio:
         groups.append({"vendor": "", "product": "", "kind": STUDIO, "files": studio})
     if any(g["kind"] == "file" for g in groups):
@@ -159,6 +226,14 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
 
 STUDIO = "comes with DAZ Studio"
 PARKED = "parked morph pack"
+AUTHOR = "on the maker's computer"
+NOT_MISSING = (STUDIO, PARKED, AUTHOR)
+
+
+def is_author_path(rel: str) -> bool:
+    """'C:/Users/someone/Desktop/x.jpg': the maker saved the item with a file of their own
+    computer. No product holds it, so there is nothing to get."""
+    return bool(re.match(r"[a-z]:", rel, re.I))
 
 
 def is_studio_file(rel: str) -> bool:
@@ -167,13 +242,17 @@ def is_studio_file(rel: str) -> bool:
 
 def real_groups(groups) -> list:
     """The groups that count as missing (not the files that come with DAZ Studio itself)."""
-    return [g for g in groups if g.get("kind") not in (STUDIO, PARKED)
+    return [g for g in groups if g.get("kind") not in NOT_MISSING
             and not (g.get("kind") == "file" and all(is_studio_file(f) for f in g["files"]))]
 
 
 def studio_files(groups) -> list:
-    return [f for g in groups if g not in real_groups(groups) and g.get("kind") != PARKED
+    return [f for g in groups if g not in real_groups(groups) and g.get("kind") not in (PARKED, AUTHOR)
             for f in g["files"]]
+
+
+def author_files(groups) -> list:
+    return [f for g in groups if g.get("kind") == AUTHOR for f in g["files"]]
 
 
 def parked_groups(groups) -> list:
@@ -182,7 +261,7 @@ def parked_groups(groups) -> list:
 
 def lookup(group: dict):
     """(product, vendor, sure) to search for, or None when nothing tells which product it is."""
-    if group.get("kind") in (STUDIO, PARKED):
+    if group.get("kind") in NOT_MISSING:
         return None
     if group.get("kind") != "file" and group.get("product"):
         return group["product"], group.get("vendor", ""), True
@@ -197,6 +276,8 @@ def describe(group: dict) -> str:
     n = len(group["files"])
     if group.get("kind") == STUDIO:
         return "Comes with DAZ Studio, not checked (%d)" % n
+    if group.get("kind") == AUTHOR:
+        return "Files on the maker's own computer, not part of any product (%d)" % n
     if group.get("kind") == PARKED:
         return "Parked morph pack: %s by %s (%d files)" % (group["product"], group["vendor"], n)
     if group.get("kind") == "file":
@@ -212,6 +293,16 @@ def describe(group: dict) -> str:
 # ---------------------------------------------------------------- stored results
 def ensure_table(index) -> None:
     index.conn.executescript(SCHEMA)
+    have = {r[1] for r in index.conn.execute("PRAGMA table_info(missing_files)")}
+    if "rev" not in have:                # a database from before 0.8.22
+        with index.conn:
+            if "seen" not in have:
+                index.conn.execute("ALTER TABLE missing_files ADD COLUMN seen REAL")
+            index.conn.execute("ALTER TABLE missing_files ADD COLUMN rev INTEGER")
+            # checked after the item last changed: that check still holds
+            index.conn.execute(
+                "UPDATE missing_files SET seen = (SELECT a.mtime FROM assets a WHERE a.id = asset_id) "
+                "WHERE checked > (SELECT a.mtime FROM assets a WHERE a.id = asset_id)")
 
 
 def store(index, results) -> None:
@@ -220,8 +311,10 @@ def store(index, results) -> None:
     now = time.time()
     with index.conn:
         index.conn.executemany(
-            "INSERT OR REPLACE INTO missing_files VALUES (?,?,?,?,?,?)",
-            [(a, len(r["missing"]), r["refs"], json.dumps(r["needs"]), m, now) for a, r, m in results])
+            "INSERT OR REPLACE INTO missing_files (asset_id, n, refs, needs, mtime, checked, seen, rev) "
+            "VALUES (?,?,?,?,?,?,(SELECT mtime FROM assets WHERE id=?),?)",
+            [(a, len(r["missing"]), r["refs"], json.dumps(r["needs"]), m, now, a, RULES_REV)
+             for a, r, m in results])
 
 
 def stored(index, asset_id: str):
@@ -250,33 +343,103 @@ def unchecked(index, ids=None) -> list[tuple[str, str]]:
     """(id, path) of DAZ items not checked yet, or changed since. ``ids`` limits it."""
     ensure_table(index)
     sql = ("SELECT a.id, a.primary_path FROM assets a LEFT JOIN missing_files m ON m.asset_id = a.id "
-           "WHERE a.type = 'daz' AND (m.asset_id IS NULL OR m.mtime < a.mtime - 1) "
-           "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL)")
+           "WHERE a.type = 'daz' AND (m.asset_id IS NULL OR COALESCE(m.seen, m.mtime) < a.mtime - 1 "
+           "OR (m.n > 0 AND COALESCE(m.rev, 0) < %d)) "
+           "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL)" % RULES_REV)
     rows = index.conn.execute(sql).fetchall()
     want = set(ids) if ids is not None else None
     return [(r[0], r[1]) for r in rows
             if (want is None or r[0] in want) and r[1].lower().endswith(CHECKABLE)]
 
 
-def wanted_products(index, limit: int = 200) -> list[tuple[str, str, int]]:
-    """What to get, most needed first: (product, vendor, how many items need it)."""
+def product_leads(index, asset_id: str, group: dict) -> list[dict]:
+    """The products a missing file can come from, by the item's own product data, best first:
+    {'name', 'sku', 'store', 'why': 'base' | 'own'}. Empty for content without product data.
+
+    'base': the item's product file says it is made for that product ("Compatibility").
+    'own': the product the item itself came with, when its own files are not all there."""
+    if group.get("kind") in NOT_MISSING:
+        return []
+    r = index.conn.execute("SELECT meta FROM assets WHERE id=?", (asset_id,)).fetchone()
+    return _leads(index, json.loads(r[0] or "{}") if r else {}, group, {})
+
+
+def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
+    own = None
+    if meta.get("product") and not meta.get("product_guess") and meta.get("sku"):
+        own = {"name": meta["product"], "sku": str(meta["sku"]), "store": meta.get("store", ""), "why": "own"}
+    base = None
+    first = (meta.get("fits_item") or "").strip("/").split("/")[0].strip()
+    if first.lower() == (meta.get("product") or "").lower():
+        first = ""
+    if not first and own and group.get("kind") == "product files" and group.get("product"):
+        # "Royal for Fantasy Crowns for Genesis 9" needs data/.../Fantasy Crowns/...
+        m = re.search(r"\bfor\s+(%s\b.*)$" % re.escape(group["product"]), own["name"], re.I)
+        first = m.group(1).strip() if m else ""
+    if first:
+        if first not in cache:
+            r = index.conn.execute(
+                "SELECT json_extract(meta, '$.sku'), json_extract(meta, '$.store') FROM assets "
+                "WHERE json_extract(meta, '$.product') = ? AND json_extract(meta, '$.sku') IS NOT NULL LIMIT 1",
+                (first,)).fetchone()
+            cache[first] = (str(r[0]), r[1] or "") if r else ("", "")
+        sku, store = cache[first]
+        base = {"name": first, "sku": sku, "store": store or meta.get("store", ""), "why": "base"}
+    # an add-on brings its own textures; geometry and UV sets come from the product it is made for
+    order = (own, base) if group.get("kind") == "textures" else (base, own)
+    return [x for x in order if x]
+
+
+def product_page(lead: dict) -> str:
+    """The product's own page in the DAZ store, or '' when only a search can find it."""
+    if (lead.get("store") or "").startswith("DAZ 3D") and re.fullmatch(r"\d{1,7}", lead.get("sku") or ""):
+        return "https://www.daz3d.com/catalog/product/view/id/%d" % int(lead["sku"])
+    return ""
+
+
+def readme_page(lead: dict) -> str:
+    """DAZ's own page about the product, with its file list."""
+    if product_page(lead):
+        return "https://docs.daz3d.com/public/read_me/index/%d/start" % int(lead["sku"])
+    return ""
+
+
+def wanted_products(index, limit: int = 200) -> list[dict]:
+    """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items'}.
+    Files that are on the drive in the wrong folder are left out: they need no shopping."""
     ensure_table(index)
-    tally: dict[tuple, int] = {}
-    names: dict[tuple, tuple] = {}
-    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0"):
-        seen = set()
-        for g in json.loads(js or "[]"):
+    tally: dict[tuple, dict] = {}
+    cache: dict = {}
+    for js, meta in index.conn.execute(
+            "SELECT m.needs, a.meta FROM missing_files m JOIN assets a ON a.id = m.asset_id WHERE m.n > 0").fetchall():
+        seen, meta = set(), json.loads(meta or "{}")
+        for g in real_groups(json.loads(js or "[]")):
+            if len(g.get("found") or ()) == len(g["files"]):
+                continue
+            leads = _leads(index, meta, g, cache)
             look = lookup(g)
-            if not look:
+            if leads:
+                e = dict(leads[0], vendor="")
+            elif look:
+                e = {"name": look[0], "vendor": look[1], "sku": "", "store": "", "why": "folder"}
+            else:
                 continue
-            key = (look[0].lower(), look[1].lower())
-            if key in seen:
-                continue
-            seen.add(key)
-            tally[key] = tally.get(key, 0) + 1
-            names[key] = (look[0], look[1])
-    top = sorted(tally.items(), key=lambda kv: -kv[1])[:limit]
-    return [(names[k][0], names[k][1], n) for k, n in top]
+            key = (e["name"].lower(), e["vendor"].lower())
+            if key not in seen:
+                seen.add(key)
+                tally.setdefault(key, dict(e, items=0))["items"] += 1
+    return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+
+
+def misplaced_files(index) -> tuple[int, dict[str, str]]:
+    """(items that need them, {library path: where the file is now}) over all flagged items."""
+    ensure_table(index)
+    items, files = 0, {}
+    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND needs LIKE '%\"found\"%'"):
+        items += 1
+        for g in json.loads(js):
+            files.update(g.get("found") or {})
+    return items, files
 
 
 # ---- where to look for a missing product -------------------------------------------------
@@ -345,6 +508,8 @@ def search_words(product: str, vendor: str = "") -> str:
 def search_url(where: str, product: str, vendor: str = "") -> str:
     """The address that looks for a product at one store."""
     from urllib.parse import quote_plus
+    if where == "daz3d.com":             # the store's own search; it knows no vendor folders
+        return "https://www.daz3d.com/catalogsearch/result/?q=" + quote_plus(product.strip())
     if "{query}" in where:
         return where.replace("{query}", quote_plus(("%s %s" % (product.strip(), vendor.strip())).strip()))
     return "https://duckduckgo.com/?q=" + quote_plus(search_words(product, vendor) + " site:" + where)
