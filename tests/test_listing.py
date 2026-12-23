@@ -146,3 +146,34 @@ def test_scan_worker_quick_scan(tmp_path, monkeypatch):
     n, log = scan({lib["id"]: set()})
     assert n == 1 and "looked at" in log and set(ids()) - set(before) == {new}
     assert scan()[0] == 0                             # the full scan agrees
+
+
+def test_product_files_are_remembered(tmp_path, monkeypatch):
+    from assetloom import dazmeta as DM
+    root, other, saved = str(tmp_path / "lib"), str(tmp_path / "lib2"), str(tmp_path / "p.bin")
+    library(root)
+    library(other)
+    real, read = DM.parse_dsx, []
+    monkeypatch.setattr(DM, "parse_dsx", lambda p: read.append(p) or real(p))
+
+    def scan(r):
+        del read[:]
+        cache = DM.DsxCache(saved)
+        got = rows(scanner.scan_root(r, dsx_cache=cache))
+        cache.save(r)
+        n = len(read)
+        assert got == rows(scanner.scan_root(r))         # the same as without it
+        return n
+    assert [scan(root), scan(root), scan(other), scan(root), scan(other)] == [1, 0, 1, 0, 0]
+    dsx = os.path.join(root, "Runtime", "Support", "DAZ_3D_1_Cool.dsx")
+    put(root, "Runtime/Support/DAZ_3D_1_Cool.jpg", "x")                 # its picture came later
+    assert scan(root) == 0
+    put(root, "Runtime/Support/DAZ_3D_1_Cool.dsx", ROOT_DSX % ("Renamed Dress", "1", "Props/Chair/Chair.duf"))
+    assert scan(root) == 1 and scan(root) == 0
+    put(root, "Runtime/Support/DAZ_3D_1_Cool.dsx", "<cut off")
+    assert scan(root) == 1 and scan(root) == 1                          # unreadable is not remembered
+    os.remove(dsx)
+    assert scan(root) == 0
+    with open(saved, "wb") as fh:
+        fh.write(b"damaged")
+    assert scan(other) == 1

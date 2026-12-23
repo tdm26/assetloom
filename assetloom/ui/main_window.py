@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, placing, render, services, sync, thumbs
+from ..dazmeta import DsxCache
 from ..db import DufCache, Index, Row
 from ..listing import Listing
 from ..query import parse as parse_query
@@ -183,6 +184,7 @@ class ScanWorker(QThread):
     def run(self):
         idx = Index(config.DB_PATH)   # own connection for this thread
         cache = DufCache(idx)
+        dsx = DsxCache(os.path.join(config.HOME, "products.bin"))
         for lib_id, path in self.libs:
             if self._stop:
                 break
@@ -199,7 +201,7 @@ class ScanWorker(QThread):
             listing = listing or Listing(path, self.include_dsf)
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
                                cancelled=lambda: self._stop, duf_reader=cache,
-                               listing=listing, named=self.quick.get(lib_id) or ())
+                               listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx)
             if self._stop:
                 break
             how = "looked at %d changed folders of" % listing.opened if quick else "scanned"
@@ -210,6 +212,10 @@ class ScanWorker(QThread):
                 continue
             read_took = _t.time() - t0
             cache.flush()
+            try:
+                dsx.save(path)
+            except Exception as exc:
+                applog.log("product files not remembered: %r" % exc)
             n = idx.replace_library_assets(lib_id, assets)
             self.diffs[lib_id] = idx.last_diff
             if idx.diff_samples:

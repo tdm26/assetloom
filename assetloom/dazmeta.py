@@ -13,8 +13,10 @@ figure is guessed from the folder path.
 from __future__ import annotations
 
 import functools
+import marshal
 import os
 import re
+import zlib
 import xml.etree.ElementTree as ET
 
 FIGURE_PATTERNS = [   # most specific first
@@ -165,6 +167,64 @@ def _store_name(store: str) -> str:
     return _STORES.get(s.lower(), s)
 
 
+def _product_image(path: str) -> str:
+    """The picture next to a product file."""
+    for ext in (".jpg", ".png", ".jpeg"):
+        img = os.path.splitext(path)[0] + ext
+        if os.path.isfile(img):
+            return img
+    return ""
+
+
+class DsxCache:
+    """What parse_dsx read, kept between scans: thousands of product files (hundreds of MB in a
+    big library) that hardly ever change. A file with another size or date is read again."""
+    VERSION = 1          # raise it when parse_dsx returns something else
+
+    def __init__(self, path: str):
+        self.path, self.old, self.now, self.read = path, {}, {}, 0
+        try:
+            with open(path, "rb") as fh:
+                version, old = marshal.loads(zlib.decompress(fh.read()))
+            if version == self.VERSION:
+                self.old = old
+        except Exception:                # missing, damaged or from another Python: read them all
+            pass
+
+    def parse(self, path: str) -> dict | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        hit = self.old.get(path)
+        if hit and hit[:2] == (st.st_size, st.st_mtime):
+            info = hit[2]
+            info.pop("image", None)
+            img = _product_image(path)          # it can come or go without the file changing
+            if img:
+                info["image"] = img
+        else:
+            info = parse_dsx(path)
+            if info is None:                    # damaged, or in use just now: try again next time
+                return None
+            self.read += 1
+        self.now[path] = (st.st_size, st.st_mtime, info)
+        return info
+
+    def save(self, root: str) -> None:
+        """Keep it, with what is known about libraries other than ``root``."""
+        inside = os.path.normcase(os.path.abspath(root)).rstrip("\\/") + os.sep
+        keep = {p: v for p, v in self.old.items() if not os.path.normcase(p).startswith(inside)}
+        if not self.read and len(keep) + len(self.now) == len(self.old):
+            return
+        keep.update(self.now)
+        tmp = self.path + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(zlib.compress(marshal.dumps((self.VERSION, keep)), 1))
+        os.replace(tmp, self.path)
+        self.old, self.now, self.read = keep, {}, 0
+
+
 def parse_dsx(path: str) -> dict | None:
     """Read one Runtime/Support product file. Real files look like
     <ContentDBInstall><Products><Product VALUE="name"><StoreID/><ProductToken/><Artists/>
@@ -187,11 +247,9 @@ def parse_dsx(path: str) -> dict | None:
         "artists": [a.get("VALUE", "") for a in root.iter("Artist") if a.get("VALUE")],
         "assets": {},
     }
-    for ext in (".jpg", ".png", ".jpeg"):
-        img = os.path.splitext(path)[0] + ext
-        if os.path.isfile(img):
-            info["image"] = img
-            break
+    img = _product_image(path)
+    if img:
+        info["image"] = img
     for a in root.iter("Asset"):
         rel = (a.get("VALUE") or "").replace("\\", "/").lstrip("/").lower()
         if not rel:
@@ -218,7 +276,8 @@ def parse_dsx(path: str) -> dict | None:
 class ProductIndex:
     """All .dsx products of the DAZ libraries seen in one scan."""
 
-    def __init__(self):
+    def __init__(self, cache: DsxCache | None = None):
+        self.parse = cache.parse if cache else parse_dsx
         self.by_root: dict[str, dict[str, dict]] = {}   # root -> rel path -> asset info
         self.products = 0
 
@@ -236,7 +295,7 @@ class ProductIndex:
             for n in os.listdir(sup):
                 if not n.lower().endswith(".dsx"):
                     continue
-                info = parse_dsx(os.path.join(sup, n))
+                info = self.parse(os.path.join(sup, n))
                 if not info:
                     continue
                 self.products += 1
