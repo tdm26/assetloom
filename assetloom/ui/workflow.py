@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, backup, config, missing, owned, sceneuse, zipinstall
+from .. import APP_NAME, backup, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -657,12 +657,194 @@ class OwnedDialog(_Window):
             self.win.search.setText('product:"%s"' % name.replace('"', ""))
 
 
+# ------------------------------------------------------------------ products never used
+class NeverUsedDialog(_Window):
+    def __init__(self, win):
+        super().__init__(win, "Products I never use", 860, 620)
+        lay = QVBoxLayout(self)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Product", "Kind", "Store", "Items", "In the library since"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.setColumnWidth(1, 130)
+        self.tree.setColumnWidth(4, 150)
+        self.tree.itemDoubleClicked.connect(lambda it, _c: win.search.setText(
+            'product:"%s"' % it.text(0).replace('"', "")))
+        lay.addWidget(self.tree, 1)
+        hint = QLabel("Double-click a product to look at it again. Nothing is removed from here.")
+        hint.setStyleSheet("color:#999")
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        self.b_folder = QPushButton("Add a folder with my scenes...")
+        self.b_folder.setToolTip("Scenes saved outside your DAZ libraries are only known when you add their folder")
+        self.b_folder.clicked.connect(self.add_folder)
+        self.b_coll = QPushButton("Put selected in a \"Try these\" collection")
+        self.b_coll.clicked.connect(self.collect)
+        self.b_copy = QPushButton("Copy list")
+        self.b_copy.clicked.connect(self.copy)
+        for b in (self.b_folder, self.b_coll, self.b_copy):
+            row.addWidget(b)
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.rows: list = []
+        self.load()
+
+    def load(self):
+        if self.busy():
+            return
+        self.info.setText("Reading your scenes...")
+        folders = self.win.scene_folders()
+
+        def work(task):
+            index = Index(config.DB_PATH)
+            try:
+                sceneindex.update(index, folders, cancelled=lambda: task.stop,
+                                  progress=lambda i, n: task.sig.progress.emit(i, n))
+                return sceneindex.count(index), sceneindex.never_used(index)
+            finally:
+                index.conn.close()
+        self.run(work, self._loaded, lambda i, n: self.info.setText("Reading your scenes: %d of %d" % (i, n)))
+
+    def _loaded(self, res):
+        if isinstance(res, Exception):
+            self.info.setText("Could not read the scenes: %s" % res)
+            return
+        n, self.rows = res
+        text = ("%s: not in any saved scene (%s read), and never sent, rated, favorited or put in a collection."
+                % (plural(len(self.rows), "product"), "{:,}".format(n)))
+        if n < 3:
+            text += " AssetLoom found hardly any scenes, so add the folder where you save them for a useful answer."
+        self.info.setText(text)
+        self.tree.clear()
+        self.tree.addTopLevelItems([QTreeWidgetItem([
+            d["product"], d["category"], d["store"], "{:,}".format(d["items"]),
+            time.strftime("%Y-%m-%d", time.localtime(d["added"])) if d["added"] else ""]) for d in self.rows])
+
+    def add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Folder with your saved scenes")
+        if d:
+            have = list(self.win.settings.get("scene_folders") or [])
+            if d not in have:
+                self.win.settings["scene_folders"] = have + [d]
+                config.save(self.win.settings)
+            self.load()
+
+    def collect(self):
+        names = [it.text(0) for it in self.tree.selectedItems()]
+        if not names:
+            self.info.setText("Select some products first.")
+            return
+        ids = []
+        for name in names:
+            ids += [r[0] for r in self.win.index.conn.execute(
+                "SELECT id FROM assets WHERE json_extract(meta, '$.product') = ?", (name,))]
+        self.win.index.add_to_collection(self.win.index.add_collection("Try these"), ids)
+        self.win.reload_sidebar()
+        self.info.setText("%s from %s are now in the collection \"Try these\"." % (
+            plural(len(ids), "item"), plural(len(names), "product")))
+
+    def copy(self):
+        QApplication.clipboard().setText("\n".join(d["product"] for d in self.rows))
+
+    def closeEvent(self, e):
+        if self.task:
+            self.task.stop = True
+        super().closeEvent(e)
+
+
+# ------------------------------------------------------------------ catalog
+class CatalogDialog(_Window):
+    def __init__(self, win):
+        super().__init__(win, "Catalog for your phone", 600, 220)
+        lay = QVBoxLayout(self)
+        lab = QLabel("Makes a folder with a web page that shows every product you have, with pictures and search. "
+                     "Put the folder in OneDrive, Dropbox or on your phone to check what you own while you shop. "
+                     "It holds names and small pictures only.")
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        self.adult = QCheckBox("Leave out adult content")
+        self.adult.setChecked(True)
+        lay.addWidget(self.adult)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        lay.addWidget(self.bar)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.b_go = QPushButton("Choose a folder and make it...")
+        self.b_go.clicked.connect(self.pick)
+        self.b_open = QPushButton("Open the catalog")
+        self.b_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.page)))
+        self.b_open.hide()
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for b in (self.b_open, self.b_go, close):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.page = ""
+
+    def pick(self):
+        d = QFileDialog.getExistingDirectory(self, "Where should the catalog folder go?",
+                                             self.win.settings.get("catalog_in") or "")
+        if d:
+            self.win.settings["catalog_in"] = d
+            config.save(self.win.settings)
+            # picking an earlier catalog itself updates that one
+            self.make(d if os.path.exists(os.path.join(d, "products.js")) else os.path.join(d, "AssetLoom catalog"))
+
+    def make(self, dest):
+        if self.busy():
+            return
+        hide = self.adult.isChecked()
+        self.b_go.setEnabled(False)
+        self.bar.show()
+
+        def work(task):
+            index = Index(config.DB_PATH)
+            try:
+                return catalog.export(index, dest, hide, cancelled=lambda: task.stop,
+                                      progress=lambda i, n: task.sig.progress.emit(i, n))
+            finally:
+                index.conn.close()
+
+        def step(i, n):
+            self.bar.setRange(0, n)
+            self.bar.setValue(i)
+        self.run(work, self._made, step)
+
+    def _made(self, res):
+        self.bar.hide()
+        self.b_go.setEnabled(True)
+        if isinstance(res, Exception):
+            self.info.setText("Could not make the catalog: %s" % res)
+            return
+        self.page = res["page"]
+        self.b_open.show()
+        self.info.setText("%s, %s with a picture, in %s" % (
+            plural(res["products"], "product"), "{:,}".format(res["pictures"]), os.path.dirname(self.page)))
+
+    def closeEvent(self, e):
+        if self.task:
+            self.task.stop = True
+        super().closeEvent(e)
+
+
 # ------------------------------------------------------------------ backups
 class BackupDialog(_Window):
     def __init__(self, win):
         super().__init__(win, "Backups of tags, ratings and collections", 720, 480)
         lay = QVBoxLayout(self)
-        lab = QLabel("AssetLoom saves your favorites, ratings, tags, collections and saved searches once a day "
+        lab = QLabel("AssetLoom saves your favorites, ratings, tags, notes, collections and saved searches once a day "
                      "when they changed. Your asset files are not in these backups.")
         lab.setWordWrap(True)
         lay.addWidget(lab)

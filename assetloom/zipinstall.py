@@ -280,6 +280,28 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
     return [p for _t, p in sorted(out, reverse=True)[:limit]]
 
 
+def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancelled=None) -> list[Package]:
+    """Zips that came into ``folder`` after ``since`` and hold content that is not installed."""
+    out, folders = [], Folders()
+    for p in find_archives(folder, 300):
+        if cancelled and cancelled():
+            break
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        # the browser may still be writing a file that changed a moment ago
+        if max(st.st_mtime, st.st_ctime) <= since or time.time() - st.st_mtime < 20:
+            continue
+        pkg = read_zip(p)
+        if pkg.kind == "daz" and compare(pkg, roots, folders).status == NEW:
+            out.append(pkg)
+        elif pkg.kind == "other" and other and compare(pkg, [other], folders).status == NEW \
+                and any(os.path.splitext(e.rel)[1].lower() in classify.MODEL_EXTS for e in pkg.entries):
+            out.append(pkg)
+    return out
+
+
 def _dirs(folder):
     try:
         with os.scandir(folder) as it:

@@ -4,7 +4,7 @@ Examples
     oak floor type:material res:4k
     type:daz cat:pose author:"DAZ 3D" -sitting
     has:normal has:height ext:exr size>50mb
-    tag:hero is:fav newer:7d added:1d color:#a05030 rating>=4
+    tag:hero is:fav newer:7d added:1d used:30d is:unused note:lamp color:#a05030 rating>=4
     figure:"genesis 9" product:"Toon Dino"
     coll:"Client X" in:Downloads
 
@@ -60,6 +60,9 @@ class Query:
     older_than: int | None = None
     added_within: int | None = None    # seconds since it was first seen in the library
     favorite: bool = False
+    unused: bool = False               # never sent to Blender or DAZ Studio from AssetLoom
+    used_within: int | None = None     # seconds since it was last sent
+    notes: list[str] = field(default_factory=list)
     min_rating: int = 0
     figures: list[str] = field(default_factory=list)
     products: list[str] = field(default_factory=list)
@@ -115,6 +118,12 @@ def parse(text: str) -> Query:
             continue
         if low in ("is:fav", "is:favorite", "fav", "is:favourite"):
             q.favorite = True
+            continue
+        if low in ("is:unused", "is:new", "used:never"):
+            q.unused = True
+            continue
+        if low in ("has:note", "is:noted"):
+            q.notes.append("")
             continue
         if low in ("is:tileable", "is:seamless", "tiling:yes", "tileable", "seamless"):
             q.tileable = True
@@ -181,6 +190,8 @@ def parse(text: str) -> Query:
                 q.resolutions.append(val.upper())
             elif key == "tag":
                 q.tags.append(val)
+            elif key in ("note", "notes"):
+                q.notes.append(val)
             elif key in ("author", "by"):
                 q.authors.append(val)
             elif key in ("in", "path", "folder"):
@@ -189,12 +200,14 @@ def parse(text: str) -> Query:
                 q.has_maps.append(_canonical_map(val))
             elif key in ("coll", "collection"):
                 q.collections.append(val)
-            elif key in ("newer", "older", "added"):
+            elif key in ("newer", "older", "added", "used"):
                 am = _AGE_RE.match(val.lower())
                 if am:
                     secs = int(am.group(1)) * _AGE_S[am.group(2)]
                     if key == "newer":
                         q.newer_than = secs
+                    elif key == "used":
+                        q.used_within = secs
                     elif key == "added":
                         q.added_within = secs
                     else:

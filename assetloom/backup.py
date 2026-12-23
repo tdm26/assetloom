@@ -1,4 +1,4 @@
-"""Backups of what you added to the library yourself: favorites, ratings, tags, adult marks,
+"""Backups of what you added to the library yourself: favorites, ratings, tags, notes, adult marks,
 collections and saved searches. Asset files are not in it; the list of assets can always be
 scanned again, but these can't.
 
@@ -36,6 +36,8 @@ def snapshot(index) -> dict:
             d["favorite"] = True
         if u["tags"]:
             d["tags"] = u["tags"]
+        if u["note"]:
+            d["note"] = u["note"]
         if u["rating"]:
             d["rating"] = u["rating"]
         if u["adult"] is not None:
@@ -134,7 +136,7 @@ def restore(index, state: dict, replace: bool = False) -> dict:
     in 'unmatched' (scan the library first, then restore again)."""
     key_to_id, _ = sync._key_maps(index)
     out = {"assets": 0, "collections": 0, "searches": 0, "unmatched": 0}
-    tags, rows = [], []
+    tags, rows, notes = [], [], []
     known = {}
     for k, d in state["assets"].items():
         aid = key_to_id.get(k)
@@ -145,6 +147,7 @@ def restore(index, state: dict, replace: bool = False) -> dict:
     now = {u["asset_id"]: u for u in index.all_user_data()}
     if replace:
         tags += [("", a) for a, u in now.items() if u["tags"] and a not in known]
+        notes += [("", a) for a, u in now.items() if u["note"] and a not in known]
         with index.conn:
             index.conn.execute("UPDATE user_data SET favorite=0, rating=0, adult=NULL")
             index.conn.execute("DELETE FROM collections")
@@ -164,6 +167,10 @@ def restore(index, state: dict, replace: bool = False) -> dict:
             rating = u["rating"] or rating
             adult = u["adult"] if u["adult"] is not None else adult
         used = max(d.get("used") or 0, (u["last_used"] if u else 0) or 0) or None
+        note = d.get("note") or ""
+        if not replace and u and u["note"]:
+            note = u["note"]
+        notes.append((note, aid))
         rows.append((int(fav), int(rating), None if adult is None else int(adult), used, aid))
     with index.conn:
         for r in rows:
@@ -171,6 +178,8 @@ def restore(index, state: dict, replace: bool = False) -> dict:
         index.conn.executemany(
             "UPDATE user_data SET favorite=?, rating=?, adult=?, last_used=? WHERE asset_id=?", rows)
     index.set_many_tags(tags)
+    for note, aid in notes:
+        index.set_note(aid, note)
     out["assets"] = len(rows)
     for name, c in state["collections"].items():
         cid = index.add_collection(name, c.get("color") or "#d9822b")

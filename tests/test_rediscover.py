@@ -1,0 +1,194 @@
+"""0.10: scenes that use an item, products never used, notes, shuffle, new downloads, catalog."""
+import json
+import os
+import time
+
+import pytest
+from PIL import Image
+
+from assetloom import backup, bases, catalog, config, sceneindex, zipinstall
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+
+def _duf(kind, **scene):
+    return json.dumps({"asset_info": {"type": kind}, "scene": scene})
+
+
+def _node(name, product="", vendor="V"):
+    return {"id": name, "url": "/data/%s/%s/%s/%s.dsf#%s" % (vendor, product or name, name, name, name)}
+
+
+FIG = {"id": "G9", "url": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf#Genesis9"}
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    root = tmp_path / "DAZ"
+
+    def put(rel, text):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        Image.new("RGB", (40, 40), (200, 30, 30)).save(str(p) + ".png")
+    for n in ("Coat", "Hat", "Boots"):
+        put("People/Genesis 9/Clothing/V/%s Pack/%s.duf" % (n, n), _duf("wearable", nodes=[_node(n)]))
+    put("People/Genesis 9/Characters/V/Anna/Anna.duf", _duf("character", nodes=[FIG]))
+    put("People/Genesis 9/Characters/V/Berta/Berta.duf", _duf("character", nodes=[FIG]))
+    put("Scenes/Winter.duf", _duf("scene", nodes=[FIG, _node("Coat")],
+                                   m="/Runtime/Textures/V/HatPack/h.jpg"))
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lid = idx.add_library(str(root), kind="daz")
+    idx.replace_library_assets(lid, scan_root(str(root)))
+    bases.store_loads(idx, [(i, bases.read_loader(p), os.path.getmtime(p)) for i, p in bases.unread(idx)])
+    return idx, root
+
+
+def _row(idx, name):
+    return next(r for r in idx.search() if r.name == name)
+
+
+def test_scenes_that_use_an_item(lib, tmp_path):
+    idx, root = lib
+    assert sceneindex.scenes_with_item(idx, _row(idx, "Coat")) == []      # nothing read yet
+    out = sceneindex.update(idx)
+    assert (out["scenes"], out["read"], out["failed"]) == (1, 1, 0)
+    assert [n for n, _p in sceneindex.scenes_with_item(idx, _row(idx, "Coat"))] == ["Winter"]
+    assert sceneindex.scenes_with_item(idx, _row(idx, "Boots")) == []
+    assert sceneindex.scenes_with_item(idx, _row(idx, "Anna")) == []      # only the plain figure is in the scene
+    assert sceneindex.update(idx)["read"] == 0                            # not read twice
+    # a folder outside the library: scenes only, other files are not scenes
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "Beach.duf").write_text(_duf("scene", nodes=[_node("Boots")]))
+    (mine / "Pose.duf").write_text(_duf("preset_pose", nodes=[_node("Boots")]))
+    (mine / "Broken.duf").write_bytes(b"\x1f\x8bnope")
+    out = sceneindex.update(idx, [str(mine)])
+    assert out["scenes"] == 2 and [n for n, _ in sceneindex.scenes_with_item(idx, _row(idx, "Boots"))] == ["Beach"]
+    os.remove(mine / "Beach.duf")
+    assert sceneindex.update(idx, [str(mine)])["forgotten"] == 1 and sceneindex.count(idx) == 1
+
+
+def test_scenes_on_a_missing_drive_are_kept(lib, tmp_path):
+    idx, _root = lib
+    away = tmp_path / "usb"
+    away.mkdir()
+    (away / "S.duf").write_text(_duf("scene", nodes=[_node("Boots")]))
+    sceneindex.update(idx, [str(away)])
+    os.rename(away, tmp_path / "unplugged")
+    assert sceneindex.update(idx, [str(away)])["forgotten"] == 0 and sceneindex.count(idx) == 2
+
+
+def test_products_never_used(lib):
+    idx, _ = lib
+    sceneindex.update(idx)
+    # Coat: in the scene. Hat: its textures are. Berta: sent once.
+    idx.touch(_row(idx, "Berta").id)
+    assert [d["product"] for d in sceneindex.never_used(idx)] == ["Anna", "Boots Pack"]
+    idx.set_rating(_row(idx, "Boots").id, 3)
+    idx.add_to_collection(idx.add_collection("x"), [_row(idx, "Anna").id])
+    assert sceneindex.never_used(idx) == []
+
+
+def test_ready_made_scene_does_not_use_its_own_product(lib):
+    idx, _ = lib
+    sceneindex.update(idx)
+    idx.conn.execute("UPDATE scenes SET product='Coat Pack'")
+    names = [d["product"] for d in sceneindex.never_used(idx)]
+    assert "Coat Pack" in names and "Hat Pack" not in names
+
+
+def test_notes(lib):
+    idx, root = lib
+    coat = _row(idx, "Coat")
+    idx.set_tags(coat.id, "winter")
+    idx.set_note(coat.id, "Clips at the elbow")
+    for q in ("elbow", "note:clips", "has:note", "winter elbow", "tag:winter"):
+        assert [r.name for r in idx.search(q)] == ["Coat"], q
+    assert idx.search("note:knee") == [] and idx.get(coat.id).tags == "winter"
+    idx.set_tags(coat.id, "cold")                                          # changing tags keeps the note
+    assert idx.search("elbow") and not idx.search("tag:winter")
+    idx.bulk_tags([coat.id], add=["x"])
+    assert idx.search("elbow")
+    p = root / "People/Genesis 9/Clothing/V/Coat Pack/Coat.duf"            # and so does a rescan
+    os.utime(p, (time.time() + 50,) * 2)
+    lid = idx.libraries()[0]["id"]
+    idx.replace_library_assets(lid, scan_root(str(root)))
+    assert idx.search("elbow") and idx.note(coat.id) == "Clips at the elbow"
+    state = backup.snapshot(idx)
+    idx.set_note(coat.id, "")
+    assert not idx.search("elbow")
+    backup.restore(idx, state)
+    assert idx.search("elbow")
+    idx.set_note(_row(idx, "Hat").id, "later")
+    backup.restore(idx, state, replace=True)
+    assert idx.note(_row(idx, "Hat").id) == "" and idx.note(coat.id)
+
+
+def test_used_unused_and_shuffle(lib):
+    idx, _ = lib
+    hat = _row(idx, "Hat")
+    idx.touch(hat.id)
+    assert [r.name for r in idx.search("used:1d")] == ["Hat"]
+    assert "Hat" not in [r.name for r in idx.search("is:unused")] and len(idx.search("is:unused")) == 5
+    a = [r.id for r in idx.search(sort="random", lazy=True)]
+    assert a == [r.id for r in idx.search(sort="random")] and len(set(a)) == 6
+    orders = set()
+    for _ in range(12):
+        idx.reshuffle()
+        orders.add(tuple(r.id for r in idx.search(sort="random")))
+    assert len(orders) > 3
+
+
+def test_new_downloads(tmp_path):
+    import zipfile
+    dl, root = tmp_path / "dl", tmp_path / "DAZ"
+    dl.mkdir()
+    (root / "data").mkdir(parents=True)
+
+    def z(name, files):
+        with zipfile.ZipFile(dl / name, "w") as q:
+            for n in files:
+                q.writestr(n, "x")
+        os.utime(dl / name, (time.time() - 100,) * 2)
+    z("coat.zip", ["data/V/Coat/c.dsf"])
+    z("program.zip", ["setup/readme.txt", "setup/logo.png"])
+    z("have.zip", ["data/V/Have/h.dsf"])
+    (root / "data/V/Have").mkdir(parents=True)
+    (root / "data/V/Have/h.dsf").write_text("x")
+    with zipfile.ZipFile(dl / "busy.zip", "w") as q:
+        q.writestr("data/V/Busy/b.dsf", "x")                                # written a moment ago
+    got = zipinstall.new_downloads(str(dl), [str(root)], other=str(tmp_path / "o"))
+    assert [os.path.basename(p.path) for p in got] == ["coat.zip"]
+    assert zipinstall.new_downloads(str(dl), [str(root)], since=time.time() + 5) == []
+
+
+def test_catalog(lib, tmp_path):
+    idx, _ = lib
+    idx.set_adult([_row(idx, "Hat").id], True)
+    idx.conn.execute("UPDATE assets SET meta = json_set(meta, '$.product', 'A </script><b> & \"B\"') WHERE name='Coat'")
+    out = catalog.export(idx, str(tmp_path / "cat"))
+    js = open(tmp_path / "cat/products.js", encoding="utf-8").read()
+    rows = json.loads(js[len("window.PRODUCTS="):-1])
+    assert "</script>" not in js and out["products"] == len(rows) == 4 and out["pictures"] == 4
+    assert 'A </script><b> & "B"' in [r["n"] for r in rows] and "Hat Pack" not in [r["n"] for r in rows]
+    assert str(tmp_path) not in js + open(out["page"], encoding="utf-8").read()      # no paths of this computer
+    assert catalog.export(idx, str(tmp_path / "cat"), hide_adult=False)["products"] == 5       # updated in place
+    other = tmp_path / "docs"
+    other.mkdir()
+    (other / "mine.txt").write_text("x")
+    with pytest.raises(ValueError):
+        catalog.export(idx, str(other))
+    assert os.listdir(other) == ["mine.txt"]
+
+
+def test_damaged_file_does_not_stop_a_scan(tmp_path):
+    import gzip
+    d = tmp_path / "DAZ/People/Genesis 9/Clothing/V/Coat"
+    d.mkdir(parents=True)
+    whole = gzip.compress(_duf("wearable").encode())
+    (d / "Good.duf").write_bytes(whole)
+    (d / "Half.duf").write_bytes(whole[:14])
+    (d / "Bad.duf").write_bytes(whole[:12] + b"\xff" * 30)
+    assert sorted(a.name for a in scan_root(str(tmp_path / "DAZ"))) == ["Bad", "Good", "Half"]
