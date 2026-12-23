@@ -4,8 +4,12 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
-## New in 0.10.1: faster with big libraries
+## New in 0.10.1: dress the character in Blender, and a faster library
 
+- **Send clothing or hair to Blender and the character wears it.** With a DAZ character in the Blender scene, *Send to Blender* puts a clothing item on it: it follows the poses and the body sliders the character has in Blender. Select a character first when the scene has more than one. Clothing made for another figure is imported next to it, and AssetLoom says so. Body changes that were made in DAZ Studio and have no slider in Blender are not followed: dress the character in DAZ Studio for those.
+- **Poses, expressions, shapes and materials** go on the character in the scene with *Send to Blender* too.
+- Fixed: a material for one part, such as the lips, took the materials of all other parts away. It also goes on the right mesh now when clothing and body have a surface with the same name.
+- Tested with the real Diffeomorphic 5.3 in Blender 5.3, on a small test figure. **Reinstall the Blender add-on (now 0.6.0).**
 - Measured on a copy of a library with 283,000 items: the window opens in 0.7 s instead of 3.1 s, the sidebar is rebuilt in 0.15 s instead of 1.2 s, and sorting by last used, the "Files" filter and short searches take 0.3 to 0.6 s instead of 2 to 2.5 s. The Products view opens at once after its first use, until a scan changes something.
 - A scan no longer closes the folders you opened in the sidebar.
 

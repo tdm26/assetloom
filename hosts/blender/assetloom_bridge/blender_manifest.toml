@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "assetloom_bridge"
-version = "0.5.0"
+version = "0.6.0"
 name = "AssetLoom Bridge"
 tagline = "Drag and drop materials, models and HDRIs from the AssetLoom app"
 maintainer = "AssetLoom"

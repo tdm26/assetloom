@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 5, 0),
+    "version": (0, 6, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -93,7 +93,7 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
     if kind == "daz" or str(asset.get("primary", "")).lower().endswith(".duf"):
         path = asset.get("primary") or (asset.get("files") or [""])[0]
         try:
-            return daztransfer.import_figure(path, context)["message"]
+            return daztransfer.send(path, context)
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)

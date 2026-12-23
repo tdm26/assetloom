@@ -56,8 +56,9 @@ def version():
     return ""
 
 
-def _run(op_name, **kw):
-    """Run a daz.* operator; raise TransferError with Diffeomorphic's own message on failure."""
+def _run(op_name, selection=None, **kw):
+    """Run a daz.* operator; raise TransferError with Diffeomorphic's own message on failure.
+    ``selection``: the names an operator should work on (it asks in a window otherwise)."""
     mod = ensure_diffeo()
     try:
         mod.set_silent_mode(True)
@@ -68,6 +69,8 @@ def _run(op_name, **kw):
         raise TransferError("This Diffeomorphic version has no '%s' operation." % op_name)
     try:
         mod.clear_selection()
+        if selection is not None:
+            mod.set_selection(list(selection))
     except Exception:
         pass
     try:
@@ -231,6 +234,55 @@ def _images_ok(meshes):
     return total, missing
 
 
+# ------------------------------------------------------------------ Send to Blender
+_KINDS = {"wearable": "wearable", "preset_wearables": "wearable", "preset_wearable": "wearable",
+          "preset_pose": "pose", "preset_hierarchical_pose": "pose", "preset_animation": "animation",
+          "preset_material": "material", "preset_hierarchical_material": "material", "preset_shape": "shape"}
+
+
+def _read_duf(path):
+    import gzip
+    import json
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    return json.loads(data.decode("utf-8-sig", "replace"))
+
+
+def duf_kind(path):
+    """What the file is for, from the asset type written in it: "wearable", "pose", "animation",
+    "material", "shape", or "" for figures, props, scenes and files that can't be read."""
+    try:
+        doc = _read_duf(path)
+        kind = (doc.get("asset_info") or {}).get("type", "").lower()
+        if kind == "figure":                 # clothing is often saved as a figure that is worn
+            nodes = (doc.get("scene") or {}).get("nodes") or []
+            return "wearable" if nodes and nodes[0].get("conform_target") else ""
+        if kind in ("preset_pose", "preset_hierarchical_pose"):
+            keys = [a.get("keys") or () for a in (doc.get("scene") or {}).get("animations") or ()]
+            return "animation" if any(len(k) > 1 for k in keys) else "pose"
+        return _KINDS.get(kind, "")
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return ""
+
+
+def send(path, context):
+    """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
+    (the selected one, else the first); everything else is imported. Returns the message."""
+    kind = duf_kind(path)
+    rig = find_rig(context) if kind else None
+    if rig is None or rig.type != "ARMATURE":
+        if kind in ("pose", "animation", "material", "shape"):
+            raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
+                                "figure first.")
+        return import_figure(path, context)["message"]
+    r = apply_mod({"kind": kind, "path": path}, context, rig=rig)
+    if not r["ok"] and not (r.get("detail") or {}).get("objects"):
+        raise TransferError(r["message"])
+    return r["message"]                       # imported but not put on: the message says why
+
+
 # ------------------------------------------------------------------ apply one modification
 def apply_mod(mod, context, rig=None, value=None):
     """Apply one AssetLoom compatibility item to a Diffeomorphic character and check it.
@@ -250,12 +302,20 @@ def apply_mod(mod, context, rig=None, value=None):
         except TransferError as e:
             return {"ok": False, "message": str(e)}
         new = [o for o in bpy.data.objects if o not in before]
-        if rig is not None:
-            note = " Diffeomorphic can't conform clothing to a morphed character by itself: for a perfect fit, " \
-                   "dress the character in DAZ Studio and send the scene."
-        else:
-            note = ""
-        return {"ok": True, "message": r["message"] + note, "detail": {"objects": [o.name for o in new]}}
+        detail = {"objects": [o.name for o in new]}
+        if kind != "wearable":
+            return {"ok": True, "message": r["message"], "detail": detail}
+        if rig is None:
+            return {"ok": True, "message": r["message"] + " There is no DAZ character in the scene to wear it.",
+                    "detail": detail}
+        try:
+            worn = wear(context, rig, new)
+        except (TransferError, RuntimeError, ReferenceError) as e:
+            return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
+                    "detail": detail}
+        detail.update(worn)
+        detail["objects"] = worn["meshes"] or detail["objects"]
+        return {"ok": worn["worn"], "message": worn["message"], "detail": detail}
     if rig is None:
         return {"ok": False, "message": "No DAZ character in the Blender scene: send the figure first."}
     mesh = main_mesh(rig)
@@ -266,6 +326,75 @@ def apply_mod(mod, context, rig=None, value=None):
     if kind == "material":
         return _apply_material(mod, context, rig, mesh)
     return {"ok": False, "message": "Blender can't take %s items through Diffeomorphic." % (kind or "these")}
+
+
+def _body_keys(mesh):
+    """The character's shape keys, without the base shape."""
+    keys = mesh.data.shape_keys if mesh else None
+    return [k.name for k in keys.key_blocks if k != keys.reference_key] if keys else []
+
+
+def wear(context, rig, new):
+    """Put newly imported clothing or hair on a character that is in the scene: its shape follows
+    the character's morphs, and its bones become the character's, so it follows every pose.
+    Nothing else in the scene is changed. ``new``: the imported objects.
+    Returns {"worn", "message", "meshes", "keys"}."""
+    body = main_mesh(rig)
+    rigs = [o for o in new if o.type == "ARMATURE"]
+    meshes = [o for o in new if o.type == "MESH"]
+    names = [o.name for o in meshes]
+    have = set(rig.data.bones.keys())
+    for r in rigs:
+        own = set(r.data.bones.keys())
+        same = len(own & have)
+        # made for another figure (Genesis 8 clothing, Genesis 9 character): only a few names agree
+        if own and same < 20 and same * 2 < len(own):
+            return {"worn": False, "meshes": names, "keys": 0, "message":
+                    "Imported, but not put on %s: it is made for another figure (%d of its %d bones match). Fit it "
+                    "to this figure in DAZ Studio and send the scene." % (rig.name, same, len(own))}
+    if not rigs:
+        return {"worn": False, "meshes": names, "keys": 0,
+                "message": "Imported, but it has no bones, so it can't follow %s. Parent it to a bone by hand." % rig.name}
+    # Merging works on every visible rig below the character: keep ones that were there out of it
+    others = [o for o in rig.children_recursive if o.type == "ARMATURE" and o not in new and not o.hide_get()]
+    rig_names, keys, note = [o.name for o in rigs], 0, ""
+    for o in others:
+        o.hide_set(True)
+    try:
+        for r in rigs:
+            if r.parent is None or r.parent not in new:
+                r.parent = rig
+                r.parent_type = "OBJECT"
+                r.matrix_parent_inverse.identity()
+                r.matrix_basis.identity()
+        context.view_layer.update()
+        shapes = _body_keys(body)
+        if shapes:
+            _activate(context, body)
+            for o in meshes:
+                o.select_set(True)
+            try:
+                _run("transfer_shapekeys", selection=shapes)
+            except TransferError as e:
+                note = " Its shape doesn't follow the character's morphs: %s" % e
+            keys = max([len(_body_keys(o)) for o in meshes] or [0])
+        _activate(context, rig)
+        _run("merge_rigs")
+        left = [n for n in rig_names if n in bpy.data.objects]      # merged rigs are gone
+    finally:
+        for o in others:
+            o.hide_set(False)
+        _activate(context, rig)                  # the next item goes on the same character
+    if left:
+        raise TransferError("Diffeomorphic kept its bones apart from the character's.")
+    _refresh_drivers(rig, *[o.data.shape_keys for o in meshes if o.data.shape_keys])
+    context.view_layer.update()
+    msg = "%s is on %s and follows its poses" % (names[0] if len(names) == 1 else "The clothing", rig.name)
+    msg += " and %d of its morphs." % keys if keys else "."
+    if not shapes:
+        note = " The character has no morphs in Blender: if its body shape was changed in DAZ Studio, dress it " \
+               "there and send the scene for a perfect fit."
+    return {"worn": True, "message": msg + note, "meshes": names, "keys": keys}
 
 
 def _apply_morphs(mod, context, rig, mesh, value):
@@ -322,6 +451,8 @@ def _apply_morphs(mod, context, rig, mesh, value):
     detail = {"shape_keys": new_keys, "sliders": new_props, "slider": prop, "moved": moved}
     if mod.get("kind") == "dial" and not moved:
         return {"ok": True, "message": "Slider '%s' arrived (it drives other morphs or bones)." % prop, "detail": detail}
+    if not moved and not v:
+        return {"ok": True, "message": "Slider '%s' is at 0%%." % prop, "detail": detail}
     if not moved:
         return {"ok": False, "message": "The slider arrived but moving it changed no vertices.", "detail": detail}
     return {"ok": True, "message": "Arrived as slider '%s'; at %d%% it moves %d vertices." % (prop, round(v * 100), moved),
@@ -357,11 +488,91 @@ def _apply_pose(mod, context, rig, mesh):
             "detail": {"bones": bones[:50], "moved": moved}}
 
 
+def _surface(name):
+    """A surface name without the "-1" DAZ or the ".001" Blender adds to it, in small letters."""
+    import re
+    from urllib.parse import unquote
+    return re.sub(r"(-\d+|\.\d+)+$", "", unquote(name or "")).lower()
+
+
+def preset_surfaces(path):
+    """The surfaces a material preset changes; empty when the file doesn't say."""
+    import re
+    out = set()
+    try:
+        scene = _read_duf(path).get("scene") or {}
+        for m in scene.get("materials") or ():
+            out.update(_surface(g) for g in (m.get("groups") or [m.get("id")]) if g)
+        for a in scene.get("animations") or ():
+            m = re.search(r"#materials/([^:]+):", a.get("url") or "")
+            if m:
+                out.add(_surface(m.group(1)))
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return set()
+    return out
+
+
+def _surfaces(mesh):
+    """{surface name: its number} of a mesh Diffeomorphic made."""
+    try:
+        utils = sys.modules[diffeo().__name__ + ".utils"]
+        return {_surface(k): g.a for k, g in utils.dazRna(mesh.data).DazMaterialGroup.items()}
+    except (AttributeError, KeyError):
+        return {}
+
+
+def _meshes_for(meshes, names, active):
+    """The meshes a preset is made for. Clothing and body can share a surface name ("Body"): each
+    surface goes to the mesh that has most of the preset's surfaces, or to the selected mesh."""
+    has = {o: names & set(_surfaces(o)) for o in meshes}
+    if active in has and has[active]:
+        return [active]
+    out = []
+    for n in names:
+        most = max([len(v) for v in has.values() if n in v] or [0])
+        out += [o for o in meshes if n in has[o] and len(has[o]) == most and o not in out]
+    return out or list(meshes)
+
+
+def _old_look(mesh):
+    """Which material each surface has now: {surface number: material}, or None."""
+    attr = mesh.data.attributes.get("DazMaterialGroup")
+    if attr is None or len(attr.data) != len(mesh.data.polygons):
+        return None
+    mats, out = list(mesh.data.materials), {}
+    for p, a in zip(mesh.data.polygons, attr.data):
+        if a.value not in out and p.material_index < len(mats):
+            out[a.value] = mats[p.material_index]
+    return out
+
+
+def _keep_other_surfaces(mesh, old, made):
+    """Diffeomorphic empties the material list before it loads a preset, and fills it in the
+    preset's order: surfaces the preset says nothing about lose their material, and one of its own
+    can take another's place. Puts every material on its own surface.
+    ``old``: see _old_look. ``made``: the materials the preset brought."""
+    number = _surfaces(mesh)
+    new = {number[_surface(m.name)]: m for m in made if _surface(m.name) in number}
+    if not new:
+        return
+    slots = {**old, **new}
+    mesh.data.materials.clear()
+    place = {}
+    for n in sorted(slots):
+        place[n] = len(place)
+        mesh.data.materials.append(slots[n])
+    for p, a in zip(mesh.data.polygons, mesh.data.attributes["DazMaterialGroup"].data):
+        p.material_index = place.get(a.value, 0)
+
+
 def _apply_material(mod, context, rig, mesh):
     path = mod["path"]
     meshes = [o for o in rig.children if o.type == "MESH"]
     if not meshes:
         return {"ok": False, "message": "The character has no meshes to put the material on."}
+    names = preset_surfaces(path)
+    if names:
+        meshes = _meshes_for(meshes, names, context.object)
     def sig(o):
         out = []
         for s in o.material_slots:
@@ -376,11 +587,14 @@ def _apply_material(mod, context, rig, mesh):
     names_before = {o.name: sig(o) for o in meshes}
     errors = []
     for ob in meshes:
+        old, had = _old_look(ob), set(bpy.data.materials)
         _activate(context, ob)
         try:
             _run("import_daz_materials", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path))
         except TransferError as e:
             errors.append(str(e))
+        if old:
+            _keep_other_surfaces(ob, old, [m for m in bpy.data.materials if m not in had])
     changed = [o.name for o in meshes if sig(o) != names_before[o.name]]
     total, missing = _images_ok(meshes)
     if not changed:

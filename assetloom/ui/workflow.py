@@ -873,7 +873,7 @@ class BlenderAssetsDialog(_Window):
             text += "\n\nBlender could not read %s: %s%s" % (plural(len(res["failed"]), "item"), "; ".join(few),
                                                             "..." if len(res["failed"]) > 5 else "")
         self.info.setText(text + "\n\nIn Blender, open an Asset Browser and pick AssetLoom at the top left. Not in the "
-                          "list? Reinstall the AssetLoom add-on (0.5.0), or add this folder in Blender under "
+                          "list? Reinstall the AssetLoom add-on (0.5.0 or newer), or add this folder in Blender under "
                           "Preferences > File Paths > Asset Libraries.")
 
     def closeEvent(self, e):
