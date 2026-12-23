@@ -287,7 +287,8 @@ def test_smart_content_made_for_and_lazy_rows(tmp_path):
     assert [r.name for r in ix.made_for(red)] == ["Office Shirt"]
     assert ix.related(shirt)[0].name == "Shirt Color Red"
     # plain words find the product name and the DAZ tags (the unlisted copy joined the product)
-    assert len(ix.search("dforce shorts")) == 3 and [r.name for r in ix.search("office -red -2")] == ["Office Shirt"]
+    assert len(ix.search("dforce shorts")) == 3 and \
+        [r.name for r in ix.search("office -red", hide_copies=True)] == ["Office Shirt"]    # not "-2": pytest-2x is in the path
     lazy = ix.search("", lazy=True)
     assert isinstance(lazy, LazyRows) and len(lazy) == 3
     assert [r.id for r in lazy] == [r.id for r in ix.search("")] == [lazy[i].id for i in range(3)]

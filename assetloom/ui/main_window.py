@@ -1226,6 +1226,19 @@ def group_products_fast(index, ids):
     return cards + index.get_many(other_ids)
 
 
+def products_of_everything(index, ids):
+    """The product cards of the whole library: the same until a scan changes something, so they are
+    kept. Favorites and ratings can change any time and are looked up."""
+    rows = index._cached("cards", lambda: group_products_fast(index, ids))
+    marks = {r[0]: (r[1], r[2]) for r in index.conn.execute(
+        "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE favorite = 1 OR rating > 0")}
+    for c in rows:
+        own = [marks[i] for i in (c.meta["item_ids"] if c.type == "product" else (c.id,)) if i in marks] if marks else ()
+        c.favorite = any(f for f, _r in own)
+        c.rating = max((r for _f, r in own), default=0)
+    return list(rows)
+
+
 def group_products(rows):
     """One synthetic card per DAZ product; items without product info are grouped by
     their folder. Non-DAZ assets pass through unchanged."""
@@ -1954,6 +1967,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemSelectionChanged.connect(self._sidebar_changed)
+        self.tree.itemExpanded.connect(self._fill_node)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
         self.tree.assets_dropped.connect(self._assets_dropped)
@@ -2773,11 +2787,10 @@ class MainWindow(QMainWindow):
             self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
 
     def _select_sidebar(self, data) -> bool:
-        for it in self._iter_tree():
-            if it.data(0, Qt.UserRole) == data:
-                self.tree.setCurrentItem(it)
-                return True
-        return False
+        it = self._find_node(data)
+        if it is not None:
+            self.tree.setCurrentItem(it)
+        return it is not None
 
     def _build_details(self) -> QWidget:
         from PySide6.QtWidgets import QScrollArea
@@ -3080,6 +3093,9 @@ class MainWindow(QMainWindow):
         self.index.hide_copies = bool(self.settings.get("hide_copies", True))
         sel = self.tree.selectedItems()
         keep = sel[0].data(0, Qt.UserRole) if sel else ("all", None)
+        was_open = [it.data(0, Qt.UserRole) for it in self._iter_tree()
+                    if it.isExpanded() and it.data(0, Qt.UserRole)]
+        self._later: dict = {}           # what goes under a node that was not opened yet
         self.tree.blockSignals(True)
         self.tree.clear()
         counts = self.index.counts()
@@ -3125,10 +3141,9 @@ class MainWindow(QMainWindow):
                 self.tree.expandItem(fi)
             if prods:
                 pi = QTreeWidgetItem(daz_top, ["By product  (%s)" % _n(len(prods))])
-                pi.setData(0, Qt.UserRole, ("noop", None))
-                for name, n in prods:
-                    QTreeWidgetItem(pi, ["%s  (%s)" % (name, _n(n))]).setData(
-                        0, Qt.UserRole, ("extra", 'product:"%s"' % name.replace('"', "")))
+                pi.setData(0, Qt.UserRole, ("noop", "products"))
+                self._fill_later(pi, [("%s  (%s)" % (name, _n(n)), ("extra", 'product:"%s"' % name.replace('"', "")),
+                                       None) for name, n in prods])
             for st, n in self.index.daz_groups("store"):
                 QTreeWidgetItem(daz_top, ["Store: %s  (%s)" % (st, _n(n))]).setData(
                     0, Qt.UserRole, ("extra", 'store:"%s"' % st))
@@ -3172,17 +3187,19 @@ class MainWindow(QMainWindow):
         for top in (lib, colls, folders, ss, daz_top, smart_top):
             if top is not None:
                 self.tree.expandItem(top)
+        for data in was_open:            # a scan does not close the folders you opened
+            it = self._find_node(data)
+            if it is not None:
+                self._fill_node(it)
+                it.setExpanded(True)
         self.tree.blockSignals(False)
-        restored = False
-        for it in self._iter_tree():
-            if it.data(0, Qt.UserRole) == keep:
-                self.tree.blockSignals(True)
-                it.setSelected(True)
-                self.tree.blockSignals(False)
-                self.tree.scrollToItem(it)
-                restored = True
-                break
-        if not restored:
+        it = self._find_node(keep)
+        if it is not None:
+            self.tree.blockSignals(True)
+            it.setSelected(True)
+            self.tree.scrollToItem(it)
+            self.tree.blockSignals(False)
+        else:
             self.tree.blockSignals(True)
             lib.child(0).setSelected(True)
             self.tree.blockSignals(False)
@@ -3250,38 +3267,95 @@ class MainWindow(QMainWindow):
 
     def _add_dir_nodes(self, lib_item, root, dirs, counts=None):
         """Folder tree of a library, built from the folders that hold assets,
-        each with the number of assets inside it (subfolders included)."""
+        each with the number of assets inside it (subfolders included). A folder's
+        subfolders become tree items when it is opened: a library can have 30,000."""
         counts = counts or {}
         root_n = root.rstrip("\\/") or root
         root_key = os.path.normcase(root_n)
-        nodes = {root_key: lib_item}
+        kids: dict[str, list] = {root_key: []}      # folder key -> [(name, path, key)]
         totals: dict[str, int] = {}
-        names: dict[str, str] = {}
         for d in sorted(dirs, key=lambda x: x.lower()):
             # plain string work: os.path.relpath on 90,000 folders takes seconds
             if not os.path.normcase(d).startswith(root_key) or len(d) <= len(root_n) \
                     or d[len(root_n)] not in "\\/":
                 continue
-            rel = d[len(root_n):].lstrip("\\/")
-            if not rel:
-                continue
-            parts = [x for x in rel.replace("\\", "/").split("/") if x]
-            cur = root_n
-            parent = lib_item
-            for p in parts:
+            n = counts.get(d, 0)
+            cur, parent = root_n, root_key
+            for p in d[len(root_n):].replace("\\", "/").split("/"):
+                if not p:
+                    continue
                 cur = cur + os.sep + p
                 key = os.path.normcase(cur)
-                if key not in nodes:
-                    node = QTreeWidgetItem(parent, [p])
-                    node.setData(0, Qt.UserRole, ("dir", cur))
-                    node.setToolTip(0, cur)
-                    nodes[key] = node
-                    names[key] = p
-                totals[key] = totals.get(key, 0) + counts.get(d, 0)
-                parent = nodes[key]
-        for key, node in nodes.items():
-            if key in names:
-                node.setText(0, "%s  (%s)" % (names[key], _n(totals.get(key, 0))))
+                if key not in kids:
+                    kids[key] = []
+                    kids[parent].append((p, cur, key))
+                totals[key] = totals.get(key, 0) + n
+                parent = key
+
+        def rows(key):
+            return [("%s  (%s)" % (name, _n(totals.get(k, 0))), ("dir", path), (lambda k=k: rows(k)) if kids[k] else None)
+                    for name, path, k in kids[key]]
+        self._fill_later(lib_item, rows(root_key))
+
+    def _fill_later(self, item, rows):
+        """Give a node its children when it is opened. ``rows``: (text, data, None or a function
+        that returns the rows below that one)."""
+        if rows:
+            item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+            self._later[repr(item.data(0, Qt.UserRole))] = rows
+
+    def _fill_node(self, item):
+        rows = getattr(self, "_later", {}).pop(repr(item.data(0, Qt.UserRole)), None)
+        if rows is None:
+            return
+        made = []
+        for text, data, below in rows() if callable(rows) else rows:
+            it = QTreeWidgetItem([text])
+            it.setData(0, Qt.UserRole, data)
+            if data[0] == "dir":
+                it.setToolTip(0, data[1])
+            if below:
+                it.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+                self._later[repr(data)] = below
+            made.append(it)
+        item.addChildren(made)
+        item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
+
+    def _find_node(self, data):
+        """The sidebar node with this data. Closed folders on the way to it are filled in."""
+        if not data:
+            return None
+        if data[0] == "dir":
+            want = os.path.normcase(data[1])
+            for it in self._iter_tree():
+                d = it.data(0, Qt.UserRole)
+                if not d or d[0] != "lib":
+                    continue
+                root = os.path.normcase((self._lib_path(d[1]) or "").rstrip("\\/"))
+                if not root or not want.startswith(root) or want[len(root):len(root) + 1] not in ("/", "\\"):
+                    continue
+                node = it
+                while node is not None:
+                    self._fill_node(node)
+                    for i in range(node.childCount()):
+                        c = os.path.normcase(node.child(i).data(0, Qt.UserRole)[1])
+                        if c == want:
+                            return node.child(i)
+                        if want.startswith(c) and want[len(c):len(c) + 1] in ("/", "\\"):
+                            node = node.child(i)
+                            break
+                    else:
+                        node = None
+            return None
+        for it in self._iter_tree():
+            if it.data(0, Qt.UserRole) == data:
+                return it
+        if data[0] == "extra" and str(data[1]).startswith("product:"):
+            node = self._find_node(("noop", "products"))
+            if node is not None and repr(node.data(0, Qt.UserRole)) in self._later:
+                self._fill_node(node)
+                return self._find_node(data)
+        return None
 
     def _sidebar_changed(self):
         items = self.tree.selectedItems()
@@ -3443,7 +3517,8 @@ class MainWindow(QMainWindow):
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         if self.group_combo.currentData() == "products":
             ids = getattr(rows, "ids", None)
-            rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
+            rows = products_of_everything(self.index, ids) if getattr(rows, "everything", False) else \
+                group_products_fast(self.index, ids) if ids is not None else group_products(rows)
         keep = self.current.id if self.current else None
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
