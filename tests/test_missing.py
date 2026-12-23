@@ -62,7 +62,7 @@ def test_stored_results_and_filter(tmp_path):
     missing.store(ix, [(aid, res, os.path.getmtime(path))])
     assert missing.unchecked(ix) == [] and missing.missing_ids(ix) == {aid}
     assert missing.counts(ix) == (1, 1) and missing.stored(ix, aid)["n"] == 2
-    assert missing.wanted_products(ix) == [("Club Wear", "AF", 1)]
+    assert [(e["name"], e["vendor"], e["items"]) for e in missing.wanted_products(ix)] == [("Club Wear", "AF", 1)]
     assert [r.id for r in ix.search(missing="only")] == [aid] and ix.search(missing="complete") == []
 
 
@@ -78,8 +78,8 @@ def test_store_list_and_links():
     assert m.stores(own) == [("Shop", "https://shop.example.com/find?q={query}")]
     assert m.search_url("https://shop.example.com/find?q={query}", "Club Wear", "AF") == \
         "https://shop.example.com/find?q=Club+Wear+AF"
-    u = m.search_url("daz3d.com", "Club Wear", "AF")
-    assert u.startswith("https://duckduckgo.com/?q=") and "site%3Adaz3d.com" in u
+    u = m.search_url("renderhub.com", "Club Wear", "AF")
+    assert u.startswith("https://duckduckgo.com/?q=") and "site%3Arenderhub.com" in u
     assert "site%3Ashop.example.com" in m.search_all_url(m.stores(own), "Club Wear")
     assert m.stores({"store_sites": []}) == []
 
