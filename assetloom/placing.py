@@ -128,9 +128,14 @@ def place(pairs, progress=None, stop=None) -> tuple[int, list[str]]:
                 break
         if progress and i % 10 == 0:
             progress(i + 1, len(pairs))
-    if made:
-        _save(_load() + [{"at": time.time(), "files": made}])
+    note(made, "files in the wrong folder")
     return len(made), errors
+
+
+def note(made: list, what: str) -> None:
+    """Write down copies that were made ([path, size, time]), so they can be taken back."""
+    if made:
+        _save(_load() + [{"at": time.time(), "what": what, "files": made}])
 
 
 def last() -> dict | None:

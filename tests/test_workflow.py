@@ -3,6 +3,8 @@ import gzip
 import io
 import json
 import os
+import shutil
+import subprocess
 import zipfile
 
 import pytest
@@ -64,6 +66,9 @@ def test_typing_mistakes(tmp_path):
     assert idx.corrected("type:daz gothc corsett") == "type:daz gothic corset"
     assert idx.corrected("leather") == ""            # found: nothing to correct
     assert idx.corrected("qqqqzzzz") == ""
+    # one product has the same typing mistake in its name
+    idx, _ = _lib(tmp_path / "b", ["Leahter Bag"] + ["Leather Belt %d" % i for i in range(60)])
+    assert idx.corrected("leahter") == "leather"
     assert spelling.distance("abcd", "abdc", 2) == 1 and spelling.distance("abcd", "wxyz", 2) == 3
 
 
@@ -117,8 +122,10 @@ def test_zip_in_zip_other_content_and_bad_files(tmp_path):
     assert p.kind == "daz" and len(p.entries) == 3
     p = zipinstall.read_zip(_zip(tmp_path / "oak_wood.zip", {"oak_color.jpg": "x", "oak_normal.jpg": "x"}))
     assert p.kind == "other" and {e.rel for e in p.entries} == {"oak wood/oak_color.jpg", "oak wood/oak_normal.jpg"}
+    p = zipinstall.read_zip(_zip(tmp_path / "parts.zip", {"data/V/P/z.dsf": "x", "part2.zip": inner.getvalue()}))
+    assert len(p.entries) == 4 and {e.inner for e in p.entries} == {"", "part2.zip"}
     (tmp_path / "broken.zip").write_bytes(b"PK\x03\x04 half")
-    for path in (str(tmp_path / "broken.zip"), str(tmp_path / "x.rar"), str(tmp_path / "gone.zip"),
+    for path in (str(tmp_path / "broken.zip"), str(tmp_path / "gone.zip"),
                  _zip(tmp_path / "docs.zip", {"a.pdf": "x"})):
         p = zipinstall.read_zip(path)
         assert p.kind == "bad" and p.problem
@@ -315,3 +322,53 @@ def test_only_old_automatic_backups_are_removed(home, monkeypatch):
         os.utime(p, (1000 + i, 1000 + i))
     names = backup.files()
     assert mine in names and len(names) == 4
+
+
+# ------------------------------------------------------------------ rar, 7z and odd packing
+def test_wrongly_packed_downloads(tmp_path):
+    def rels(name, files):
+        p = zipinstall.read_zip(_zip(tmp_path / name, files))
+        return p, sorted(e.rel for e in p.entries)
+    p, got = rels("deep.zip", {"Props/V/chair.duf": "x", "Props/Runtime/Textures/V/a.jpg": "x", "data/V/P/a.dsf": "x"})
+    assert got == ["Props/V/chair.duf", "Runtime/Textures/V/a.jpg", "data/V/P/a.dsf"]
+    p, got = rels("two.zip", {"Part A/data/V/P/a.dsf": "x", "Part A/People/a.duf": "x", "Part B/Runtime/Textures/b.jpg": "x",
+                              "Part A/People/setup.exe": "x", "readme.txt": "x"})
+    assert got == ["People/a.duf", "Runtime/Textures/b.jpg", "data/V/P/a.dsf"]
+    assert zipinstall.fills(p, {"runtime/textures/b.jpg", "data/x"}) == 1
+    p, got = rels("My_Script.zip", {"Do it.dsa": "x", "Do it.png": "x", "readme.txt": "x"})
+    assert p.kind == "daz" and "Scripts/My Script/Do it.dsa" in got
+    p, _ = rels("addon.zip", {"import_daz/__init__.py": "x", "import_daz/data/lists/a.json": "x", "import_daz/data/b/c/d.dsa": "x"})
+    assert p.kind == "bad" and "Blender add-on" in p.problem
+    assert zipinstall.pretty_name("dForceCoat.zip") == "dForce Coat"
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="7-Zip is not installed")
+def test_7z_and_a_zip_that_holds_one(home):
+    def pack(src, out):
+        subprocess.run(["7z", "a", str(out), "."], cwd=src, check=True, capture_output=True)
+    a = home / "a/My Library"
+    (a / "data/V/P").mkdir(parents=True)
+    (a / "data/V/P/a.dsf").write_text("geo")
+    (a / "People/G9").mkdir(parents=True)
+    (a / "People/G9/dress.duf").write_text(_duf())
+    pack(home / "a", home / "Red_Dress.7z")
+    (home / "b").mkdir()
+    shutil.copy(home / "Red_Dress.7z", home / "b/inside.7z")
+    pack(home / "b", home / "Nested.7z")
+    outer = _zip(home / "Outer.zip", {"inside.7z": (home / "Red_Dress.7z").read_bytes(), "readme.txt": "x"})
+    for path in (str(home / "Red_Dress.7z"), str(home / "Nested.7z"), outer):
+        assert zipinstall.read_zip(path).kind == "packed"
+        p = zipinstall.open_packed(path)
+        assert p.kind == "daz" and p.path == path and p.name == zipinstall.pretty_name(path), p.problem
+        root = home / ("lib " + p.name)
+        rec = zipinstall.install(p, str(root))
+        assert sorted(_tree(root)) == ["People/G9/dress.duf", "data/V/P/a.dsf"] and rec["zip"] == path
+        temp = p.temp
+        assert os.path.isdir(temp)
+        zipinstall.forget(p)
+        assert not os.path.exists(temp) and p.kind == "packed"
+        zipinstall.undo(rec, delete=os.remove)
+        assert _tree(root) == {}
+    (home / "bad.rar").write_bytes(b"Rar! no")
+    p = zipinstall.open_packed(str(home / "bad.rar"))
+    assert p.kind == "bad" and p.problem and not p.temp

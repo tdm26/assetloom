@@ -17,7 +17,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.9.0: from download to scene, faster
 
-- **Install downloaded zips** (File menu, Ctrl+I, or drop them on the window). AssetLoom finds the part of a zip that belongs in your DAZ library, however the store packed it, and unpacks it there. Point it at your Downloads folder and it lists every zip with what is installed already, partly, or not at all. Textures and models go to your AssetLoom downloads folder. A file you already have with other contents is kept unless you tick Replace. **Undo** takes a product out again (files go to the Recycle Bin) and puts replaced files back. RAR and 7z files have to be unpacked first.
+- **Install downloads** (File menu, Ctrl+I, or drop them on the window). AssetLoom finds the part of a download that belongs in your DAZ library, however the store packed it, and unpacks it there. Point it at your Downloads folder and it lists every download with what is installed already, partly, or not at all. Textures and models go to your AssetLoom downloads folder. A file you already have with other contents is kept unless you tick Replace. **Undo** takes a product out again (files go to the Recycle Bin) and puts replaced files back. It also has everything the 0.8.23 window did: .rar and .7z files (with 7-Zip, WinRAR, or the tar that comes with Windows), and how many of your **missing files** a download holds. Loose DAZ scripts go to the library's Scripts folder, and Blender add-ons are recognized instead of installed.
 - **What does this scene use?** (Tools menu, or right-click a DAZ item > What does it use?). Lists every product in one or more saved scenes, the library items behind them and what is missing, with store searches. Turn the list into a collection, or copy it for the credits of a render.
 - **Do I already own this?** (Tools menu, Ctrl+Shift+O). Paste product names, store links or a whole wishlist, and see what is in your library, also when you only have it for another figure. Links are not opened. It knows what is installed, not what you bought and never installed.
 - **Search forgives spelling.** "scifi", "sci-fi" and "sci fi" find the same items, so do "swimsuit" and "swim suit", "boots" and "boot". When nothing matches because of a typing mistake, the closest words are searched and the line above the grid says so.
@@ -28,7 +28,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 ## New in 0.8.22: missing files, with the right link
 
 - **Far fewer false alarms.** Many DAZ files carry the name they had on their maker's computer. That old name was read as a needed file, so complete items (mostly poses) were flagged. Pictures that point to a folder on the maker's own computer are noted, not counted. Flagged items are checked again once after the update.
-- **Files you already have, in the wrong folder.** A product unpacked one folder too deep (`<library>/Props/Runtime/...`) is found, and **Put them in place** copies its files to where DAZ Studio looks. Nothing is moved, replaced or deleted, and *Tools > Undo putting files in place* takes the copies back.
+- **Files you already have, in the wrong folder.** A product unpacked one folder too deep (`<library>/Props/Runtime/...`) is found, and **Put them in place** copies its files to where DAZ Studio looks. Nothing is moved, replaced or deleted, and *Tools > Undo the last install* takes the copies back.
 - **The product's own page.** When an item's DAZ product data says which product it is made for, or which one it came with, AssetLoom names that product and links to its page and file list. Without a product number it searches the store for the exact name. Items without product data still get the store searches by folder name.
 - *Tools > What do I need to get?* lists the same, most needed first, with **Copy list**.
 - The background check no longer reads the same 100,000+ items again after every start.
@@ -595,6 +595,8 @@ assetloom/
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from
   placing.py         copies files from the wrong library folder to the right one
+  zipinstall.py      installs downloads and takes them out again
+  unpack.py          unpacks .rar and .7z with a program on the PC
   watcher.py         folder watching with debounced rescans
   updates.py         GitHub Releases update check
   services.py        shared operations

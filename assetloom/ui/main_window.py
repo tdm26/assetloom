@@ -1647,7 +1647,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("%s %s" % (APP_NAME, __version__))
         self.resize(1500, 900)
-        self.setAcceptDrops(True)           # zips dropped on the window are installed
+        self.setAcceptDrops(True)           # downloads dropped on the window are installed
         self._build_menu()
         self._build_toolbar()
         self._build_body()
@@ -1714,7 +1714,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Find DAZ content libraries", self.detect_daz_libraries)
         self._act(m, "Rescan all", lambda: self.rescan(), QKeySequence("F5"))
         m.addSeparator()
-        self._act(m, "Install downloaded zips...", lambda: self.install_zips(), QKeySequence("Ctrl+I"))
+        self._act(m, "Install downloads (zip, rar, 7z)...", lambda: self.install_zips(), QKeySequence("Ctrl+I"))
         self.act_dl = m.addAction("Tell me about new zips in my Downloads folder")
         self.act_dl.setCheckable(True)
         self.act_dl.setChecked(bool(self.settings.get("watch_downloads", True)))
@@ -1756,7 +1756,7 @@ class MainWindow(QMainWindow):
         self.act_miss_auto.setToolTip("Checks the whole library in the background and keeps up with new items")
         self.act_miss_auto.toggled.connect(self._toggle_missing_auto)
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
-        self._act(t, "Undo putting files in place...", self.undo_placing)
+        self._act(t, "Undo the last install...", self.undo_last_install)
         self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
         self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
@@ -2251,6 +2251,8 @@ class MainWindow(QMainWindow):
             real = [dict(g, files=[f for f in g["files"] if f not in found]) for g in real]
             res = dict(res, needs=[g for g in real if g["files"]])
         if res["needs"]:
+            note += ("<br>Downloaded it already? <a style='color:#8ab4f8' href='assetloom:install'>Install a "
+                     "download</a>")
             out.append("%s<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
                        "<br>DAZ Studio will report them as missing."
                        % ("<br><br>" if out else "", sum(len(g["files"]) for g in res["needs"]), res["refs"]))
@@ -2348,7 +2350,7 @@ class MainWindow(QMainWindow):
         ex = "\n".join("%s\n   to  %s" % x for x in pairs[:3])
         if QMessageBox.question(
                 self, APP_NAME, "Copy %s file%s (%.1f MB) to the folder where DAZ Studio looks?\n\n%s%s\n\n"
-                "Nothing is moved, replaced or deleted. Tools > Undo putting files in place takes it back."
+                "Nothing is moved, replaced or deleted. Tools > Undo the last install takes it back."
                 % (_n(len(pairs)), "" if len(pairs) == 1 else "s", size / 1e6, ex,
                    "\n..." if len(pairs) > 3 else "")) != QMessageBox.Yes:
             return
@@ -2368,15 +2370,28 @@ class MainWindow(QMainWindow):
         self._check_missing_current(force=True)
         self._recheck_flagged()
 
+    def install_libraries(self) -> list[str]:
+        """Content libraries to install into: the one used last, else the one with the most items, first."""
+        roots = self.daz_library_roots()
+        n = {os.path.normcase(r["path"]): c for r in self.index.libraries() for c in [self.index.conn.execute(
+            "SELECT COUNT(*) FROM assets WHERE library_id=?", (r["id"],)).fetchone()[0]]}
+        last = os.path.normcase(self.settings.get("install_library") or "")
+        return sorted(roots, key=lambda r: (os.path.normcase(r) != last, -n.get(os.path.normcase(r), 0)))
+
+    def missing_file_paths(self) -> set:
+        return missing.missing_paths(self.index)
+
     def undo_placing(self):
         last = placing.last()
         if not last:
-            QMessageBox.information(self, APP_NAME, "AssetLoom has not put any files in place.")
+            QMessageBox.information(self, APP_NAME, "AssetLoom has not installed anything yet.")
             return
-        if QMessageBox.question(self, APP_NAME, "Remove the %s file copies made on %s?\n\nThe originals are where "
-                                "they were. A copy that changed since is kept."
-                                % (_n(len(last["files"])), time.strftime("%Y-%m-%d %H:%M", time.localtime(last["at"])))) \
-                != QMessageBox.Yes:
+        if QMessageBox.question(
+                self, APP_NAME, "Take back the last install?\n\n%s, %s: %s new files are removed from your library. A "
+                "file that changed since is kept." % (
+                    last.get("what") or "files in the wrong folder",
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(last["at"])),
+                    _n(len(last["files"])))) != QMessageBox.Yes:
             return
         gone, kept = placing.undo()
         applog.log("placing: undone, %d copies removed, %d kept" % (gone, kept))
@@ -2453,6 +2468,8 @@ class MainWindow(QMainWindow):
             r = self.current
             if r is not None and self.restore_parked_for([r], ask=False):
                 self._check_missing_current(force=True)
+        elif href == "assetloom:install":
+            self.install_zips()
         elif href in ("assetloom:place", "assetloom:showfile"):
             found = {f: p for g in (self._miss_result or {}).get("needs", []) for f, p in (g.get("found") or {}).items()}
             if found and href == "assetloom:place":
@@ -4931,6 +4948,19 @@ class MainWindow(QMainWindow):
     def install_zips(self, paths=()):
         from .workflow import InstallDialog
         InstallDialog(self, paths).exec()
+
+    def undo_last_install(self):
+        """The newest of: an installed download, or files that were put in their place."""
+        from .. import zipinstall
+        from .workflow import InstallDialog
+        done, copies = zipinstall.installs(), placing.last()
+        if done and (not copies or done[0]["time"] > copies["at"]):
+            dlg = InstallDialog(self)
+            dlg.tabs.setCurrentIndex(1)
+            dlg.history.setCurrentItem(dlg.history.topLevelItem(0))
+            dlg.exec()
+        else:
+            self.undo_placing()
 
     def after_install(self, records, show=True):
         """Read the libraries that got new files, then show what is new."""

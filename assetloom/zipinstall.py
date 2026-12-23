@@ -17,7 +17,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
-from . import classify, config
+from . import classify, config, unpack
 
 # folders that stand at the top of a content library
 TOPS = {"data", "runtime", "people", "props", "environments", "light presets", "shader presets", "scripts",
@@ -28,6 +28,11 @@ SURE = {"data", "runtime", "people"}
 DAZ_EXT = {".duf", ".dsf", ".dsa", ".dse", ".dsb", ".dsx", ".daz"} | set(classify.POSER_EXTS)
 OTHER_EXT = set(classify.MODEL_EXTS) | set(classify.IMAGE_EXTS) | set(classify.HDRI_EXTS)
 ARCHIVES = (".zip", ".rar", ".7z")
+_SCRIPTS = {".dsa", ".dse", ".dsb"}
+# what a "Runtime" folder of content holds; DAZ Studio only looks for it at the top of the library
+_RUNTIME = {"textures", "geometries", "libraries", "support", "morphs", "python", "reflection maps", "weightmaps", "ui"}
+# programs have no place in a content library
+_REFUSED = (".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".lnk", ".dll", ".reg", ".hta", ".jar")
 _BAD_PART = re.compile(r'[<>:"|?*\x00-\x1f]|[. ]$')
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
 _JUNK = re.compile(r"(^|/)(__macosx|\.ds_store|thumbs\.db|desktop\.ini)(/|$)", re.I)
@@ -48,7 +53,9 @@ class Entry:
 class Package:
     path: str
     name: str = ""
-    kind: str = "daz"                     # daz | other | bad
+    kind: str = "daz"                     # daz | other | bad | packed (rar or 7z, not looked into yet)
+    temp: str = ""                        # folder with the unpacked rar or 7z, see forget()
+    source: str = ""                      # the zip to read from when it is not ``path``
     problem: str = ""
     entries: list = field(default_factory=list)
     skipped: list = field(default_factory=list)      # read-me files, promo pictures
@@ -89,6 +96,7 @@ def pretty_name(path: str) -> str:
     stem = stem.replace("_", " ")
     stem = re.sub(r"(?<=[a-z])for(?=[A-Z])", " for ", stem)              # NeonCoatforGenesis9
     stem = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=Genesis)(?=\d)", " ", stem)
+    stem = re.sub(r"\bd Force\b", "dForce", stem)
     return re.sub(r"\s+", " ", stem).strip() or os.path.basename(path)
 
 
@@ -109,8 +117,8 @@ def _dsx_name(z: zipfile.ZipFile, names) -> str:
     return ""
 
 
-def _library_prefix(names: list[str]) -> str | None:
-    """The folder inside the zip that matches a content library ('' = the zip itself), or None."""
+def _library_prefixes(names: list[str]) -> list[str]:
+    """The folders inside the zip that match a content library ('' = the zip itself), best first."""
     votes: dict[str, set] = {}
     for n in names:
         parts = n.split("/")
@@ -123,33 +131,112 @@ def _library_prefix(names: list[str]) -> str | None:
     good = [(p, t) for p, t in votes.items()
             if t & SURE or any(os.path.splitext(n)[1].lower() in DAZ_EXT for n in names
                                if n.startswith(p + "/" if p else ""))]
-    if not good:
-        return None
-    return sorted(good, key=lambda pt: (-len(pt[1] & SURE), -len(pt[1]), pt[0].count("/"), pt[0]))[0][0]
+    return [p for p, _t in sorted(good, key=lambda pt: (-len(pt[1] & SURE), -len(pt[1]), pt[0].count("/"), pt[0]))]
 
 
 def _sort_files(infos, inner: str, pkg: Package) -> bool:
     """Fill ``pkg.entries`` from the files of one zip when it holds DAZ content."""
     by_name = {i.filename.replace("\\", "/"): i for i in infos}
     names = list(by_name)
-    prefix = _library_prefix(names)
-    if prefix is None:
+    heads = []
+    for prefix in _library_prefixes(names):
+        head = prefix + "/" if prefix else ""
+        heads.append((head, {n[len(head):].split("/")[0].lower() for n in names if n.startswith(head)
+                             and "/" in n[len(head):] and os.path.splitext(n)[1].lower() in DAZ_EXT} | SURE))
+    if not heads:
         return False
-    head = prefix + "/" if prefix else ""
-    daz_tops = {n[len(head):].split("/")[0].lower() for n in names if n.startswith(head)
-                and "/" in n[len(head):] and os.path.splitext(n)[1].lower() in DAZ_EXT} | SURE
+    first = heads[0]
     for n in names:
-        rel = n[len(head):] if n.startswith(head) else ""
-        top = rel.split("/")[0].lower() if "/" in rel else ""
-        if not top or (top not in TOPS and top not in daz_tops):
+        rel = ""
+        for head, daz_tops in heads:         # a download can hold a library folder for each part
+            r = n[len(head):] if n.startswith(head) else ""
+            top = r.split("/")[0].lower() if "/" in r else ""
+            if top and (top in TOPS or ((head, daz_tops) == first and top in daz_tops)):
+                rel = r
+                break
+        if not rel or n.lower().endswith(_REFUSED):
             pkg.skipped.append(n)
             continue
         ok = safe_rel(rel)
         if not ok:
             raise InstallError("It contains a file name that is not allowed: %s" % n[:120])
+        parts = ok.split("/")
+        if parts[0].lower() not in SURE:     # packed wrongly by its maker: Props/Runtime/Textures/...
+            deep = next((k for k in range(1, len(parts) - 2)
+                         if parts[k].lower() == "runtime" and parts[k + 1].lower() in _RUNTIME), 0)
+            ok = "/".join(parts[deep:])
         i = by_name[n]
         pkg.entries.append(Entry(i.filename, ok, i.file_size, i.CRC, inner))
-    return True
+    return bool(pkg.entries)
+
+
+def _repack(folder: str, out: str, depth: int = 0) -> None:
+    """The files of a folder as one plain zip; archives in it become zips inside that zip."""
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        for base, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+            for f in files:
+                p = os.path.join(base, f)
+                if os.path.islink(p):
+                    continue
+                rel = os.path.relpath(p, folder)
+                if f.lower().endswith((".rar", ".7z")) and depth < 2:
+                    sub, packed = p + "-files", p + "-files.zip"
+                    os.makedirs(sub)
+                    err = unpack.unpack(p, sub)
+                    if err:
+                        raise InstallError(err)
+                    _repack(sub, packed, depth + 1)
+                    z.write(packed, rel + ".zip")
+                    shutil.rmtree(sub, ignore_errors=True)
+                    os.remove(packed)
+                else:
+                    z.write(p, rel)
+                os.remove(p)                 # so it is on the drive only once
+
+
+def open_packed(path: str) -> Package:
+    """Unpack a .rar or .7z (or a zip that only holds one) to a temporary folder and read that.
+    Call ``forget`` when it is installed or not wanted."""
+    temp = ""
+    try:
+        temp = unpack.temp_dir(path)
+        files = os.path.join(temp, "files")
+        os.makedirs(files)
+        if path.lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                z.extractall(files)
+        else:
+            err = unpack.unpack(path, files)
+            if err:
+                raise InstallError(err)
+        source = os.path.join(temp, "content.zip")
+        _repack(files, source)
+        shutil.rmtree(files, ignore_errors=True)
+        pkg = read_zip(source, name=pretty_name(path))
+        pkg.path, pkg.source, pkg.temp = path, source, temp
+        if pkg.kind == "packed":
+            pkg.kind, pkg.problem = "bad", "No DAZ content, models or textures in it"
+    except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error) as exc:
+        pkg = Package(path, pretty_name(path), kind="bad", temp=temp,
+                      problem=str(exc) if isinstance(exc, InstallError) else "Could not unpack it (%s)" % exc)
+    if pkg.kind == "bad":
+        forget(pkg)
+    return pkg
+
+
+def forget(pkg: Package) -> None:
+    """Remove what was unpacked for this download."""
+    if pkg.temp:
+        shutil.rmtree(pkg.temp, ignore_errors=True)
+        pkg.temp = pkg.source = ""
+        if pkg.kind != "bad":
+            pkg.kind, pkg.entries = "packed", []
+
+
+def fills(pkg: Package, wanted: set) -> int:
+    """How many of the missing files (library paths, lower case) this download holds."""
+    return len({e.rel.lower() for e in pkg.entries} & wanted) if pkg.kind == "daz" else 0
 
 
 def _open_inner(z: zipfile.ZipFile, name: str):
@@ -160,38 +247,61 @@ def _open_inner(z: zipfile.ZipFile, name: str):
     return zipfile.ZipFile(tmp)
 
 
-def read_zip(path: str) -> Package:
+def read_zip(path: str, name: str = "") -> Package:
     """What a downloaded file holds and where its files go. Never raises: a file that can't be
     used comes back with kind 'bad' and the reason in ``problem``."""
-    pkg = Package(path, pretty_name(path))
+    pkg = Package(path, name or pretty_name(path))
     ext = os.path.splitext(path)[1].lower()
     if ext in (".rar", ".7z"):
-        pkg.kind, pkg.problem = "bad", "Unpack this %s file first, or get the zip version" % ext[1:].upper()
+        pkg.kind = "packed"
         return pkg
     try:
         with zipfile.ZipFile(path) as z:
             infos = [i for i in z.infolist() if not i.is_dir() and not _JUNK.search(i.filename)]
             if any(i.flag_bits & 1 for i in infos):
                 raise InstallError("It is protected with a password")
+            # add-ons have a "data" folder too, which must not end up in a DAZ library
+            exts = {os.path.splitext(i.filename)[1].lower() for i in infos}
+            if any(i.filename.lower().endswith(("blender_manifest.toml", "__init__.py")) for i in infos) \
+                    and not exts & (DAZ_EXT - _SCRIPTS):
+                raise InstallError("It is a Blender add-on: install it in Blender's Preferences")
             found = _sort_files(infos, "", pkg)
             pkg.name = _dsx_name(z, [i.filename for i in infos]) or pkg.name
             inner = [i for i in infos if i.filename.lower().endswith(".zip")]
-            if inner and not found:
-                for i in inner:
+            outer = found
+            for i in inner:                  # the product's other parts, or all of it
+                try:
                     with _open_inner(z, i.filename) as sub:
                         subs = [s for s in sub.infolist() if not s.is_dir() and not _JUNK.search(s.filename)]
                         if any(s.flag_bits & 1 for s in subs):
                             raise InstallError("It is protected with a password")
                         if _sort_files(subs, i.filename, pkg):
                             found = True
-                            if len(inner) == 1:
+                            if len(inner) == 1 and not outer:
                                 pkg.name = _dsx_name(sub, [s.filename for s in subs]) or pkg.name
+                except (InstallError, zipfile.BadZipFile):
+                    if not outer:
+                        raise
+                    pkg.skipped.append(i.filename)
+            if not found and exts & {".rar", ".7z"}:
+                pkg.kind, pkg.skipped = "packed", []
+                return pkg
+            if not found and exts & _SCRIPTS and not exts & OTHER_EXT - set(classify.IMAGE_EXTS):
+                found = True                 # loose scripts, with their icons
+                folder = "Scripts/" + (re.sub(r'[<>:"/\\|?*]', "_", pkg.name).strip(". ") or "Download")
+                for i in infos:
+                    ok = safe_rel(i.filename)
+                    if ok and not ok.lower().endswith(_REFUSED):
+                        pkg.entries.append(Entry(i.filename, folder + "/" + ok, i.file_size, i.CRC))
             if not found:
                 use = [i for i in infos if os.path.splitext(i.filename)[1].lower() in OTHER_EXT]
                 if not use:
                     raise InstallError("No DAZ content, models or textures in it")
-                pkg.kind = "other"
+                pkg.kind, pkg.skipped = "other", []
                 for i in infos:
+                    if i.filename.lower().endswith(_REFUSED):
+                        pkg.skipped.append(i.filename)
+                        continue
                     ok = safe_rel(i.filename)
                     if not ok:
                         raise InstallError("It contains a file name that is not allowed: %s" % i.filename[:120])
@@ -338,7 +448,7 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
     swapped (the old one is stored with the record). When anything goes wrong, or it is
     cancelled, everything done so far is taken back and InstallError is raised."""
-    if pkg.kind == "bad" or not pkg.entries:
+    if pkg.kind in ("bad", "packed") or not pkg.entries:
         raise InstallError(pkg.problem or "Nothing to install")
     os.makedirs(root, exist_ok=True)
     free = shutil.disk_usage(root).free
@@ -358,7 +468,7 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     outer = None
     part = ""
     try:
-        outer = zipfile.ZipFile(pkg.path)
+        outer = zipfile.ZipFile(pkg.source or pkg.path)
         for inner in dict.fromkeys(e.inner for e in pkg.entries):
             z = _open_inner(outer, inner) if inner else outer
             try:

@@ -431,6 +431,13 @@ def wanted_products(index, limit: int = 200) -> list[dict]:
     return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
 
 
+def missing_paths(index) -> set[str]:
+    """Every file some checked item needs and does not find, as a library path in lower case."""
+    ensure_table(index)
+    return {f.lower() for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0")
+            for g in real_groups(json.loads(js or "[]")) for f in g["files"]}
+
+
 def misplaced_files(index) -> tuple[int, dict[str, str]]:
     """(items that need them, {library path: where the file is now}) over all flagged items."""
     ensure_table(index)

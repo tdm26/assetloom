@@ -457,7 +457,7 @@ class ASSETLOOM_OT_drop(_ImportOptions, bpy.types.Operator):
         return {"FINISHED"}
 
 
-class ASSETLOOM_FH_drop(bpy.types.FileHandler):
+class ASSETLOOM_FH_drop(getattr(bpy.types, "FileHandler", object)):     # new in Blender 4.1; build_assets.py runs in 4.0 too
     bl_idname = "ASSETLOOM_FH_drop"
     bl_label = "AssetLoom asset"
     bl_import_operator = "assetloom.drop_asset"

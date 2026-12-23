@@ -39,7 +39,8 @@ def _library_match(index, d: str, folder_name: str):
         products.setdefault(r[1], []).append(r)
     if not products:
         return None
-    want = _words(folder_name)
+    # "Genesis 9 Eyelashes" comes with the figure: sharing its name says nothing about the product
+    want = _words(folder_name) - {"genesis", "female", "male", "daz"}
     best = max(products, key=lambda p: (len(want & _words(p)), len(products[p]), -len(p)))
     # the same clothing file can be loaded by many bundles; the figure itself by every character.
     # With no word in common and several candidates it would be a guess, so the folder name stays.

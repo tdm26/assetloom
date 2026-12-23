@@ -64,8 +64,9 @@ class InstallDialog(_Window):
              zipinstall.PARTLY: ("Partly installed", WARN), zipinstall.CHANGED: ("Another version is installed", WARN)}
 
     def __init__(self, win, paths=(), roots=None):
-        super().__init__(win, "Install downloaded zips", 980, 620)
-        self.roots = roots if roots is not None else win.daz_library_roots()
+        super().__init__(win, "Install downloads", 980, 620)
+        self.roots = roots if roots is not None else win.install_libraries()
+        self.wanted = win.missing_file_paths()
         self.packages: list = []
         self.installed: list = []            # records made while this window was open
         lay = QVBoxLayout(self)
@@ -75,9 +76,9 @@ class InstallDialog(_Window):
         v = QVBoxLayout(page)
         top = QHBoxLayout()
         self.b_downloads = QPushButton("Look in a folder...")
-        self.b_downloads.setToolTip("Lists every zip in your Downloads folder and shows which are installed already")
+        self.b_downloads.setToolTip("Lists every download in your Downloads folder and shows which are installed already")
         self.b_downloads.clicked.connect(self.pick_folder)
-        self.b_add = QPushButton("Add zip files...")
+        self.b_add = QPushButton("Add files...")
         self.b_add.clicked.connect(self.pick_files)
         top.addWidget(self.b_downloads)
         top.addWidget(self.b_add)
@@ -90,25 +91,24 @@ class InstallDialog(_Window):
         self.root_combo = QComboBox()
         for r in self.roots:
             self.root_combo.addItem(r, r)
-        self.root_combo.setCurrentIndex(max(0, self.root_combo.findData(win.settings.get("install_root"))))
         self.root_combo.setMinimumWidth(240)
         top.addWidget(self.root_combo)
         v.addLayout(top)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Product", "Status", "Files", "Size", "Zip file"])
+        self.tree.setHeaderLabels(["Product", "Status", "Files", "Size", "Download"])
         self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        for i, w in ((1, 210), (2, 70), (3, 80), (4, 230)):
+        for i, w in ((1, 260), (2, 70), (3, 80), (4, 200)):
             self.tree.setColumnWidth(i, w)
         self.tree.itemChanged.connect(lambda *_a: self._count())
         v.addWidget(self.tree, 1)
-        self.replace = QCheckBox("Replace files that are different from the ones in the zip "
+        self.replace = QCheckBox("Replace files that are different from the ones in the download "
                                  "(the old files are kept, so Undo brings them back)")
         v.addWidget(self.replace)
-        self.info = QLabel("Drop zip files here, or look in your Downloads folder. DAZ products go into the "
-                           "library; textures and models go into your AssetLoom downloads folder. The zips stay "
-                           "where they are.")
+        self.info = QLabel("Drop .zip, .rar or .7z files here, or look in your Downloads folder. DAZ products go "
+                           "into the library; textures and models go into your AssetLoom downloads folder. The "
+                           "downloads stay where they are.")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         self.bar = QProgressBar()
@@ -158,7 +158,7 @@ class InstallDialog(_Window):
         self.load(dropped_archives(e.mimeData()))
 
     def pick_files(self):
-        got, _ = QFileDialog.getOpenFileNames(self, "Choose zip files", self._start_dir(),
+        got, _ = QFileDialog.getOpenFileNames(self, "Choose downloads", self._start_dir(),
                                               "Downloads (*.zip *.rar *.7z)")
         if got:
             self.load(got)
@@ -167,19 +167,20 @@ class InstallDialog(_Window):
         return self.win.settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
 
     def pick_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Folder with downloaded zips", self._start_dir())
+        d = QFileDialog.getExistingDirectory(self, "Folder with downloads", self._start_dir())
         if not d:
             return
         self.win.settings["install_from"] = d
         config.save(self.win.settings)
         got = zipinstall.find_archives(d)
         if got:
-            self.load(got)
+            self.load(got, look=False)
         else:
-            self.info.setText("No zip files in %s." % d)
+            self.info.setText("No downloads in %s." % d)
 
-    def load(self, paths):
-        """Read the zips in the background and list them with their status."""
+    def load(self, paths, look=True):
+        """Read the downloads in the background and list them with their status. ``look``: also unpack
+        .rar and .7z to see what is in them (a whole folder of them would take too long)."""
         if self.busy():
             return
         have = {os.path.normcase(p.path) for p in self.packages}
@@ -195,18 +196,20 @@ class InstallDialog(_Window):
                 if task.stop:
                     break
                 pkg = zipinstall.read_zip(p)
-                if pkg.kind != "bad":
+                if pkg.kind == "packed" and look:
+                    pkg = zipinstall.open_packed(p)
+                if pkg.kind in ("daz", "other"):
                     zipinstall.compare(pkg, roots if pkg.kind == "daz" else [other], folders)
                 out.append(pkg)
                 task.sig.progress.emit(i + 1, len(paths))
             return out
-        self._working("Reading %s..." % plural(len(paths), "zip file"))
+        self._working("Reading %s..." % plural(len(paths), "download"))
         self.run(work, self._loaded, self._progress)
 
     def _loaded(self, res):
         self._idle()
         if isinstance(res, Exception):
-            self.info.setText("Could not read the zips: %s" % res)
+            self.info.setText("Could not read the downloads: %s" % res)
             return
         self.packages += res
         self.fill()
@@ -229,6 +232,11 @@ class InstallDialog(_Window):
             if p.kind != "bad" and p.status == zipinstall.INSTALLED and self.hide_done.isChecked():
                 continue
             text, color = (p.problem, BAD) if p.kind == "bad" else self.STATE[p.status]
+            if p.kind == "packed":
+                text = "%s: tick it to unpack and install" % os.path.splitext(p.path)[1][1:].upper()
+            fills = zipinstall.fills(p, self.wanted) if p.status != zipinstall.INSTALLED else 0
+            if fills:
+                text += ", has %s of your missing files" % "{:,}".format(fills)
             if p.kind != "bad" and p.status == zipinstall.PARTLY:
                 text += " (%d of %d files)" % (p.have, len(p.entries))
             it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
@@ -245,7 +253,8 @@ class InstallDialog(_Window):
             if color is not None:
                 it.setForeground(1, color)
             if p.kind != "bad":
-                on = id(p) in ticked if id(p) in shown else p.status == zipinstall.NEW and len(self.packages) <= 10
+                on = id(p) in ticked if id(p) in shown else (
+                    p.status == zipinstall.NEW and p.kind != "packed" and len(self.packages) <= 10)
                 it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
             self.tree.addTopLevelItem(it)
         self.tree.blockSignals(False)
@@ -290,12 +299,12 @@ class InstallDialog(_Window):
     def install(self):
         todo = self._ticked()
         root = self.root_combo.currentData()
-        if any(p.kind == "daz" for p in todo) and not root:
+        if any(p.kind in ("daz", "packed") for p in todo) and not root:
             QMessageBox.information(self, APP_NAME, "No DAZ content library is known yet. Use File > Find DAZ "
                                     "content libraries first.")
             return
         if root:
-            self.win.settings["install_root"] = root
+            self.win.settings["install_library"] = root
             config.save(self.win.settings)
         other, replace = self.win.settings["downloads_dir"], self.replace.isChecked()
         total = sum(p.size for p in todo) or 1
@@ -306,6 +315,8 @@ class InstallDialog(_Window):
                 if task.stop:
                     break
                 try:
+                    if p.kind == "packed":
+                        vars(p).update(vars(zipinstall.open_packed(p.path)))
                     rec = zipinstall.install(
                         p, root if p.kind == "daz" else other, replace,
                         progress=lambda f, b=before, s=p.size: task.sig.progress.emit(
@@ -317,6 +328,7 @@ class InstallDialog(_Window):
                 except (zipinstall.InstallError, OSError) as exc:
                     failed.append((p, str(exc)))
                 before += p.size
+                zipinstall.forget(p)
             return done, failed, task.stop
         self._working("Installing %s..." % plural(len(todo), "product"))
         self.run(work, self._installed, self._progress)
@@ -341,7 +353,7 @@ class InstallDialog(_Window):
         text = "Installed %s." % plural(len(done), "product")
         if kept:
             text += (" %s kept because your version is different; tick Replace and install again to use the ones "
-                     "from the zip." % ("1 file was" if kept == 1 else "%d files were" % kept))
+                     "from the download." % ("1 file was" if kept == 1 else "%d files were" % kept))
         if failed:
             text += " %s could not be installed: see the list." % plural(len(failed), "product")
         if stopped:
@@ -397,6 +409,9 @@ class InstallDialog(_Window):
     def closeEvent(self, e):
         if self.busy() and self.b_stop.isVisible() and self.tabs.currentIndex() == 0 and self.task:
             self.task.stop = True
+        elif not self.busy():
+            for p in self.packages:
+                zipinstall.forget(p)
         super().closeEvent(e)
 
 

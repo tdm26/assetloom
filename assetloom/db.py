@@ -710,10 +710,17 @@ class Index:
         swap = {}
         for w in q.words:
             expr = spelling.expand([w], True)
-            if not expr or self.conn.execute(
-                    "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)).fetchone():
+            if not expr:
+                continue
+            # product files have typing mistakes too: a word only a few items have still counts as
+            # one when the word next to it is far more common
+            n = len(self.conn.execute(
+                "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 6", (expr,)).fetchall())
+            if n > 5:
                 continue
             near = spelling.closest(w, self.vocabulary())
+            if n and (not near or dict(self.vocabulary())[near] < 50 * n):
+                continue
             if not near:
                 return ""
             swap[w] = near
