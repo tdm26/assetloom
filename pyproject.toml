@@ -1,6 +1,6 @@
 [project]
 name = "assetloom"
-version = "0.8.23"
+version = "0.8.24"
 description = "Local 3D asset library for Blender and DAZ Studio"
 requires-python = ">=3.10"
 dependencies = ["PySide6>=6.6", "Pillow>=10.1", "numpy>=1.24", "PyOpenGL>=3.1.7", "trimesh>=4.0", "send2trash>=1.8", "mcp>=1.2", "watchdog>=4.0"]

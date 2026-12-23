@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS missing_files (
     seen REAL,                    -- the library's time for the item then (its picture can be newer)
     rev INTEGER                   -- RULES_REV of the check
 );
-CREATE INDEX IF NOT EXISTS ix_missing_n ON missing_files(n);
+DROP INDEX IF EXISTS ix_missing_n;
+CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
