@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, placing, render, services, sync, thumbs
 from ..db import DufCache, Index, Row
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -586,6 +586,25 @@ class MissingWorker(QThread):
         if out:
             self.batch.emit(out)
         self.progress.emit(len(self.todo), len(self.todo))
+
+
+class PlaceWorker(QThread):
+    """Copies files that lie in the wrong library folder to the right one (see placing.py)."""
+    progress = Signal(int, int)
+
+    def __init__(self, pairs):
+        super().__init__()
+        self.pairs, self._stop, self.result = pairs, False, (0, [])
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        from .. import placing
+        try:
+            self.result = placing.place(self.pairs, self.progress.emit, lambda: self._stop)
+        except Exception as e:
+            self.result = (0, [str(e)])
 
 
 class LoadsWorker(QThread):
@@ -1671,6 +1690,7 @@ class MainWindow(QMainWindow):
         self.act_miss_auto.setToolTip("Checks the whole library in the background and keeps up with new items")
         self.act_miss_auto.toggled.connect(self._toggle_missing_auto)
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        self._act(t, "Undo putting files in place...", self.undo_placing)
         self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
         self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
@@ -2128,20 +2148,50 @@ class MainWindow(QMainWindow):
                      "<a style='color:#8ab4f8' href='assetloom:restore'>Restore it now</a>"
                      % (_h.escape(g["product"]), _h.escape(g["vendor"]), len(g["files"]),
                         "" if len(g["files"]) == 1 else "s"))
+        author = missing.author_files(res.get("needs") or [])
+        if author:
+            note += ("<br><span style='color:#999'>%d picture%s point%s to a folder on the maker's own computer "
+                     "(%s). No product contains %s, so there is nothing to get.</span>"
+                     % (len(author), "" if len(author) == 1 else "s", "s" if len(author) == 1 else "",
+                        _h.escape(author[0]), "it" if len(author) == 1 else "them"))
         real = missing.real_groups(res.get("needs") or [])
         if not res.get("n") or not real:
-            n_ok = res.get("refs", 0) - len(studio) - sum(
+            n_ok = res.get("refs", 0) - len(studio) - len(author) - sum(
                 len(g["files"]) for g in missing.parked_groups(res.get("needs") or []))
             return (("<span style='color:#7c7'>Complete: all %d product files this item needs are installed.</span>"
                      % n_ok) if n_ok > 0 else
                     ("" if missing.parked_groups(res.get("needs") or []) else
                      "<span style='color:#999'>This item does not need other files.</span>")) + note
         res = dict(res, needs=real, n=sum(len(g["files"]) for g in real))
-        sure = any(g.get("kind") != "file" for g in res["needs"])
-        out = ["<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
-               "<br>DAZ Studio will report them as missing.%s"
-               % (res["n"], res["refs"], " Usually the base product is not installed:" if sure else "")]
+        found = {f: p for g in real for f, p in (g.get("found") or {}).items()}
+        out = []
+        if found:
+            roots = self.daz_library_roots()
+            places = sorted({w[1] for f, p in found.items() for w in [placing.library_of(f, p, roots)] if w})
+            out.append("<span style='color:#e0a040'><b>%d of the %d missing files %s on your drive, in the wrong "
+                       "folder:</b></span><br>%s<br>DAZ Studio only looks in the data and Runtime folders at the top "
+                       "of the library.<br><a style='color:#8ab4f8' href='assetloom:place'><b>Put them in place</b></a>"
+                       " \u00b7 <a style='color:#8ab4f8' href='assetloom:showfile'>Show the file</a>"
+                       % (len(found), res["n"], "is" if len(found) == 1 else "are",
+                          "<br>".join("&nbsp;&nbsp;" + _h.escape(p) for p in places[:3])))
+            # what is left to get
+            real = [dict(g, files=[f for f in g["files"] if f not in found]) for g in real]
+            res = dict(res, needs=[g for g in real if g["files"]])
+        if res["needs"]:
+            out.append("%s<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
+                       "<br>DAZ Studio will report them as missing."
+                       % ("<br><br>" if out else "", sum(len(g["files"]) for g in res["needs"]), res["refs"]))
         st = missing.stores(self.settings)
+        known: dict[tuple, tuple] = {}       # one entry per product, however many folders it fills
+        rest = []
+        for g in res["needs"]:
+            leads = missing.product_leads(self.index, self.current.id, g) if self.current is not None else []
+            if leads:
+                known.setdefault(tuple(x["name"] for x in leads), ([], leads))[0].extend(g["files"])
+            else:
+                rest.append(g)
+        out += [self._leads_html({"files": files}, leads) for files, leads in known.values()]
+        res = dict(res, needs=rest)
         for g in res["needs"][:6]:
             look = missing.lookup(g)
             files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
@@ -2175,6 +2225,90 @@ class MainWindow(QMainWindow):
             out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
         out.append(note)
         return "".join(out)
+
+    def _leads_html(self, g, leads) -> str:
+        """A group of missing files whose product is known from the item's own product data."""
+        import html as _h
+        a = '<a style="color:#8ab4f8" href="%s">%s</a>'
+        out = ["<br>"]
+        for i, lead in enumerate(leads):
+            page = missing.product_page(lead)
+            why = ("this item is made for it" if lead["why"] == "base"
+                   else "this item's own product: install it again" if i == 0
+                   else "this item's own product")
+            links = [a % (page, "<b>Open the product page</b>"), a % (missing.readme_page(lead), "file list")] \
+                if page else [a % (_h.escape(u), _h.escape(label)) for label, u in self._search_links(lead)]
+            out.append("%s<b>%s</b> <span style='color:#999'>(%s)</span><br>%s<br>" % (
+                "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why, " \u00b7 ".join(links)))
+        files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
+        if len(g["files"]) > 4:
+            files += "<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)
+        out.append("<span style='color:#999'>%s</span>" % files)
+        return "".join(out)
+
+    def _search_links(self, lead) -> list:
+        """(label, address) that look for a product by name: its own store first."""
+        st = missing.stores(self.settings)
+        store = (lead.get("store") or "").lower()
+        own = [x for x in st if store and store.split(" ")[0] in x[0].lower()]
+        return [(label, missing.search_url(site, lead["name"], lead.get("vendor", "")))
+                for label, site in (own or st[:6])] + \
+            ([("all stores", missing.search_all_url(st, lead["name"], lead.get("vendor", "")))] if st else [])
+
+    # ---- files in the wrong folder
+    def put_in_place(self, found: dict):
+        """Copy files that are in the wrong library folder to where DAZ Studio looks."""
+        w = getattr(self, "place_worker", None)
+        if w is not None and w.isRunning():
+            self.statusBar().showMessage("Files are being put in place already", 4000)
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            pairs = placing.plan(found, self.daz_library_roots())
+            size = placing.total_size(pairs)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not pairs:
+            QMessageBox.information(self, APP_NAME, "These files are in place already, or no longer where they were. "
+                                                    "Use Check again.")
+            return
+        ex = "\n".join("%s\n   to  %s" % x for x in pairs[:3])
+        if QMessageBox.question(
+                self, APP_NAME, "Copy %s file%s (%.1f MB) to the folder where DAZ Studio looks?\n\n%s%s\n\n"
+                "Nothing is moved, replaced or deleted. Tools > Undo putting files in place takes it back."
+                % (_n(len(pairs)), "" if len(pairs) == 1 else "s", size / 1e6, ex,
+                   "\n..." if len(pairs) > 3 else "")) != QMessageBox.Yes:
+            return
+        self.place_worker = w = PlaceWorker(pairs)
+        w.progress.connect(lambda i, n: self.statusBar().showMessage(
+            "Putting files in place: %s of %s" % (_n(i), _n(n))))
+        w.finished.connect(self._placed)
+        applog.log("placing: copying %d files" % len(pairs))
+        w.start()
+
+    def _placed(self):
+        n, errors = self.place_worker.result
+        applog.log("placing: %d files copied, %d errors %s" % (n, len(errors), "; ".join(errors[:3])))
+        self.statusBar().showMessage("Put %s file%s in place" % (_n(n), "" if n == 1 else "s"), 8000)
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "Some files could not be copied:\n\n" + "\n".join(errors[:8]))
+        self._check_missing_current(force=True)
+        self._recheck_flagged()
+
+    def undo_placing(self):
+        last = placing.last()
+        if not last:
+            QMessageBox.information(self, APP_NAME, "AssetLoom has not put any files in place.")
+            return
+        if QMessageBox.question(self, APP_NAME, "Remove the %s file copies made on %s?\n\nThe originals are where "
+                                "they were. A copy that changed since is kept."
+                                % (_n(len(last["files"])), time.strftime("%Y-%m-%d %H:%M", time.localtime(last["at"])))) \
+                != QMessageBox.Yes:
+            return
+        gone, kept = placing.undo()
+        applog.log("placing: undone, %d copies removed, %d kept" % (gone, kept))
+        self.statusBar().showMessage("Removed %s copies%s" % (_n(gone), ", kept %d changed ones" % kept if kept else ""), 8000)
+        self._check_missing_current(force=True)
 
     def _show_missing(self, r):
         """The Missing files part of the details panel, for the selected item."""
@@ -2246,6 +2380,12 @@ class MainWindow(QMainWindow):
             r = self.current
             if r is not None and self.restore_parked_for([r], ask=False):
                 self._check_missing_current(force=True)
+        elif href in ("assetloom:place", "assetloom:showfile"):
+            found = {f: p for g in (self._miss_result or {}).get("needs", []) for f, p in (g.get("found") or {}).items()}
+            if found and href == "assetloom:place":
+                self.put_in_place(found)
+            elif found:
+                bridge.reveal(next(iter(found.values())))
         else:
             QDesktopServices.openUrl(QUrl(href))
 
@@ -2496,30 +2636,51 @@ class MainWindow(QMainWindow):
         import html as _h
         done, bad = missing.counts(self.index)
         want = missing.wanted_products(self.index)
+        n_placed, found = missing.misplaced_files(self.index)
         dlg = QDialog(self)
         dlg.setWindowTitle("What do I need to get?")
-        dlg.resize(720, 560)
+        dlg.resize(760, 600)
         v = QVBoxLayout(dlg)
         tb = QTextBrowser()
-        tb.setOpenExternalLinks(True)
-        rows = ["<p>%s items checked, %s need files that are not installed. Products those files "
-                "belong to, most needed first. The links search that store for the name; nothing "
-                "is downloaded by AssetLoom.</p>" % (_n(done), _n(bad))]
-        if not want:
+        tb.setOpenLinks(False)
+
+        def clicked(url):
+            if url.toString() == "assetloom:place":
+                dlg.accept()
+                self.put_in_place(found)
+            else:
+                QDesktopServices.openUrl(url)
+        tb.anchorClicked.connect(clicked)
+        rows = ["<p>%s items checked, %s need files that are not where DAZ Studio looks. Nothing is downloaded "
+                "by AssetLoom.</p>" % (_n(done), _n(bad))]
+        if found:
+            rows.append("<p><b>You already have %s of the missing files.</b> They are in the "
+                        "wrong folder of your library, and %s item%s need%s them. <a href='assetloom:place'>Put them "
+                        "all in place</a></p>" % (_n(len(found)), _n(n_placed), "" if n_placed == 1 else "s",
+                                                  "s" if n_placed == 1 else ""))
+        if want:
+            rows.append("<h3>Products to get, most needed first</h3>")
+        elif not found:
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
                         "Check for missing files to check more.</p>")
-        st = missing.stores(self.settings)
-        for product, vendor, n in want:
-            links = " \u00b7 ".join('<a href="%s">%s</a>' % (
-                _h.escape(missing.search_url(site, product, vendor)), _h.escape(label)) for label, site in st[:6])
-            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s</span><br>%s "
-                        "\u00b7 <a href=\"%s\">all stores</a></p>"
-                        % (_h.escape(product or "(unknown product)"),
-                           (" by " + _h.escape(vendor)) if vendor else "", _n(n), "" if n == 1 else "s",
-                           links, _h.escape(missing.search_all_url(st, product, vendor))))
+        text = []
+        for e in want:
+            page = missing.product_page(e)
+            links = [(("Open the product page"), page), ("file list", missing.readme_page(e))] if page \
+                else self._search_links(e)
+            text.append("%s%s\t%d items\t%s" % (e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
+                                               links[0][1] if links else ""))
+            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s%s</span><br>%s</p>" % (
+                _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
+                _n(e["items"]), "" if e["items"] == 1 else "s",
+                {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
+                " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label)) for label, u in links)))
         tb.setHtml("".join(rows))
         v.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
+        if text:
+            b = bb.addButton("Copy list", QDialogButtonBox.ActionRole)
+            b.clicked.connect(lambda: QApplication.clipboard().setText("\n".join(text)))
         bb.rejected.connect(dlg.reject)
         v.addWidget(bb)
         dlg.exec()
@@ -4898,7 +5059,8 @@ class MainWindow(QMainWindow):
             self.watcher.stop()
         self.settings["sort"] = self.sort_combo.currentData()
         config.save(self.settings)
-        for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None)] + list(getattr(self, "_miss_jobs", {}).values()):
+        for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None),
+                  getattr(self, "place_worker", None)] + list(getattr(self, "_miss_jobs", {}).values()):
             if w and w.isRunning():
                 w.stop()
                 w.wait(2000)

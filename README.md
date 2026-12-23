@@ -1,8 +1,17 @@
-# AssetLoom 0.8.4
+# AssetLoom 0.8.22
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.8.22: missing files, with the right link
+
+- **Far fewer false alarms.** Many DAZ files carry the name they had on their maker's computer. That old name was read as a needed file, so complete items (mostly poses) were flagged. Pictures that point to a folder on the maker's own computer are noted, not counted. Flagged items are checked again once after the update.
+- **Files you already have, in the wrong folder.** A product unpacked one folder too deep (`<library>/Props/Runtime/...`) is found, and **Put them in place** copies its files to where DAZ Studio looks. Nothing is moved, replaced or deleted, and *Tools > Undo putting files in place* takes the copies back.
+- **The product's own page.** When an item's DAZ product data says which product it is made for, or which one it came with, AssetLoom names that product and links to its page and file list. Without a product number it searches the store for the exact name. Items without product data still get the store searches by folder name.
+- *Tools > What do I need to get?* lists the same, most needed first, with **Copy list**.
+- The background check no longer reads the same 100,000+ items again after every start.
+- Settings: part of the settings can no longer replace the whole file, and a copy of the last day's settings is kept (`settings.json.bak`).
 
 ## New in 0.8.21: render a picture again in DAZ Studio (up to 4K)
 
@@ -563,6 +572,8 @@ assetloom/
   autotag.py         offline tags and optional Claude AI tags
   duplicates.py      duplicate file finder
   texfix.py          missing texture finder / relinker (.duf, .mtl)
+  missing.py         which files an item needs, and which product they come from
+  placing.py         copies files from the wrong library folder to the right one
   watcher.py         folder watching with debounced rescans
   updates.py         GitHub Releases update check
   services.py        shared operations
