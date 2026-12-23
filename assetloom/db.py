@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Iterable
 
+from . import spelling
 from .query import fts_terms, parse as parse_query
 from .scanner import Asset
 
@@ -497,10 +498,11 @@ class Index:
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
-        terms = fts_terms(q.words) + ['"%s"' % p.replace('"', "") for p in q.phrases]
+        words = spelling.expand(q.words, self.fuzzy)
+        terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
-            args.append(" ".join(terms))
+            args.append(" AND ".join(terms))
         ex = fts_terms(q.exclude)
         if ex:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
@@ -558,6 +560,9 @@ class Index:
         if q.newer_than is not None:
             where.append("a.mtime >= ?")
             args.append(time.time() - q.newer_than)
+        if q.added_within is not None:
+            where.append("a.added >= ?")
+            args.append(time.time() - q.added_within)
         if q.older_than is not None:
             where.append("a.mtime <= ?")
             args.append(time.time() - q.older_than)
@@ -616,7 +621,7 @@ class Index:
             where.append("a.id IN (SELECT asset_id FROM asset_copies)")
         elif q.copies is False or (hide_copies and q.copies is None):
             where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
-        order = {"name": NAME_ORDER, "newest": "a.mtime DESC",
+        order = {"name": NAME_ORDER, "newest": "a.mtime DESC", "added": "a.added DESC, a.name COLLATE NOCASE",
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
                  "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
@@ -658,6 +663,36 @@ class Index:
                     "FROM user_data WHERE adult IS NOT NULL").fetchone()))
             return LazyRows(self, self._cached(key, run) if plain else run())
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
+
+    fuzzy = True          # accept other spellings of the typed words (see spelling.py)
+
+    def vocabulary(self) -> list[tuple[str, int]]:
+        """Every word in the library with the number of items that have it."""
+        def run():
+            self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.assets_words "
+                              "USING fts5vocab('main', 'assets_fts', 'row')")
+            return [(r[0], r[1]) for r in self.conn.execute(
+                "SELECT term, doc FROM temp.assets_words WHERE length(term) BETWEEN 4 AND 24 "
+                "AND term NOT GLOB '*[0-9]*'")]
+        return self._cached("words", run)
+
+    def corrected(self, text: str) -> str:
+        """The search text with words the library doesn't have replaced by the closest ones it
+        has, or '' when there is nothing to correct. Filters (type:, tag:...) are left alone."""
+        q = parse_query(text)
+        swap = {}
+        for w in q.words:
+            expr = spelling.expand([w], True)
+            if not expr or self.conn.execute(
+                    "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)).fetchone():
+                continue
+            near = spelling.closest(w, self.vocabulary())
+            if not near:
+                return ""
+            swap[w] = near
+        if not swap:
+            return ""
+        return re.sub(r"[^\s\"]+", lambda m: swap.get(m.group(0), m.group(0)), text)
 
     def get_many(self, ids: list[str]) -> list[Row]:
         """Rows for these ids, in the same order (ids that are gone give a stub)."""

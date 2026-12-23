@@ -4,7 +4,7 @@ Examples
     oak floor type:material res:4k
     type:daz cat:pose author:"DAZ 3D" -sitting
     has:normal has:height ext:exr size>50mb
-    tag:hero is:fav newer:7d color:#a05030 rating>=4
+    tag:hero is:fav newer:7d added:1d color:#a05030 rating>=4
     figure:"genesis 9" product:"Toon Dino"
     coll:"Client X" in:Downloads
 
@@ -58,6 +58,7 @@ class Query:
     max_size: int | None = None
     newer_than: int | None = None      # seconds
     older_than: int | None = None
+    added_within: int | None = None    # seconds since it was first seen in the library
     favorite: bool = False
     min_rating: int = 0
     figures: list[str] = field(default_factory=list)
@@ -188,12 +189,14 @@ def parse(text: str) -> Query:
                 q.has_maps.append(_canonical_map(val))
             elif key in ("coll", "collection"):
                 q.collections.append(val)
-            elif key in ("newer", "older"):
+            elif key in ("newer", "older", "added"):
                 am = _AGE_RE.match(val.lower())
                 if am:
                     secs = int(am.group(1)) * _AGE_S[am.group(2)]
                     if key == "newer":
                         q.newer_than = secs
+                    elif key == "added":
+                        q.added_within = secs
                     else:
                         q.older_than = secs
                 else:

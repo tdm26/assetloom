@@ -1,8 +1,18 @@
-# AssetLoom 0.8.4
+# AssetLoom 0.9.0
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.9.0: from download to scene, faster
+
+- **Install downloaded zips** (File menu, Ctrl+I, or drop them on the window). AssetLoom finds the part of a zip that belongs in your DAZ library, however the store packed it, and unpacks it there. Point it at your Downloads folder and it lists every zip with what is installed already, partly, or not at all. Textures and models go to your AssetLoom downloads folder. A file you already have with other contents is kept unless you tick Replace. **Undo** takes a product out again (files go to the Recycle Bin) and puts replaced files back. RAR and 7z files have to be unpacked first.
+- **What does this scene use?** (Tools menu, or right-click a DAZ item > What does it use?). Lists every product in one or more saved scenes, the library items behind them and what is missing, with store searches. Turn the list into a collection, or copy it for the credits of a render.
+- **Do I already own this?** (Tools menu, Ctrl+Shift+O). Paste product names, store links or a whole wishlist, and see what is in your library, also when you only have it for another figure. Links are not opened. It knows what is installed, not what you bought and never installed.
+- **Search forgives spelling.** "scifi", "sci-fi" and "sci fi" find the same items, so do "swimsuit" and "swim suit", "boots" and "boot". When nothing matches because of a typing mistake, the closest words are searched and the line above the grid says so.
+- **Daily backup** of favorites, ratings, tags, collections and saved searches (File > Backups). The last 14 are kept, and they also fit when a library moved to another drive.
+- **Recently added** sort order and `added:7d` in search: what is new in the library, whatever date the files have.
+- Fixed: Ctrl+L did nothing, because "Show in list" and the Online page both used it. Online is now Ctrl+Shift+L.
 
 ## New in 0.8.21: render a picture again in DAZ Studio (up to 4K)
 

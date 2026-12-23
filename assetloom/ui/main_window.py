@@ -1585,6 +1585,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("%s %s" % (APP_NAME, __version__))
         self.resize(1500, 900)
+        self.setAcceptDrops(True)           # zips dropped on the window are installed
         self._build_menu()
         self._build_toolbar()
         self._build_body()
@@ -1614,6 +1615,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
         QTimer.singleShot(20000, self._auto_fix)      # flagged earlier and not finished
+        self.backup_timer = QTimer(self, interval=60 * 60 * 1000)
+        self.backup_timer.timeout.connect(self._auto_backup)
+        self.backup_timer.start()
+        QTimer.singleShot(40000, self._auto_backup)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
 
@@ -1640,7 +1645,9 @@ class MainWindow(QMainWindow):
         self._act(m, "Find DAZ content libraries", self.detect_daz_libraries)
         self._act(m, "Rescan all", lambda: self.rescan(), QKeySequence("F5"))
         m.addSeparator()
+        self._act(m, "Install downloaded zips...", lambda: self.install_zips(), QKeySequence("Ctrl+I"))
         self._act(m, "Import asset pack (.alpack)...", self.import_pack)
+        self._act(m, "Backups of tags, ratings and collections...", self.show_backups)
         self._act(m, "Settings...", self.open_settings, QKeySequence("Ctrl+,"))
         m.addSeparator()
         self._act(m, "Quit", self.close, QKeySequence.Quit)
@@ -1651,7 +1658,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+M"))
         o = self.menuBar().addMenu("&Online")
         self._act(o, "Browse Poly Haven / ambientCG / Poliigon...", self.open_online,
-                  QKeySequence("Ctrl+L"))
+                  QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
         t = self.menuBar().addMenu("&Tools")
         self.act_copies = t.addAction("Hide duplicate copies (\"Name (2)\")")
         self.act_copies.setCheckable(True)
@@ -1662,6 +1669,8 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+R"))
         self._act(t, "Render thumbnails for all models and materials", self.render_all)
         t.addSeparator()
+        self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
+        self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
         self._act(t, "Check for missing files: this list", lambda: self.start_missing_check(False))
         self._act(t, "Check for missing files: whole library", lambda: self.start_missing_check(True))
         self._act(t, "Stop checking for missing files", self.stop_missing_check)
@@ -1894,7 +1903,7 @@ class MainWindow(QMainWindow):
                   self.ext_combo, self.tile_combo, self.adult_combo, self.missing_combo, self.reset_btn):
             row.addWidget(w)
         self.sort_combo = QComboBox()
-        for key, label in (("newest", "\u2191 Modified"), ("name", "Name"), ("size", "Size"),
+        for key, label in (("newest", "\u2191 Modified"), ("added", "Recently added"), ("name", "Name"), ("size", "Size"),
                            ("type", "Type"), ("recent", "Recently used"), ("rating", "Rating"),
                            ("product", "DAZ product")):
             self.sort_combo.addItem(label, key)
@@ -3234,13 +3243,21 @@ class MainWindow(QMainWindow):
         if self.cat_combo.currentData():
             subtype = self.cat_combo.currentData()
             types = ["daz"]
-        rows = self.index.search(
-            text=query, types=types, subtype=subtype, figure=self.fit_combo.currentData(),
+        find = lambda words: self.index.search(       # noqa: E731
+            text=words, types=types, subtype=subtype, figure=self.fit_combo.currentData(),
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
+        rows = find(query)
+        self._corrected = ""
+        if not rows and query.strip():
+            fixed = self.index.corrected(query)
+            if fixed:
+                again = find(fixed)
+                if again:
+                    rows, self._corrected = again, fixed
         if self.group_combo.currentData() == "products":
             ids = getattr(rows, "ids", None)
             rows = group_products_fast(self.index, ids) if ids is not None else group_products(rows)
@@ -3276,6 +3293,10 @@ class MainWindow(QMainWindow):
                                      link % ("dir:" + cur, seg))
             elif sel and data and data[0] != "all":
                 parts.append("<b>%s</b>" % sel[0].text(0).split("  ")[0])
+        if getattr(self, "_corrected", ""):
+            import html as _h
+            parts.append("<span style='color:#e0b050'>Nothing is spelled that way. Showing "
+                         "<b>%s</b></span>" % _h.escape(self._corrected))
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
                             ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
 
@@ -3337,6 +3358,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
             menu.addAction("Find compatible morphs and modifications...", lambda: self.open_compat(r))
+            menu.addAction("What does it use?...", lambda: self.show_scene_use(
+                [x.primary_path for x in rows if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
         menu.addSeparator()
         cm = menu.addMenu("Add to collection")
         for c in self.index.collections():
@@ -4627,6 +4650,72 @@ class MainWindow(QMainWindow):
             return
         self.search.setText('product:"%s"' % self.current.meta["product"].replace('"', ""))
 
+    # ------------------------------------------------------------ 0.9 everyday jobs
+    def dragEnterEvent(self, e):
+        from .workflow import dropped_archives
+        if e.source() is None and dropped_archives(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dropEvent(self, e):
+        from .workflow import dropped_archives
+        got = dropped_archives(e.mimeData())
+        if got:
+            e.acceptProposedAction()
+            # after the drop is finished: a window opened here would freeze the program it came from
+            QTimer.singleShot(0, lambda: self.install_zips(got))
+
+    def install_zips(self, paths=()):
+        from .workflow import InstallDialog
+        InstallDialog(self, paths).exec()
+
+    def after_install(self, records, show=True):
+        """Read the libraries that got new files, then show what is new."""
+        libs = {}
+        for rec in records:
+            lib = self.index.library_for_path(rec["root"])
+            lib_id = lib["id"] if lib is not None else self.index.add_library(
+                rec["root"], kind="daz" if rec.get("kind") == "daz" else "general")
+            libs[lib_id] = True
+
+        def shown():
+            if show:
+                self.search.setText("added:1h")
+        for i, lib_id in enumerate(libs):
+            self.rescan(only=lib_id, then=shown if i == len(libs) - 1 else None)
+
+    def show_scene_use(self, paths=()):
+        from .workflow import SceneDialog
+        SceneDialog(self, paths).exec()
+
+    def show_owned(self):
+        from .workflow import OwnedDialog
+        clip = (QApplication.clipboard().text() or "").strip()
+        OwnedDialog(self, clip if clip.lower().startswith(("http://", "https://")) and len(clip) < 5000 else "").exec()
+
+    def show_backups(self):
+        from .workflow import BackupDialog
+        BackupDialog(self).exec()
+
+    def _auto_backup(self):
+        from .. import backup
+        if self.scan_worker and self.scan_worker.isRunning():
+            return                      # the next hourly look does it
+        try:
+            with applog.timed("backup of tags and collections"):
+                path = backup.automatic(self.index)
+            if path:
+                applog.log("backup made: " + os.path.basename(path))
+        except Exception as exc:
+            applog.log("backup failed: %s" % exc)
+
+    def user_data_changed(self):
+        self.model.invalidate()
+        self._schedule_daz_index()
+        self.reload_sidebar()
+        self.refresh()
+
     # ------------------------------------------------------------ 0.5 tools
     def rate_rows(self, rows, n: int):
         if not rows:
@@ -4650,6 +4739,9 @@ class MainWindow(QMainWindow):
 
     def show_shortcuts(self):
         rows = [("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
+                ("Ctrl+I", "Install downloaded zips (or drop them on the window)"),
+                ("Ctrl+Shift+O", "Do I already own this? (copy a store link first)"),
+                ("Ctrl+L", "Show the selected item in the list"), ("Alt+Left", "Back to the item before"),
                 ("Space", "Quick look: big preview (arrows step, Space/Esc close)"),
                 ("Enter / double-click", "Send to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
                 ("0 - 5", "Rate the selected items"), ("F", "Favorite / unfavorite"),

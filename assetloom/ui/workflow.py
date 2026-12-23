@@ -1,0 +1,762 @@
+"""Windows for everyday jobs: install downloaded zips, see what a scene uses, check a wishlist
+against the library, and go back to a backup of tags, ratings and collections."""
+from __future__ import annotations
+
+import html
+import os
+import time
+
+from PySide6.QtCore import Qt, QThreadPool, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
+                               QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from .. import APP_NAME, backup, config, missing, owned, sceneuse, zipinstall
+from ..db import Index
+from .tools import _Task
+
+GOOD, WARN, BAD, DIM = QColor("#7fc97f"), QColor("#e0b050"), QColor("#e07060"), QColor("#999999")
+
+
+def size_text(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%.0f %s" % (n, unit) if unit in ("B", "KB") else "%.1f %s" % (n, unit)
+        n /= 1024
+    return ""
+
+
+def plural(n: int, one: str, many: str = "") -> str:
+    return "%s %s" % ("{:,}".format(n), one if n == 1 else (many or one + "s"))
+
+
+class _Window(QDialog):
+    """A dialog with at most one background job; closing it stops the job."""
+
+    def __init__(self, win, title, w, h):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle(title)
+        self.resize(w, h)
+        self.task = None
+
+    def run(self, work, done, progress=None):
+        t = self.task = _Task(work)
+        if progress:
+            t.sig.progress.connect(progress)
+
+        def finished(res):
+            if self.task is t:
+                self.task = None
+            done(res)
+        t.sig.done.connect(finished)
+        QThreadPool.globalInstance().start(t)
+
+    def busy(self) -> bool:
+        return self.task is not None
+
+
+# ------------------------------------------------------------------ install zips
+class InstallDialog(_Window):
+    STATE = {zipinstall.NEW: ("Not installed", None), zipinstall.INSTALLED: ("Installed", GOOD),
+             zipinstall.PARTLY: ("Partly installed", WARN), zipinstall.CHANGED: ("Another version is installed", WARN)}
+
+    def __init__(self, win, paths=(), roots=None):
+        super().__init__(win, "Install downloaded zips", 980, 620)
+        self.roots = roots if roots is not None else win.daz_library_roots()
+        self.packages: list = []
+        self.installed: list = []            # records made while this window was open
+        lay = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs)
+        page = QWidget()
+        v = QVBoxLayout(page)
+        top = QHBoxLayout()
+        self.b_downloads = QPushButton("Look in a folder...")
+        self.b_downloads.setToolTip("Lists every zip in your Downloads folder and shows which are installed already")
+        self.b_downloads.clicked.connect(self.pick_folder)
+        self.b_add = QPushButton("Add zip files...")
+        self.b_add.clicked.connect(self.pick_files)
+        top.addWidget(self.b_downloads)
+        top.addWidget(self.b_add)
+        self.hide_done = QCheckBox("Hide what is installed already")
+        self.hide_done.setChecked(True)
+        self.hide_done.toggled.connect(self.fill)
+        top.addWidget(self.hide_done)
+        top.addStretch(1)
+        top.addWidget(QLabel("Install into"))
+        self.root_combo = QComboBox()
+        for r in self.roots:
+            self.root_combo.addItem(r, r)
+        self.root_combo.setCurrentIndex(max(0, self.root_combo.findData(win.settings.get("install_root"))))
+        self.root_combo.setMinimumWidth(240)
+        top.addWidget(self.root_combo)
+        v.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Product", "Status", "Files", "Size", "Zip file"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for i, w in ((1, 210), (2, 70), (3, 80), (4, 230)):
+            self.tree.setColumnWidth(i, w)
+        self.tree.itemChanged.connect(lambda *_a: self._count())
+        v.addWidget(self.tree, 1)
+        self.replace = QCheckBox("Replace files that are different from the ones in the zip "
+                                 "(the old files are kept, so Undo brings them back)")
+        v.addWidget(self.replace)
+        self.info = QLabel("Drop zip files here, or look in your Downloads folder. DAZ products go into the "
+                           "library; textures and models go into your AssetLoom downloads folder. The zips stay "
+                           "where they are.")
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        v.addWidget(self.bar)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.b_stop = QPushButton("Stop")
+        self.b_stop.clicked.connect(self.stop)
+        self.b_stop.hide()
+        self.b_go = QPushButton("Install")
+        self.b_go.clicked.connect(self.install)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for b in (self.b_stop, self.b_go, close):
+            row.addWidget(b)
+        v.addLayout(row)
+        self.tabs.addTab(page, "Install")
+        page = QWidget()
+        v = QVBoxLayout(page)
+        self.history = QTreeWidget()
+        self.history.setHeaderLabels(["Product", "When", "Files added", "Library"])
+        self.history.setRootIsDecorated(False)
+        self.history.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.history.setColumnWidth(1, 140)
+        self.history.setColumnWidth(3, 300)
+        v.addWidget(self.history, 1)
+        self.b_undo = QPushButton("Undo this install (files go to the Recycle Bin)")
+        self.b_undo.clicked.connect(self.undo)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.b_undo)
+        v.addLayout(row)
+        self.tabs.addTab(page, "Installed with AssetLoom")
+        self.setAcceptDrops(True)
+        self._fill_history()
+        self._count()
+        if paths:
+            self.load(list(paths))
+
+    # finding zips
+    def dragEnterEvent(self, e):
+        if dropped_archives(e.mimeData()) and not self.busy():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.load(dropped_archives(e.mimeData()))
+
+    def pick_files(self):
+        got, _ = QFileDialog.getOpenFileNames(self, "Choose zip files", self._start_dir(),
+                                              "Downloads (*.zip *.rar *.7z)")
+        if got:
+            self.load(got)
+
+    def _start_dir(self):
+        return self.win.settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    def pick_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Folder with downloaded zips", self._start_dir())
+        if not d:
+            return
+        self.win.settings["install_from"] = d
+        config.save(self.win.settings)
+        got = zipinstall.find_archives(d)
+        if got:
+            self.load(got)
+        else:
+            self.info.setText("No zip files in %s." % d)
+
+    def load(self, paths):
+        """Read the zips in the background and list them with their status."""
+        if self.busy():
+            return
+        have = {os.path.normcase(p.path) for p in self.packages}
+        paths = [p for p in paths if os.path.normcase(p) not in have]
+        if not paths:
+            return
+        roots = list(self.roots)
+        other = self.win.settings.get("downloads_dir") or ""
+
+        def work(task):
+            folders, out = zipinstall.Folders(), []
+            for i, p in enumerate(paths):
+                if task.stop:
+                    break
+                pkg = zipinstall.read_zip(p)
+                if pkg.kind != "bad":
+                    zipinstall.compare(pkg, roots if pkg.kind == "daz" else [other], folders)
+                out.append(pkg)
+                task.sig.progress.emit(i + 1, len(paths))
+            return out
+        self._working("Reading %s..." % plural(len(paths), "zip file"))
+        self.run(work, self._loaded, self._progress)
+
+    def _loaded(self, res):
+        self._idle()
+        if isinstance(res, Exception):
+            self.info.setText("Could not read the zips: %s" % res)
+            return
+        self.packages += res
+        self.fill()
+        tally = {k: sum(1 for p in self.packages if p.kind != "bad" and p.status == k) for k in self.STATE}
+        bad = sum(1 for p in self.packages if p.kind == "bad")
+        bits = [plural(len(self.packages), "file"), "%d not installed" % tally[zipinstall.NEW],
+                "%d installed" % tally[zipinstall.INSTALLED]]
+        if tally[zipinstall.PARTLY] + tally[zipinstall.CHANGED]:
+            bits.append("%d partly or another version" % (tally[zipinstall.PARTLY] + tally[zipinstall.CHANGED]))
+        if bad:
+            bits.append("%d can't be used" % bad)
+        self.info.setText(", ".join(bits) + ". Tick what you want and press Install.")
+
+    def fill(self):
+        ticked = {id(p) for p in self._ticked()}
+        shown = {id(it.data(0, Qt.UserRole)) for it in self._rows()}
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for p in self.packages:
+            if p.kind != "bad" and p.status == zipinstall.INSTALLED and self.hide_done.isChecked():
+                continue
+            text, color = (p.problem, BAD) if p.kind == "bad" else self.STATE[p.status]
+            if p.kind != "bad" and p.status == zipinstall.PARTLY:
+                text += " (%d of %d files)" % (p.have, len(p.entries))
+            it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
+                                  size_text(p.size) if p.entries else "", os.path.basename(p.path)])
+            it.setData(0, Qt.UserRole, p)
+            it.setToolTip(4, p.path)
+            tip = text
+            if p.kind == "other":
+                tip = "Not DAZ content: goes into your AssetLoom downloads folder"
+                it.setText(1, text + " (textures / models)")
+            elif p.found_in:
+                tip += "\nin " + p.found_in
+            it.setToolTip(1, tip)
+            if color is not None:
+                it.setForeground(1, color)
+            if p.kind != "bad":
+                on = id(p) in ticked if id(p) in shown else p.status == zipinstall.NEW and len(self.packages) <= 10
+                it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+            self.tree.addTopLevelItem(it)
+        self.tree.blockSignals(False)
+        self._count()
+
+    def _rows(self):
+        return [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+
+    def _ticked(self):
+        return [it.data(0, Qt.UserRole) for it in self._rows() if it.checkState(0) == Qt.Checked]
+
+    def _count(self):
+        n = len(self._ticked())
+        self.b_go.setText("Install %s" % plural(n, "product") if n else "Install")
+        self.b_go.setEnabled(bool(n) and not self.busy())
+
+    # working
+    def _working(self, text):
+        self.info.setText(text)
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        self.b_stop.show()
+        for b in (self.b_go, self.b_add, self.b_downloads, self.b_undo, self.root_combo, self.replace):
+            b.setEnabled(False)
+
+    def _idle(self):
+        self.bar.hide()
+        self.b_stop.hide()
+        for b in (self.b_add, self.b_downloads, self.b_undo, self.root_combo, self.replace):
+            b.setEnabled(True)
+        self._count()
+
+    def _progress(self, i, n):
+        self.bar.setRange(0, n)
+        self.bar.setValue(i)
+
+    def stop(self):
+        if self.task:
+            self.task.stop = True
+            self.info.setText("Stopping...")
+
+    def install(self):
+        todo = self._ticked()
+        root = self.root_combo.currentData()
+        if any(p.kind == "daz" for p in todo) and not root:
+            QMessageBox.information(self, APP_NAME, "No DAZ content library is known yet. Use File > Find DAZ "
+                                    "content libraries first.")
+            return
+        if root:
+            self.win.settings["install_root"] = root
+            config.save(self.win.settings)
+        other, replace = self.win.settings["downloads_dir"], self.replace.isChecked()
+        total = sum(p.size for p in todo) or 1
+
+        def work(task):
+            done, failed, before = [], [], 0
+            for p in todo:
+                if task.stop:
+                    break
+                try:
+                    rec = zipinstall.install(
+                        p, root if p.kind == "daz" else other, replace,
+                        progress=lambda f, b=before, s=p.size: task.sig.progress.emit(
+                            int(1000 * (b + f * s) / total), 1000),
+                        cancelled=lambda: task.stop)
+                    done.append((p, rec))
+                except zipinstall.Cancelled:
+                    break
+                except (zipinstall.InstallError, OSError) as exc:
+                    failed.append((p, str(exc)))
+                before += p.size
+            return done, failed, task.stop
+        self._working("Installing %s..." % plural(len(todo), "product"))
+        self.run(work, self._installed, self._progress)
+
+    def _installed(self, res):
+        if isinstance(res, Exception):
+            self._idle()
+            self.info.setText("Installing failed: %s" % res)
+            return
+        done, failed, stopped = res
+        kept = 0
+        for p, rec in done:
+            self.installed.append(rec)
+            kept += len(rec["kept"])
+            p.status = zipinstall.CHANGED if rec["kept"] else zipinstall.INSTALLED
+            p.have, p.found_in = len(p.entries), rec["root"]
+        for p, why in failed:
+            p.kind, p.problem = "bad", why
+        self._idle()
+        self.fill()
+        self._fill_history()
+        text = "Installed %s." % plural(len(done), "product")
+        if kept:
+            text += (" %s kept because your version is different; tick Replace and install again to use the ones "
+                     "from the zip." % ("1 file was" if kept == 1 else "%d files were" % kept))
+        if failed:
+            text += " %s could not be installed: see the list." % plural(len(failed), "product")
+        if stopped:
+            text += " Stopped; the product that was being installed was taken out again."
+        self.info.setText(text)
+        if done:
+            self.win.after_install([rec for _p, rec in done])
+
+    # history
+    def _fill_history(self):
+        self.history.clear()
+        for rec in zipinstall.installs():
+            it = QTreeWidgetItem([rec["name"], time.strftime("%Y-%m-%d %H:%M", time.localtime(rec["time"])),
+                                  "{:,}".format(len(rec["created"])), rec["root"]])
+            it.setData(0, Qt.UserRole, rec)
+            it.setToolTip(0, rec["zip"])
+            if not rec.get("done"):
+                it.setText(1, "interrupted")
+                it.setForeground(1, WARN)
+            self.history.addTopLevelItem(it)
+
+    def undo(self):
+        it = self.history.currentItem()
+        if it is None or self.busy():
+            return
+        rec = it.data(0, Qt.UserRole)
+        if QMessageBox.question(self, APP_NAME, "Take \"%s\" out of the library?\n\n%s it added go to the Recycle "
+                                "Bin. Files you changed since, or that a later install also uses, stay." % (
+                                    rec["name"], plural(len(rec["created"]), "file"))) != QMessageBox.Yes:
+            return
+        self._working("Removing %s..." % rec["name"])
+        self.b_stop.hide()
+        self.run(lambda _t: zipinstall.undo(rec), lambda res: self._undone(rec, res))
+
+    def _undone(self, rec, res):
+        self._idle()
+        self._fill_history()
+        if isinstance(res, Exception):
+            QMessageBox.warning(self, APP_NAME, "Could not undo it completely: %s" % res)
+            return
+        text = "%s removed" % plural(res["removed"], "file")
+        if res["restored"]:
+            text += ", %d older put back" % res["restored"]
+        if res["left"]:
+            text += ", %d left in place" % len(res["left"])
+        self.win.statusBar().showMessage(text, 8000)
+        for p in self.packages:
+            if os.path.normcase(p.path) == os.path.normcase(rec["zip"]):
+                p.status, p.have = zipinstall.NEW, 0
+        self.fill()
+        self.win.after_install([rec], show=False)
+
+    def closeEvent(self, e):
+        if self.busy() and self.b_stop.isVisible() and self.tabs.currentIndex() == 0 and self.task:
+            self.task.stop = True
+        super().closeEvent(e)
+
+
+def dropped_archives(mime) -> list[str]:
+    if not mime.hasUrls():
+        return []
+    return [u.toLocalFile() for u in mime.urls()
+            if u.isLocalFile() and u.toLocalFile().lower().endswith(zipinstall.ARCHIVES)]
+
+
+# ------------------------------------------------------------------ what a scene uses
+class SceneDialog(_Window):
+    def __init__(self, win, paths=()):
+        super().__init__(win, "What does this scene use?", 900, 640)
+        self.paths: list[str] = []
+        self.uses: list = []
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        b = QPushButton("Open scenes...")
+        b.clicked.connect(self.pick)
+        top.addWidget(b)
+        self.scene_label = QLabel("Choose one or more saved DAZ scenes (.duf). They are only read, not changed.")
+        self.scene_label.setWordWrap(True)
+        top.addWidget(self.scene_label, 1)
+        lay.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Product", "By", "Files used", "Status"])
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.setColumnWidth(1, 190)
+        self.tree.setColumnWidth(3, 190)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        self.tree.itemDoubleClicked.connect(self._open_item)
+        lay.addWidget(self.tree, 1)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        row = QHBoxLayout()
+        self.b_coll = QPushButton("Make a collection of these items...")
+        self.b_coll.setToolTip("Keeps everything this scene uses together in the sidebar")
+        self.b_coll.clicked.connect(self.make_collection)
+        self.b_copy = QPushButton("Copy product list")
+        self.b_copy.setToolTip("For the credits of a render, or to rebuild the scene on another computer")
+        self.b_copy.clicked.connect(self.copy)
+        row.addWidget(self.b_coll)
+        row.addWidget(self.b_copy)
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self._buttons()
+        if paths:
+            self.load(list(paths))
+
+    def _buttons(self):
+        self.b_copy.setEnabled(bool(self.uses))
+        self.b_coll.setEnabled(any(u.items for u in self.uses))
+
+    def pick(self):
+        start = self.win.settings.get("scenes_dir") or next(iter(self.win.daz_library_roots()), "")
+        got, _ = QFileDialog.getOpenFileNames(self, "Choose DAZ scenes", start, "DAZ files (*.duf)")
+        if got:
+            self.win.settings["scenes_dir"] = os.path.dirname(got[0])
+            config.save(self.win.settings)
+            self.load(got)
+
+    def load(self, paths):
+        if self.busy():
+            return
+        self.paths = paths
+        self.scene_label.setText("Reading %s..." % plural(len(paths), "scene"))
+        roots, vaults = self.win.missing_roots(), self.win.morph_vaults()
+
+        def work(task):
+            from ..morphpacks import Parked
+            index = Index(config.DB_PATH)
+            try:
+                res = missing.Resolver(roots)
+                parked = Parked(vaults)
+                return sceneuse.merge([sceneuse.read_scene(index, p, res, parked) for p in paths])
+            finally:
+                index.conn.close()
+        self.run(work, self._loaded)
+
+    def _loaded(self, res):
+        names = ", ".join(os.path.splitext(os.path.basename(p))[0] for p in self.paths[:4])
+        if len(self.paths) > 4:
+            names += " and %d more" % (len(self.paths) - 4)
+        self.scene_label.setText("<b>%s</b>" % html.escape(names))
+        if isinstance(res, Exception):
+            self.info.setText("Could not read it: %s" % res)
+            return
+        self.uses = res
+        self.tree.clear()
+        for u in res:
+            state, color = "Installed", GOOD
+            if u.missing:
+                state, color = "%s missing" % plural(len(u.missing), "file"), BAD
+            elif u.parked:
+                state, color = "In a parked morph pack", WARN
+            it = QTreeWidgetItem([u.product, u.vendor, "{:,}".format(len(u.files)), state])
+            it.setForeground(3, color)
+            it.setData(0, Qt.UserRole, u)
+            for r in self.win.index.get_many(u.items[:40]):
+                c = QTreeWidgetItem([r.name, "", "", r.subtype])
+                c.setData(0, Qt.UserRole + 1, r.id)
+                c.setToolTip(0, r.primary_path)
+                c.setForeground(3, DIM)
+                it.addChild(c)
+            for f in u.missing[:60]:
+                c = QTreeWidgetItem([f, "", "", "missing"])
+                c.setForeground(3, BAD)
+                it.addChild(c)
+            self.tree.addTopLevelItem(it)
+        gone = [u for u in res if u.missing]
+        n = sum(1 for u in res if u.product != "Other files")
+        text = "Uses %s." % plural(n, "product")
+        if gone:
+            text += (" %s missing files: right-click one to search the stores for it."
+                     % ("1 has" if len(gone) == 1 else "%d have" % len(gone)))
+        elif res:
+            text += " Everything it needs is installed."
+        else:
+            text = "This file doesn't use any other files."
+        self.info.setText(text)
+        self._buttons()
+
+    def _open_item(self, it, _col=0):
+        aid = it.data(0, Qt.UserRole + 1)
+        if aid:
+            self.win.reveal_asset(aid)
+
+    def _menu(self, pos):
+        it = self.tree.itemAt(pos)
+        if it is None:
+            return
+        menu = QMenu(self)
+        aid = it.data(0, Qt.UserRole + 1)
+        u = it.data(0, Qt.UserRole) or (it.parent().data(0, Qt.UserRole) if it.parent() else None)
+        if aid:
+            menu.addAction("Show in library", lambda: self.win.reveal_asset(aid))
+        if u is not None:
+            if u.known:
+                menu.addAction("Show the whole product", lambda: self.win.search.setText(
+                    'product:"%s"' % u.product.replace('"', "")))
+            menu.addAction("Copy name", lambda: QApplication.clipboard().setText(u.product))
+            if u.missing and u.product != "Other files":
+                menu.addAction("Copy missing files", lambda: QApplication.clipboard().setText("\n".join(u.missing)))
+                sm = menu.addMenu("Search for it at")
+                for name, where in missing.stores(self.win.settings):
+                    sm.addAction(name, lambda w=where: QDesktopServices.openUrl(
+                        QUrl(missing.search_url(w, u.product, u.vendor))))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def make_collection(self):
+        ids = list(dict.fromkeys(i for u in self.uses for i in u.items))
+        name = os.path.splitext(os.path.basename(self.paths[0]))[0] if self.paths else ""
+        name, ok = QInputDialog.getText(self, "Make a collection", "Collection name:", text=name)
+        if not (ok and name.strip()):
+            return
+        cid = self.win.index.add_collection(name)
+        self.win.index.add_to_collection(cid, ids)
+        self.win.reload_sidebar()
+        self.info.setText("%s are now in the collection \"%s\"." % (plural(len(ids), "item"), name.strip()))
+
+    def copy(self):
+        QApplication.clipboard().setText(sceneuse.as_text(self.uses))
+        self.info.setText("Product list copied.")
+
+
+# ------------------------------------------------------------------ do I own this?
+class OwnedDialog(_Window):
+    TEXT = {owned.OWNED: ("You have it", GOOD), owned.SIMILAR: ("Something like it", WARN),
+            owned.NEW: ("Not in your library", DIM)}
+
+    def __init__(self, win, text=""):
+        super().__init__(win, "Do I already own this?", 860, 600)
+        self.checker = None
+        lay = QVBoxLayout(self)
+        lab = QLabel("Paste product names or store links, one per line: a single product or a whole wishlist. "
+                     "Links are not opened; AssetLoom reads the name in them.")
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        split = QSplitter(Qt.Vertical)
+        self.edit = QPlainTextEdit(text)
+        split.addWidget(self.edit)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Product", "Answer", "Store", "Items"])
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.setColumnWidth(1, 200)
+        self.tree.itemDoubleClicked.connect(self._open)
+        split.addWidget(self.tree)
+        split.setSizes([170, 380])
+        lay.addWidget(split, 1)
+        self.info = QLabel("Only products installed in your libraries are known, not purchases you never installed.")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.b_check = QPushButton("Check")
+        self.b_check.setDefault(True)
+        self.b_check.clicked.connect(self.check)
+        row.addWidget(self.b_check)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        if text.strip():
+            self.check()
+
+    def check(self):
+        text = self.edit.toPlainText()
+        if not text.strip() or self.busy():
+            return
+        self.b_check.setEnabled(False)
+        have = self.checker
+
+        def work(_task):
+            chk = have
+            if chk is None:
+                index = Index(config.DB_PATH)
+                try:
+                    chk = owned.Checker(index)
+                finally:
+                    index.conn.close()
+            return chk, chk.check_text(text)
+        self.run(work, self._done)
+
+    def _done(self, res):
+        self.b_check.setEnabled(True)
+        if isinstance(res, Exception):
+            self.info.setText("Could not check: %s" % res)
+            return
+        self.checker, answers = res
+        self.tree.clear()
+        for a in answers:
+            text, color = self.TEXT[a.state]
+            it = QTreeWidgetItem([a.name, text, "", ""])
+            it.setForeground(1, color)
+            it.setToolTip(0, a.text)
+            for name, store, _sku, n, _score in a.matches:
+                c = QTreeWidgetItem([name, "", store, "{:,}".format(n)])
+                c.setData(0, Qt.UserRole, name)
+                c.setToolTip(0, "Double-click to show it in the library")
+                it.addChild(c)
+            if a.note:
+                it.addChild(QTreeWidgetItem([a.note]))
+            self.tree.addTopLevelItem(it)
+            it.setExpanded(a.state != owned.NEW)
+        n = {k: sum(1 for a in answers if a.state == k) for k in self.TEXT}
+        self.info.setText("%d in your library, %d similar, %d not found. Purchases you never installed are not "
+                          "known here." % (n[owned.OWNED], n[owned.SIMILAR], n[owned.NEW]))
+
+    def _open(self, it, _col=0):
+        name = it.data(0, Qt.UserRole)
+        if name:
+            self.win.search.setText('product:"%s"' % name.replace('"', ""))
+
+
+# ------------------------------------------------------------------ backups
+class BackupDialog(_Window):
+    def __init__(self, win):
+        super().__init__(win, "Backups of tags, ratings and collections", 720, 480)
+        lay = QVBoxLayout(self)
+        lab = QLabel("AssetLoom saves your favorites, ratings, tags, collections and saved searches once a day "
+                     "when they changed. Your asset files are not in these backups.")
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(lambda *_a: self._show())
+        lay.addWidget(self.list, 1)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        row = QHBoxLayout()
+        for text, fn in (("Back up now", self.make), ("Save a copy as...", self.save_as),
+                         ("Open a backup file...", self.open_file)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        self.b_add = QPushButton("Add what is missing")
+        self.b_add.setToolTip("Keeps everything you have now and adds what the backup has on top")
+        self.b_add.clicked.connect(lambda: self.restore(False))
+        self.b_replace = QPushButton("Go back to this backup")
+        self.b_replace.setToolTip("Makes tags, ratings and collections exactly as they were then")
+        self.b_replace.clicked.connect(lambda: self.restore(True))
+        row.addWidget(self.b_add)
+        row.addWidget(self.b_replace)
+        lay.addLayout(row)
+        self.state = None
+        self.fill()
+
+    def fill(self, pick=""):
+        self.list.clear()
+        kinds = {"auto": "automatic", "manual": "made by you", "before-restore": "made before a restore"}
+        for f in backup.files():
+            kind = next((v for k, v in kinds.items() if "-%s-" % k in os.path.basename(f)), "")
+            it = QListWidgetItem("%s   (%s)" % (time.strftime("%A %d %B %Y, %H:%M", time.localtime(
+                os.path.getmtime(f))), kind))
+            it.setData(Qt.UserRole, f)
+            self.list.addItem(it)
+            if f == pick:
+                self.list.setCurrentItem(it)
+        if self.list.currentItem() is None and self.list.count():
+            self.list.setCurrentRow(0)
+        self._show()
+
+    def _show(self):
+        it = self.list.currentItem()
+        self.state = None
+        text = "No backups yet."
+        if it is not None:
+            try:
+                self.state = backup.read(it.data(Qt.UserRole))
+                s = backup.summary(self.state)
+                text = "%d favorites, %d rated, %d tagged, %s, %s" % (
+                    s["favorites"], s["rated"], s["tagged"], plural(s["collections"], "collection"),
+                    plural(s["searches"], "saved search", "saved searches"))
+            except ValueError as exc:
+                text = str(exc)
+        self.info.setText(text)
+        self.b_add.setEnabled(self.state is not None)
+        self.b_replace.setEnabled(self.state is not None)
+
+    def make(self):
+        self.fill(backup.write(self.win.index))
+
+    def save_as(self):
+        p, _ = QFileDialog.getSaveFileName(self, "Save a backup", "AssetLoom backup %s.json.gz" % time.strftime(
+            "%Y-%m-%d"), "AssetLoom backup (*.json.gz)")
+        if p:
+            import shutil
+            made = backup.write(self.win.index)
+            shutil.copyfile(made, p)
+            self.fill(made)
+
+    def open_file(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Open a backup", "", "AssetLoom backup (*.json.gz)")
+        if p:
+            it = QListWidgetItem(p)
+            it.setData(Qt.UserRole, p)
+            self.list.insertItem(0, it)
+            self.list.setCurrentItem(it)
+
+    def restore(self, replace: bool):
+        if self.state is None:
+            return
+        if replace and QMessageBox.question(
+                self, APP_NAME, "Go back to this backup? Tags, ratings, favorites, collections and saved searches "
+                "you made since then are removed.\n\nA backup of how it is now is made first.") != QMessageBox.Yes:
+            return
+        state = self.state
+        backup.write(self.win.index, "before-restore")
+        res = backup.restore(self.win.index, state, replace)
+        self.fill()
+        text = "Restored %s and %s." % (plural(res["assets"], "item"), plural(res["collections"], "collection"))
+        if res["unmatched"]:
+            text += (" %s in the backup are not in the library now. If a folder is missing, add it, let it scan and "
+                     "restore again." % plural(res["unmatched"], "item"))
+        self.info.setText(text)
+        self.win.user_data_changed()
