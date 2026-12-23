@@ -6,7 +6,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.10.1: dress the character in Blender, and a faster library
 
-- **Send clothing or hair to Blender and the character wears it.** With a DAZ character in the Blender scene, *Send to Blender* puts a clothing item on it: it follows the poses and the body sliders the character has in Blender. Select a character first when the scene has more than one. Clothing made for another figure is imported next to it, and AssetLoom says so. Body changes that were made in DAZ Studio and have no slider in Blender are not followed: dress the character in DAZ Studio for those.
+- **Send clothing or hair to Blender and the character wears it.** With a DAZ character in the Blender scene, *Send to Blender* puts a clothing item on it: it follows the poses and the body sliders the character has in Blender. Select a character first when the scene has more than one. Clothing made for another figure is imported next to it, and AssetLoom says so. A body shape that was made in DAZ Studio, without a slider in Blender, is worked out from the figure's own file, and the clothing is fitted to it. For merged geografts and HD bodies that isn't possible: dress the character in DAZ Studio for those.
 - **Poses, expressions, shapes and materials** go on the character in the scene with *Send to Blender* too.
 - Fixed: a material for one part, such as the lips, took the materials of all other parts away. It also goes on the right mesh now when clothing and body have a surface with the same name.
 - Tested with the real Diffeomorphic 5.3 in Blender 5.3, on a small test figure. **Reinstall the Blender add-on (now 0.6.0).**

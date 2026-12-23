@@ -139,8 +139,20 @@ def find_rig(context, name=""):
     return rigs[0] if rigs else None
 
 
+def _figure_file(ob):
+    """The .dsf in the DAZ library an imported object comes from, or ""."""
+    try:
+        return sys.modules[diffeo().__name__ + ".utils"].dazRna(ob).DazUrl.split("#")[0].lower()
+    except (AttributeError, KeyError):
+        return ""
+
+
 def main_mesh(rig):
+    """The character's body. Hair and clothing can have more vertices than the body, so the mesh
+    from the character's own file comes first."""
     kids = [o for o in (rig.children if rig else []) if o.type == "MESH"]
+    own = _figure_file(rig) if rig else ""
+    kids = [o for o in kids if own and _figure_file(o) == own] or kids
     return max(kids, key=lambda o: len(o.data.vertices)) if kids else None
 
 
@@ -334,6 +346,67 @@ def _body_keys(mesh):
     return [k.name for k in keys.key_blocks if k != keys.reference_key] if keys else []
 
 
+def _original_shape(rig, count):
+    """The figure's own vertices, before any morph, from its file in the DAZ library; None when the
+    file isn't found or the mesh was changed since (geografts merged, another resolution)."""
+    from urllib.parse import unquote
+    mod = diffeo()
+    try:
+        utils = sys.modules[mod.__name__ + ".utils"]
+        url = unquote(utils.dazRna(rig).DazUrl).split("#")[0].lstrip("/")
+        for folder in mod.get_global_setting("contentDirs") or []:
+            path = os.path.join(folder, *url.split("/"))
+            if url and os.path.isfile(path):
+                for g in _read_duf(path).get("geometry_library") or ():
+                    v = g.get("vertices") or {}
+                    if v.get("count") == count == len(v.get("values") or ()):
+                        return [utils.d2b(x) for x in v["values"]]
+                return None
+    except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _fit_to_shape(rig, body, meshes):
+    """A character from DAZ Studio often has its body shape in the mesh itself, without a slider,
+    and clothing arrives in the size of the figure's original shape. Moves each clothing vertex the
+    way the skin nearest to it differs from the original. Returns True when it changed the
+    clothing, False when there was nothing to do, None when the original shape isn't known."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    from mathutils.geometry import barycentric_transform
+    keys = body.data.shape_keys
+    now = [v.co.copy() for v in (keys.reference_key.data if keys else body.data.vertices)]
+    was = _original_shape(rig, len(now))
+    if was is None:
+        return None
+    if max((a - b).length for a, b in zip(now, was)) < 0.0005 * max(1e-9, max(v.length for v in was)):
+        return False
+    tris = []
+    for p in body.data.polygons:
+        v = p.vertices
+        tris += [(v[0], v[i], v[i + 1]) for i in range(1, len(v) - 1)]
+    tree = BVHTree.FromPolygons(was, tris, all_triangles=True)
+    for ob in meshes:
+        okeys = ob.data.shape_keys
+        base = [v.co.copy() for v in (okeys.reference_key.data if okeys else ob.data.vertices)]
+        move = []
+        for co in base:
+            at, _normal, tri, _dist = tree.find_nearest(co)
+            if tri is None:
+                move.append(Vector((0, 0, 0)))
+                continue
+            a, b, c = tris[tri]
+            move.append(barycentric_transform(at, was[a], was[b], was[c], now[a], now[b], now[c]) - at)
+        for block in (okeys.key_blocks if okeys else ()):
+            for v, m in zip(block.data, move):
+                v.co += m
+        for v, co, m in zip(ob.data.vertices, base, move):
+            v.co = co + m
+        ob.data.update()
+    return True
+
+
 def wear(context, rig, new):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -368,7 +441,9 @@ def wear(context, rig, new):
                 r.matrix_parent_inverse.identity()
                 r.matrix_basis.identity()
         context.view_layer.update()
-        shapes = _body_keys(body)
+        shapes, fitted = _body_keys(body), None
+        if body is not None:
+            fitted = _fit_to_shape(rig, body, meshes)
         if shapes:
             _activate(context, body)
             for o in meshes:
@@ -391,9 +466,11 @@ def wear(context, rig, new):
     context.view_layer.update()
     msg = "%s is on %s and follows its poses" % (names[0] if len(names) == 1 else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
-    if not shapes:
-        note = " The character has no morphs in Blender: if its body shape was changed in DAZ Studio, dress it " \
-               "there and send the scene for a perfect fit."
+    if fitted:
+        note = " It was fitted to the character's own body shape." + note
+    elif fitted is None:
+        note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
+                "dress it in DAZ Studio and send the scene then."
     return {"worn": True, "message": msg + note, "meshes": names, "keys": keys}
 
 

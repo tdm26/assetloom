@@ -112,4 +112,26 @@ assert look(shirt) == cloth
 dt.send(P["both"], C)
 now = look(body)
 assert now[0].startswith("Body") and now[1].startswith("Head"), now
+
+# a character whose body shape was made in DAZ Studio and has no slider in Blender
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+msg = dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o != body][0]
+plain = width(shirt)
+assert "fitted" not in msg and "compared" not in msg, msg
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+for v in body.data.vertices:
+    v.co.x *= 1.5
+msg = dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o != body][0]
+assert "fitted to the character's own body shape" in msg, msg
+assert width(shirt) > width(body) and width(shirt) > plain * 1.4, (width(shirt), width(body), plain)
+shirt.data.vertices.add(500)                      # dense hair or clothing is not taken for the body
+assert len(shirt.data.vertices) > len(body.data.vertices) and dt.main_mesh(rig) == body
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
