@@ -70,6 +70,7 @@ class InstallDialog(_Window):
         super().__init__(win, "Install downloads", 1100, 680)
         self.roots = roots if roots is not None else win.install_libraries()
         self.wanted = win.missing_file_paths()
+        win.items_completed.connect(self._completed)
         self.packages: list = []
         self.installed: list = []            # records made while this window was open
         self.fresh: set = set()              # what was installed just now stays in the list
@@ -550,6 +551,15 @@ class InstallDialog(_Window):
         if new:
             self.b_show.show()
             self.win.after_install(new)
+
+    def _completed(self, n: int):
+        """Items in the library that were waiting for what was just installed."""
+        if self.isVisible() and self.installed:
+            self.done_items = getattr(self, "done_items", 0) + n
+            said = "<span style='color:#7ec87e'>%s in your library that missed files %s complete now.</span>" % (
+                plural(self.done_items, "item"), "is" if self.done_items == 1 else "are")
+            text = self.info.text().split("<br><span")[0]
+            self.info.setText(text + "<br>" + said)
 
     def _note(self, p, rec, why="") -> str:
         """What to know and do about one download, or '' when all went well."""

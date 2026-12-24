@@ -406,7 +406,7 @@ def test_reasons_say_what_to_do():
 
 @pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
 def test_install_window_shows_each_download(home, monkeypatch):
-    from PySide6.QtCore import QEventLoop, Qt, QTimer
+    from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
     from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
     from assetloom.ui.workflow import InstallDialog
     app = QApplication.instance() or QApplication([])
@@ -417,6 +417,7 @@ def test_install_window_shows_each_download(home, monkeypatch):
     _zip(home / "dl" / "Shoes.zip", {"data/V/Shoes/a.dsf": "s"})
 
     class Win(QWidget):
+        items_completed = Signal(int)
         settings = {"install_from": str(home / "dl"), "downloads_dir": str(home / "other")}
         shown = []
 
@@ -460,6 +461,12 @@ def test_install_window_shows_each_download(home, monkeypatch):
     assert "1 not" in dlg.info.text() and "Broken" in dlg.result.toPlainText()
     assert "Coat" not in dlg.result.toPlainText()        # nothing to say about what went well
     assert len(win.shown) == 2 and (root / "data/V/Coat/a.dsf").exists()
+    dlg.isVisible = lambda: True
+    before = dlg.info.text()
+    win.items_completed.emit(3)             # items that were waiting for these files, found a moment later
+    win.items_completed.emit(1)
+    assert dlg.info.text().startswith(before) and dlg.info.text().count("complete now") == 1
+    assert "4 items in your library" in dlg.info.text()
     bad = next(p for p in dlg.packages if p.failed)
     assert bad.kind == "packed"             # it can be ticked and tried again
     dlg.close()

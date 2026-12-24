@@ -240,6 +240,47 @@ for i in flagged:
     w.model.missing_ids.add(i)
 recheck(w); wait(1.5)
 assert w.model.missing_ids == flagged and not w.done_label.isVisible()
+# only some files came in: the quick look reads just the items that wait for them, others stay flagged
+M.missing.store(ix, [(i, {"missing": ["data/V/P%d/x.dsf" % n], "refs": 1, "needs": [
+    {"vendor": "V", "product": "P%d" % n, "kind": "product files", "files": ["data/V/P%d/x.dsf" % n]}]}, 1)
+    for n, i in enumerate(sorted(flagged))])
+(root / "data/V/P1").mkdir(parents=True, exist_ok=True); (root / "data/V/P1/x.dsf").write_bytes(b"x")
+res = M.missing.Resolver([str(root)])
+assert [i for i, _p in M.missing.with_arrived_files(w.index, res)] == [sorted(flagged)[1]]
+assert M.missing.with_arrived_files(w.index, res, lambda: True) == []
+# files that come in while a check runs: that check is stopped, and a new look follows
+class Slow(M.MissingWorker):
+    def run(self):
+        while not self._stop:
+            time.sleep(0.01)
+w.missing_worker = slow = Slow([], []); slow.start()
+kinds = []
+begin = M.MainWindow._start_look
+M.MainWindow._start_look = lambda s, quick: (kinds.append(quick), begin(s, quick))
+recheck(w); recheck(w); wait(1.5)
+assert slow._stop and kinds == [True, False], kinds
+M.MainWindow._start_look = begin
+# a check the user asked for is not stopped
+w.missing_worker = slow = Slow([], []); slow.asked = True; slow.start()
+recheck(w); wait(0.5)
+assert not slow._stop and w._look_again
+slow.stop(); wait(1.5)
+assert not w._look_again
+# the open list of products is shown again without what came in
+calls = []
+show = M.MainWindow.show_wanted_products
+M.MainWindow.show_wanted_products = lambda s, typed="", at=0: calls.append((typed, at))
+class Open(QDialog):
+    def isVisible(self): return True
+w._wanted_dlg = Open(); QTextBrowser(w._wanted_dlg)
+w._reopen_wanted(); wait()
+assert calls == [("", 0)]
+M.MainWindow.show_wanted_products = show
+w._wanted_dlg = None
+(root / "data/V/P1/x.dsf").unlink()
+M.missing.store(ix, [(i, M.missing.check_file(ix.get(i).primary_path, M.missing.Resolver([str(root)])), 1) for i in flagged])
+w.model.missing_ids |= flagged
+w.done_label.hide()
 # all items of one product at once, from "What do I need to get?"
 opened = []
 def run(dlg):
