@@ -53,6 +53,7 @@ def snapshot(index) -> dict:
         id_to_key[a] for a in index.collection_assets(c["id"]) if a in id_to_key)}
         for c in index.collections()}
     return {"assetloom_backup": VERSION, "written": time.time(), "assets": assets, "collections": colls,
+            "hidden_dirs": index.hidden_dirs(),
             "searches": {r["name"]: r["query"] for r in index.saved_searches()}}
 
 
@@ -190,6 +191,11 @@ def restore(index, state: dict, replace: bool = False) -> dict:
         cid = index.add_collection(name, c.get("color") or "#d9822b")
         index.add_to_collection(cid, [key_to_id[k] for k in c.get("items", []) if k in key_to_id])
         out["collections"] += 1
+    with index.conn:
+        if replace:
+            index.conn.execute("DELETE FROM hidden_dirs")
+        index.conn.executemany("INSERT OR IGNORE INTO hidden_dirs VALUES (?)",
+                               [(d,) for d in state.get("hidden_dirs") or []])
     have = {r["name"] for r in index.saved_searches()}
     for name, q in state["searches"].items():
         if name not in have:

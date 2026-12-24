@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS duf_cache (        -- avoids re-reading .duf over the
 CREATE TABLE IF NOT EXISTS count_cache (      -- sidebar counts, valid while "stamp" matches
     key TEXT PRIMARY KEY, stamp TEXT, value BLOB
 );
+CREATE TABLE IF NOT EXISTS hidden_dirs (      -- folders the user took out of the view: new items too
+    dir TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -453,6 +455,7 @@ class Index:
                 "files, maps, formats, exts, preview, resolution, size, mtime, meta, added) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
+            self._hide_new({x[0] for x in rows if x[0] not in old})
             had = {r[0] for r in self.conn.execute(
                 "SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))}
             if self.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()[0]:
@@ -539,8 +542,47 @@ class Index:
             for aid in asset_ids:
                 self._ensure_user(aid)
                 self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % mark, (int(on), aid))
+            if mark == "hidden" and not on:
+                self._forget_hidden_dirs(asset_ids)
             if mark == "hidden":            # product cards without the items hidden before
                 self.conn.execute("DELETE FROM count_cache WHERE key LIKE 'cards-%'")
+
+    @staticmethod
+    def _inside(d: str) -> tuple[str, list]:
+        """The condition for a folder with everything below it."""
+        sep = "\\" if "\\" in d else "/"
+        return "(dir = ? OR (dir > ? AND dir < ?))", [d, d + sep, d + chr(ord(sep) + 1)]
+
+    def hidden_dirs(self) -> list[str]:
+        return [r[0] for r in self.conn.execute("SELECT dir FROM hidden_dirs ORDER BY dir")]
+
+    def hide_dir(self, d: str) -> list[str]:
+        """Take a folder out of the view, with what gets added to it later. Returns the items it hid."""
+        cond, args = self._inside(d)
+        had = self.marked_ids("hidden")
+        ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE " + cond, args) if r[0] not in had]
+        self.set_mark(ids, "hidden", True)
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO hidden_dirs VALUES (?)", (d,))
+        return ids
+
+    def _forget_hidden_dirs(self, asset_ids) -> None:
+        """An item is back in the view: the folders around it no longer hide what is added."""
+        dirs = self.hidden_dirs()
+        for aid in asset_ids if dirs else ():
+            r = self.conn.execute("SELECT dir FROM assets WHERE id=?", (aid,)).fetchone()
+            for d in [d for d in dirs if r and (r[0] == d or r[0].startswith((d + "/", d + "\\")))]:
+                self.conn.execute("DELETE FROM hidden_dirs WHERE dir=?", (d,))
+                dirs.remove(d)
+
+    def _hide_new(self, ids) -> None:
+        """Items a scan found for the first time, in a folder the user took out of the view."""
+        for d in self.hidden_dirs() if ids else ():
+            cond, args = self._inside(d)
+            for (aid,) in self.conn.execute("SELECT id FROM assets WHERE " + cond, args).fetchall():
+                if aid in ids:
+                    self._ensure_user(aid)
+                    self.conn.execute("UPDATE user_data SET hidden=1 WHERE asset_id=?", (aid,))
 
     def marked_ids(self, mark: str) -> set:
         """Items with a mark of set_mark()."""
