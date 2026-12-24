@@ -255,7 +255,20 @@ def _folder_category(folder: str) -> tuple[int, str]:
     return len(DAZ_FOLDER_HINTS), ""
 
 
+def is_expression(path: str) -> bool:
+    """True for a pose file kept in an "Expressions" folder: DAZ gives faces the type of a pose.
+    The deepest folder that says either word decides ("Poses/Expressions", "Expressions/Poses")."""
+    for folder in reversed(os.path.dirname(path.replace("\\", "/")).lower().split("/")):
+        # (one "pose" inside a longer name is a product: "Expressions/Cowgirl Rebel Pose V1" holds faces)
+        pose = folder.strip(" !_-.") == "pose" or re.search(r"(?<![a-z])poses(?![a-z])", folder) is not None
+        if pose or "expression" in folder:
+            return not pose
+    return False
+
+
 def daz_category(path: str, duf_type: str | None) -> str:
+    if duf_type == "preset_pose" and is_expression(path):
+        return "Expression"
     if duf_type and duf_type in DAZ_TYPE_MAP:
         return DAZ_TYPE_MAP[duf_type]
     folder, slash, name = path.replace("\\", "/").lower().rpartition("/")
