@@ -1,8 +1,13 @@
-# AssetLoom 0.10.94
+# AssetLoom 0.10.95
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.95
+
+- **Clothing moves with an animation in Blender.** Give your character an animation, then press *Drape the Animation* in the *DAZ Character* part of the AssetLoom panel. dForce clothing swings and folds in every frame of the scene. It takes a few seconds for each frame, so set the scene's start and end first. Esc stops it.
+- The result is saved in a *drape* folder beside your .blend file, or in AssetLoom's folder if you haven't saved the file yet. The X beside *Drape Clothing* removes it from the character.
 
 ## New in 0.10.94
 

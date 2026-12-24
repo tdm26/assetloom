@@ -1,7 +1,11 @@
 """Lets clothing fall and fold in the pose a DAZ character has, as dForce does in DAZ Studio. Blender's own cloth
 lets a leg cut through a skirt when it moves fast, so this has a solver of its own. What it makes is a shape key,
-"Draped", on the clothing."""
+"Draped", on the clothing; for a whole animation it is a file with the points of every frame, and a Mesh Cache
+modifier that plays it."""
+import os
 import re
+import struct
+import uuid
 
 import bpy
 import numpy as np
@@ -11,6 +15,8 @@ POSES, STEPS, REST = 12, 4, 30       # poses on the way from the rest pose, step
 PULLS, LOSS = 30, 0.985               # small steps in each, and the speed that is left after one
 AIR = 0.002                          # meters between body and cloth
 GRAVITY, DT = 9.8, 1 / 30
+SWAY = 0.995                         # as LOSS, in an animation: it keeps swinging a little
+FAR = 0.03                           # meters the body may move in one step of an animation
 
 
 def is_cloth(ob):
@@ -29,16 +35,20 @@ def pieces(rig, body, active=None):
 
 
 def undo(rig):
-    """Take the draping away. Returns from how many pieces."""
-    n = 0
-    for o in rig.children_recursive:
-        keys = o.type == "MESH" and o.data.shape_keys
-        if keys and KEY in keys.key_blocks:
-            o.shape_key_remove(keys.key_blocks[KEY])
-            if len(keys.key_blocks) == 1:           # only the base is left
-                o.shape_key_clear()
-            n += 1
-    return n
+    """Take the draping away. Returns from how many pieces. The files of animations stay: another scene can use them."""
+    return sum(_undrape(o, True) for o in rig.children_recursive if o.type == "MESH")
+
+
+def _undrape(ob, clean=False):
+    keys, played = ob.data.shape_keys, ob.modifiers.get(KEY)
+    draped = keys and keys.key_blocks.get(KEY)
+    if draped:
+        ob.shape_key_remove(draped)
+        if clean and len(keys.key_blocks) == 1:     # only the base is left
+            ob.shape_key_clear()
+    if played:
+        ob.modifiers.remove(played)
+    return bool(draped or played)
 
 
 def _co(points):
@@ -83,8 +93,11 @@ def _on_the_way(context, rig, obs):
     bones = [(b, m) for b, m in bones if m != Matrix()]
     anim = rig.animation_data
     action, slot = (anim.action, getattr(anim, "action_slot", None)) if anim else (None, None)
+    nla = bool(anim and anim.use_nla)
     out = []
     try:
+        if nla:
+            anim.use_nla = False
         if action:
             anim.action = None                 # it would put the bones back
         for i in range(POSES + 1):
@@ -95,6 +108,8 @@ def _on_the_way(context, rig, obs):
     finally:
         for b, m in bones:
             b.matrix_basis = m
+        if nla:
+            anim.use_nla = True
         if action:
             anim.action = action
             if slot is not None:
@@ -220,73 +235,95 @@ def _one(meshes):
     return np.concatenate(points).tolist(), faces
 
 
+class _Cloth:
+    """A piece of clothing that falls. It is moved along with the shape it has when it only follows the bones, keeps
+    its size, and stays outside of the body and of the clothing below it."""
+
+    def __init__(self, ob, start, skin, layer=None):
+        """``start``: its points in the rest pose; ``skin``, ``layer``: the body and the clothing below it then."""
+        self.x = start.astype(np.float64)
+        self.v, self.before, self.speed = np.zeros_like(self.x), self.x.copy(), np.zeros_like(self.x)
+        self.edges, sides = _pairs(ob)
+        self.pull = _Pull(len(self.x), self.x, (self.edges, 1.0, 0.6), (_sewn(self.x, self.edges), 1.0, 1.0))
+        self.smooth = _Pull(len(self.x), self.x, (sides, 0.4, 0.4))
+        self.held = _held(ob, self.x, skin).astype(np.float64)[:, None]
+        if layer:                              # only where it starts outside of it: a collar can go below a scarf
+            spot, out, self.outside = _nearest(layer, self.x, 0.12)
+            self.outside &= ((self.x - spot) * out).sum(1) > 0
+
+    def step(self, goal, skin, layer=None, dt=DT, pulls=PULLS, loss=LOSS, swing=False):
+        """On to ``goal``, where the bones alone would bring it in ``dt`` seconds. With ``swing`` it lags behind when
+        the body speeds up or slows down."""
+        x, v, h = self.x, self.v, dt / pulls
+        speed = (goal - self.before) / dt
+        if swing:                              # v is how fast it moves beside the bones
+            v -= speed - self.speed
+        self.speed = speed
+        ahead = x + goal - self.before + v * dt * 0.5
+        spot, out, near = _nearest(skin, ahead, 0.12)
+        if layer:
+            spot2, out2, near2 = _nearest(layer, ahead, 0.05)
+            near2 &= self.outside
+        move, self.before = (goal - self.before) / pulls, goal
+        for turn in range(pulls):                                 # small steps keep it from stretching
+            x += move
+            old = x.copy()
+            v[:, 2] -= GRAVITY * h
+            x += v * h
+            self.pull(x)
+            if turn % 3 == 0:
+                self.smooth(x)
+            x += (goal - move * (pulls - 1 - turn) - x) * self.held * 0.2
+            deep = np.where(near, np.einsum("ij,ij->i", x - spot, out) - AIR, 1)
+            on = deep < 0
+            x[on] -= out[on] * deep[on, None]
+            if layer:
+                deep = np.where(near2, np.einsum("ij,ij->i", x - spot2, out2) - AIR, 1)
+                x[deep < 0] -= out2[deep < 0] * deep[deep < 0, None]
+            v = (x - old) / h * loss
+            v[on] *= 0.3                                          # it rubs on the skin
+        self.v = v
+
+    def clear(self, skin, times=8):
+        """Its points, moved out where it still cuts the skin between them."""
+        x, edges = self.x.copy(), self.edges
+        for _ in range(times):
+            middle = (x[edges[:, 0]] + x[edges[:, 1]]) / 2
+            push, count = np.zeros_like(x), np.zeros(len(x))
+            for (a, b), co in zip(edges.tolist(), middle.tolist()):
+                c, normal, _i, _d = skin.find_nearest(co, 0.05)
+                if c is not None:
+                    deep = AIR - (normal.x * (co[0] - c.x) + normal.y * (co[1] - c.y) + normal.z * (co[2] - c.z))
+                    if deep > 0:
+                        for p in (a, b):
+                            push[p] += np.array(normal) * deep
+                            count[p] += 1
+            if not count.any():
+                break
+            x += push / np.maximum(count, 1)[:, None]
+        return x
+
+
 def _fall(ob, way, skins, faces, under=()):
     """Where the points of the clothing end up. ``way``: its shapes when it only follows the bones, from the rest pose
-    on; ``skins``: the body's; ``under``: (shapes, faces, how it ends) of the clothing below it. It is moved along with
-    them, and falls, keeps its size and stays outside of what is below it.
+    on; ``skins``: the body's; ``under``: (shapes, faces, how it ends) of the clothing below it.
     Yields how far it is, 0 to 1, and returns the points."""
     from mathutils.bvhtree import BVHTree
-    start = way[0].astype(np.float64)
-    edges, sides = _pairs(ob)
-    pull = _Pull(len(start), start, (edges, 1.0, 0.6), (_sewn(start, edges), 1.0, 1.0))
-    smooth = _Pull(len(start), start, (sides, 0.4, 0.4))
-    held = _held(ob, start, BVHTree.FromPolygons(skins[0].tolist(), faces)).astype(np.float64)[:, None]
-    x, v, before = start.copy(), np.zeros_like(start), start
-    layer = None
-    if under:                                  # only where it starts outside of them: a collar can go below a scarf
-        layer = BVHTree.FromPolygons(*_one([(u[0][0], u[1]) for u in under]))
-        spot2, out2, outside = _nearest(layer, start, 0.12)
-        outside &= ((start - spot2) * out2).sum(1) > 0
-    total, h = POSES * STEPS + REST, DT / PULLS
+    layer = BVHTree.FromPolygons(*_one([(u[0][0], u[1]) for u in under])) if under else None
+    cloth = _Cloth(ob, way[0], BVHTree.FromPolygons(skins[0].tolist(), faces), layer)
+    total = POSES * STEPS + REST
     for step in range(1, total + 1):
         at = min(step / STEPS, POSES)
         i = min(int(at), POSES - 1)
         part = at - i
-        goal = _between(way, i, part)
         if step <= POSES * STEPS:
             tree = BVHTree.FromPolygons(_between(skins, i, part).tolist(), faces)
         if under and step <= POSES * STEPS + 1:
             layer = BVHTree.FromPolygons(*_one([
                 (_between(u[0], i, part) if step <= POSES * STEPS or u[2] is None else u[2], u[1]) for u in under]))
-        ahead = x + goal - before + v * DT * 0.5
-        spot, out, near = _nearest(tree, ahead, 0.12)
-        if under:
-            spot2, out2, near2 = _nearest(layer, ahead, 0.05)
-            near2 &= outside
-        move, before = (goal - before) / PULLS, goal
-        for turn in range(PULLS):                                 # small steps keep it from stretching
-            x += move
-            old = x.copy()
-            v[:, 2] -= GRAVITY * h
-            x += v * h
-            pull(x)
-            if turn % 3 == 0:
-                smooth(x)
-            x += (goal - move * (PULLS - 1 - turn) - x) * held * 0.2
-            deep = np.where(near, np.einsum("ij,ij->i", x - spot, out) - AIR, 1)
-            on = deep < 0
-            x[on] -= out[on] * deep[on, None]
-            if under:
-                deep = np.where(near2, np.einsum("ij,ij->i", x - spot2, out2) - AIR, 1)
-                x[deep < 0] -= out2[deep < 0] * deep[deep < 0, None]
-            v = (x - old) / h * LOSS
-            v[on] *= 0.3                                          # it rubs on the skin
+        cloth.step(_between(way, i, part), tree, layer)
         yield step / total
-    for _ in range(8):                                           # between its points it can still cut the skin
-        middle = (x[edges[:, 0]] + x[edges[:, 1]]) / 2
-        push, times = np.zeros_like(x), np.zeros(len(x))
-        for (a, b), co in zip(edges.tolist(), middle.tolist()):
-            c, normal, _i, _d = tree.find_nearest(co, 0.05)
-            if c is not None:
-                deep = AIR - (normal.x * (co[0] - c.x) + normal.y * (co[1] - c.y) + normal.z * (co[2] - c.z))
-                if deep > 0:
-                    for p in (a, b):
-                        push[p] += np.array(normal) * deep
-                        times[p] += 1
-        if not times.any():
-            break
-        x += push / np.maximum(times, 1)[:, None]
-    return x
+    return cloth.clear(tree)
 
 
 def _by_layer(way, faces, clothes):
@@ -301,9 +338,7 @@ def drape(context, rig, body, clothes, others=()):
     """Drape the clothes in the character's present pose. A generator: yields how far it is, 0 to 1, and returns the
     objects that were draped. ``others``: what else it wears, which stays as it is. The scene only changes at its start and when a piece is done."""
     for o in clothes:
-        old = o.data.shape_keys and o.data.shape_keys.key_blocks.get(KEY)
-        if old:
-            o.shape_key_remove(old)
+        _undrape(o)
     done = []
     worn = [*clothes, *others]
     with _Bare([body, *worn]):
@@ -329,6 +364,108 @@ def drape(context, rig, body, clothes, others=()):
                 _keep(context, o, end)
             done.append(o)
     return done
+
+
+def moves(rig):
+    """Can the character be in motion?"""
+    anim = rig.animation_data
+    return bool(anim and (anim.action or anim.nla_tracks) or rig.parent or rig.constraints
+                or any(getattr(c, "target", None) not in (None, rig) for b in rig.pose.bones for c in b.constraints))
+
+
+def drape_all(context, rig, body, clothes, others, folder):
+    """Drape the clothes in every frame of the scene, so that they swing with the motion. A generator like ``drape``.
+    ``folder``: where the files with their points go."""
+    from mathutils.bvhtree import BVHTree
+    scene, faces = context.scene, _faces(body)
+    first, last, now = scene.frame_start, scene.frame_end, scene.frame_current
+    second = scene.render.fps / scene.render.fps_base
+    for o in clothes:
+        _undrape(o)
+    os.makedirs(folder, exist_ok=True)
+    worn, files, done = [*clothes, *others], {}, False
+    try:
+        with _Bare([body, *worn]):
+            scene.frame_set(first)
+            way = _on_the_way(context, rig, [body, *worn])
+            order = _by_layer(way, faces, worn)
+            for n in order:
+                if worn[n] in clothes:
+                    path = os.path.join(folder, "%s-%s.pc2" % (re.sub(r"[^\w-]+", "_", worn[n].name), uuid.uuid4().hex[:8]))
+                    files[n] = open(path, "wb")
+                    files[n].write(struct.pack("<12siiffi", b"POINTCACHE2\0", 1, len(way[0][n + 1]), first, 1.0,
+                                               last - first + 1))
+            falls = {}
+
+            def step(shapes, *how):
+                """All pieces, from the skin outwards, on to these shapes."""
+                skin, under = BVHTree.FromPolygons(shapes[0].tolist(), faces), []
+                for n in order:
+                    layer = BVHTree.FromPolygons(*_one(under)) if under and n in files else None
+                    if n not in files:
+                        under.append((shapes[n + 1], skins[n]))
+                        continue
+                    if n not in falls:
+                        falls[n] = _Cloth(worn[n], shapes[n + 1], skin, layer)
+                    else:
+                        falls[n].step(shapes[n + 1], skin, layer, *how)
+                    under.append((falls[n].x, skins[n]))
+                return skin
+
+            skins = [_faces(o) for o in worn]
+            start, count = POSES * STEPS + REST, 0
+            total = start + (last - first) * 2
+            step(way[0])
+            for i in range(1, start + 1):
+                at = min(i / STEPS, POSES)
+                k = min(int(at), POSES - 1)
+                skin = step([_between([w[j] for w in (way[k], way[k + 1])], 0, at - k) for j in range(len(worn) + 1)])
+                yield i / total
+            before = way[-1]
+            for frame in range(first, last + 1):
+                if frame > first:
+                    scene.frame_set(frame)
+                    shapes = _shapes(context, [body, *worn])
+                    far = np.abs(shapes[0] - before[0]).max()
+                    parts = min(max(int(np.ceil(far / FAR)), 1), 4)
+                    dt = 1 / second / parts
+                    pulls = max(int(np.ceil(dt / DT * PULLS)), 8)
+                    for i in range(1, parts + 1):
+                        skin = step([a + (b - a) * (i / parts) for a, b in zip(before, shapes)], dt, pulls, SWAY, True)
+                    before = shapes
+                for n, f in files.items():
+                    end = falls[n].clear(skin, 3)
+                    if not np.isfinite(end).all() or np.abs(end - before[n + 1]).max() > 3:
+                        raise ValueError("%s falls apart in frame %d" % (worn[n].name, frame))
+                    m = np.linalg.inv(np.array(worn[n].evaluated_get(context.evaluated_depsgraph_get()).matrix_world))
+                    f.write((end @ m[:3, :3].T + m[:3, 3]).astype("<f4").tobytes())
+                count += 2
+                yield min((start + count) / total, 1.0)
+        done = True
+    finally:
+        scene.frame_set(now)
+        for f in files.values():
+            f.close()
+            if not done:
+                os.remove(f.name)
+    for n, f in files.items():
+        _play(worn[n], f.name, first)
+    context.view_layer.update()
+    return [worn[n] for n in files]
+
+
+def _play(ob, path, first):
+    """Have the clothing take its points from the file, in place of what the bones make of it."""
+    mod = ob.modifiers.new(KEY, "MESH_CACHE")
+    mod.cache_format = "PC2"
+    mod.filepath = bpy.path.relpath(path) if bpy.data.is_saved and _beside(path) else path
+    mod.frame_start = first
+    ob.modifiers.move(len(ob.modifiers) - 1, 1 + max(i for i, m in enumerate(ob.modifiers) if m.type == "ARMATURE"))
+
+
+def _beside(path):
+    here = os.path.dirname(os.path.abspath(bpy.data.filepath))
+    return os.path.abspath(path).startswith(here + os.sep)
 
 
 def _keep(context, ob, end):
