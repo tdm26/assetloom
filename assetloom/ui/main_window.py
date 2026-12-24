@@ -2057,6 +2057,12 @@ class MainWindow(QMainWindow):
         self._act(m, "Settings...", self.open_settings, QKeySequence("Ctrl+,"))
         m.addSeparator()
         self._act(m, "Quit", self.close, QKeySequence.Quit)
+        e = self.menuBar().addMenu("&Edit")
+        self.undo_action = e.addAction("Undo")
+        self.undo_action.setShortcut(QKeySequence.Undo)
+        self.undo_action.triggered.connect(lambda _=False: self.undo())
+        self.undo_action.setEnabled(False)
+        self._undo: list[tuple[str, dict]] = []
         c = self.menuBar().addMenu("&Create")
         self._act(c, "PBR texture (from photo or procedural)...", self.create_texture,
                   QKeySequence("Ctrl+T"))
@@ -2350,6 +2356,7 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def mark_adult_rows(self, rows, adult):
+        self._remember("18+ mark", [r.id for r in rows])
         self.index.set_adult([r.id for r in rows], adult)
         if self.adult_combo.currentData() in ("hide", "only") or not isinstance(self.model.rows, LazyRows):
             self.refresh()
@@ -2359,6 +2366,45 @@ class MainWindow(QMainWindow):
             if self.current is not None and self.current.id in self.model.pos:
                 self._details_of = None
                 self.show_details(self.model.index(self.model.pos[self.current.id]))
+
+    # ---- undo of marks, ratings, tags and collections (files have the Recycle Bin)
+    def _remember(self, what: str, ids, state: dict | None = None):
+        """Call before a change: Ctrl+Z puts these items back as they are now."""
+        ids = list(ids)
+        if len(ids) > self.MOST_UNDO:       # half the library: too much to keep, and older steps no longer fit
+            self._undo.clear()
+        else:
+            text = "%s (%s item%s)" % (what, _n(len(ids)), "" if len(ids) == 1 else "s")
+            self._undo.append((text, state or self.index.user_state(ids)))
+            del self._undo[:-30]
+        self._show_undo()
+
+    MOST_UNDO = 50000
+
+    def _show_undo(self):
+        self.undo_action.setEnabled(bool(self._undo))
+        self.undo_action.setText("Undo: " + self._undo[-1][0] if self._undo else "Undo")
+
+    def undo(self):
+        if not self._undo:
+            return
+        text, state = self._undo.pop()
+        self._show_undo()
+        self.index.put_back(state)
+        applog.log("undo: " + text)
+        self.model.invalidate()
+        self._schedule_daz_index()
+        self.reload_sidebar()
+        viewstate.refresh_in_place(self)
+        if self.current is not None and self.current.id in state["rows"]:
+            fresh = self.index.get(self.current.id)
+            if fresh is not None:
+                self.current = fresh
+                self._show_marks(fresh)
+                self.d_tags.setText(fresh.tags)
+                self._show_missing(fresh)
+        self._missing_status_done()
+        self.statusBar().showMessage("Undone: " + text, 8000)
 
     # ---- items the user does not want to see, or not as missing
     def _marks_menu(self, menu, rows):
@@ -2386,11 +2432,13 @@ class MainWindow(QMainWindow):
                                 "Tools > Items I removed from my view brings them back."
                                 % (_n(n), "" if n == 1 else "s", path)) != QMessageBox.Yes:
             return
+        before = self.index.user_state(self.index.search(dir_prefix=path, lazy=True, with_hidden=True).ids)
         ids = self.index.hide_dir(path)
+        self._remember("remove a folder from my view", ids, before)
         shown = self.filter["dir_prefix"] or ""
         if shown == path or shown.startswith((path + "/", path + "\\")):
             self.filter["dir_prefix"] = None
-        self._mark_ids(ids, "hidden", True)
+        self._mark_ids(ids, "hidden", True, undo=False)
 
     def drop_missing(self, rows, off: bool):
         """The user's own word that nothing is missing: checks that come later leave it alone."""
@@ -2399,10 +2447,14 @@ class MainWindow(QMainWindow):
     def _mark_ids(self, ids, mark: str, on: bool, undo: bool = True):
         if not ids:
             return
+        if undo:
+            self._remember({("hidden", True): "remove from my view", ("hidden", False): "bring back to my view",
+                            ("miss_ok", True): "take off my missing files",
+                            ("miss_ok", False): "put back on my missing files"}[mark, on], ids)
         self.index.set_mark(ids, mark, on)
         n = "%s item%s" % (_n(len(ids)), "" if len(ids) == 1 else "s")
         text = {("hidden", True): "%s removed from your view. The files are still on your drive. Tools > Items I "
-                                  "removed from my view brings them back.",
+                                  "removed from my view brings them back, and so does Ctrl+Z.",
                 ("hidden", False): "%s back in your view.",
                 ("miss_ok", True): "%s taken off your missing files. Files: Taken off by me lists them.",
                 ("miss_ok", False): "%s back on your missing files if something is still not found."}[mark, on] % n
@@ -4452,6 +4504,7 @@ class MainWindow(QMainWindow):
         if self.filter["collection_id"]:
             cid = self.filter["collection_id"]
             menu.addAction("Remove from this collection", lambda: (
+                self._remember("remove from a collection", ids),
                 self.index.remove_from_collection(cid, ids), self.reload_sidebar(), self.refresh()))
         menu.addSeparator()
         fm = menu.addMenu("Find")
@@ -4884,6 +4937,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_fav(self, on: bool):
         if self.current:
+            self._remember("favorite", [self.current.id])
             self.index.set_favorite(self.current.id, on)
             self.current.favorite = on
             self.view.viewport().update()        # the star on the card
@@ -4896,6 +4950,7 @@ class MainWindow(QMainWindow):
         self._daz_idx_timer.start()
 
     def _set_fav_rows(self, rows, on):
+        self._remember("favorite", [r.id for r in rows])
         for r in rows:
             self.index.set_favorite(r.id, on)
         self._marks_changed([r.id for r in rows], "favorite")
@@ -4932,7 +4987,8 @@ class MainWindow(QMainWindow):
             w.blockSignals(False)
 
     def _save_tags(self):
-        if self.current:
+        if self.current and self.d_tags.text() != (self.current.tags or ""):
+            self._remember("tags", [self.current.id])
             self.index.set_tags(self.current.id, self.d_tags.text())
             self.current.tags = self.d_tags.text()
             self._schedule_daz_index()
@@ -6209,6 +6265,7 @@ class MainWindow(QMainWindow):
     def rate_rows(self, rows, n: int):
         if not rows:
             return
+        self._remember("rating", [r.id for r in rows])
         self.index.set_rating([r.id for r in rows], n)
         self.statusBar().showMessage("Rated %d asset(s) %s" % (len(rows), stars(n) or "0"), 3000)
         self._schedule_daz_index()
@@ -6226,7 +6283,8 @@ class MainWindow(QMainWindow):
             self.rating_actions.append(a)
 
     def show_shortcuts(self):
-        rows = [("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
+        rows = [("Ctrl+Z", "Undo the last rating, tag, mark or removal from your view"),
+                ("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
                 ("Ctrl+I", "Install downloaded zips (or drop them on the window)"),
                 ("Ctrl+Shift+O", "Do I already own this? (copy a store link first)"),
                 ("Ctrl+L", "Show the selected item in the list"), ("Alt+Left", "Back to the item before"),
@@ -6265,6 +6323,7 @@ class MainWindow(QMainWindow):
             return
         dlg = BulkTagDialog(self.index, rows, self)
         if dlg.exec():
+            self._remember("tags and rating", [r.id for r in rows])
             n = dlg.apply()
             self.statusBar().showMessage("Tagged %d asset(s)" % n, 4000)
             self.model.invalidate([r.id for r in rows])
@@ -6279,8 +6338,10 @@ class MainWindow(QMainWindow):
                 return
             rows = list(self.model.rows)
         dlg = AutoTagDialog(self.index, rows, self.settings, self)
+        before = self.index.user_state([r.id for r in rows]) if len(rows) <= self.MOST_UNDO else None
         dlg.exec()
         if dlg.changed:
+            self._remember("auto-tag", [r.id for r in rows], before)
             self.model.invalidate([r.id for r in rows])
             self._schedule_daz_index()
             self.refresh()

@@ -524,6 +524,41 @@ class Index:
             self.mark_adult(mid)
         return len(adult)
 
+    # ---- undo: what the user had set on some items, to put it back
+    _OWN = ("favorite", "tags", "rating", "adult", "miss_ok", "hidden")
+
+    def user_state(self, asset_ids) -> dict:
+        """The user's marks, tags and collections of these items as they are now."""
+        ids = json.dumps(list(asset_ids))
+        inside = "asset_id IN (SELECT value FROM json_each(?))"
+        rows = {r[0]: tuple(r)[1:] for r in self.conn.execute(
+            "SELECT asset_id, %s FROM user_data WHERE %s" % (", ".join(self._OWN), inside), (ids,))}
+        new = (0, "", 0, None, 0, 0)
+        return {"rows": {i: rows.get(i, new) for i in json.loads(ids)}, "dirs": self.hidden_dirs(),
+                "colls": [tuple(r) for r in self.conn.execute(
+                    "SELECT collection_id, asset_id, added FROM collection_items WHERE " + inside, (ids,))]}
+
+    def put_back(self, state: dict) -> None:
+        """Set everything back to a user_state(). Notes and the date of the last use are left alone."""
+        ids = [(i,) for i in state["rows"]]
+        now = self.user_state(state["rows"])["rows"]
+        tags, hidden = self._OWN.index("tags"), self._OWN.index("hidden")
+        words = [(i,) for i, v in state["rows"].items() if (v[tags] or "") != (now[i][tags] or "")]
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", ids)
+            self.conn.executemany("UPDATE user_data SET %s WHERE asset_id=?" % ", ".join(c + "=?" for c in self._OWN),
+                                  [(*v, i) for i, v in state["rows"].items()])
+            self.conn.executemany("DELETE FROM collection_items WHERE asset_id=?", ids)
+            self.conn.executemany("INSERT OR IGNORE INTO collection_items SELECT ?,?,? "
+                                  "WHERE EXISTS (SELECT 1 FROM collections WHERE id=?)",
+                                  [(*c, c[0]) for c in state["colls"]])
+            self.conn.execute("DELETE FROM hidden_dirs")
+            self.conn.executemany("INSERT INTO hidden_dirs VALUES (?)", [(d,) for d in state["dirs"]])
+            if any(bool(v[hidden]) != bool(now[i][hidden]) for i, v in state["rows"].items()):
+                self.conn.execute("DELETE FROM count_cache WHERE key LIKE 'cards-%'")
+            if words:                       # finding them in the search index takes a second
+                self._index_again(words)
+
     def set_adult(self, asset_ids, adult: bool | None) -> None:
         """The user's own word on an item: adult, not adult, or None for the app's guess."""
         if isinstance(asset_ids, str):
