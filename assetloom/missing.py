@@ -14,7 +14,7 @@ import re
 import time
 from urllib.parse import unquote
 
-from . import dazpages
+from . import dazpages, naming
 from .dazfile import read_text
 
 SCHEMA = """
@@ -660,15 +660,45 @@ def readme_page(lead: dict) -> str:
     return ""
 
 
+def _letters(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def better_name(folder: str, product: str, vendor: str) -> str:
+    """Makers shorten names in data/ ("RuDy Studio/SS09") that they write out where the items are:
+    ".../Clothing/RuDy Studio/Secret Style 09/Bra". That longer name, or "" when it says nothing more."""
+    parts = [x for x in re.split(r"[\\/]", folder) if x]
+    at = next((i for i, x in enumerate(parts) if _letters(x) == _letters(vendor)), None) if _letters(vendor) else None
+    if at is None or at + 1 >= len(parts) or naming.says_only_kinds(parts[at + 1]):
+        return ""
+    name = parts[at + 1].strip(" !-_.")
+    base = re.search(r"\bfor\s+(.+)$", name, re.I)          # an add-on: "Sweetheart for dForce Capri Sleepwear"
+    if base and not naming.names_a_figure(base.group(1)):
+        name = base.group(1)
+    name = re.sub(r"(?i)^mats?\b[\s_\-]*", "", shop_name(name)).strip()
+    # Only the same name written out counts. The folder may just as well hold something else of this maker.
+    long = [w.lower() for w in re.findall(r"[A-Za-z]+|\d+", name)]
+    plain = re.sub(r"(?i)(?<![a-z0-9])(for\s+)?(genesis\s*\d*(\.\d)?|%s)(?![a-z0-9])" % _FIGURE_CODE, " ", shop_name(product))
+    short = [w.lower() for w in re.findall(r"[A-Za-z]+|\d+", re.sub(r"(?<=[a-z]{2})(?=[A-Z])", " ", plain))]
+    initials = "".join(w[0] for w in long if w.isalpha())
+    if not short or not all(w in long or (w.isalpha() and 2 <= len(w) <= 5 and w in initials) for w in short):
+        return ""
+    known = _letters(product)
+    new = [w for w in long if len(w) > 2 and w.isalpha() and w not in known and not naming.names_a_figure(w)]
+    return name if new else ""
+
+
 def wanted_products(index, limit: int | None = None) -> list[dict]:
-    """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}.
+    """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}
+    and 'full', a better name to search for (see better_name()).
     Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
     outdated()): they sent people shopping for products they already have."""
     ensure_table(index)
     tally: dict[tuple, dict] = {}
     cache: dict = {}
-    for js, meta, aid in index.conn.execute(
-            "SELECT m.needs, a.meta, a.id FROM missing_files m JOIN assets a ON a.id = m.asset_id "
+    full: dict[tuple, dict] = {}
+    for js, meta, aid, folder in index.conn.execute(
+            "SELECT m.needs, a.meta, a.id, a.dir FROM missing_files m JOIN assets a ON a.id = m.asset_id "
             "WHERE m.n > 0 AND m.rev >= ? AND m.asset_id NOT IN " + _OFF, (RULES_REV,)).fetchall():
         seen, meta = set(), json.loads(meta or "{}")
         for g in real_groups(json.loads(js or "[]")):
@@ -682,12 +712,23 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
                 e = {"name": look[0], "vendor": look[1], "sku": "", "store": "", "why": "folder"}
             else:
                 continue
-            key = (e["name"].lower(), e["vendor"].lower())
+            # "dForcePixieTop" and "dForce Pixie Top", "Skirt" and "Skirt(G8F)" are one product
+            key = (_letters(re.sub(r"\(%s\)$" % _FIGURE_CODE, "", e["name"])) or e["name"], e["vendor"].lower())
             if key not in seen:
                 seen.add(key)
                 got = tally.setdefault(key, dict(e, items=0, ids=[]))
                 got["items"] += 1
                 got["ids"].append(aid)
+                if " " in e["name"].strip() and " " not in got["name"]:
+                    got["name"] = e["name"]
+                if e["why"] == "folder":
+                    n = full.setdefault(key, {})
+                    better = better_name(folder, e["name"], e["vendor"])
+                    n[better] = n.get(better, 0) + 1
+    for key, names in full.items():
+        best = max(names, key=lambda x: (names[x], x))
+        if best and names[best] * 2 > sum(names.values()):
+            tally[key]["full"] = best
     return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
 
 

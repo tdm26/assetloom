@@ -2671,6 +2671,8 @@ class MainWindow(QMainWindow):
         res = dict(res, needs=rest)
         for g in res["needs"][:6]:
             look = missing.lookup(g)
+            if look and self.current is not None:
+                look = (missing.better_name(self.current.dir, look[0], look[1]) or look[0],) + tuple(look[1:])
             files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
             more = ("<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)) if len(g["files"]) > 4 else ""
             where = ""
@@ -3319,7 +3321,7 @@ class MainWindow(QMainWindow):
             elif url.toString().startswith("assetloom:show:"):
                 dlg.accept()
                 e = want[int(url.toString().rsplit(":", 1)[1])]
-                viewstate.show_picked(self, e["ids"], "Items that need " + (e["name"] or "an unknown product"))
+                viewstate.show_picked(self, e["ids"], "Items that need " + (e.get("full") or e["name"] or "an unknown product"))
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -3352,20 +3354,21 @@ class MainWindow(QMainWindow):
         for i, e in enumerate(want):
             page = missing.product_page(e)
             links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e))) if x[1]] if page \
-                else self._search_links(e)
-            text.append("%s%s\t%d items\t%s" % (e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
+                else self._search_links(dict(e, name=e.get("full") or e["name"]))
+            text.append("%s%s\t%d items\t%s" % (e.get("full") or e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
             rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by</span> <a href='assetloom:show:%d'>%s item%s</a>"
                         "<span style='color:#999'>%s</span><br>%s"
                         "<br><span style='color:#999'>Do not want %s?</span> <a href='assetloom:hide:%d'>Remove from my "
                         "view</a> \u00b7 <a href='assetloom:drop:%d'>Only take off this list</a></p>" % (
-                _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
+                _h.escape(e.get("full") or e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
                 i, _n(e["items"]), "" if e["items"] == 1 else "s",
+                ", called %s in its files" % _h.escape(e["name"]) if e.get("full") else
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
                                                 for label, u in links)),
                 "this item" if e["items"] == 1 else "these items", i, i))
-        names = [("%s %s" % (e["name"], e["vendor"])).lower() for e in want]
+        names = [("%s %s %s" % (e["name"], e.get("full", ""), e["vendor"])).lower() for e in want]
 
         def fill(typed=""):
             words = typed.lower().split()

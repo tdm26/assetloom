@@ -219,3 +219,37 @@ def test_a_name_with_other_separators_is_found_but_not_taken_for_the_file(tmp_pa
     assert [g["product"] for g in res["needs"] if g.get("no_folder")] == ["Set"]
     placing.place([x for x in placing.plan(found, [str(root)]) if x[1].endswith("004-T-Lynna-Hair.jpg")])
     assert (root / a).read_bytes() == b"tex" and a not in missing.check_file(str(f), missing.Resolver([str(root)]))["missing"]
+
+
+def test_better_name_only_writes_out_the_same_name():
+    b = missing.better_name
+    assert b("People/Clothing/RuDy Studio/Secret Style 09/Bra", "SS09", "RuDy Studio") == "Secret Style 09"
+    assert b("People/Clothing/Sveva/Sweetheart for dForce Capri Sleepwear", "dForce CS G8F", "Sveva") == "dForce Capri Sleepwear"
+    # another product of this maker, the same name, a figure, no folder of the maker
+    assert b("Props/Wraps/Star Trek", "COD MW 2019", "Wraps") == ""
+    assert b("People/Raze-M/Fishnet Stockings", "Torn Stockings for Genesis 9", "Raze-M") == ""
+    assert b("People/Pawn/Anatomy Layer for G8F", "Anatomy Layer for G8F", "Pawn") == ""
+    assert b("People/V/Marie G9", "Marie", "V") == ""
+    assert b("People/Clothing/Secret Style 09", "SS09", "RuDy Studio") == ""
+
+
+def test_one_product_spelled_two_ways_is_listed_once(tmp_path):
+    from assetloom.scanner import scan_root as scan
+    names = ["dForcePixieTop", "dForce Pixie Top", "SS09"]
+    dirs = ["People/Genesis 9/Clothing/Sveva/Mats", "People/Genesis 9/Clothing/Sveva/Mats",
+            "People/Genesis 9/Clothing/RuDy Studio/Secret Style 09/Bra"]
+    for i, d in enumerate(dirs):
+        f = tmp_path / "lib" / d / ("Look %d.duf" % i)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"asset_info": {"type": "preset_material"}, "scene": {}}))
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(tmp_path / "lib")), scan(str(tmp_path / "lib")))
+    rows = []
+    for aid, path in missing.unchecked(ix):
+        i = int(path[-5])
+        need = {"kind": "product files", "product": names[i], "vendor": "RuDy Studio" if i == 2 else "Sveva",
+                "files": ["data/x/%d.dsf" % i]}
+        rows.append((aid, {"refs": 1, "missing": need["files"], "needs": [need]}, 0))
+    missing.store(ix, rows)
+    got = {e["name"]: (e["items"], e.get("full")) for e in missing.wanted_products(ix)}
+    assert got == {"dForce Pixie Top": (2, None), "SS09": (1, "Secret Style 09")}

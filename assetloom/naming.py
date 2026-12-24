@@ -59,6 +59,10 @@ def _only_kinds(name: str) -> bool:
                for w in _WORD.findall(name.replace("_", " ")) for b in [w.lower().strip("0123456789")])
 
 
+def says_only_kinds(name: str) -> bool:
+    return _only_kinds(name)
+
+
 def _described_part(folder: str) -> bool:
     """"Leather Jacket" is a product, "Jacket" and "02 Jacket" are parts of one."""
     words = [w.lower() for w in _WORD.findall(folder.replace("_", " "))]
