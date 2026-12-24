@@ -304,6 +304,17 @@ def test_lighter_scene_in_real_blender(tmp_path):
     assert "LIGHTEN PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
 
 
+def test_clothing_is_draped_in_real_blender():
+    """Needs ASSETLOOM_BPY_PYTHON."""
+    import subprocess
+    py = os.environ.get("ASSETLOOM_BPY_PYTHON")
+    if not py:
+        pytest.skip("set ASSETLOOM_BPY_PYTHON to a Python with the bpy module")
+    r = subprocess.run([py, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "diffeo", "run_drape.py")],
+                       capture_output=True, text=True, timeout=120)
+    assert "DRAPE PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
 def test_addon_starts_its_new_version_in_an_open_blender(tmp_path):
     """Needs ASSETLOOM_BPY_PYTHON."""
     py = os.environ.get("ASSETLOOM_BPY_PYTHON")
