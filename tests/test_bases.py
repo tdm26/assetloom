@@ -350,3 +350,25 @@ def test_a_material_filed_as_support(tmp_path):
     label.write_text(json.dumps({"asset_info": {"type": "preset_material"}}))
     assert _really_a_preset(str(real)) == "Material Preset" and _really_a_preset(str(label)) == "Support"
     assert _really_a_preset(str(tmp_path / "gone.duf")) == "Support"
+
+
+def test_styles_in_another_folder_of_the_product(lib):
+    ix, _res, root = lib
+    prod = "People/Genesis 9/Clothing/O/Gym Set/"
+    g8 = "/data/O/Gym%20Set/Shorts%20G8/UV%20Sets/O/Base/default.dsf#default"
+    _more(root, ix, {
+        prod + "Outfit Presets/Look 1.duf": _loader("Shorts G9", "Shorts_1", ["cloth", "band"], "O", "Gym Set"),
+        prod + "Outfit Presets/Look 2.duf": _loader("Top G9", "Top_1", ["knit"], "O", "Gym Set"),
+        prod + "MATS/Cloth Black.duf": _mat("cloth", FULL),
+        prod + "MATS/Cloth White.duf": _mat("cloth", FULL, g8),          # names the Genesis 8 shorts
+        prod + "MATS/Knit Red.duf": _mat("knit", FULL),
+        prod + "MATS/Bag Red.duf": _mat("bag", FULL),
+        prod + "Bags/Purse Blue/Purse Blue.duf": _loader("Purse", "Purse_1", ["cloth"], "O", "Gym Set"),
+        prod + "Bags/Purse Blue/MAT/02.duf": _mat("Odd", FULL, g8),
+        prod + "MATS/Purse Blue Dots.duf": _mat("cloth", FULL)})
+    assert [stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, "Purse Blue")[0])][:1] == ["02"]     # alone in its folder
+    look = rows(ix, "Look 1")[0]
+    assert bases.may_have_styles(ix, look)
+    got = sorted(stem(ix.get(i)) for i in bases.styles_of(ix, look))
+    assert got == ["Cloth Black", "Cloth White"]
+    assert [stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, "Look 2")[0])] == ["Knit Red"]
