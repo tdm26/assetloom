@@ -481,7 +481,8 @@ def _apply_morphs(mod, context, rig, mesh, value):
         _activate(context, rig)
         before = _mesh_positions(mesh, context) if mesh else []
         try:
-            _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path))
+            _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path),
+                 useClearMorphs=False)
         except TransferError as e:
             return {"ok": False, "message": "Diffeomorphic couldn't load the preset: %s" % e}
         moved = _moved(before, _mesh_positions(mesh, context)) if mesh else 0
@@ -543,11 +544,13 @@ def _apply_pose(mod, context, rig, mesh):
     vbefore = _mesh_positions(mesh, context) if mesh else []
     op = {"animation": "import_action", "expression": "import_expression"}.get(mod.get("kind"), "import_pose")
     try:
-        _run(op, files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path))
+        # (by default Diffeomorphic first sets every shape slider of the character to zero)
+        _run(op, files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), useClearMorphs=False)
     except TransferError as e:
         if op == "import_action":
             try:
-                _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path))
+                _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path),
+                     useClearMorphs=False)
             except TransferError as e2:
                 return {"ok": False, "message": "Diffeomorphic couldn't load it: %s" % e2}
         else:
