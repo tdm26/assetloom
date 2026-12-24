@@ -693,7 +693,8 @@ def better_name(folder: str, product: str, vendor: str) -> str:
 
 def wanted_products(index, limit: int | None = None) -> list[dict]:
     """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}
-    and 'full', a better name to search for (see better_name()). 'dirs' are the folders its files belong in.
+    and 'full', a better name to search for (see better_name()). 'dirs' are the folders its files belong in,
+    'files' the missing files in lower case.
     Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
     outdated()): they sent people shopping for products they already have."""
     ensure_table(index)
@@ -716,15 +717,18 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
             else:
                 continue
             # "dForcePixieTop" and "dForce Pixie Top", "Skirt" and "Skirt(G8F)" are one product
+            files = {f.lower() for f in g["files"] if f not in (g.get("found") or ())}
             key = (_letters(re.sub(r"\(%s\)$" % _FIGURE_CODE, "", e["name"])) or e["name"], e["vendor"].lower())
             if key in tally:
                 tally[key]["dirs"].update(f.rsplit("/", 1)[0] for f in g["files"])
+                tally[key]["files"].update(files)
             if key not in seen:
                 seen.add(key)
-                got = tally.setdefault(key, dict(e, items=0, ids=[], dirs=set()))
+                got = tally.setdefault(key, dict(e, items=0, ids=[], dirs=set(), files=set()))
                 got["items"] += 1
                 got["ids"].append(aid)
                 got["dirs"].update(f.rsplit("/", 1)[0] for f in g["files"])
+                got["files"].update(files)
                 if " " in e["name"].strip() and " " not in got["name"]:
                     got["name"] = e["name"]
                 if e["why"] == "folder":

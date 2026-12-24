@@ -58,6 +58,18 @@ def test_what_is_in_them_is_read_once(server, tmp_path, monkeypatch):
     assert len(saved.with_files(conn, {"data/v/new/a.dsf"})) == 1
 
 
+def test_which_download_has_the_files(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    files = {"data/v/coat/a.dsf", "data/v/coat/b.dsf", "data/none.dsf"}
+    assert saved.where(files) == {} and not (tmp_path / "saved.sqlite").exists()
+    conn = saved.open_db()
+    saved.scan(conn, [str(server)])
+    conn.close()
+    at = saved.where(files)
+    assert os.path.basename(saved.best(files, at)[0]) == "Coat.zip" and saved.best(files, at)[1] == 2
+    assert saved.best({"data/none.dsf"}, at) == ("", 0)
+
+
 def test_the_folders(tmp_path):
     assert saved.folders({}) == [] and saved.folders({"install_copy_to": "Z:/a"}) == ["Z:/a"]
     assert saved.folders({"install_copy_to": "Z:/a", "saved_dirs": ["Z:/"]}) == ["Z:/"]
