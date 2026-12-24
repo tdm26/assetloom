@@ -379,7 +379,7 @@ def test_blender_gets_the_item_of_a_style(lib):
     red, gold, silk, leather, dress = rows(ix, "Dress Red", "Gold", "Silk", "Leather", "Dress")
     got = bases.for_blender(ix, [red, gold, silk, leather, dress])
     assert set(got) == {red.id, gold.id}                   # not for what isn't installed, or goes on anything
-    assert got[red.id] == {"bases": [dress.primary_path], "base_person": False} == got[gold.id]
+    assert got[red.id] == {"bases": [dress.primary_path], "base_person": False, "others": []} == got[gold.id]
     assert bases.for_blender(ix, [dress]) == {}
 
 
@@ -397,3 +397,17 @@ def test_dragged_style_names_its_item(lib, monkeypatch, tmp_path):
     jobs = [json.load(open(f, encoding="utf-8")) for f in files]
     assert [j["options"].get("bases") for j in jobs] == [[dress.primary_path], None]
     assert app is not None
+
+
+def test_color_for_a_piece_the_product_entry_does_not_name(lib):
+    """One product entry for a whole wardrobe names its first piece; the surfaces say which pieces have the fabric."""
+    ix, _res, _ = lib
+    red, panties, dress = rows(ix, "Dress Red", "Panties", "Dress")
+    panties.meta["item_id"] = red.meta["fits_item"] = "/Night Set"
+    with ix.conn:
+        ix.conn.execute("UPDATE assets SET meta=? WHERE id=?", (json.dumps(panties.meta), panties.id))
+    need = bases.Need("preset_material", surfaces={"Lace"})
+    status, got, _why, _rest = bases.Finder(ix, None, [red]).find(red, need)
+    assert (status, [b.id for b in got]) == ("ready", [dress.id])
+    need.surfaces = {"Panties 1"}
+    assert [b.id for b in bases.Finder(ix, None, [red]).find(red, need)[1]] == [panties.id]

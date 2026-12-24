@@ -184,6 +184,96 @@ for o in list(bpy.data.objects):
 msg = style_job()                                                        # nobody in the scene to wear it
 assert msg.startswith("Imported Mini Shirt") and "Materials changed on Mini Shirt" in msg, msg
 
+# a style that changes one value keeps the rest of the look, and so does a shader that names no surface
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+CH = "extra/studio_material_channels/channels/"
+
+
+def preset(name, kind, scene, **more):
+    return minigen.write_json(root, "/People/AssetLoom Test/Looks/%s.duf" % name, {
+        "file_version": "0.6.0.0", "asset_info": {"id": name, "type": kind}, "scene": scene, **more})
+
+
+def changes(surface, **channels):
+    return [{"url": "name://@selection#materials%s:?%s" % (surface and "/" + surface, CH + k.replace("_", "%20") + "/value"),
+             "keys": [[0, v]]} for k, v in channels.items()]
+
+
+def nodes_of(ob, surface):
+    mat = dt._old_look(ob)[dt._surfaces(ob)[surface]]
+    return mat, {n.image.name.split(".")[0] for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image}
+
+
+def rough(ob, surface):
+    return [round(i.default_value, 2) for n in nodes_of(ob, surface)[0].node_tree.nodes for i in n.inputs
+            if i.name == "Roughness"]
+
+
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+glossy = preset("Glossy", "preset_material", {"animations": changes("Body", Glossy_Roughness=0.77)})
+dt.send(P["material"], C)
+assert nodes_of(body, "body")[1] == {"skin_red"}
+head = nodes_of(body, "head")[0]
+dt.send(glossy, C)
+assert nodes_of(body, "body")[1] == {"skin_red"} and 0.77 in rough(body, "body"), (nodes_of(body, "body"), rough(body, "body"))
+assert nodes_of(body, "head")[0] == head
+softer = preset("Softer", "preset_material", {"animations": changes("Body", Glossy_Layered_Weight=0.5)})
+dt.send(softer, C)
+assert nodes_of(body, "body")[1] == {"skin_red"} and 0.77 in rough(body, "body")       # both changes
+del body[dt.LOOK]                                                       # imported without AssetLoom
+try:
+    dt.send(glossy, C)
+    raise SystemExit("the skin's pictures were thrown away")
+except dt.TransferError as e:
+    assert "only changes a part" in str(e), e
+assert nodes_of(body, "body")[1] == {"skin_red"}
+# a wardrobe's color: it goes on the piece that is in the scene, over the look that piece has in the library
+second = minigen._shirt(root, "Second Shirt")
+doc = json.load(open(second, encoding="utf-8"))
+doc["scene"]["materials"][0]["diffuse"] = {"channel": {"id": "diffuse", "type": "color", "value": [1, 1, 1],
+                                                       "image_file": "/Runtime/Textures/AssetLoom%20Test/skin_red.png"}}
+json.dump(doc, open(second, "w"))
+dt.send(second, C)
+piece = [o for o in rig.children if o.type == "MESH" and o != body][0]
+del piece[dt.LOOK]
+matte = preset("Matte", "preset_material", {"animations": changes("Cloth", Glossy_Roughness=0.91)})
+dt.send(matte, C, bases=[shirt_path], others=[second])
+assert [o for o in rig.children if o.type == "MESH" and o != body] == [piece]
+assert nodes_of(piece, "cloth")[1] == {"skin_red"} and 0.91 in rough(piece, "cloth"), rough(piece, "cloth")
+bpy.data.objects.remove(piece)
+
+tex = "/Runtime/Textures/AssetLoom%20Test/skin_red.png"
+wool = preset("Wool", "preset_shader", {"materials": [{"url": "#mat%200"}], "animations": changes("", Glossy_Roughness=0.66)},
+              material_library=[{"id": "mat 0", "type": "studio/material/uber_iray", "diffuse": {"channel": {
+                  "id": "diffuse", "type": "color", "value": [1, 1, 1], "image_file": tex}}}])
+assert dt.duf_kind(wool) == "shader"
+dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o.type == "MESH" and o != body][0]
+C.view_layer.objects.active = body
+for ob in (rig, body):
+    C.view_layer.objects.active = ob
+    try:
+        dt.send(wool, C)
+        raise SystemExit("the shader covers the body")
+    except dt.TransferError as e:
+        print(e)
+C.view_layer.objects.active = shirt
+msg = dt.send(wool, C)
+assert nodes_of(shirt, "cloth")[1] == {"skin_red"} and 0.66 in rough(shirt, "cloth"), (msg, nodes_of(shirt, "cloth"))
+less = preset("Less", "preset_shader", {"animations": changes("", Glossy_Roughness=0.33)})
+dt.send(less, C)
+assert nodes_of(shirt, "cloth")[1] == {"skin_red"} and 0.33 in rough(shirt, "cloth"), rough(shirt, "cloth")
+was = look(body)
+dt.send(wool, C, on=body, slot=[m.name for m in body.data.materials].index(nodes_of(body, "head")[0].name))
+now = look(body)
+assert nodes_of(body, "head")[1] == {"skin_red"} and now[0] == was[0] and now[1] != was[1], (was, now)
+bpy.ops.mesh.primitive_cube_add()
+cube = C.object
+assert dt.send(wool, C) == "Wool is on Cube." and len(cube.data.materials) == 1, cube.data.materials
+assert any(n.type == "TEX_IMAGE" for n in cube.data.materials[0].node_tree.nodes)
+
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

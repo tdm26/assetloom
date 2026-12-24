@@ -10,6 +10,7 @@ scene (new shape keys, moved vertices, rotated bones, image textures) before it 
 success.
 """
 import contextlib
+import json
 import os
 import re
 import sys
@@ -191,6 +192,8 @@ def import_figure(path, context, fit=""):
         raise TransferError("Diffeomorphic imported nothing from %s" % os.path.basename(path))
     rigs = [o for o in new if o.type == "ARMATURE"]
     meshes = [o for o in new if o.type == "MESH"]
+    for o in meshes:
+        o[LOOK] = json.dumps([[path, None]])
     return {"rig": rigs[0] if rigs else None, "rigs": rigs, "meshes": meshes, "fit": fit,
             "message": "Imported %s (%d objects, fitting: %s)" % (os.path.basename(path), len(new), fit.lower())}
 
@@ -254,12 +257,12 @@ def _images_ok(meshes):
 # ------------------------------------------------------------------ Send to Blender
 _KINDS = {"wearable": "wearable", "preset_wearables": "wearable", "preset_wearable": "wearable",
           "preset_pose": "pose", "preset_hierarchical_pose": "pose", "preset_animation": "animation",
-          "preset_material": "material", "preset_hierarchical_material": "material", "preset_shape": "shape"}
+          "preset_material": "material", "preset_hierarchical_material": "material", "preset_shape": "shape",
+          "preset_layered_image": "material", "preset_shader": "shader"}
 
 
 def _read_duf(path):
     import gzip
-    import json
     with open(path, "rb") as fh:
         data = fh.read()
     if data[:2] == b"\x1f\x8b":
@@ -487,28 +490,35 @@ def _data_file(url):
     return unquote(url or "").replace("\\", "/").split("#")[0].lower()
 
 
+def _loads(path):
+    try:
+        return _dazlook().loads(_read_duf(path))
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return set()
+
+
 def _in_scene(bases, context, rig):
     """The meshes in the scene that come from the library items ``bases``, or []. When there are
     several: the selected one, else those on the character ``rig``."""
     files = set()
     for b in bases:
-        try:
-            nodes = (_read_duf(b).get("scene") or {}).get("nodes") or []
-            files.update(_data_file(n.get("url")) for n in nodes if n.get("geometries"))
-        except (OSError, EOFError, ValueError, AttributeError, TypeError):
-            continue
-    files.discard("")
+        files |= _loads(b)
     found = [o for o in context.scene.objects if o.type == "MESH" and _data_file(_figure_file(o)) in files]
     if context.object in found:
         return [context.object]
     return [o for o in found if rig is not None and o.parent == rig] or found
 
 
-def _send_material(path, context, rig, bases, person, dirs, joints):
+def _send_material(path, context, rig, bases, person, others, dirs, joints):
     """A material goes on the item it is made for. ``bases``: the library items that AssetLoom
     found for it, brought along when they aren't in the scene yet; ``person``: that is a
-    character, which is only brought into a scene without one."""
+    character, which is only brought into a scene without one; ``others``: items it could be for as
+    well, such as the other pieces of a wardrobe."""
     meshes, said = _in_scene(bases, context, rig), ""
+    if others and context.object not in meshes:
+        there = _in_scene(others, context, rig)
+        if not meshes or context.object in there:
+            meshes = there
     if not meshes and not (person and rig is not None):
         before = set(bpy.data.objects)
         for b in bases:
@@ -516,22 +526,30 @@ def _send_material(path, context, rig, bases, person, dirs, joints):
         meshes = _in_scene(bases, context, rig) or \
             [o for o in context.scene.objects if o.type == "MESH" and o not in before]
         rig = rig or find_rig(context)
-    r = _apply_material({"path": path}, context, rig, None, meshes)
+    r = _apply_material({"path": path, "bases": [] if person else [*bases, *others]}, context, rig, None, meshes)
     if not r["ok"] and not (r.get("detail") or {}).get("changed"):
         raise TransferError(said + r["message"])
     return said + r["message"]
 
 
-def send(path, context, dirs=(), joints=False, bases=(), person=False):
+def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=()):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
-    (the selected one, else the first); everything else is imported. ``bases``, ``person``: see
-    _send_material. Returns the message."""
+    (the selected one, else the first); everything else is imported. ``bases``, ``person``, ``others``: see
+    _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
     kind = duf_kind(path)
+    if kind == "shader":
+        ob = on or context.object
+        if ob is None or ob.type != "MESH":
+            raise TransferError("Select the clothing or object this shader goes on, or drop it there.")
+        if slot is None and _surfaces(ob) and ob == main_mesh(ob.parent):
+            raise TransferError("%s is selected, and this shader would cover all of it. Select the clothing, or drop "
+                                "the shader on one part." % ob.name)
+        return shade(path, ob, slot)
     rig = find_rig(context) if kind else None
     bases = [b for b in bases if os.path.isfile(b)]
     if kind == "material" and bases:
         return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
-                              bases, person, dirs, joints)
+                              bases, person, [b for b in others if os.path.isfile(b)], dirs, joints)
     if rig is None or rig.type != "ARMATURE":
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
@@ -982,6 +1000,113 @@ def _keep_other_surfaces(mesh, old, made):
         p.material_index = place.get(a.value, 0)
 
 
+def _dazlook():
+    try:
+        from . import dazlook
+    except ImportError:                     # this file was loaded by itself (assetloom_verify.py)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "assetloom_dazlook", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dazlook.py"))
+        dazlook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dazlook)
+    return dazlook
+
+
+LOOK = "AssetLoomLook"          # on a mesh: the files its look comes from, see dazlook.py
+
+
+def _has_pictures(mat):
+    return bool(mat and mat.node_tree and any(n.type == "TEX_IMAGE" and n.image for n in mat.node_tree.nodes))
+
+
+def _on_top(ob, path, doc, bases, surfaces):
+    """What Diffeomorphic has to load for ``path`` on this mesh: (a full material file or None for the
+    file as it is, the files the look then comes from, [surfaces that had to stay as they are])."""
+    dl = _dazlook()
+    shader = dl.is_shader(doc)
+    own = {}
+    try:
+        utils = sys.modules[diffeo().__name__ + ".utils"]
+        own = {_surface(k): (k, g.a) for k, g in utils.dazRna(ob.data).DazMaterialGroup.items()}
+    except (AttributeError, KeyError):
+        pass
+    on = (set(surfaces or own) & set(own)) if shader else None
+    before = dl.remembered(ob.get(LOOK))
+    if not before and bases:                    # it came without AssetLoom: the look it has in the library
+        mine = [b for b in bases if _data_file(_figure_file(ob)) in _loads(b)]
+        before = [(b, None) for b in mine[:1]]
+    after = before + [(path, on)]
+    if not shader and not dl.partial(doc) & set(own):
+        return None, after, []
+    layers = []
+    for file, where in before:
+        try:
+            layers.append((dl.for_mesh(_read_duf(file), _data_file(_figure_file(ob))), where))
+        except (OSError, EOFError, ValueError, AttributeError, TypeError):
+            continue                                                # moved or deleted since
+    want = on if shader else preset_surfaces(path) & set(own)
+    full, unknown = dl.merged(layers + [(doc, on)], {s: own[s][0] for s in want})
+    if not full["scene"]["materials"]:
+        look = _old_look(ob) or {}
+        if not shader and not any(_has_pictures(look.get(own[s][1])) for s in want):
+            return None, after, []                                  # plain colors: nothing gets lost
+        return full, before, unknown
+    return full, after, unknown
+
+
+def _load_materials(path, full, **kw):
+    """Diffeomorphic's Import DAZ Materials on the active mesh. ``full``: see _on_top."""
+    import shutil
+    import tempfile
+    folder = tempfile.mkdtemp(prefix="assetloom") if full else ""
+    try:
+        if full:
+            path = os.path.join(folder, os.path.basename(path))
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(full, fh)
+        _run("import_daz_materials", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), **kw)
+    finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def shade(path, ob, slot=None):
+    """Put a DAZ shader (a fabric, a metal) on a mesh: on the surface of material slot ``slot``, else on
+    all of it. Works on any Blender object too. Returns the message."""
+    context, doc = bpy.context, _read_duf(path)
+    name = os.path.splitext(os.path.basename(path))[0]
+    look = _old_look(ob)
+    if look and _surfaces(ob):
+        on = None
+        if slot is not None and slot < len(ob.data.materials):
+            attr = ob.data.attributes["DazMaterialGroup"].data
+            numbers = {a.value for p, a in zip(ob.data.polygons, attr) if p.material_index == slot}
+            on = {s for s, n in _surfaces(ob).items() if n in numbers}
+        r = _apply_material({"path": path, "surfaces": on}, context, None, None, [ob])
+        if not r["ok"] and not (r.get("detail") or {}).get("changed"):
+            raise TransferError(r["message"])
+        return r["message"]
+    full, unknown = _dazlook().merged([(doc, {"x"})], {"x": name})
+    if unknown:
+        raise TransferError("%s only changes a part of a material. Put a full shader on %s first." % (name, ob.name))
+    had, count = set(bpy.data.materials), len(ob.data.materials)
+    _activate(context, ob)
+    _load_materials(path, full, useAddMaterials=True)
+    made = [m for m in bpy.data.materials if m not in had]
+    if not made or len(ob.data.materials) <= count:
+        raise TransferError("Diffeomorphic made no material from %s." % name)
+    while len(ob.data.materials) > count:
+        ob.data.materials.pop()
+    if slot is not None and slot < count:
+        ob.data.materials[slot] = made[0]
+    else:
+        ob.data.materials.clear()
+        ob.data.materials.append(made[0])
+        for p in ob.data.polygons:
+            p.material_index = 0
+    return "%s is on %s." % (name, ob.name)
+
+
 def _apply_material(mod, context, rig, mesh, only=()):
     """``only``: the meshes of the item the material is made for, when that is known."""
     path = mod["path"]
@@ -1007,18 +1132,30 @@ def _apply_material(mod, context, rig, mesh, only=()):
             out.append((m.name if m else "", tuple(imgs), repr(vals)))
         return out
     names_before = {o.name: sig(o) for o in meshes}
-    errors = []
+    errors, left = [], []
+    try:
+        doc = _read_duf(path)
+    except (OSError, EOFError, ValueError):
+        doc = {}
     for ob in meshes:
+        full, look, unknown = _on_top(ob, path, doc, mod.get("bases") or (), mod.get("surfaces"))
+        left += unknown
+        if full and not full["scene"]["materials"]:
+            continue
         old, had = _old_look(ob), set(bpy.data.materials)
         _activate(context, ob)
         try:
-            _run("import_daz_materials", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path))
+            _load_materials(path, full)
+            ob[LOOK] = _dazlook().note(look)
         except TransferError as e:
             errors.append(str(e))
         if old:
             _keep_other_surfaces(ob, old, [m for m in bpy.data.materials if m not in had])
     changed = [o.name for o in meshes if sig(o) != names_before[o.name]]
     total, missing = _images_ok(meshes)
+    if not changed and left:
+        return {"ok": False, "message": "This only changes a part of a look (%s), and AssetLoom doesn't know the rest: send "
+                "the item it is for from AssetLoom, or a full material first." % ", ".join(sorted(set(left))[:3])}
     if not changed:
         return {"ok": False, "message": "No material changed%s." % (": " + errors[0] if errors else "")}
     msg = "Materials changed on %s; %d image textures" % (", ".join(changed[:3]), total)

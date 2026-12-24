@@ -1,8 +1,15 @@
-# AssetLoom 0.10.78
+# AssetLoom 0.10.79
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.79
+
+- **Color styles keep the fabric in Blender.** Many materials only change a part of a look, such as "Cloth 2 Color Navy". In Blender they replaced the whole material, so the fabric's pictures were gone. Now they are laid over the look the item has, as in DAZ Studio.
+- **DAZ shaders work in Blender.** Select a piece of clothing or any object and send a fabric or metal, or drop it on one part.
+- **Colors for a wardrobe find a piece that has the fabric.** They were linked to the first piece, also when it lacks that fabric. In Blender, a piece that is already in the scene comes first.
+- The Blender parts need **Update Blender add-on** once.
 
 ## New in 0.10.78
 
