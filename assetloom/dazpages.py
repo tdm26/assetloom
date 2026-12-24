@@ -134,6 +134,26 @@ _FOLDERS = (
     ("Tim82", "Elegant Kitchen", _R + "160614/elegant-kitchen"),
     ("Sprite", "SPR Line Bikini G9", _D + "spr-line-bikini-for-genesis-9"),
     ("Chevybabe25", "Beautiful Brows II", _D + "beautiful-brows-ii-merchant-resource-for-genesis-8-and-genesis-81-females"),
+    ("RPublishing", "G2Corset", _R + "108667/g2-corset-lingerie-set"),
+    ("DAZ 3D", "Alchemy Chasm", _D + "the-alchemy-chasm"),
+    ("DAZ 3D", "Aikanaro", _D + "aikanaro"),
+    ("KrashWerks", "Olivia", _R + "145705/krashwerks-olivia-for-genesis-8-female"),
+    ("LilFlameV", "LF_LightLeather_Dress", _R + "171675/dforce-light-leather-dress-genesis8-81f-g9"),
+    ("Rhiannon", "NyX AnnabelleG8", _R + "136950/nyx-dforce-annabelle-dress"),
+    ("vyktohria", "VYKSeparatesBatwingShirt", _R + "149511/vyk-separates-batwing-shirt"),
+    ("BioGearz", "BG Teofila", "https://www.renderhub.com/biogearz3d/bg3d-teofila-g9-2-in-1"),
+)
+
+# Products an add-on names in full, without a number: (name, page).
+_NAMED = (
+    ("Casual Jeans and T-Shirt for Genesis Female", _D + "casual-jeans-and-t-shirt-for-genesis-2-female-s"),
+    ("Faertara for Genesis 2 Female(s)", _D + "faertara-for-genesis-2-female-s"),
+    ("Kimberly for Genesis Accessories", _D + "kimberly-for-genesis-accessories"),
+    ("X-Fashion dForce Sheer Lace Babydoll", _D + "x-fashion-dforce-sheer-lace-babydoll-for-genesis-8-and-81-females"),
+    ("X-Fashion Sleeveless Outfit Bottoms for Genesis 8 and 8.1 Females",
+     _D + "x-fashion-sleeveless-outfit-bottoms-for-genesis-8-and-81-females"),
+    ("X-Fashion Summer Fashion Outfit Bottoms for Genesis 8 and 8.1 Females",
+     _D + "x-fashion-summer-fashion-outfit-bottoms-for-genesis-8-and-81-females"),
 )
 
 
@@ -142,6 +162,14 @@ def _plain(name: str) -> str:
 
 
 _BY_FOLDER = {(_plain(maker), _plain(n)): url for maker, names, url in _FOLDERS for n in names.split("|")}
+
+
+_FULL_NAMES = {_plain(name): url for name, url in _NAMED}
+
+
+def named_page(name: str) -> str:
+    """The page of a product known by its full name, or ''."""
+    return _FULL_NAMES.get(_plain(name), "")
 
 
 def folder_page(vendor: str, name: str) -> str:

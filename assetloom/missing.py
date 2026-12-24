@@ -649,8 +649,11 @@ def product_page(lead: dict) -> str:
     if (lead.get("store") or "").startswith("DAZ 3D") and re.fullmatch(r"\d{1,7}", lead.get("sku") or ""):
         return "https://www.daz3d.com/catalog/product/view/id/%d" % int(lead["sku"])
     if (lead.get("vendor") or lead.get("store") or "").lower() in ("daz", "daz 3d", "daz originals", "wolfie"):
-        return dazpages.page(lead.get("name") or "")
-    return dazpages.folder_page(lead.get("vendor") or "", lead.get("name") or "")
+        found = dazpages.page(lead.get("name") or "")
+        if found:
+            return found
+    return dazpages.folder_page(lead.get("vendor") or "", lead.get("name") or "") or \
+        dazpages.named_page(lead.get("name") or "")
 
 
 def readme_page(lead: dict) -> str:
