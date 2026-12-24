@@ -79,3 +79,18 @@ def test_a_scan_does_not_switch_it_on_again():
             assert gc.isenabled() is on
     finally:
         (gc.enable if was else gc.disable)()
+
+
+def test_a_window_left_in_front_is_not_in_use(monkeypatch):
+    from assetloom.ui import tidy
+    for quiet, active, used in ((5, True, True), (400, True, False), (None, True, True), (5, False, False)):
+        monkeypatch.setattr(tidy, "since_input", lambda q=quiet: q)
+        assert tidy.in_use(active) is used
+
+
+def test_the_last_input_is_known_on_windows():
+    from assetloom.ui import tidy
+    got = tidy.since_input()
+    assert got is None or 0 <= got < 50 * 86400
+    if sys.platform.startswith("win"):
+        assert got is not None
