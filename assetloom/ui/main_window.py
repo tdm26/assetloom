@@ -768,6 +768,27 @@ class SceneWorker(QThread):
             index.conn.close()
 
 
+class RemoveWorker(QThread):
+    """Takes the items of removed library folders out of the list. No files are touched."""
+
+    def __init__(self):
+        super().__init__()
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        index = Index(config.DB_PATH)
+        try:
+            for lib_id in index.removing():
+                index.remove_library(lib_id, cancelled=lambda: self._stop)
+        except Exception as exc:                 # tried again at the next start
+            applog.log("removing a folder: %r" % exc)
+        finally:
+            index.conn.close()
+
+
 class DownloadsWorker(QThread):
     """Looks for downloads that are not installed yet, and how many of the missing files they hold."""
     found = Signal(list, int)
@@ -1945,6 +1966,7 @@ class MainWindow(QMainWindow):
         self._watch_fruitless: dict[int, int] = {}   # such rescans in a row that found nothing
         self._watch_mute: dict[int, float] = {}      # library id -> ignore its changes until then
         self._watch_deferred: set[int] = set()       # changed during such a pause: check afterwards
+        self.remove_worker = None
         self.scan_queue: set[int] = set()
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
@@ -2001,6 +2023,7 @@ class MainWindow(QMainWindow):
         self.backup_timer.start()
         QTimer.singleShot(40000, self._auto_backup)
         self.scene_worker = self.downloads_worker = self.looks_worker = None
+        QTimer.singleShot(3000, self.finish_removing)        # the app was closed halfway
         self._new_zips: list[str] = []
         self._zips_fill = 0                 # how many of the missing files are in them
         QTimer.singleShot(120000, self.read_scenes)
@@ -5324,9 +5347,34 @@ class MainWindow(QMainWindow):
     def remove_library(self, lib_id: int):
         if QMessageBox.question(self, APP_NAME, "Remove this folder from the library?\n"
                                 "No files are deleted.") == QMessageBox.Yes:
-            self.index.remove_library(lib_id)
+            path = next((r["path"] for r in self.index.libraries() if r["id"] == lib_id), "")
+            f = self.filter
+            if f["library_id"] == lib_id or (path and (f["dir_prefix"] or "").startswith(path)):
+                self.filter = self._blank_filter()       # the folder on show is the one that goes
+            self.index.start_removing(lib_id)
             self.reload_sidebar()
             self.refresh()
+            self.finish_removing()
+
+    def finish_removing(self):
+        """Take out the items of removed folders, in the background: 10 seconds for a big one."""
+        if (self.remove_worker and self.remove_worker.isRunning()) or not self.index.removing():
+            return                          # (one that is running looks again when it is done)
+        if self.scan_worker and self.scan_worker.isRunning():
+            QTimer.singleShot(1000, self.finish_removing)    # it may be writing items of this very folder
+            return
+        self.statusBar().showMessage("Taking the folder's items out of your library. You can go on working.")
+        self.remove_worker = w = RemoveWorker()
+        w.finished.connect(self._removed)
+        w.start()
+
+    def _removed(self):
+        if self.remove_worker is None or self.remove_worker._stop:
+            return
+        self.statusBar().showMessage("The folder is out of your library. Its files are still on the drive.", 8000)
+        self.reload_sidebar()
+        self.refresh()
+        QTimer.singleShot(1000, self.finish_removing)        # another one removed meanwhile
 
     def detect_daz_libraries(self):
         from .. import dazmeta
@@ -6621,7 +6669,7 @@ class MainWindow(QMainWindow):
             self.watcher.stop()
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,
                   getattr(self, "place_worker", None), self.scene_worker,
-                  self.downloads_worker] + list(getattr(self, "_miss_jobs", {}).values()):
+                  self.downloads_worker, self.remove_worker] + list(getattr(self, "_miss_jobs", {}).values()):
             if w and w.isRunning():
                 w.stop()
                 w.wait(2000)
