@@ -409,11 +409,14 @@ class Index:
                 "files, maps, formats, exts, preview, resolution, size, mtime, meta, added) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
-            self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
             had = {r[0] for r in self.conn.execute(
                 "SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))}
             if self.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()[0]:
                 copies = list(seen)             # a copy of another library stays hidden as a whole
+            # The saved counts and sort orders are good until this date moves (_stamp): leave it
+            # after a scan that found nothing, or the window works them all out again (seconds).
+            self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=? AND (? OR last_scan IS NULL)",
+                              (now, lib_id, bool(rows or gone or had != set(copies))))
             if had != set(copies):
                 self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
                 self.conn.executemany("INSERT OR REPLACE INTO asset_copies VALUES (?,?)",
@@ -442,6 +445,7 @@ class Index:
         if diff:
             with self.conn:
                 self.conn.executemany("UPDATE assets SET adult=? WHERE id=?", diff)
+                self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (time.time(), lib_id))
             self._stamp_now = ""
         # a copy of this library (same files on a server) is not scanned again: mark it here
         for (mid,) in self.conn.execute("SELECT id FROM libraries WHERE mirror_of=?", (lib_id,)).fetchall():
