@@ -152,3 +152,32 @@ def test_bridge_writes_atomic_job(library, tmp_path):
     assert set(job["asset"]["maps"]) == {"basecolor", "normal", "roughness", "height", "ao"}
     assert bridge.pending("blender", q) == 1
     assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+
+
+def test_pose_files_in_an_expressions_folder_are_expressions(tmp_path):
+    touch(tmp_path, "Expressions/DAZ/People/Genesis 9/Expressions/V/Grin.duf", b'{"asset_info": {"type": "preset_pose"}}')
+    touch(tmp_path, "Expressions/DAZ/People/Genesis 9/Poses/V/Sit.duf", b'{"asset_info": {"type": "preset_pose"}}')
+    found = {a.name: a.subtype for a in scan_root(str(tmp_path / "Expressions" / "DAZ"))}
+    assert found == {"Grin": "Expression", "Sit": "Pose"}
+
+
+def test_expressions_of_an_older_library_are_named_once(tmp_path):
+    from assetloom.classify import is_expression
+    from assetloom.db import Index
+    assert is_expression("People/G9/Poses/Vendor/Expressions/a.duf") and is_expression("x\\Expressions 2\\a.duf")
+    assert not is_expression("People/G9/Expressions/Head Poses/a.duf")
+    assert not is_expression("People/G9/Poses and Expressions/a.duf") and not is_expression("People/Expression.duf")
+    path = str(tmp_path / "l.sqlite")
+    ix = Index(path)
+    lib = str(tmp_path / "Expressions" / "lib")
+    ix.conn.execute("INSERT INTO libraries(id, path, name) VALUES (1, ?, 'x')", (lib,))
+    for aid, rel in (("a", "People/Expressions/Grin.duf"), ("b", "People/Poses/Sit.duf")):
+        ix.conn.execute("INSERT INTO assets(id, library_id, type, subtype, name, dir, primary_path, meta) "
+                        "VALUES (?, 1, 'daz', 'Pose', ?, '', ?, '{}')", (aid, aid, lib + "/" + rel))
+        ix.conn.execute("INSERT INTO assets_fts VALUES (?, ?, 'Pose', '', '')", (aid, aid))
+    ix.conn.execute("PRAGMA user_version=0")
+    ix.conn.commit()
+    ix.conn.close()
+    ix = Index(path)
+    assert dict(ix.conn.execute("SELECT id, subtype FROM assets")) == {"a": "Expression", "b": "Pose"}
+    assert [r[0] for r in ix.conn.execute("SELECT id FROM assets_fts WHERE assets_fts MATCH 'expression'")] == ["a"]

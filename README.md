@@ -4,6 +4,11 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.10.6
+
+- Fixed: sending a pose, expression or shape preset to a character in Blender set all its other body and face sliders back to zero. The character keeps its shape now. **Reinstall the Blender add-on (now 0.6.1).**
+- **Expressions have their own place.** DAZ gives a facial expression the same file type as a pose, so AssetLoom listed them under Poses. Pose files in an "Expressions" folder are now under Expression. Your library is updated the first time you open it, without a scan.
+
 ## New in 0.10.5
 
 - *What do I need to get?* no longer lists products because of checks made by older versions. Those took a pose's old file name for a missing file, so pose sets you already have were listed. Such items are checked again first, and the window says how many are still waiting.
