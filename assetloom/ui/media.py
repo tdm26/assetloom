@@ -10,6 +10,18 @@ from PySide6.QtWidgets import QLabel, QStackedWidget
 from .. import classify as C
 
 
+def fitted(pm: QPixmap, box: QSize, ratio: float = 1.0) -> QPixmap:
+    """The picture no larger than ``box``. On a screen that shows everything larger (``ratio`` over 1) it keeps
+    the pixels for that, instead of being made small first and blown up again."""
+    if pm.isNull() or (pm.width() <= box.width() and pm.height() <= box.height()):
+        return pm
+    size = pm.size().scaled(box * ratio, Qt.KeepAspectRatio).boundedTo(pm.size())
+    out = pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    shown = pm.size().scaled(box, Qt.KeepAspectRatio)
+    out.setDevicePixelRatio(max(1.0, out.width() / max(1, shown.width())))
+    return out
+
+
 class MediaView(QStackedWidget):
     """Drop-in for the old preview QLabel (``setPixmap`` / ``setText`` still work),
     plus ``show_clip(path)``. Clips loop without sound; click to pause or resume."""

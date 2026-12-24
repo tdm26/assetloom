@@ -50,12 +50,31 @@ def load_steps():
                 yield name
 
 
+def make_app(args, percent):
+    """The Qt application, with everything in it ``percent`` large."""
+    import os
+    from PySide6.QtWidgets import QApplication
+    try:
+        percent = min(200, max(75, int(percent)))
+    except (TypeError, ValueError):
+        percent = 100
+    before = os.environ.get("QT_SCALE_FACTOR")
+    if percent != 100:
+        os.environ["QT_SCALE_FACTOR"] = "%.2f" % (percent / 100)
+    try:
+        return QApplication(args)
+    finally:       # read once, by the line above: DAZ Studio is a Qt program too and must not get it from here
+        if before is None:
+            os.environ.pop("QT_SCALE_FACTOR", None)
+        else:
+            os.environ["QT_SCALE_FACTOR"] = before
+
+
 def main() -> int:
     import gc
     gc.disable()                # from the first thread on; ui/tidy.py does this work in the main thread
     from assetloom import config
     threading.Thread(target=read_ahead, args=(config.DB_PATH,), daemon=True).start()
-    from PySide6.QtWidgets import QApplication
     from assetloom.ui.main_window import MainWindow
     from assetloom.ui.viewer import configure_default_format
     configure_default_format()   # OpenGL 3.3 core for the 3D viewer
@@ -69,7 +88,7 @@ def main() -> int:
     applog.log("start %s  python %s  %s" % (__version__, sys.version.split()[0], sys.platform))
     if unclean:
         applog.log("the last run did not close normally (see crash.log for a trace, if there is one)")
-    app = QApplication(sys.argv)
+    app = make_app(sys.argv, config.load().get("ui_scale"))
     app.setApplicationName(APP_NAME)
     from assetloom.ui.main_window import apply_theme
     apply_theme(app)

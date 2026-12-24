@@ -95,6 +95,13 @@ class SettingsDialog(QDialog):
             self.assign.addItem(label, k)
         self.assign.setCurrentIndex(max(0, self.assign.findData(self.s.get("blender_material_assign"))))
         f.addRow("Blender: put materials on", self.assign)
+        self.scale = QComboBox()
+        now = int(self.s.get("ui_scale") or 100)
+        for p in sorted({90, 100, 110, 125, 150, 175, now}):
+            self.scale.addItem("%d%%%s" % (p, " (normal)" if p == 100 else ""), p)
+        self.scale.setCurrentIndex(self.scale.findData(now))
+        self.scale.setToolTip("Makes everything in AssetLoom larger or smaller, from the next start on.")
+        f.addRow("Text and button size", self.scale)
         self.scroll_rows = QDoubleSpinBox(minimum=0.1, maximum=5.0, decimals=2, singleStep=0.25,
                                           value=float(self.s.get("scroll_rows", 0.5)))
         self.scroll_rows.setSuffix(" rows of cards per wheel step")
@@ -293,6 +300,7 @@ class SettingsDialog(QDialog):
             s.pop("store_sites", None)
         else:
             s["store_sites"] = [{"name": n, "url": w} for n, w in rows]
+        s["ui_scale"] = self.scale.currentData()
         s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
                  downloads_dir=self.downloads.text(), install_from=self.install_from.text(), blender_material_assign=self.assign.currentData(),

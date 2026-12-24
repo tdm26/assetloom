@@ -34,7 +34,7 @@ from ..scanner import is_network_path, scan_root
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
-from .media import MediaView
+from .media import MediaView, fitted
 from . import transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
@@ -1265,8 +1265,7 @@ class QuickLook(QDialog):
         else:
             if pm.width() < 512 and pm.height() < 512:     # small DAZ icons: scale up a bit
                 pm = pm.scaled(pm.size() * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.img.setPixmap(pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                               if pm.width() > box.width() or pm.height() > box.height() else pm)
+            self.img.setPixmap(fitted(pm, box, self.devicePixelRatioF()))
         m = r.meta or {}
         bits = [(m.get("category") or r.subtype or r.type).replace("/", " / "), m.get("figure"), m.get("product")]
         self.cap.setText("<b>%s</b><br>%s" % (html.escape(r.name),
@@ -3697,7 +3696,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 self.d_preview.setText("Adult content")
             return
-        n = len(self.previews)
+        n, ratio = len(self.previews), self.devicePixelRatioF()
         self.d_prev_btn.setVisible(n > 1)
         self.d_next_btn.setVisible(n > 1)
         self.d_prev_label.setText(("Preview %d of %d" % (self.preview_i + 1, n)) if n > 1 else "")
@@ -3712,11 +3711,11 @@ class MainWindow(QMainWindow):
                     tmp = os.path.join(config.THUMB_DIR, "_preview.png")
                     thumbs._open_any(self.previews[self.preview_i]).convert("RGB").save(tmp)
                     pm = QPixmap(tmp)
-                self.d_preview.setPixmap(pm.scaled(320, 320, Qt.KeepAspectRatio,
-                                                   Qt.SmoothTransformation))
+                self.d_preview.setPixmap(fitted(pm, QSize(320, 320), ratio) if max(pm.width(), pm.height()) > 320 else
+                                         pm.scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
-                p = thumbs.make_thumbnail(r, config.THUMB_DIR, 320, prefer_render=True)
-                self.d_preview.setPixmap(QPixmap(p))
+                p = thumbs.make_thumbnail(r, config.THUMB_DIR, 640 if ratio > 1 else 320, prefer_render=True)
+                self.d_preview.setPixmap(fitted(QPixmap(p), QSize(320, 320), ratio))
         except Exception as exc:
             self.d_preview.setText("No preview\n" + str(exc)[:80])
 
@@ -5507,7 +5506,7 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
-            old_team = self.settings.get("team_dir")
+            old_team, old_scale = self.settings.get("team_dir"), self.settings.get("ui_scale") or 100
             self.settings = dlg.result_settings()
             config.save(self.settings)
             if self.settings.get("team_dir") and self.settings["team_dir"] != old_team \
@@ -5519,6 +5518,9 @@ class MainWindow(QMainWindow):
             self.watch_action.setChecked(bool(self.settings.get("watch_folders", True)))
             if self.online_win:
                 self.online_win.settings = self.settings
+            if self.settings["ui_scale"] != old_scale:
+                self.restart_text.setText("The new text size shows when AssetLoom starts again.")
+                self.restart_bar.show()
 
     # ------------------------------------------------------------ host bridges
     def build_blender_zip(self, dest: str) -> str:
