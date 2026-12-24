@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 6),
+    "version": (0, 10, 7),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -99,7 +99,8 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         path = asset.get("primary") or (asset.get("files") or [""])[0]
         p = prefs()
         try:
-            return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints)
+            return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints,
+                                    asset.get("bases") or (), bool(asset.get("base_person")))
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)
@@ -124,6 +125,8 @@ def run_job(path):
     opts = job.get("options", {})
     p = prefs()
     job["asset"].setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
+    for k in ("bases", "base_person"):          # the item a DAZ material is made for
+        job["asset"].setdefault(k, opts.get(k))
     if job.get("action") == "apply_mod":
         return _apply_mod_job(job)
     if job.get("action") == "fix_textures":

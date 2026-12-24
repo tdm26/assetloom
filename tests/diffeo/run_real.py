@@ -117,6 +117,45 @@ dt.send(P["both"], C)
 now = look(body)
 assert now[0].startswith("Body") and now[1].startswith("Head"), now
 
+# a style of clothing brings the clothing along, once, and leaves everything else alone
+style = minigen.write_json(root, "/People/AssetLoom Test/Clothing/Materials/01.duf", {
+    "file_version": "0.6.0.0", "asset_info": {"id": "01", "type": "preset_material"},
+    "scene": {"materials": [{"id": "Cloth", "url": "#Cloth", "geometry": "#Shirt-1", "groups": ["Cloth"],
+                             "diffuse": {"channel": {"id": "color", "type": "color", "value": [0.9, 0, 0]}}}]}})
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+skin = look(body)
+try:
+    dt.send(style, C)
+    raise SystemExit("put on the body")
+except dt.TransferError as e:
+    assert "send the clothing or hair" in str(e), e
+assert look(body) == skin
+
+
+def style_job(**more):
+    json.dump({"version": 1, "id": "j2", "action": "import", "options": {"bases": [shirt_path], **more},
+               "asset": {"name": "01", "type": "daz", "primary": style}}, open(qj, "w"))
+    return run_job(qj)
+
+
+C.view_layer.objects.active = rig
+msg = style_job()
+shirts = [o for o in rig.children if o.type == "MESH" and o != body]
+assert len(shirts) == 1 and "follows its poses" in msg and "Materials changed on " + shirts[0].name in msg, msg
+assert look(body) == skin
+first = look(shirts[0])
+msg = style_job()
+assert [o for o in rig.children if o.type == "MESH" and o != body] == shirts and "follows" not in msg, msg
+assert look(body) == skin and look(shirts[0]) != first
+C.view_layer.objects.active = None
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+msg = style_job()                                                        # nobody in the scene to wear it
+assert msg.startswith("Imported Mini Shirt") and "Materials changed on Mini Shirt" in msg, msg
+
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

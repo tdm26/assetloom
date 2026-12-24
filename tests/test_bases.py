@@ -372,3 +372,12 @@ def test_styles_in_another_folder_of_the_product(lib):
     got = sorted(stem(ix.get(i)) for i in bases.styles_of(ix, look))
     assert got == ["Cloth Black", "Cloth White"]
     assert [stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, "Look 2")[0])] == ["Knit Red"]
+
+
+def test_blender_gets_the_item_of_a_style(lib):
+    ix, _res, _ = lib
+    red, gold, silk, leather, dress = rows(ix, "Dress Red", "Gold", "Silk", "Leather", "Dress")
+    got = bases.for_blender(ix, [red, gold, silk, leather, dress])
+    assert set(got) == {red.id, gold.id}                   # not for what isn't installed, or goes on anything
+    assert got[red.id] == {"bases": [dress.primary_path], "base_person": False} == got[gold.id]
+    assert bases.for_blender(ix, [dress]) == {}
