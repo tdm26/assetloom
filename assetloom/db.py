@@ -203,6 +203,19 @@ class LazyRows:
             raise IndexError(i)
         return self._page(i // self.PAGE)[i % self.PAGE]
 
+    def renew(self, rows: dict, pos: dict) -> list[int]:
+        """Put changed rows ({id: Row}) in place of the loaded ones; pos is {id: place in the list}.
+        Returns the places that changed."""
+        out = []
+        for i, r in rows.items():
+            at = pos.get(i)
+            if at is not None:
+                out.append(at)
+                page = self._pages.get(at // self.PAGE)
+                if page is not None:
+                    page[at % self.PAGE] = r
+        return out
+
     def __iter__(self):
         for n in range(0, len(self.ids), 2000):
             yield from self.index.get_many(self.ids[n:n + 2000])

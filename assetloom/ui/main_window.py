@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
 
 from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs
 from ..dazmeta import DsxCache
-from ..db import DufCache, Index, Row
+from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
@@ -2325,7 +2325,14 @@ class MainWindow(QMainWindow):
 
     def mark_adult_rows(self, rows, adult):
         self.index.set_adult([r.id for r in rows], adult)
-        self.refresh()
+        if self.adult_combo.currentData() in ("hide", "only") or not isinstance(self.model.rows, LazyRows):
+            self.refresh()
+        elif self.adult_combo.currentData() == "blur":       # the list stays the same, some pictures do not
+            self.model.blur_ids = self.index.adult_ids()
+            self.view.viewport().update()
+            if self.current is not None and self.current.id in self.model.pos:
+                self._details_of = None
+                self.show_details(self.model.index(self.model.pos[self.current.id]))
 
     # ---- items the user does not want to see, or not as missing
     def _marks_menu(self, menu, rows):
@@ -4580,12 +4587,7 @@ class MainWindow(QMainWindow):
         self.d_tags.blockSignals(True)
         self.d_tags.setText(r.tags)
         self.d_tags.blockSignals(False)
-        self.d_fav.blockSignals(True)
-        self.d_fav.setChecked(r.favorite)
-        self.d_fav.blockSignals(False)
-        self.d_rating.blockSignals(True)
-        self.d_rating.setCurrentIndex(max(0, self.d_rating.findData(r.rating)))
-        self.d_rating.blockSignals(False)
+        self._show_marks(r)
         m = r.meta or {}
         prod = m.get("product", "")
         if prod:
@@ -4727,6 +4729,7 @@ class MainWindow(QMainWindow):
         if self.current:
             self.index.set_favorite(self.current.id, on)
             self.current.favorite = on
+            self.view.viewport().update()        # the star on the card
             self._schedule_daz_index()
 
     def _schedule_daz_index(self):
@@ -4738,8 +4741,38 @@ class MainWindow(QMainWindow):
     def _set_fav_rows(self, rows, on):
         for r in rows:
             self.index.set_favorite(r.id, on)
-        self.refresh()
+        self._marks_changed([r.id for r in rows], "favorite")
         self._schedule_daz_index()
+
+    def _list_uses(self, mark: str) -> bool:
+        """Does the list on screen depend on ratings or favorites (its order, its filter or its cards)?"""
+        words = " ".join((self.search.text(), self.folder_search.text(), self.filter.get("extra") or "")).lower()
+        return (not isinstance(self.model.rows, LazyRows) or self.sort_combo.currentData() == mark
+                or bool(self.filter["favorites"]) or "fav" in words or "rating" in words or "star" in words)
+
+    def _marks_changed(self, ids, mark: str):
+        """Show a new rating or favorite star. Searching again takes up to a second and leaves only one item
+        selected, so that is done only when the list depends on the mark."""
+        if self._list_uses(mark):
+            self.refresh()
+            return
+        fresh = {r.id: r for r in self.index.get_many(list(ids))}
+        for at in self.model.rows.renew(fresh, self.model.pos):
+            ix = self.model.index(at)
+            self.model.dataChanged.emit(ix, ix)
+        r = fresh.get(self.current.id) if self.current is not None else None
+        if r is not None:
+            self.current = r
+            self._show_marks(r)
+
+    def _show_marks(self, r):
+        """The favorite box and the rating in the details panel."""
+        for w in (self.d_fav, self.d_rating):
+            w.blockSignals(True)
+        self.d_fav.setChecked(r.favorite)
+        self.d_rating.setCurrentIndex(max(0, self.d_rating.findData(r.rating)))
+        for w in (self.d_fav, self.d_rating):
+            w.blockSignals(False)
 
     def _save_tags(self):
         if self.current:
@@ -5923,10 +5956,9 @@ class MainWindow(QMainWindow):
         if not rows:
             return
         self.index.set_rating([r.id for r in rows], n)
-        self.model.invalidate([r.id for r in rows])
         self.statusBar().showMessage("Rated %d asset(s) %s" % (len(rows), stars(n) or "0"), 3000)
         self._schedule_daz_index()
-        self.refresh()
+        self._marks_changed([r.id for r in rows], "rating")
 
     def _add_rating_keys(self):
         """Keys 0-5 rate the selected tiles while the grid has focus."""
