@@ -1,8 +1,12 @@
-# AssetLoom 0.10.69
+# AssetLoom 0.10.70
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.70
+
+- **Smoother DAZ characters in Blender.** The *Lighter Scene* panel has a new switch, *Normal Maps Off*. Blender works out normal maps again in every frame in which a character moves, so posing and animating in Material Preview gets smoother without them. Press it again before the final render, and every connection is back as it was. Needs the new add-on: click *Update Blender add-on*.
 
 ## New in 0.10.69
 

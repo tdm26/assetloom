@@ -4,9 +4,12 @@
   the AssetLoom data folder. The original files are only read. The image remembers its original,
   also in a saved .blend.
 * Low subdivision: Blender's own Simplify, for the viewport only.
+* Normal maps off: they slow down every frame in which a character moves. The nodes stay and remember
+  where they were connected.
 * Heaviest pieces: the meshes with the most faces in the viewport."""
 
 import hashlib
+import json
 import os
 import struct
 
@@ -14,6 +17,8 @@ import bpy
 
 FULL = "assetloom_full"              # on an image: the path of its original
 SIMPLIFY = "assetloom_simplify"      # on a scene: its Simplify settings before
+NORMALS = "assetloom_normals"        # on a Normal Map node: what it was connected to
+PLAIN = "AssetLoom Plain Normal"     # the node that stands in for them
 _sizes = {}
 
 
@@ -162,6 +167,50 @@ def simplify(scene, on):
         del scene[SIMPLIFY]
 
 
+# ------------------------------------------------------------------ normal maps
+def _trees():
+    return [m.node_tree for m in bpy.data.materials if m.node_tree and not m.library] + \
+           [g for g in bpy.data.node_groups if g.type == "SHADER" and not g.library]
+
+
+def normals_off():
+    return any(PLAIN in t.nodes for t in _trees())
+
+
+def switch_normals(on):
+    """Take the normal maps out of the materials, or connect them again. Returns how many."""
+    count = 0
+    for tree in _trees():
+        for node in [n for n in tree.nodes if n.type == "NORMAL_MAP"]:
+            if not on and NORMALS not in node:
+                links = [x for x in node.outputs[0].links]
+                if not links:
+                    continue
+                plain = tree.nodes.get(PLAIN)
+                if plain is None:
+                    plain = tree.nodes.new("ShaderNodeNewGeometry")
+                    plain.name = plain.label = PLAIN
+                    plain.location = (node.location.x, node.location.y - 200)
+                ends = [(x.to_node.name, x.to_socket.identifier, x.to_socket) for x in links]
+                node[NORMALS] = json.dumps([e[:2] for e in ends])
+                for _n, _s, socket in ends:          # a link into a socket takes the place of the old one
+                    tree.links.new(plain.outputs["Normal"], socket)
+                count += 1
+            elif on and NORMALS in node:
+                for name, ident in json.loads(node[NORMALS]):
+                    to = tree.nodes.get(name)
+                    socket = next((s for s in to.inputs if s.identifier == ident), None) if to else None
+                    # something else was connected there meanwhile: that stays
+                    if socket and socket.links and socket.links[0].from_node.name == PLAIN:
+                        tree.links.new(node.outputs[0], socket)
+                del node[NORMALS]
+                count += 1
+        plain = tree.nodes.get(PLAIN)
+        if on and plain is not None:
+            tree.nodes.remove(plain)
+    return count
+
+
 # ------------------------------------------------------------------ heavy meshes
 def faces(ob, scene):
     """About how many faces the viewport draws for a mesh."""
@@ -269,6 +318,21 @@ class ASSETLOOM_OT_simplify(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ASSETLOOM_OT_normal_maps(bpy.types.Operator):
+    """Leave normal maps out while you pose and animate: characters move more smoothly in Material Preview and
+    Rendered view. Turn them on again for the final render"""
+    bl_idname = "assetloom.normal_maps"
+    bl_label = "Normal Maps"
+    bl_options = {"REGISTER", "UNDO"}
+    on: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        n = switch_normals(self.on)
+        self.report({"INFO"}, "%d normal map(s) are %s" % (n, "back" if self.on else "off") if n else
+                    "No normal maps in this scene")
+        return {"FINISHED"}
+
+
 class ASSETLOOM_PT_lighten(bpy.types.Panel):
     bl_label = "Lighter Scene"
     bl_space_type = "VIEW_3D"
@@ -291,6 +355,10 @@ class ASSETLOOM_PT_lighten(bpy.types.Panel):
             col.label(text="%d are small, in renders too" % small, icon="INFO")
         on = SIMPLIFY in scene
         col.operator("assetloom.low_subdivision", text="Low Subdivision", depress=on, icon="MOD_SUBSURF").on = not on
+        off = normals_off()
+        col.operator("assetloom.normal_maps", text="Normal Maps Off", depress=off, icon="NORMALS_FACE").on = off
+        if off:
+            col.label(text="They are off in renders too", icon="INFO")
         heavy = heaviest(scene)
         if heavy:
             col.separator()
@@ -304,4 +372,4 @@ class ASSETLOOM_PT_lighten(bpy.types.Panel):
                 row.prop(ob, "hide_viewport", text="", emboss=False)
 
 
-CLASSES = (ASSETLOOM_OT_small_textures, ASSETLOOM_OT_full_textures, ASSETLOOM_OT_simplify, ASSETLOOM_PT_lighten)
+CLASSES = (ASSETLOOM_OT_small_textures, ASSETLOOM_OT_full_textures, ASSETLOOM_OT_simplify, ASSETLOOM_OT_normal_maps, ASSETLOOM_PT_lighten)
