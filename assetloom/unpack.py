@@ -65,6 +65,28 @@ def listing(path: str) -> list[tuple[str, int]] | None:
     return None
 
 
+def checksums(path: str) -> dict[str, int]:
+    """{name: CRC-32} of what is in a .rar or .7z, as 7-Zip lists it."""
+    kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}
+    for prog in unpackers():
+        if not os.path.basename(prog).lower().startswith("7z"):
+            continue
+        try:
+            r = subprocess.run([prog, "l", "-slt", "-ba", "-p-", "-sccUTF-8", "--", path],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **kw)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        out, name = {}, ""
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("Path = "):
+                name = line[7:].strip().replace("\\", "/")
+            elif re.match(r"CRC = [0-9A-Fa-f]{8}\s*$", line):
+                out[name] = int(line[6:], 16)
+        if out:
+            return out
+    return {}
+
+
 def unpack(path: str, dest: str, damaged: list | None = None) -> str:
     """Unpack with an outside program. Returns an error text or ''. With a list for ``damaged``, a few files
     that are broken inside the archive go there, and the rest counts as unpacked."""

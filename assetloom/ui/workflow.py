@@ -250,7 +250,7 @@ class InstallDialog(_Window):
         for p in gone:
             zipinstall.forget(p)
         self.packages = [p for p in self.packages if p not in gone]
-        got = zipinstall.find_archives(d)
+        got = zipinstall.find_archives(d) + zipinstall.unfinished(d)
         self.load(got, look=False)
         if not self.busy():
             self.fill()
@@ -589,6 +589,11 @@ class InstallDialog(_Window):
                                  e(", ".join(f.rsplit("/", 1)[-1] for f in rec["damaged"][:6])) + (
                                      " and %d more" % (n - 6) if n > 6 else ""), "it" if n == 1 else "them"))
                 again += rec["damaged_in"] or [os.path.basename(p.path)]
+            if rec.get("mended"):
+                n = len(rec["mended"])
+                lines.append("%s damaged in the download. AssetLoom repaired %s and checked the result: %s." % (
+                    "1 file was" if n == 1 else "%d files were" % n, "it" if n == 1 else "them",
+                    e(", ".join(f.rsplit("/", 1)[-1] for f in rec["mended"][:6]))))
             kept = zipinstall.really_kept(rec)
             if kept:
                 lines.append("%s different from yours, and yours %s kept: %s.<br>" % (
@@ -600,7 +605,7 @@ class InstallDialog(_Window):
                     "download instead, tick <i>Also copy over</i> above and install it again." % (
                         "it" if len(kept) == 1 else "them") if rec.get("asked") else
                     "Install it again to take what is in the download."))
-            if p.stays and not lines:
+            if p.stays and not rec["broken"] and not rec["damaged"] and not kept:
                 lines.append("Installed. The download stays in the folder: %s." % e(p.stays))
         numbers = {m for t in again for m in re.findall(r"\bIM(\d{8})-", t)}
         for m in sorted(numbers):
