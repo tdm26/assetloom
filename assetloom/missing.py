@@ -538,6 +538,8 @@ def stored(index, asset_id: str):
 
 # Items the user took off the list, or hid from the library, count for nothing below.
 _OFF = "(SELECT asset_id FROM user_data WHERE miss_ok = 1 UNION SELECT asset_id FROM user_data WHERE hidden = 1)"
+# results of items that were deleted stay in the table (a drive can come back), but don't count
+_THERE = " AND EXISTS (SELECT 1 FROM assets WHERE id = m.asset_id)"
 
 
 def missing_ids(index) -> set:
@@ -552,16 +554,16 @@ def off_ids(index) -> set:
 def counts(index) -> tuple[int, int]:
     """(items checked, items with missing files)."""
     ensure_table(index)
-    r = index.conn.execute("SELECT COUNT(*), COALESCE(SUM(n > 0), 0) FROM missing_files").fetchone()
-    off = index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND asset_id IN " + _OFF).fetchone()[0]
-    return r[0], r[1] - off
+    done = index.conn.execute("SELECT COUNT(*) FROM missing_files").fetchone()[0]
+    return done, index.conn.execute("SELECT COUNT(*) FROM missing_files m WHERE n > 0 AND asset_id NOT IN " + _OFF
+                                    + _THERE).fetchone()[0]
 
 
 def outdated(index) -> int:
     """Items flagged under older rules that still wait for a new check. Most of them turn out fine."""
     ensure_table(index)
-    return index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND COALESCE(rev, 0) < ? "
-                              "AND asset_id NOT IN " + _OFF, (RULES_REV,)).fetchone()[0]
+    return index.conn.execute("SELECT COUNT(*) FROM missing_files m WHERE n > 0 AND COALESCE(rev, 0) < ? "
+                              "AND asset_id NOT IN " + _OFF + _THERE, (RULES_REV,)).fetchone()[0]
 
 
 def unchecked(index, ids=None) -> list[tuple[str, str]]:
