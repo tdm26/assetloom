@@ -511,7 +511,9 @@ def _styles_below(index, row, limit: int, order="ORDER BY a.dir, a.name COLLATE 
 
 
 def may_have_styles(index, row) -> bool:
-    """Quick: is there anything styles_of() could find?"""
+    """Quick: is there anything styles_of() or family_of() could find?"""
+    if row.type == "daz" and row.subtype in STYLES and row.subtype != "Shader Preset":
+        return row.primary_path.lower().endswith(".duf")
     if row.type != "daz" or row.subtype in NOT_LOADERS:
         return False
     return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5))
@@ -525,6 +527,8 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
     finder = Finder(index, None, [row])
     where, args = _tree(row)
     others = [r for r in finder._loaders(where, args) if r.id != row.id] if ids else []
+    if finder._has_body(row):
+        others = []                              # all in a character's folder is for that character
     mine = finder._keys(row)
     parts = {s for i in finder.items(row) for s in i["surfaces"]}
     theirs = {s for r in others for i in finder.items(r) for s in i["surfaces"]}
@@ -541,6 +545,28 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
                 continue                         # it only names surfaces, and this item has none of them
         out[i] = 1
     return list(out)
+
+
+def family_of(index, row, stop=lambda: False) -> tuple[object, list[str]]:
+    """(the item, ids of it and its styles) for an item or for one of its styles. The item is None when it is not
+    in the library, or only the plain figure (a skin or make-up): then the presets in the style's own folder are
+    the family."""
+    if row.subtype not in STYLES:
+        return row, styles_of(index, row, stop=stop)
+    need = read_need(row.primary_path)
+    finder = Finder(index)
+    status, found, _why, _others = finder.find(row, need) if need is not None else ("", [], "", [])
+    item = found[0] if status == "ready" and found else None
+    if item is not None and finder._has_body(item) and not (
+            _tree(item)[0] and row.dir.startswith((item.dir + "\\", item.dir + "/"))):
+        item = None
+    if item is not None:
+        ids = styles_of(index, item, stop=stop)
+        return item, [item.id] + [row.id] * (row.id not in ids) + ids
+    return None, [r[0] for r in index.conn.execute(
+        "SELECT a.id FROM assets a WHERE a.library_id = ? AND a.dir = ? AND a.type = 'daz' AND a.subtype IN (%s) "
+        "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) ORDER BY a.name COLLATE NOCASE LIMIT 1500"
+        % ",".join("?" * len(STYLES)), [row.library_id, row.dir] + list(STYLES))]
 
 
 def is_variation(row) -> bool:

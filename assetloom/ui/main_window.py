@@ -11,8 +11,8 @@ import sys
 import time
 import zipfile
 
-from PySide6.QtCore import (QAbstractListModel, QEvent, QMimeData, QModelIndex, QObject, QRect,
-                            QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
+from PySide6.QtCore import (QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QItemSelectionRange,
+                            QMimeData, QModelIndex, QObject, QRect, QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
                            QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextDocument)
 from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
@@ -4207,6 +4207,12 @@ class MainWindow(QMainWindow):
                 group_products_fast(self.index, ids) if ids is not None else group_products(rows)
         step("group")
         keep = self.current.id if self.current else None
+        # another search or filter starts with nothing selected: a forgotten item must not be sent or deleted along
+        showing = (query, tuple(types), subtype, f["library_id"], f["favorites"], f["collection_id"], f["dir_prefix"],
+                   f["picture_fix"]) + tuple(c.currentData() for c in (
+                       self.fit_combo, self.ext_combo, self.tile_combo, self.app_combo, self.adult_combo, self.missing_combo))
+        picked = self._picked_ids() if showing == getattr(self, "_showing", None) else []
+        self._showing = showing
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
         step("marks")
@@ -4218,11 +4224,33 @@ class MainWindow(QMainWindow):
                 self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
             finally:
                 self._keep_details = False
+        self._pick_again(picked)
         step("details")
         self._update_crumbs(bool(text_all))
         self._update_status()
         self._update_empty(bool(text_all or text_folder))
         step("rest")
+
+    def _picked_ids(self) -> list[str]:
+        """The items selected in the list, when there is more than one."""
+        sel = self.view.selectionModel()
+        n = sum(x.bottom() - x.top() + 1 for x in sel.selection()) if sel is not None else 0
+        ids = getattr(self.model.rows, "ids", None)
+        if not 1 < n <= 5000:                    # "select all" on a big list is not worth the time
+            return []
+        return [ids[i.row()] if ids is not None else self.model.rows[i.row()].id for i in sel.selectedIndexes()]
+
+    def _pick_again(self, picked):
+        """Several items stay selected when the list is filled again (tags, an install, a scan)."""
+        rows = sorted(self.model.pos[i] for i in picked if i in self.model.pos)
+        if len(rows) < 2:
+            return
+        sel, start = QItemSelection(), rows[0]
+        for a, b in zip(rows, rows[1:] + [-1]):
+            if b != a + 1:
+                sel.append(QItemSelectionRange(self.model.index(start), self.model.index(a)))
+                start = b
+        self.view.selectionModel().select(sel, QItemSelectionModel.Select)
 
     def _update_crumbs(self, global_search=False):
         link = '<a style="color:#ccc;text-decoration:none" href="%s">%s</a>'
@@ -4347,7 +4375,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         fm = menu.addMenu("Find")
         if len(rows) == 1 and bases.may_have_styles(self.index, r):
-            fm.addAction("All styles for this item", lambda: self.show_styles(r))
+            fm.addAction("Its item and all styles" if r.subtype in bases.STYLES else "All styles for this item", lambda: self.show_styles(r))
         if len(rows) == 1:
             fm.addAction("Items that look like this", lambda: self.find_look_alikes(r))
         if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
@@ -4668,7 +4696,9 @@ class MainWindow(QMainWindow):
         self.d_styles.setVisible(ok)
         if ok:
             self.d_styles.setText("Looking for its styles\u2026" if busy else
-                                  "<a style='color:#d9822b' href='styles'>Show all styles for this item</a>")
+                                  "<a style='color:#d9822b' href='styles'>%s</a>" % (
+                                      "Show its item and all styles" if r.subtype in bases.STYLES else
+                                      "Show all styles for this item"))
 
     def show_styles(self, r=None):
         """All materials and other presets for an item, in the big list. Other items can share its folder, so
@@ -4681,11 +4711,12 @@ class MainWindow(QMainWindow):
         def work(task):
             index = Index(config.DB_PATH)
             try:
-                return bases.styles_of(index, r, stop=lambda: task.stop)
+                return bases.family_of(index, r, stop=lambda: task.stop)
             finally:
                 index.conn.close()
 
-        def done(ids):
+        def done(res):
+            item, ids = res if isinstance(res, tuple) else (None, res)
             if self.current is not None:
                 self._styles_link(self.current)
             if isinstance(ids, Exception):
@@ -4694,7 +4725,8 @@ class MainWindow(QMainWindow):
             elif not ids:
                 self.statusBar().showMessage("No styles found for %s" % r.name, 6000)
             elif self.current is not None and self.current.id == r.id:      # else: went on to something else
-                viewstate.show_picked(self, ids, "Styles for " + r.name)
+                viewstate.show_picked(self, ids, "Styles for " + item.name if item is not None
+                                      else "Styles in the folder of " + r.name)
         self._styles_task = _Task(work)
         self._styles_task.sig.done.connect(done)
         self._styles_link(r, busy=True)

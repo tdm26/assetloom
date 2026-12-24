@@ -32,7 +32,7 @@ def names():
 
 everything = names()
 open_item("Dress Red")
-assert not w.d_styles.isVisibleTo(w)
+assert w.d_styles.isVisibleTo(w) and "Show its item" in w.d_styles.text()
 open_item("Night Dress")
 assert w.d_styles.isVisibleTo(w) and "Show all styles" in w.d_styles.text()
 where = []
@@ -47,6 +47,14 @@ assert names() == ["Dress Blue", "Dress Red"], names()
 assert "Styles for Night Dress" in w.crumbs.text()
 w._crumb_clicked("back")
 assert names() == everything
+# from a style to its item
+open_item("Dress Red"); where.clear()
+w.show_styles()
+end = time.time() + 20
+while not where and time.time() < end:
+    app.processEvents(); time.sleep(.01)
+assert names() == ["Dress Blue", "Dress Red", "Night Dress"], names()
+w._crumb_clicked("back")
 menu = w._items_menu([next(r for r in w.model.rows if stem(r) == "Night Dress")])
 find = next(a.menu() for a in menu.actions() if a.menu() and a.text() == "Find")
 assert "All styles for this item" in [a.text() for a in find.actions()]

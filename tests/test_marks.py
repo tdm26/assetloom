@@ -55,6 +55,18 @@ assert searched and len(w.model.rows) == 2
 w.mark_adult_rows(real(lazy=True), None)
 w.adult_combo.setCurrentIndex(0); w.refresh(); searched.clear()
 
+# any refresh of the same list keeps them too, another search does not
+names = lambda: [r.name for r in w.selected_rows()]
+pick(0, 1, 3)
+got = names()
+w.user_data_changed()
+assert names() == got and len(got) == 3
+w.sort_combo.setCurrentIndex(w.sort_combo.findData("newest")); w.refresh()
+assert sorted(names()) == sorted(got)
+w.search.setText("chair"); w.refresh()
+assert len(w.view.selectionModel().selectedIndexes()) <= 1
+w.search.setText(""); w.sort_combo.setCurrentIndex(w.sort_combo.findData("name")); w.refresh(); searched.clear()
+
 # lists that depend on the mark are searched again
 w.search.setText("is:fav"); w.refresh(); searched.clear()
 assert len(w.model.rows) == 3
