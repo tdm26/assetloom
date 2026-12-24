@@ -289,3 +289,7 @@ def test_the_whole_branch_of_the_maker_is_searched(tmp_path):
     assert found("Runtime/Textures/Kaos/JKShirt/kaosdenim.jpg") == wrong     # the own product goes first
     put(data / "Other" / "Hook" / "hookon_9726.dsf", b"other")
     assert found("data/Kaos/Old Hook/Hook/hookon_9726.dsf") == ""            # two different ones: nobody knows which
+    prop = put(tmp_path / "Props" / "Kaos" / "Lamp" / "kaoslamp.jpg", b"prop")
+    assert found("Runtime/Textures/Kaos/Lights/kaoslamp.jpg") == prop        # Props and the rest are searched too
+    first = put(tex / "Lamp" / "kaoslamp.jpg", b"texture")
+    assert found("Runtime/Textures/Kaos/Lights/kaoslamp.jpg") == first       # but after data, People and Runtime
