@@ -193,3 +193,12 @@ def test_daz_outfits_without_a_number():
     assert page("dForce Bardot Outfit for Genesis 8 Female(s)").endswith("/dforce-bardot-outfit-for-genesis-8-female-s")
     assert page("Summertide Swimwear for Genesis 9").endswith("/summertide-swimwear-outfit-for-genesis-9")
     assert page("dForce Unknown Outfit for Genesis 9") == ""
+
+
+def test_pages_for_products_named_in_full_and_old_daz_ones():
+    from assetloom import missing
+    page = lambda name, vendor="": missing.product_page({"name": name, "vendor": vendor, "sku": "", "store": ""})
+    assert page("Faertara for Genesis 2 Female(s)").endswith("/faertara-for-genesis-2-female-s")
+    assert page("Alchemy Chasm", "DAZ 3D") == "https://www.daz3d.com/the-alchemy-chasm"
+    assert page("G2Corset", "RPublishing").endswith("/g2-corset-lingerie-set")
+    assert page("Faertara") == "" and page("G2Corset") == ""        # not sure enough

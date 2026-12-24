@@ -33,6 +33,7 @@ if first:
             Image.new("RGB", (8, 8)).save(os.path.join(lib, *d.split("/"), "pic%03d.png" % i))
     config.ensure_dirs()
     services.ensure_library(Index(config.DB_PATH), lib)
+M.MainWindow.first_run = lambda s: None     # the welcome window would wait for a click
 w = M.MainWindow()
 w.show()
 

@@ -40,6 +40,7 @@ lab.linkActivated.connect(seen.append)
 assert lab.textInteractionFlags() & Qt.LinksAccessibleByMouse
 assert clean_copy("one\u2029\u00a0\u00a0two\u2028three") == "one\ntwo\nthree"
 
+MainWindow.first_run = lambda s: None       # the welcome window would wait for a click
 w = MainWindow()
 for n in ("name", "sub", "miss", "loc", "maps", "size", "formats", "tile", "src", "product", "figure", "scenes"):
     lab = getattr(w, "d_" + n)

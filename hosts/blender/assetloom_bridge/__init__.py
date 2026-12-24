@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 2),
+    "version": (0, 10, 3),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -255,6 +255,18 @@ class Library:
     """Reads the AssetLoom index (SQLite) that the app keeps up to date."""
     BLENDER_TYPES = ("material", "model", "hdri", "daz")
     MOST = 2000
+    # names in the order of the app: "!Load all" under L. The app keeps an index for exactly this
+    ORDER = ("(ltrim(a.name, ' !_-.#@~+*()[]') = ''), ltrim(a.name, ' !_-.#@~+*()[]') COLLATE NOCASE")
+    CATEGORIES = (
+        ("CHARACTER", "Characters", ("Character", "Figure")),
+        ("CLOTHING", "Clothing", ("Wardrobe", "dForce")),
+        ("HAIR", "Hair", ("Hair",)),
+        ("ACCESSORY", "Accessories", ("Accessory",)),
+        ("PROP", "Props and places", ("Prop", "Environment", "Scene Subset", "Scene")),
+        ("POSE", "Poses", ("Pose",)),
+        ("EXPRESSION", "Expressions", ("Expression",)),
+        ("MATERIAL", "Materials", ("Material Preset", "Layered Image", "Shader Preset")),
+        ("SHAPE", "Shapes", ("Shape Preset", "Morph", "Anatomy")))
 
     def __init__(self):
         self.results = []
@@ -316,20 +328,54 @@ class Library:
         is_adult = "COALESCE(u.adult, a.adult, 0)" if "adult" in user and "adult" in cols("assets") else "0"
         if adult == "hide":
             where.append(is_adult + " = 0")
-        return where, is_adult
+        lacks = "0"
+        if cols("missing_files"):
+            lacks = "COALESCE((SELECT n FROM missing_files m WHERE m.asset_id = a.id), 0)"
+            if "miss_ok" in user:       # taken off the missing files by the user
+                lacks = "CASE WHEN COALESCE(u.miss_ok, 0) THEN 0 ELSE %s END" % lacks
+        return where, is_adult, lacks
 
-    def search(self, text, kind, lib, favorites):
-        self.error = ""
-        sql = ("SELECT a.*, COALESCE(u.favorite, 0) AS favorite, COALESCE(u.tags, '') AS tags, %s AS is_adult "
-               "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id")
+    @staticmethod
+    def _has_words(c, text):
+        """The items with these words, found like the app finds them: (condition, arguments)."""
+        try:
+            from .spelling import expand
+        except ImportError:
+            expand = None
+        found = expand(text.split()) if expand else ""
+        if found and c.execute("SELECT 1 FROM sqlite_master WHERE name = 'assets_fts'").fetchone():
+            return ["a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)"], [found]
         where, args = [], []
-        types = self.BLENDER_TYPES if kind == "ALL" else (kind,)
-        where.append("a.type IN (%s)" % ",".join("?" * len(types)))
-        args += list(types)
         for w in text.lower().split():
             where.append("(LOWER(a.name) LIKE ? OR LOWER(a.dir) LIKE ? "
                          "OR LOWER(COALESCE(u.tags, '')) LIKE ? OR LOWER(a.subtype) LIKE ?)")
             args += ["%" + w + "%"] * 4
+        return where, args
+
+    def search(self, text, kind, lib, favorites, category="ALL"):
+        self.results = self._find(text, kind, lib, favorites, category)
+        return self.results
+
+    def one(self, aid):
+        """One item, also when it is not in the list that is shown."""
+        return next(iter(self._find("", "ALL", "ALL", False, aid=aid)), None)
+
+    def _find(self, text, kind, lib, favorites, category="ALL", aid=""):
+        self.error = ""
+        sql = ("SELECT a.*, COALESCE(u.favorite, 0) AS favorite, COALESCE(u.tags, '') AS tags, %s AS is_adult, "
+               "%s AS lacks FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id")
+        where, args = [], []
+        subs = next((s for k, _label, s in self.CATEGORIES if k == category), ())
+        if subs and kind in ("ALL", "daz"):
+            kind = "daz"
+            where.append("a.subtype IN (%s)" % ",".join("?" * len(subs)))
+            args += list(subs)
+        if aid:
+            where.append("a.id = ?")
+            args.append(aid)
+        types = self.BLENDER_TYPES if kind == "ALL" else (kind,)
+        where.append("a.type IN (%s)" % ",".join("?" * len(types)))
+        args += list(types)
         if lib and lib != "ALL":
             where.append("a.library_id = ?")
             args.append(int(lib))
@@ -339,14 +385,15 @@ class Library:
         try:
             c = self._conn()
             try:
-                more, is_adult = self._as_in_app(c, adult)
-                sql = (sql % is_adult) + " WHERE " + " AND ".join(where + more)
-                rows = list(c.execute(sql + " ORDER BY a.name COLLATE NOCASE LIMIT %d" % self.MOST, args))
+                more, is_adult, lacks = self._as_in_app(c, adult) if not aid else ([], "0", "0")
+                words, typed = self._has_words(c, text) if text.strip() else ([], [])
+                sql = (sql % (is_adult, lacks)) + " WHERE " + " AND ".join(where + more + words)
+                rows = list(c.execute(sql + " ORDER BY %s LIMIT %d" % (self.ORDER, self.MOST), args + typed))
             finally:
                 c.close()
         except Exception as exc:
-            self.results, self.error = [], "AssetLoom library not found (%s)" % exc
-            return self.results
+            self.error = "AssetLoom library not found (%s)" % exc
+            return []
         out = []
         for r in rows:
             meta = json.loads(r["meta"] or "{}")
@@ -357,8 +404,8 @@ class Library:
                 "formats": json.loads(r["formats"] or "[]"), "dir": r["dir"],
                 "materials": meta.get("materials", []), "res_maps": meta.get("res_maps", {}),
                 "favorite": bool(r["favorite"]), "no_picture": adult == "blur" and bool(r["is_adult"]),
+                "lacks": r["lacks"],
             })
-        self.results = out
         return out
 
     def icon(self, asset):
@@ -381,8 +428,10 @@ LIB = Library()
 
 def _refresh(self=None, context=None):
     wm = bpy.context.window_manager
+    if len(wm.assetloom_search.strip()) == 1 and self is not None:
+        return                      # one letter finds half the library: wait for the next
     LIB.search(wm.assetloom_search, wm.assetloom_type, wm.assetloom_library,
-               wm.assetloom_favorites)
+               wm.assetloom_favorites, wm.assetloom_category)
     wm.assetloom_page = 0
 
 
@@ -397,10 +446,7 @@ def find_asset(aid):
     for a in LIB.results:
         if a["id"] == aid:
             return a
-    for a in Library.search(Library(), "", "ALL", "ALL", False):
-        if a["id"] == aid:
-            return a
-    return None
+    return Library().one(aid)
 
 
 # ------------------------------------------------------------------ operators
@@ -666,6 +712,8 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
         row = lay.row(align=True)
         row.prop(wm, "assetloom_library", text="")
         row.prop(wm, "assetloom_favorites", text="", icon="SOLO_ON")
+        if wm.assetloom_type in ("ALL", "daz"):
+            lay.prop(wm, "assetloom_category", text="")
         if LIB.error:
             box = lay.box()
             for line in _wrap(LIB.error, 34):
@@ -687,6 +735,8 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
             elif a.get("no_picture"):
                 col.label(text="18+", icon="HIDE_ON")
             col.label(text=a["name"][:28])
+            if a.get("lacks"):
+                col.label(text="%d file%s missing" % (a["lacks"], "" if a["lacks"] == 1 else "s"), icon="ERROR")
             self.draw_buttons(col, a)
         row = lay.row(align=True)
         sub = row.row(align=True)
@@ -807,6 +857,8 @@ def register():
         ("ALL", "All", ""), ("material", "Materials", ""), ("model", "Models", ""),
         ("hdri", "HDRIs", ""), ("daz", "DAZ (Diffeomorphic)", "")])
     wm.assetloom_library = EnumProperty(name="Library", items=_library_items, update=_refresh)
+    wm.assetloom_category = EnumProperty(name="Category", update=_refresh, items=[
+        ("ALL", "All categories", "")] + [(k, label, "DAZ " + label.lower()) for k, label, _s in Library.CATEGORIES])
     wm.assetloom_favorites = BoolProperty(name="Favorites only", update=_refresh)
     wm.assetloom_page = IntProperty(default=0, min=0)
     wm.assetloom_columns = IntProperty(name="Columns", default=1, min=1, max=4)
@@ -824,7 +876,7 @@ def unregister():
         bpy.utils.previews.remove(LIB.previews)
         LIB.previews = None
     wm = bpy.types.WindowManager
-    for p in ("assetloom_search", "assetloom_type", "assetloom_library", "assetloom_favorites",
+    for p in ("assetloom_search", "assetloom_type", "assetloom_library", "assetloom_favorites", "assetloom_category",
               "assetloom_page", "assetloom_columns"):
         if hasattr(wm, p):
             delattr(wm, p)
