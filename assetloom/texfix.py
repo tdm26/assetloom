@@ -21,6 +21,8 @@ import shutil
 import urllib.parse
 from dataclasses import dataclass
 
+from .classify import gunzip
+
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".tga", ".bmp", ".exr", ".hdr", ".webp")
 
 
@@ -41,7 +43,7 @@ def _read_duf(path: str) -> tuple[str, bool]:
         raw = fh.read()
     gz = raw[:2] == b"\x1f\x8b"
     if gz:
-        raw = gzip.decompress(raw)
+        raw = gunzip(raw)
     return raw.decode("utf-8", errors="replace"), gz
 
 

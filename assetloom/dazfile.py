@@ -19,12 +19,13 @@ Large data files are only read up to the point where the needed facts end
 """
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import re
 import zlib
 from urllib.parse import unquote
+
+from .classify import gunzip
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".tga", ".exr", ".hdr", ".webp")
 
@@ -49,8 +50,7 @@ def read_text(path: str, limit: int | None = None) -> tuple[str, bool]:
         fh.seek(0)
         if magic == b"\x1f\x8b":
             if limit is None:
-                data = gzip.GzipFile(fileobj=fh).read()
-                return data.decode("utf-8", "replace"), False
+                return gunzip(fh.read()).decode("utf-8", "replace"), False
             d = zlib.decompressobj(16 + zlib.MAX_WBITS)
             out = bytearray()
             while len(out) < limit:

@@ -2347,6 +2347,12 @@ class MainWindow(QMainWindow):
         self.sync_bar.setFixedWidth(160)
         self.sync_bar.setMaximumHeight(14)
         self.sync_bar.setTextVisible(False)
+        self.done_label = QLabel("")
+        self.done_label.setStyleSheet("padding:0 8px")
+        self.done_label.setToolTip("These items missed files, and now have them all. Click to see them.")
+        self.done_label.linkActivated.connect(self._show_completed)
+        self.done_label.hide()
+        self.statusBar().addPermanentWidget(self.done_label)
         self.zip_label = QLabel("")
         self.zip_label.setStyleSheet("padding:0 8px")
         self.zip_label.linkActivated.connect(self._zip_link)
@@ -2919,6 +2925,7 @@ class MainWindow(QMainWindow):
         w = getattr(self, "missing_worker", None)
         if (w is not None and w.isRunning()) or not self.model.missing_ids:
             return
+        self._miss_before = set(self.model.missing_ids)
         ids = list(self.model.missing_ids)[:20000]
         todo = []
         for i in range(0, len(ids), 500):
@@ -2929,9 +2936,30 @@ class MainWindow(QMainWindow):
             return
         self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
         w.batch.connect(self._missing_batch)
-        w.finished.connect(lambda: applog.log("missing files: looked again at %d flagged items, %d still missing files"
-                                              % (len(todo), len(self.model.missing_ids))))
+        w.finished.connect(lambda: self._recheck_done(w, len(todo)))
         w.start()
+
+    def _recheck_done(self, w, n: int):
+        if getattr(self, "_miss_waiting", None):        # a scan holds the last results back
+            QTimer.singleShot(1000, lambda: self._recheck_done(w, n))
+            return
+        applog.log("missing files: looked again at %d flagged items, %d still missing files"
+                   % (n, len(self.model.missing_ids)))
+        self._missing_status_done()
+        gone = self._miss_before - self.model.missing_ids - missing.off_ids(self.index)
+        self._miss_before = set()
+        there = [i for i in gone if self.index.get(i) is not None] if gone else []
+        if not there:
+            return
+        applog.log("missing files: %d items have everything they need now" % len(there))
+        self._completed = there
+        self.done_label.setText('<a style="color:#7ec87e" href="done">%s item%s now complete</a>' % (
+            _n(len(there)), " is" if len(there) == 1 else "s are"))
+        self.done_label.show()
+
+    def _show_completed(self, _href=""):
+        self.done_label.hide()
+        viewstate.show_picked(self, self._completed, "Nothing missing any more")
 
     def _toggle_missing_auto(self, on: bool):
         self.settings["missing_auto"] = bool(on)
@@ -3997,7 +4025,8 @@ class MainWindow(QMainWindow):
             parts.append("<b>%s</b> &nbsp; " % (
                 _h.escape(self._picked_title) if picked else
                 "Removed from my view" if self.filter["extra"] == viewstate.HIDDEN else "Just added")
-                + (link % ("wanted", "Back to the products to get") + " &nbsp; " if picked else "")
+                + (link % ("wanted", "Back to the products to get") + " &nbsp; "
+                   if picked and self._picked_title.startswith("Items that need") else "")
                 + link % ("back", "Back to your view"))
         else:
             sel = self.tree.selectedItems()

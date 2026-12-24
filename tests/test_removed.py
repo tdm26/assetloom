@@ -121,6 +121,7 @@ from assetloom.ui import main_window as M, viewstate
 config.ensure_dirs()
 ix, lib, root, ids = make(Path(sys.argv[1]))
 config.DB_PATH = str(Path(sys.argv[1]) / "db.sqlite")
+recheck = M.MainWindow._recheck_flagged
 for n in ("sync_now", "resume_analyze", "refresh_daz_scripts", "_auto_fix", "_auto_backup", "check_updates",
           "start_watching", "rescan_after_update", "start_analyze", "_check_missing_current", "_recheck_flagged"):
     if hasattr(M.MainWindow, n):
@@ -220,6 +221,25 @@ again = []
 QDialog.exec = lambda dlg: again.append(dlg.windowTitle())
 w._crumb_clicked("wanted"); wait()
 assert again and w.filter == before and shown() == all_names
+# files that came in: the items that are complete now are offered
+viewstate.leave_added(w); wait()
+flagged = set(w.model.missing_ids)
+need = {f for i in flagged for g in M.missing.stored(w.index, i)["needs"] for f in g["files"]}
+for f in need:
+    (root / f).parent.mkdir(parents=True, exist_ok=True); (root / f).write_bytes(b"x")
+w.missing_roots = lambda: [str(root)]
+recheck(w); wait(1.5)
+assert flagged and not w.model.missing_ids and w.done_label.isVisible(), (flagged, w.model.missing_ids)
+w._show_completed(); wait()
+assert {w.model.index(i).data(Qt.UserRole).id for i in range(w.model.rowCount())} == flagged
+assert not w.done_label.isVisible() and "wanted" not in w.crumbs.text()
+viewstate.leave_added(w); wait()
+for f in need:
+    (root / f).unlink()
+for i in flagged:
+    w.model.missing_ids.add(i)
+recheck(w); wait(1.5)
+assert w.model.missing_ids == flagged and not w.done_label.isVisible()
 # all items of one product at once, from "What do I need to get?"
 opened = []
 def run(dlg):
