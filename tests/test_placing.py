@@ -181,6 +181,8 @@ def test_page_of_a_product_known_by_its_folder():
     assert page("RuDy Studio", "SS09").endswith("/144327/secret-style-09")
     assert page("Sveva", "dForce CS G9") == page("sveva", "dForceCapriSleepwear") != ""
     assert page("RainbowLight", "dForce Bra & Panties(G8F)") == page("RainbowLight", "dForce Bra & Panties")
+    assert page("lilflame", "Outline").endswith("/outline-for-genesis-3-female-s") and page("Lilflame", "Outline IV") == ""
+    assert page("", "MbM dForce Criss Cross Dress").endswith("/mbm-dforce-criss-cross-dress")
     # the same name by someone else, another product of this maker, no maker
     assert page("KrashWerks", "Serina") == page("RuDy Studio", "SS08") == page("", "SS09") == ""
     from assetloom import dazpages

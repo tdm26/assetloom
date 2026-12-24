@@ -142,12 +142,24 @@ _FOLDERS = (
     ("Rhiannon", "NyX AnnabelleG8", _R + "136950/nyx-dforce-annabelle-dress"),
     ("vyktohria", "VYKSeparatesBatwingShirt", _R + "149511/vyk-separates-batwing-shirt"),
     ("BioGearz", "BG Teofila", "https://www.renderhub.com/biogearz3d/bg3d-teofila-g9-2-in-1"),
+    ("Sveva", "dForce Pixie Top|dForcePixieTop", _R + "172058/dforce-pixie-top-g8fg81f-g9"),
+    ("Herschel Hoffmeyer", "Invicta Couture", _D + "invicta-couture-lingerie-set-for-genesis-9"),    # its "Plunge Bra V"
+    ("RainbowLight", "T-shirt(G8F)", _R + "124310/t-shirt-for-genesis-8-females"),
+    ("Lilflame", "Outline", _D + "outline-for-genesis-3-female-s"),
+    ("Lilflame", "Reaction Dress", _D + "dforce-reaction-dress-for-genesis-8-females"),
+    ("SquarePeg3D", "LazyAfternoonDelight", "https://www.renderhub.com/squarepeg3d/lazy-afternoon-delight-clothing-pack-for-g8f"),
+    ("Moyra", "Nixiebelle", _R + "137896/nixiebelle-for-nyx-dforce-annabelle"),
+    ("Kujira", "KuJ Fashion Cute Suit for Genesis 9", _D + "kuj-fashion-cute-suit-for-genesis-9"),
+    ("After Choices", "AC Upside Down Tears",
+     "https://www.renderhub.com/after-choices/ac-upside-down-tears-for-genesis-8-8-1-female-and-genesis-9"),
+    ("Rarestone", "Genesis 8.1 Female Skin Merchant Resrouce Vol01", _D + "catalog/product/view/id/82033"),
 )
 
 # Products an add-on names in full, without a number: (name, page).
 _NAMED = (
     ("Casual Jeans and T-Shirt for Genesis Female", _D + "casual-jeans-and-t-shirt-for-genesis-2-female-s"),
     ("Faertara for Genesis 2 Female(s)", _D + "faertara-for-genesis-2-female-s"),
+    ("MbM dForce Criss Cross Dress", _D + "mbm-dforce-criss-cross-dress"),
     ("Kimberly for Genesis Accessories", _D + "kimberly-for-genesis-accessories"),
     ("X-Fashion dForce Sheer Lace Babydoll", _D + "x-fashion-dforce-sheer-lace-babydoll-for-genesis-8-and-81-females"),
     ("X-Fashion Sleeveless Outfit Bottoms for Genesis 8 and 8.1 Females",
