@@ -547,6 +547,29 @@ def missing_ids(index) -> set:
     return {r[0] for r in index.conn.execute("SELECT asset_id FROM missing_files WHERE n > 0")} - off_ids(index)
 
 
+def with_arrived_files(index, resolver: Resolver, stopped=lambda: False) -> list[tuple[str, str]]:
+    """[(asset id, path)] of the flagged items of which at least one missing file is there now. Only looks
+    for the missing files, folder by folder; no item is read."""
+    ensure_table(index)
+    waiting: dict[str, dict[str, set]] = {}          # folder -> file -> items
+    for aid, js in index.conn.execute("SELECT asset_id, needs FROM missing_files m WHERE n > 0" + _THERE):
+        for g in real_groups(json.loads(js or "[]")):
+            for f in g["files"]:
+                waiting.setdefault(f.rpartition("/")[0], {}).setdefault(f, set()).add(aid)
+    ids: set[str] = set()
+    for folder, files in waiting.items():
+        if stopped():
+            return []
+        if folder and not resolver.exists(folder):
+            continue
+        for f, items in files.items():
+            if not items <= ids and resolver.exists(f):
+                ids |= items
+    todo = sorted(ids)
+    return [r for i in range(0, len(todo), 500) for part in [todo[i:i + 500]] for r in index.conn.execute(
+        "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
+
+
 def off_ids(index) -> set:
     return index.marked_ids("miss_ok") | index.marked_ids("hidden")
 

@@ -630,8 +630,10 @@ class MissingWorker(QThread):
     batch = Signal(list)           # [(asset id, result, file time)]
     progress = Signal(int, int)
 
-    def __init__(self, todo, roots, vaults=(), gentle=False):
+    def __init__(self, todo, roots, vaults=(), gentle=False, arrived=False):
+        """``arrived``: read only the flagged items of which a missing file is there now."""
         super().__init__()
+        self.arrived = arrived
         self.todo, self.roots, self.vaults = list(todo), list(roots), list(vaults)
         self.gentle = gentle             # background check: leave the drive room for other work
         self._stop = False
@@ -643,6 +645,12 @@ class MissingWorker(QThread):
         from .. import missing, morphpacks
         res = missing.Resolver(self.roots)
         parked = morphpacks.Parked(self.vaults)
+        if self.arrived:
+            idx = Index(config.DB_PATH)
+            try:
+                self.todo = missing.with_arrived_files(idx, res, lambda: self._stop)
+            finally:
+                idx.conn.close()
         out, last = [], time.time()
         for i, (aid, path) in enumerate(self.todo):
             if self._stop:
@@ -1887,6 +1895,8 @@ class _UpdateSignal(QObject):
 
 
 class MainWindow(QMainWindow):
+    items_completed = Signal(int)        # so many items that missed files have them all now
+
     def __init__(self):
         super().__init__()
         config.ensure_dirs()
@@ -2025,7 +2035,7 @@ class MainWindow(QMainWindow):
         self._act(o, "Browse Poly Haven / ambientCG / Poliigon...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
         t = self.menuBar().addMenu("&Tools")         # what is used every day, then the rest by subject
-        self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        self._act(t, "What do I need to get? (missing products)...", lambda: self.show_wanted_products())
         self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
         self._act(t, "Products I never use...", self.show_never_used)
         self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
@@ -3046,41 +3056,81 @@ class MainWindow(QMainWindow):
         return roots
 
     def _recheck_flagged(self):
-        """After a scan: look again at the items flagged as missing files, something may be installed now."""
+        """Files came in (an install, a scan, files put in place): which flagged items have theirs now? First
+        a quick look for the missing files themselves, which takes seconds. Then every flagged item is read
+        again, for what the quick look can't see. A check that began before the files came in is stopped:
+        what it says is out of date."""
+        if not self.model.missing_ids:
+            return
+        self._miss_before = getattr(self, "_miss_before", set()) | self.model.missing_ids
+        self._look_again = True
+        self._look_when_free()
+
+    def _look_when_free(self):
+        if not getattr(self, "_look_again", False) or getattr(self, "_look_timer", False):
+            return
         w = getattr(self, "missing_worker", None)
-        if (w is not None and w.isRunning()) or not self.model.missing_ids:
+        if w is not None and w.isRunning():
+            if not getattr(w, "asked", False):
+                w.stop()                 # it ends after the file it is at
+            self._look_timer = True
+
+            def again():
+                self._look_timer = False
+                self._look_when_free()
+            QTimer.singleShot(200, again)
             return
-        self._miss_before = set(self.model.missing_ids)
-        ids = list(self.model.missing_ids)[:20000]
+        self._look_again = False
+        self._start_look(quick=True)
+
+    def _start_look(self, quick: bool):
         todo = []
-        for i in range(0, len(ids), 500):
-            part = ids[i:i + 500]
-            todo += [(a, p) for a, p in self.index.conn.execute(
-                "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
-        if not todo:
-            return
-        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
+        if not quick:
+            ids = list(self.model.missing_ids)
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                todo += [(a, p) for a, p in self.index.conn.execute(
+                    "SELECT id, primary_path FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part)]
+            if not todo:
+                return
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults(), arrived=quick)
         w.batch.connect(self._missing_batch)
-        w.finished.connect(lambda: self._recheck_done(w, len(todo)))
+        w.finished.connect(lambda: self._recheck_done(w))
         w.start()
 
-    def _recheck_done(self, w, n: int):
+    def _recheck_done(self, w):
+        if w._stop:
+            return                       # newer files came in: another look follows
         if getattr(self, "_miss_waiting", None):        # a scan holds the last results back
-            QTimer.singleShot(1000, lambda: self._recheck_done(w, n))
+            QTimer.singleShot(1000, lambda: self._recheck_done(w))
             return
-        applog.log("missing files: looked again at %d flagged items, %d still missing files"
-                   % (n, len(self.model.missing_ids)))
+        applog.log("missing files: %s, %d still missing files" % (
+            "%d items had files that came in" % len(w.todo) if w.arrived else
+            "looked again at %d flagged items" % len(w.todo), len(self.model.missing_ids)))
         self._missing_status_done()
-        gone = self._miss_before - self.model.missing_ids - missing.off_ids(self.index)
-        self._miss_before = set()
+        self._report_completed()
+        if w.arrived and not self._look_again and not self.missing_worker_busy():
+            self._start_look(quick=False)
+
+    def _report_completed(self):
+        """Say which items have everything they need since the last time."""
+        now = set(self.model.missing_ids)
+        gone = self._miss_before - now - missing.off_ids(self.index)
+        self._miss_before = now
         there = [i for i in gone if self.index.get(i) is not None] if gone else []
         if not there:
             return
         applog.log("missing files: %d items have everything they need now" % len(there))
-        self._completed = there
+        # several installs in a row: one list, until it is looked at
+        old = self._completed if self.done_label.isVisibleTo(self) else []
+        self._completed = there + [i for i in old if i not in now and i not in gone]
         self.done_label.setText('<a style="color:#7ec87e" href="done">%s item%s now complete</a>' % (
-            _n(len(there)), " is" if len(there) == 1 else "s are"))
+            _n(len(self._completed)), " is" if len(self._completed) == 1 else "s are"))
         self.done_label.show()
+        self.items_completed.emit(len(there))
+        if self.missing_combo.currentData():         # they don't belong in this list any more
+            self.refresh()
+        self._reopen_wanted()
 
     def _show_completed(self, _href=""):
         self.done_label.hide()
@@ -3193,6 +3243,7 @@ class MainWindow(QMainWindow):
         w.batch.connect(self._missing_batch)
         w.progress.connect(lambda i, n: self.statusBar().showMessage(
             "Checking for missing files: %s of %s" % (_n(i), _n(n))))
+        w.asked = True                   # started by hand: it is not stopped for files that come in
         w.finished.connect(self._missing_finished)
         applog.log("missing files: checking %d items" % len(todo))
         w.start()
@@ -3214,7 +3265,17 @@ class MainWindow(QMainWindow):
         if w is not None and w.isRunning():
             w.stop()
 
-    def show_wanted_products(self):
+    def _reopen_wanted(self):
+        """"What do I need to get?" is open while files came in: show it again without what is there now."""
+        dlg = getattr(self, "_wanted_dlg", None)
+        if dlg is None or not dlg.isVisible():
+            return
+        find, tb = dlg.findChild(QLineEdit), dlg.findChild(QTextBrowser)
+        typed, at = find.text() if find else "", tb.verticalScrollBar().value()
+        dlg.accept()
+        QTimer.singleShot(0, lambda: self.show_wanted_products(typed, at))
+
+    def show_wanted_products(self, typed="", at=0):
         import html as _h
         done, bad = missing.counts(self.index)
         old = missing.outdated(self.index)
@@ -3308,7 +3369,13 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda: QApplication.clipboard().setText("\n".join(text)))
         bb.rejected.connect(dlg.reject)
         v.addWidget(bb)
+        if typed and len(want) > 10:
+            find.setText(typed)
+        if at:
+            QTimer.singleShot(0, lambda: tb.verticalScrollBar().setValue(at))
+        self._wanted_dlg = dlg
         dlg.exec()
+        self._wanted_dlg = None
 
     def show_in_list(self):
         """Scroll the list back to the selected item's card."""
@@ -5703,6 +5770,7 @@ class MainWindow(QMainWindow):
             files = [f[0] for f in rec.get("created", []) + rec.get("replaced", [])]
             libs.setdefault(lib_id, set()).update(
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
+        self._recheck_flagged()          # now, without waiting for the scan
 
         for lib_id, folders in libs.items():
             if self.watcher and self.watcher.has_changes(lib_id):     # it saw these files arrive: one scan is enough
