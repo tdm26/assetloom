@@ -1,8 +1,16 @@
-# AssetLoom 0.10.17
+# AssetLoom 0.10.18
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.18
+
+- **AssetLoom comes back the way you left it**, after closing it, a restart or an update: search, filters, sorting, the folder you were in and the ones you opened, the item you were looking at, the place in the list, and the window's size and layout. It is saved every few seconds, so even a crash loses next to nothing.
+- **Installing a download no longer changes what you are looking at.** There is no "added:1h" in the search box any more; *Show what was added* in the install window lists the new items when you want them. The list also stays in place when a scan finds something new.
+- Texture templates, guides and manuals packed with a product no longer keep its download in your folder.
+- **Settings can't get lost.** They are saved while the app runs, a damaged settings file is replaced by the last good copy, and a virus scanner that has the file open for a moment no longer stops saving.
+- Opening a window for the first time between an update and the restart no longer fails.
 
 ## New in 0.10.17
 
@@ -681,6 +689,7 @@ assetloom/
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from
   placing.py         copies files from the wrong library folder to the right one
+  ui/viewstate.py    brings the window back the way it was left
   gone.py            what to do about a missing product that is no longer sold
   zipinstall.py      installs downloads and takes them out again
   unpack.py          unpacks .rar and .7z with a program on the PC

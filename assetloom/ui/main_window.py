@@ -35,7 +35,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchH
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView
-from . import transfer
+from . import transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -1807,7 +1807,14 @@ class MainWindow(QMainWindow):
         self._ensure_special_libraries()
         self.check_mirrors()        # the same library added from two places: show items once
         self.reload_sidebar()
+        view = viewstate.load()             # as it was left, also after an update
+        viewstate.restore(self, view)
         self.refresh()
+        viewstate.go_back(self, view)
+        self._settings_saved = dict(self.settings)
+        self.view_timer = QTimer(self, interval=15000)
+        self.view_timer.timeout.connect(self._keep_view)
+        self.view_timer.start()
         special = {os.path.normcase(self.settings.get(k) or "") for k in ("created_dir", "downloads_dir")}
         if not [l for l in self.index.libraries() if os.path.normcase(l["path"]) not in special]:
             QTimer.singleShot(300, self.first_run)
@@ -1832,6 +1839,18 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(60000, self.look_in_downloads)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
+
+    def _keep_view(self):
+        """Settings and the view are saved while the app runs, not only when it is closed the normal way."""
+        self.settings["group_by"] = self.group_combo.currentData()
+        self.settings["sort"] = self.sort_combo.currentData()
+        if self.settings != self._settings_saved:
+            try:
+                config.save(self.settings)
+                self._settings_saved = json.loads(json.dumps(self.settings))
+            except OSError as exc:
+                applog.log("settings not saved: %s" % exc)
+        viewstate.save(self)
 
     @staticmethod
     def _blank_filter():
@@ -2157,7 +2176,7 @@ class MainWindow(QMainWindow):
 
     def _build_body(self):
         self.stack = QStackedWidget(self)
-        split = QSplitter()
+        split = self.split = QSplitter()
         self.tree = SideTree()
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
@@ -4608,7 +4627,7 @@ class MainWindow(QMainWindow):
             self.check_mirrors()
             self.model.invalidate()
             self.reload_sidebar()
-            self.refresh()
+            viewstate.refresh_in_place(self)
         else:                           # same library as before: leave the window alone
             self.statusBar().showMessage("Library is up to date", 4000)
         for fn in todo:
@@ -5216,8 +5235,8 @@ class MainWindow(QMainWindow):
         else:
             self.undo_placing()
 
-    def after_install(self, records, show=True):
-        """Read the libraries that got new files, then show what is new."""
+    def after_install(self, records):
+        """Read the libraries that got new files. What is on screen stays as it is."""
         libs = {}
         for rec in records:
             lib = self.index.library_for_path(rec["root"])
@@ -5227,11 +5246,8 @@ class MainWindow(QMainWindow):
             libs.setdefault(lib_id, set()).update(
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
 
-        def shown():
-            if show:
-                self.search.setText("added:1h")
-        for i, (lib_id, folders) in enumerate(libs.items()):
-            self.rescan(only=lib_id, then=shown if i == len(libs) - 1 else None, quick=folders)
+        for lib_id, folders in libs.items():
+            self.rescan(only=lib_id, quick=folders)
 
     def show_scene_use(self, paths=()):
         from .workflow import SceneDialog
@@ -5702,11 +5718,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
-        self.settings["group_by"] = self.group_combo.currentData()
+        self._settings_saved = None
+        self._keep_view()
+        self.view_timer.stop()
         if self.watcher:
             self.watcher.stop()
-        self.settings["sort"] = self.sort_combo.currentData()
-        config.save(self.settings)
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None),
                   getattr(self, "place_worker", None), self.scene_worker,
                   self.downloads_worker] + list(getattr(self, "_miss_jobs", {}).values()):

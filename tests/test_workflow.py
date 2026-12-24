@@ -426,7 +426,7 @@ def test_install_window_shows_each_download(home, monkeypatch):
         def missing_file_paths(self):
             return set()
 
-        def after_install(self, records, show=True):
+        def after_install(self, records):
             self.shown += records
 
     def wait(dlg):
@@ -599,6 +599,15 @@ def test_one_damaged_product_in_a_bundle(home, how):
 
 
 def test_a_zip_without_a_product_is_named(home):
-    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Templates.zip": _z({"t.psd": "x"})}))
+    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Skins.zip": _z({"t.png": "x"})}))
     rec = zipinstall.install(p, str(root))
-    assert _people(root) == ["Aa.duf"] and "Templates.zip" in zipinstall.all_there(rec, p.skipped)
+    assert _people(root) == ["Aa.duf"] and "Skins.zip" in zipinstall.all_there(rec, p.skipped)
+
+
+def test_texture_templates_do_not_keep_a_download(home):
+    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Lully-Dress-TemplatesGuides_32 (2).zip": _z({"t.jpg": "x"}),
+                                         "Guide models.zip": _z({"t.obj": "x"})}))
+    rec = zipinstall.install(p, str(root))
+    assert "Guide models.zip" in zipinstall.all_there(rec, p.skipped)
+    p.skipped = [x for x in p.skipped if not x.startswith("Guide models")]
+    assert zipinstall.all_there(rec, p.skipped) == ""

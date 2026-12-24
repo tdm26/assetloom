@@ -201,6 +201,9 @@ def _sort_files(infos, inner: str, pkg: Package) -> bool:
     return bool(pkg.entries)
 
 
+_PAPER = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".psd", ".bmp", ".gif", ".pdf", ".txt", ".rtf", ".html", ".htm", ".doc",
+          ".docx", ".url")
+_EXTRA = re.compile(r"template|guide|promo|read.?me|manual|tutorial|documentation|\buv", re.I)
 DEPTH = 5              # how many archives deep products are looked for
 _PACKED = (".rar", ".7z")
 
@@ -358,8 +361,9 @@ def _look_inside(z: zipfile.ZipFile, name: str, pkg: Package, installed: bool, c
                         pkg.broken.append((_shown(chain + "\n" + s.filename), "It is packed too deep"))
             if not found:                    # pictures, templates, a manual: named, so it is not lost unseen
                 del pkg.skipped[before:]
-                if not installed:
-                    pkg.skipped.append(name)
+                if not installed:            # texture templates and guides are no part of the library
+                    only = all(s.filename.lower().endswith(_PAPER) for s in infos)
+                    pkg.skipped.append(name + "/" if only and _EXTRA.search(_shown(name)) else name)
             return found
     except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as exc:
         if not installed:
@@ -758,7 +762,7 @@ def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
     # read-me files, pictures and the .dsx list of a DAZ zip do not go into the library
     left = [n for n in skipped if n.lower().endswith(tuple(DAZ_EXT - {".dsx"}) + ARCHIVES + _REFUSED)]
     if left:
-        return "%d of its files were not installed (%s)" % (len(left), os.path.basename(left[0].replace("\\", "/")))
+        return "%s not installed (%s)" % ("1 file in it was" if len(left) == 1 else "%d files in it were" % len(left), os.path.basename(left[0].replace("\\", "/")))
     for rel, size, crc in rec.get("created", []) + rec.get("replaced", []):
         p = os.path.join(rec["root"], *rel.split("/"))
         try:

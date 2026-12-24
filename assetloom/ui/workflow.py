@@ -139,6 +139,11 @@ class InstallDialog(_Window):
         self.bar.hide()
         v.addWidget(self.bar)
         row = QHBoxLayout()
+        self.b_show = QPushButton("Show what was added")
+        self.b_show.setToolTip("Closes this window and lists the new items")
+        self.b_show.clicked.connect(self.show_new)
+        self.b_show.hide()
+        row.addWidget(self.b_show)
         row.addStretch(1)
         self.b_stop = QPushButton("Stop")
         self.b_stop.clicked.connect(self.stop)
@@ -538,7 +543,12 @@ class InstallDialog(_Window):
         self.info.setText(text)
         new = [rec for _p, rec in done if rec["created"] or rec["replaced"]]
         if new:
+            self.b_show.show()
             self.win.after_install(new)
+
+    def show_new(self):
+        self.win.search.setText("added:1h")
+        self.accept()
 
     # history
     def _fill_history(self):
@@ -582,7 +592,7 @@ class InstallDialog(_Window):
             if os.path.normcase(p.path) == os.path.normcase(rec["zip"]):
                 p.status, p.have = zipinstall.NEW, 0
         self.fill()
-        self.win.after_install([rec], show=False)
+        self.win.after_install([rec])
 
     def closeEvent(self, e):
         if self.busy() and self.b_stop.isVisible() and self.tabs.currentIndex() == 0 and self.task:

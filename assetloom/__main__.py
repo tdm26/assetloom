@@ -25,6 +25,31 @@ def read_ahead(db_path: str) -> None:
         pass
 
 
+def load_all() -> None:
+    """Load every part of the app now. A new version copied into the folder while this one runs would otherwise
+    be mixed with it: a window opened for the first time came from the new version, the rest from the old."""
+    for _name in load_steps():
+        pass
+
+
+def load_steps():
+    """load_all() one module at a time, so the window stays quick meanwhile."""
+    import importlib
+    import pkgutil
+    import assetloom
+    import assetloom.ui
+    for pkg in (assetloom, assetloom.ui):
+        for m in pkgutil.iter_modules(pkg.__path__):
+            name = pkg.__name__ + "." + m.name
+            if not m.name.startswith("__") and name not in sys.modules:
+                try:
+                    importlib.import_module(name)
+                except Exception as exc:     # an optional part whose library is not installed
+                    from assetloom import applog
+                    applog.log("not loaded: %s: %r" % (name, exc))
+                yield name
+
+
 def main() -> int:
     from assetloom import config
     threading.Thread(target=read_ahead, args=(config.DB_PATH,), daemon=True).start()
@@ -51,6 +76,10 @@ def main() -> int:
         w.showMinimized()
     else:
         w.show()
+    from PySide6.QtCore import QTimer
+    steps, loader = load_steps(), QTimer(interval=40)
+    loader.timeout.connect(lambda: next(steps, None) or loader.stop())
+    QTimer.singleShot(1500, loader.start)
     code = app.exec()
     applog.running_mark(False)
     if w.restart_wanted:
