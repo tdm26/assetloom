@@ -482,11 +482,56 @@ def _import_complete(path, context, dirs, joints):
     return r["message"] + note + shape + (", with joint corrections" if n else "")
 
 
-def send(path, context, dirs=(), joints=False):
+def _data_file(url):
+    from urllib.parse import unquote
+    return unquote(url or "").replace("\\", "/").split("#")[0].lower()
+
+
+def _in_scene(bases, context, rig):
+    """The meshes in the scene that come from the library items ``bases``, or []. When there are
+    several: the selected one, else those on the character ``rig``."""
+    files = set()
+    for b in bases:
+        try:
+            nodes = (_read_duf(b).get("scene") or {}).get("nodes") or []
+            files.update(_data_file(n.get("url")) for n in nodes if n.get("geometries"))
+        except (OSError, EOFError, ValueError, AttributeError, TypeError):
+            continue
+    files.discard("")
+    found = [o for o in context.scene.objects if o.type == "MESH" and _data_file(_figure_file(o)) in files]
+    if context.object in found:
+        return [context.object]
+    return [o for o in found if rig is not None and o.parent == rig] or found
+
+
+def _send_material(path, context, rig, bases, person, dirs, joints):
+    """A material goes on the item it is made for. ``bases``: the library items that AssetLoom
+    found for it, brought along when they aren't in the scene yet; ``person``: that is a
+    character, which is only brought into a scene without one."""
+    meshes, said = _in_scene(bases, context, rig), ""
+    if not meshes and not (person and rig is not None):
+        before = set(bpy.data.objects)
+        for b in bases:
+            said += send(b, context, dirs, joints).rstrip(".") + ". "
+        meshes = _in_scene(bases, context, rig) or \
+            [o for o in context.scene.objects if o.type == "MESH" and o not in before]
+        rig = rig or find_rig(context)
+    r = _apply_material({"path": path}, context, rig, None, meshes)
+    if not r["ok"] and not (r.get("detail") or {}).get("changed"):
+        raise TransferError(said + r["message"])
+    return said + r["message"]
+
+
+def send(path, context, dirs=(), joints=False, bases=(), person=False):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
-    (the selected one, else the first); everything else is imported. Returns the message."""
+    (the selected one, else the first); everything else is imported. ``bases``, ``person``: see
+    _send_material. Returns the message."""
     kind = duf_kind(path)
     rig = find_rig(context) if kind else None
+    bases = [b for b in bases if os.path.isfile(b)]
+    if kind == "material" and bases:
+        return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
+                              bases, person, dirs, joints)
     if rig is None or rig.type != "ARMATURE":
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
@@ -937,13 +982,18 @@ def _keep_other_surfaces(mesh, old, made):
         p.material_index = place.get(a.value, 0)
 
 
-def _apply_material(mod, context, rig, mesh):
+def _apply_material(mod, context, rig, mesh, only=()):
+    """``only``: the meshes of the item the material is made for, when that is known."""
     path = mod["path"]
-    meshes = [o for o in rig.children if o.type == "MESH"]
+    meshes = list(only) or [o for o in (rig.children if rig else ()) if o.type == "MESH"]
     if not meshes:
         return {"ok": False, "message": "The character has no meshes to put the material on."}
     names = preset_surfaces(path)
     if names:
+        have = [set(_surfaces(o)) for o in meshes]
+        if not only and all(have) and not any(names & h for h in have):
+            return {"ok": False, "message": "Nothing on %s has the surfaces this material is for (%s): send the "
+                    "clothing or hair it belongs to first." % (rig.name, ", ".join(sorted(names)[:3]))}
         meshes = _meshes_for(meshes, names, context.object)
     def sig(o):
         out = []

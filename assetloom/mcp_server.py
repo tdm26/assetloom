@@ -95,17 +95,19 @@ def list_collections() -> list[dict]:
 @mcp.tool()
 def send_to_blender(asset_id: str, assign_to_selection: bool = True, resolution: str = "",
                     mapping: str = "UV", displacement: str = "NORMAL", scale: float = 1.0) -> str:
-    """Import an asset into the running Blender (materials, models, HDRIs).
+    """Import an asset into the running Blender (materials, models, HDRIs, DAZ .duf items).
+    A DAZ material brings the clothing or hair it is made for along when that isn't in the scene.
     Materials go onto the selected objects when assign_to_selection is true.
     resolution: '1K', '2K'... when the material has several sets (see get_asset).
     mapping: UV | BOX | OBJECT. displacement: NORMAL | BUMP | DISPLACE."""
     r = _row(asset_id)
-    if r.type not in ("material", "model", "hdri"):
+    if r.type not in ("material", "model", "hdri", "daz"):
         return "Blender can't import %s assets; use send_to_daz." % r.type
     opts = {"assign": "selected" if assign_to_selection else "none",
             "mapping": mapping.upper(), "displacement": displacement.upper(), "scale": scale}
     if resolution and resolution.upper() in (r.meta.get("res_maps") or {}):
         opts["resolution"] = resolution.upper()
+    opts.update(bases.for_blender(idx(), [r]).get(r.id, {}))
     bridge.send(r, "blender", opts)
     idx().touch(r.id)
     return "Queued %s for Blender." % r.name

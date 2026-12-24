@@ -5101,6 +5101,13 @@ class MainWindow(QMainWindow):
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
                 "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \
             if host == "blender" else self.daz_options()
+        made_for = {}
+        if host == "blender" and any(bases.is_variation(r) for r in ok):
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                made_for = bases.for_blender(self.index, ok)
+            finally:
+                QApplication.restoreOverrideCursor()
         first, rest = bridge.send_order(ok, host)
         sent = len(ok) + sum(len(g.bases) + len(vs) for g, vs in groups)
 
@@ -5109,7 +5116,7 @@ class MainWindow(QMainWindow):
             self._sent[host] = arrivals.Watch(host)
 
         def send_row(r):
-            o = dict(opts)
+            o = {**opts, **made_for.get(r.id, {})}
             res = self.model.drag_resolution
             if res and res in (r.meta.get("res_maps") or {}):
                 o["resolution"] = res

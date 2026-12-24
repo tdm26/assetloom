@@ -705,6 +705,18 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
     return list(groups.values()), [r for r in plain if r.id not in used], finder
 
 
+def for_blender(index, rows) -> dict:
+    """{row id: options for its job} for the materials among ``rows`` whose item is in the library:
+    the Blender add-on brings that item along when it isn't in the scene yet."""
+    rows = [r for r in rows if is_variation(r)]
+    out = {}
+    for g in plan(index, rows)[0] if rows else ():
+        if g.status == "ready":
+            opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure}
+            out.update((v.row.id, opts) for v in g.variations if v.need.type in MATERIAL_TYPES)
+    return out
+
+
 def set_base(finder: Finder, g: Group, bases) -> None:
     """Use ``bases`` for this group (also when the user picks another one)."""
     g.bases = list(bases)
