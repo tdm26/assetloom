@@ -731,11 +731,16 @@ class NeverUsedDialog(_Window):
         if isinstance(res, Exception):
             self.info.setText("Could not read the scenes: %s" % res)
             return
-        n, self.rows = res
+        n, rows = res
+        want = self.win.settings.get("adult_filter")           # the same choice as in the main window
+        self.rows = [d for d in rows if want not in ("hide", "only") or d["adult"] == (want == "only")]
+        left_out = len(rows) - len(self.rows)
         text = ("%s: not in any saved scene (%s read), and never sent, rated, favorited or put in a collection."
                 % (plural(len(self.rows), "product"), "{:,}".format(n)))
         if n < 3:
             text += " AssetLoom found hardly any scenes, so add the folder where you save them for a useful answer."
+        if left_out:
+            text += " %s left out by your adult content filter." % plural(left_out, "product")
         self.info.setText(text)
         self.tree.clear()
         self.tree.addTopLevelItems([QTreeWidgetItem([

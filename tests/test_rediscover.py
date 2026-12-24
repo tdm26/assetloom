@@ -91,6 +91,26 @@ def test_products_never_used(lib):
     assert sceneindex.never_used(idx) == []
 
 
+@pytest.mark.parametrize("want, names", [(None, {"Anna", "Boots Pack"}), ("blur", {"Anna", "Boots Pack"}),
+                                         ("hide", {"Boots Pack"}), ("only", {"Anna"})])
+def test_never_used_follows_the_adult_filter(lib, want, names):
+    pytest.importorskip("PySide6")
+    from types import SimpleNamespace
+    from assetloom.ui.workflow import NeverUsedDialog
+    idx, _ = lib
+    sceneindex.update(idx)
+    idx.touch(_row(idx, "Berta").id)
+    idx.conn.execute("INSERT INTO user_data (asset_id, adult) VALUES (?, 1) "
+                     "ON CONFLICT(asset_id) DO UPDATE SET adult = 1", (_row(idx, "Anna").id,))
+    text = []
+    dlg = SimpleNamespace(win=SimpleNamespace(settings={"adult_filter": want}), rows=[],
+                          info=SimpleNamespace(setText=text.append),
+                          tree=SimpleNamespace(clear=lambda: None, addTopLevelItems=lambda rows: None))
+    NeverUsedDialog._loaded(dlg, (5, sceneindex.never_used(idx)))
+    assert {d["product"] for d in dlg.rows} == names
+    assert ("1 product left out" in text[-1]) == (want in ("hide", "only"))
+
+
 def test_ready_made_scene_does_not_use_its_own_product(lib):
     idx, _ = lib
     sceneindex.update(idx)
