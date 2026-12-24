@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 20),
+    "version": (0, 10, 21),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -42,6 +42,7 @@ from .core import (build_material, import_file, import_hdri, _pick_model_file,  
 
 ADDON = __package__ or __name__
 DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".assetloom")
+VERSION = bl_info["version"]            # Blender takes bl_info away from an extension
 _state = {"last": "", "count": 0}
 
 MAPPING_ITEMS = [
@@ -330,7 +331,62 @@ def add_asset_library():
     return True
 
 
+# ------------------------------------------------------------------ a new version of this add-on
+KEPT = ("assetloom_type", "assetloom_library", "assetloom_category", "assetloom_favorites", "assetloom_columns",
+        "assetloom_search", "assetloom_page")
+_looked = [0.0]
+
+
+def version_on_disk():
+    """The version AssetLoom put in this folder; the manifest is the last file it writes."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_manifest.toml"), encoding="utf-8") as fh:
+            m = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', fh.read(), re.M)
+        return tuple(int(x) for x in m.groups()) if m else ()
+    except OSError:
+        return ()
+
+
+def renew():
+    """Start the new version of the add-on in this Blender when AssetLoom has put one here. Not while Blender is
+    rendering or a tool is in use. Returns True when it is about to."""
+    if time.time() - _looked[0] < 10:
+        return False
+    _looked[0] = time.time()
+    there = version_on_disk()
+    if there <= max(VERSION, _state.get("renewed", ())) or bpy.app.is_job_running("RENDER") or any(
+            len(getattr(w, "modal_operators", ())) for w in bpy.context.window_manager.windows):
+        return False
+    name, wm = ADDON, bpy.context.window_manager
+    kept, last = {k: getattr(wm, k) for k in KEPT if hasattr(wm, k)}, dict(_state, renewed=there)        # once for each version
+
+    def start_new():                    # after this timer has ended: its own code is taken away
+        import sys
+        import addon_utils
+        addon_utils.disable(name)       # the preferences stay
+        for m in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+            del sys.modules[m]
+        new = addon_utils.enable(name)
+        if new is None:
+            print("[AssetLoom] The new version of the add-on did not start. Restart Blender to use it.")
+            return
+        new._state.update(last)
+        for k, v in kept.items():
+            try:
+                setattr(bpy.context.window_manager, k, v)
+            except (AttributeError, TypeError, ValueError):
+                pass                    # a choice the new version no longer has
+        print("[AssetLoom] The add-on is now version %d.%d.%d" % new.VERSION)
+    bpy.app.timers.register(start_new, first_interval=0.1)
+    return True
+
+
 def _timer():
+    try:
+        if renew():
+            return None
+    except Exception:
+        traceback.print_exc()
     try:
         add_asset_library()
     except Exception:

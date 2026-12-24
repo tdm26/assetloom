@@ -304,6 +304,17 @@ def test_lighter_scene_in_real_blender(tmp_path):
     assert "LIGHTEN PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
 
 
+def test_addon_starts_its_new_version_in_an_open_blender(tmp_path):
+    """Needs ASSETLOOM_BPY_PYTHON."""
+    py = os.environ.get("ASSETLOOM_BPY_PYTHON")
+    if not py:
+        pytest.skip("set ASSETLOOM_BPY_PYTHON to a Python with the bpy module")
+    import subprocess
+    r = subprocess.run([py, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "diffeo", "run_renew.py"),
+                        str(tmp_path)], capture_output=True, text=True, timeout=120)
+    assert "RENEW PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
 def test_real_figure_file_lists_bones_as_nodes(tmp_path):
     """Real DAZ figure files list every bone as a scene node: one target, not one per bone."""
     import sys
