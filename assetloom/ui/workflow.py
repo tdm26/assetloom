@@ -142,6 +142,20 @@ class InstallDialog(_Window):
         self.tidy.setChecked(bool(win.settings.get("remove_installed", True)))
         self.tidy.toggled.connect(self._tidy_changed)
         v.addWidget(self.tidy)
+        line = QHBoxLayout()
+        line.setContentsMargins(24, 0, 0, 0)
+        self.copy_to = QLabel()
+        self.copy_to.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.b_copy_to = QPushButton("Change...")
+        self.b_copy_to.setToolTip("Choose a folder, for example on your server")
+        self.b_copy_to.clicked.connect(self.pick_copy_folder)
+        self.b_no_copy = QPushButton("Don't copy")
+        self.b_no_copy.clicked.connect(lambda: self._copy_folder(""))
+        for w in (self.copy_to, self.b_copy_to, self.b_no_copy):
+            line.addWidget(w)
+        line.addStretch(1)
+        v.addLayout(line)
+        self._show_copy_folder()
         self.result = QTextBrowser()
         self.result.setOpenExternalLinks(True)
         self.result.setMaximumHeight(190)
@@ -214,6 +228,29 @@ class InstallDialog(_Window):
     def _tidy_changed(self, on):
         self.win.settings["remove_installed"] = bool(on)
         config.save(self.win.settings)
+
+        self._show_copy_folder()
+
+    def _copy_dir(self):
+        return self.win.settings.get("install_copy_to") or ""
+
+    def _show_copy_folder(self):
+        to = self._copy_dir()
+        self.copy_to.setText("Before that, copy it to %s" % to if to else "No copy is made before that")
+        self.copy_to.setToolTip("The download only leaves your downloads folder when its copy there is complete." if to else "")
+        for w in (self.copy_to, self.b_copy_to):
+            w.setVisible(self.tidy.isChecked())
+        self.b_no_copy.setVisible(bool(to) and self.tidy.isChecked())
+
+    def _copy_folder(self, folder):
+        self.win.settings["install_copy_to"] = folder
+        config.save(self.win.settings)
+        self._show_copy_folder()
+
+    def pick_copy_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Folder for the copies", self._copy_dir())
+        if d:
+            self._copy_folder(os.path.normpath(d))
 
     def _start_dir(self):
         return zipinstall.downloads_folder(self.win.settings)
@@ -352,8 +389,10 @@ class InstallDialog(_Window):
             if len(p.parts) > 1:
                 it.setToolTip(0, "%d products in it:\n%s" % (len(p.parts), "\n".join(p.parts)))
             if p.removed:
-                text = "Installed, download moved to the Recycle Bin"
+                text = "Installed, download %smoved to the Recycle Bin" % ("copied and " if p.copied else "")
                 it.setText(1, text)
+                if p.copied:
+                    text += "\nThe copy is in " + p.copied
                 it.setToolTip(1, text)
             if color is not None:
                 it.setForeground(1, color)
@@ -417,7 +456,9 @@ class InstallDialog(_Window):
             names += "\n\u2026 and %d more" % (len(old) - 12)
         if old and QMessageBox.question(
                 self, APP_NAME, "Move %s to the Recycle Bin?\n\n%s\n\nEach one is compared with your library first. "
-                "One that is not completely in it stays." % (plural(len(old), "installed download"), names)
+                "One that is not completely in it stays.%s" % (
+                    plural(len(old), "installed download"), names,
+                    "\n\nBefore that, each one is copied to %s." % self._copy_dir() if self._copy_dir() else "")
                 ) == QMessageBox.Yes:
             self.install(old)
 
@@ -442,7 +483,7 @@ class InstallDialog(_Window):
                 return os.path.getsize(p.path) or 1
             except OSError:
                 return 1
-        tidy, folder = bool(again) or self.tidy.isChecked(), self._start_dir()
+        tidy, folder, copy_to = bool(again) or self.tidy.isChecked(), self._start_dir(), self._copy_dir()
         weights = [weight(p) for p in todo]
         total = sum(weights)
 
@@ -473,10 +514,20 @@ class InstallDialog(_Window):
                     if tidy:
                         task.sig.item.emit((i, len(todo), p, "Checking..."))
                         zipinstall.forget(p)
-                        p.stays = zipinstall.all_there(rec, p.skipped) or zipinstall.remove_download(p.path, folder)
+
+                        def copy(path, i=i, p=p, last=[-1]):
+                            def far(f):
+                                if int(100 * f) != last[0]:
+                                    last[0] = int(100 * f)
+                                    task.sig.item.emit((i, len(todo), p, "Copying to %s: %d%%" % (copy_to, last[0])))
+                            return zipinstall.keep_copy(path, copy_to, far, lambda: task.stop)
+                        p.stays = zipinstall.all_there(rec, p.skipped) or zipinstall.remove_download(
+                            p.path, folder, copy=copy if copy_to else None)
                         p.removed = not p.stays
+                        p.copied = copy_to if p.removed else ""
                         applog.log("install: %s: %s" % (os.path.basename(p.path), "download stays, " + p.stays
-                                                        if p.stays else "download moved to the Recycle Bin"))
+                                                        if p.stays else ("copied to %s, " % copy_to if copy_to else "")
+                                                        + "download moved to the Recycle Bin"))
                     if p.broken:
                         applog.log("install: %s: %s" % (os.path.basename(p.path), zipinstall.all_there(rec)))
                     task.sig.item.emit((i, len(todo), p, "Installed" if not p.broken else
@@ -524,7 +575,7 @@ class InstallDialog(_Window):
         it = self._rows_of.get(id(p))
         if it is not None and text.startswith(("Unpacking", "Installing: 0%")):
             self.tree.scrollToItem(it)
-        if text.startswith(("Unpacking", "Installing")) and self.task and not self.task.stop:
+        if text.startswith(("Unpacking", "Installing", "Copying")) and self.task and not self.task.stop:
             self.info.setText("%d of %d: %s. %s" % (i + 1, n, p.name, text))
 
     def _installed(self, res):
@@ -546,7 +597,8 @@ class InstallDialog(_Window):
         binned = sum(1 for p, _rec in done if p.removed)
         text = "%s installed%s." % (plural(len(done), "download"), ", %d not" % len(failed) if failed else "")
         if binned:
-            text += " %s moved to the Recycle Bin." % ("One was" if binned == 1 else "%d were" % binned)
+            text += " %s %smoved to the Recycle Bin." % ("One was" if binned == 1 else "%d were" % binned, "copied to %s and " % self._copy_dir()
+                                                         if any(p.copied for p, _rec in done) else "")
         over = sum(len(rec["replaced"]) for _p, rec in done)
         if over:
             text += " %s copied over an older one; Undo brings %s back." % (

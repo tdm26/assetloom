@@ -8,6 +8,7 @@ import time
 
 HOME = os.environ.get("ASSETLOOM_HOME") or os.path.join(os.path.expanduser("~"), ".assetloom")
 DB_PATH = os.path.join(HOME, "library.sqlite")
+PC_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "this-pc.json")
 THUMB_DIR = os.path.join(HOME, "thumbs")
 QUEUE_DIR = os.path.join(HOME, "queue")
 SETTINGS_PATH = os.path.join(HOME, "settings.json")
@@ -18,6 +19,7 @@ DEFAULTS = {
     "news_seen": "",         # the version whose "What's new" the user has looked at
     "created_dir": os.path.join(DOCS, "Created"),
     "downloads_dir": os.path.join(DOCS, "Online Downloads"),
+    "install_copy_to": "",   # an installed download is copied here before it leaves the downloads folder
     "sync_dir": "",          # a OneDrive / Dropbox / Google Drive folder
     "team_dir": "",          # shared team folder (NAS, network drive, shared Dropbox)
     "user_name": os.environ.get("USERNAME") or os.environ.get("USER") or "me",
@@ -72,6 +74,7 @@ def _read(path: str) -> dict | None:
 
 def load() -> dict:
     s = dict(DEFAULTS)
+    s.update(_read(PC_PATH) or {})       # defaults for this PC only; what the user chose goes before them
     got = _read(SETTINGS_PATH)
     if got is None:                      # damaged or gone: the copy from before today's first change
         if os.path.exists(SETTINGS_PATH):

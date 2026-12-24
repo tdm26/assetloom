@@ -522,6 +522,19 @@ posed = dt._apply_pose({"path": leg, "kind": "pose"}, C, rig, None)
 assert posed["ok"] and "l_thigh" in posed["detail"]["bones"], posed
 assert "made for Genesis 8 Female" in posed["message"], posed
 
+# a whole animation at its own speed, and the scene is as long as it
+long = minigen.write_json(root, "/People/AssetLoom Test/Walk.duf", {
+    "file_version": "0.6.0.0", "asset_info": {"id": "/Walk.duf", "type": "preset_pose"},
+    "scene": {"animations": [{"url": "name://@selection/l_thigh:?rotation/x/value", "keys": [[i / 30, i % 40] for i in range(361)]}]}})
+C.scene.render.fps, C.scene.frame_end = 24, 100
+walked = dt.apply_mod({"path": long, "kind": dt.duf_kind(long)}, C, rig=rig)
+assert "frames 1-289" in walked["message"] and (C.scene.frame_start, C.scene.frame_end) == (1, 289), walked
+bpy.ops.object.empty_add()                       # something else that moves: the scene does not get shorter
+C.object.keyframe_insert("location", frame=1)
+C.scene.frame_end = 400
+dt.apply_mod({"path": long, "kind": "animation"}, C, rig=rig)
+assert C.scene.frame_end == 400
+
 # a camera is looked through at once; one that comes with a set doesn't take over
 def camera(name, kind):
     n = {"id": name, "name": name, "type": "camera", "label": name, "rotation_order": "XYZ",
