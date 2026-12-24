@@ -1006,6 +1006,36 @@ def _with_dials(message, count):
     return message + (" %d morph%s it needs came along." % (count, "" if count == 1 else "s") if count else "")
 
 
+def _daz_props(ob):
+    mod = sys.modules.get(getattr(diffeo(), "__name__", "import_daz") + ".utils")
+    return mod.dazRna(ob) if hasattr(mod, "dazRna") else ob
+
+
+def pose_conversion(path, rig):
+    """Options for import_pose when a pose is made for another figure than the character in the scene.
+    Diffeomorphic finds that out by itself for the whole body only: a hand, an arm or a leg stays still."""
+    dazpose = _beside("dazpose")
+    try:
+        mesh = getattr(_daz_props(rig), "DazMesh", "")
+        kind = getattr(_daz_props(rig), "DazRig", "")
+        animations = (_read_duf(path).get("scene") or {}).get("animations") or ()
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not dazpose.generation(mesh) or not kind.startswith("genesis"):
+        return {}                                 # Rigify and MHX: Diffeomorphic has its own way
+    bones = {m.group(1) for a in animations
+             for m in [re.match(r"name://@selection/([^:/?#]+):\?rotation/", a.get("url") or "")] if m}
+    source = dazpose.pose_source(bones, path)
+    if not source or dazpose.generation(source) == dazpose.generation(mesh):
+        return {}
+    return {"useConvert": True, "srcCharacter": source}
+
+
+def _turned(options):
+    source = options.get("srcCharacter")
+    return " It is made for %s and was fitted to this character." % source.replace("_", " ").title() if source else ""
+
+
 def _apply_pose(mod, context, rig, mesh):
     path = mod["path"]
     dials = bring_dials(path, context, rig, dirs=mod.get("dirs") or ())
@@ -1013,14 +1043,16 @@ def _apply_pose(mod, context, rig, mesh):
     before = _bone_state(rig)
     vbefore = _mesh_positions(mesh, context) if mesh else []
     op = {"animation": "import_action", "expression": "import_expression"}.get(mod.get("kind"), "import_pose")
+    turned = pose_conversion(path, rig) if op != "import_expression" else {}
     try:
         # (by default Diffeomorphic first sets every shape slider of the character to zero)
-        _run(op, files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), useClearMorphs=False)
+        _run(op, files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), useClearMorphs=False,
+             **turned)
     except TransferError as e:
         if op == "import_action":
             try:
                 _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path),
-                     useClearMorphs=False)
+                     useClearMorphs=False, **turned)
             except TransferError as e2:
                 return {"ok": False, "message": "Diffeomorphic couldn't load it: %s" % e2}
         else:
@@ -1034,7 +1066,7 @@ def _apply_pose(mod, context, rig, mesh):
         frames = " over frames %d-%d" % (fr[0], fr[1])
     ok = bool(bones) or moved > 0
     return {"ok": ok, "message": _with_dials(
-            ("Posed %d bones%s." % (len(bones), frames)) if bones else
+            ("Posed %d bones%s.%s" % (len(bones), frames, _turned(turned))) if bones else
             ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved."), dials),
             "detail": {"bones": bones[:50], "moved": moved}}
 
