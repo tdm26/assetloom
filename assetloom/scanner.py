@@ -157,26 +157,22 @@ def walk(root: str, include_dsf: bool = False,
     Directories are listed in parallel. On network drives each listing is a
     round trip, so running many at once makes scans several times faster.
     """
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from concurrent.futures import ThreadPoolExecutor
     if workers is None:
         workers = 16 if is_network_path(root) else 4
+    todo = [root]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = {pool.submit(_list_dir, root, include_dsf)}
-        while pending:
-            if cancelled and cancelled():
-                for f in pending:
-                    f.cancel()
-                return
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-            for fut in done:
-                d, files, stats, subdirs = fut.result()
+        while todo:                  # in batches: waiting on tens of thousands of jobs at once is slow by itself
+            some, todo = todo[:workers * 16], todo[workers * 16:]
+            for d, files, stats, subdirs in pool.map(lambda x: _list_dir(x, include_dsf), some):
+                if cancelled and cancelled():
+                    return
                 if progress:
                     progress(d)
                 if stats_out is not None:
                     stats_out.update(stats)
                 yield d, files
-                for sd in subdirs:
-                    pending.add(pool.submit(_list_dir, sd, include_dsf))
+                todo.extend(subdirs)
 
 
 def _looks_like_daz_root(d: str) -> bool:

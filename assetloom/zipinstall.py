@@ -60,6 +60,7 @@ class Package:
     entries: list = field(default_factory=list)
     skipped: list = field(default_factory=list)      # read-me files, promo pictures
     broken: list = field(default_factory=list)       # (archive inside it, why it can't be installed)
+    damaged: list = field(default_factory=list)      # single files that are broken in the download
     packed_in: bool = False               # holds a .rar or .7z, so it must be unpacked first
     parts: list = field(default_factory=list)        # names of the products packed inside it
     status: str = NEW
@@ -204,6 +205,7 @@ def _sort_files(infos, inner: str, pkg: Package) -> bool:
 _PAPER = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".psd", ".bmp", ".gif", ".pdf", ".txt", ".rtf", ".html", ".htm", ".doc",
           ".docx", ".url")
 _EXTRA = re.compile(r"template|guide|promo|read.?me|manual|tutorial|documentation|\buv", re.I)
+MAX_DAMAGED = 10       # with more than one in ten files broken, a product is not worth installing
 DEPTH = 5              # how many archives deep products are looked for
 _PACKED = (".rar", ".7z")
 
@@ -231,7 +233,26 @@ def _holds_packed(z: zipfile.ZipFile, depth: int = 1) -> bool:
     return False
 
 
-def _repack(folder: str, out: str, broken: dict, depth: int = 1, where: str = "") -> None:
+def _unpack_all(path: str, dest: str, lost: list) -> str:
+    """Unpack a .rar or .7z. A broken file in it is left out and added to ``lost``; a broken archive stays, since
+    most of what is in it can be fine."""
+    bad: list[str] = []
+    err = unpack.unpack(path, dest, bad)
+    if err or not bad:
+        return err
+    total = sum(len(f) for _b, _d, f in os.walk(dest))
+    if len(bad) > 1 and len(bad) * MAX_DAMAGED > total:
+        return "The download is damaged: %d of its %d files are broken. Download it again." % (len(bad), total)
+    for name in bad:
+        if not name.lower().endswith(ARCHIVES):
+            p = os.path.join(dest, *re.split(r"[\\/]", name))
+            if os.path.isfile(p):
+                os.remove(p)
+            lost.append(name.replace("\\", "/"))
+    return ""
+
+
+def _repack(folder: str, out: str, broken: dict, lost: list, depth: int = 1, where: str = "") -> None:
     """The files of a folder as one plain zip; archives in it become zips inside that zip. What can't be
     unpacked goes to ``broken``: {place: why}, and does not stop the rest."""
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
@@ -261,12 +282,12 @@ def _repack(folder: str, out: str, broken: dict, depth: int = 1, where: str = ""
                         except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as exc:
                             err = reason(exc)
                     else:
-                        err = unpack.unpack(p, sub)
+                        err = _unpack_all(p, sub, lost)
                     if err:
                         broken[chain] = err
                     else:
                         name = rel if plain is not None else rel + ".zip"
-                        _repack(sub, packed, broken, depth + 1, where + name.replace("\\", "/") + "\n")
+                        _repack(sub, packed, broken, lost, depth + 1, where + name.replace("\\", "/") + "\n")
                         z.write(packed, name)
                         os.remove(packed)
                     shutil.rmtree(sub, ignore_errors=True)
@@ -280,7 +301,7 @@ def _repack(folder: str, out: str, broken: dict, depth: int = 1, where: str = ""
 def open_packed(path: str) -> Package:
     """Unpack a .rar or .7z (or a zip that holds one) to a temporary folder and read that.
     Call ``forget`` when it is installed or not wanted."""
-    temp = ""
+    temp, lost = "", []
     try:
         temp = unpack.temp_dir(path)
         files = os.path.join(temp, "files")
@@ -289,14 +310,15 @@ def open_packed(path: str) -> Package:
             with zipfile.ZipFile(path) as z:
                 z.extractall(files)
         else:
-            err = unpack.unpack(path, files)
+            err = _unpack_all(path, files, lost)
             if err:
                 raise InstallError(err)
         source, broken = os.path.join(temp, "content.zip"), {}
-        _repack(files, source, broken)
+        _repack(files, source, broken, lost)
         shutil.rmtree(files, ignore_errors=True)
         pkg = read_zip(source, name=pretty_name(path))
         pkg.path, pkg.source, pkg.temp = path, source, temp
+        pkg.damaged = lost
         pkg.broken += [(_shown(k), why) for k, why in broken.items()]
         if pkg.kind == "bad" and broken:
             pkg.problem = "; ".join("%s: %s" % b for b in pkg.broken)
@@ -483,7 +505,7 @@ def compare(pkg: Package, roots, folders: Folders | None = None) -> Package:
             size = folders.find(root, e.rel)[1]
             if size >= 0:
                 have += 1
-                differ += size != e.size
+                differ += size != e.size and not _is_icon(e.rel)
         if have > pkg.have:
             pkg.have, pkg.differ, pkg.found_in = have, differ, root
     if pkg.entries and pkg.have == len(pkg.entries):
@@ -568,7 +590,7 @@ def _save(rec: dict) -> None:
     os.replace(tmp, os.path.join(d, "install.json"))
 
 
-_ROWS = ("created", "replaced", "same", "kept", "folders")
+_ROWS = ("created", "replaced", "same", "kept", "folders", "damaged")
 
 
 def _full(exc: BaseException) -> bool:
@@ -593,7 +615,8 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
         rid, n = "%s-%d" % (base, n), n + 1
     rec = {"id": rid, "name": pkg.name, "zip": pkg.path, "root": root, "time": time.time(), "kind": pkg.kind,
            "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False,
-           "broken": [list(b) for b in pkg.broken]}
+           "broken": [list(b) for b in pkg.broken], "damaged": list(pkg.damaged),
+           "damaged_in": []}
     _save(rec)
     store = os.path.join(records_dir(), rid, "replaced")
     folders, total, did = Folders(), pkg.size or 1, 0
@@ -602,7 +625,10 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     part = ""
     try:
         outer = zipfile.ZipFile(pkg.source or pkg.path)
-        parts = len({e.inner for e in pkg.entries})
+        counts: dict[str, int] = {}
+        for e in pkg.entries:
+            counts[e.inner] = counts.get(e.inner, 0) + 1
+        parts = len(counts)
         for inner in dict.fromkeys(e.inner for e in pkg.entries):
             marks, z = {k: len(rec[k]) for k in _ROWS}, None
             at = did
@@ -634,17 +660,28 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
                     rec["folders"] += [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
                     part = dest + ".assetloom-part"
-                    with z.open(e.arc) as src, open(part, "wb") as out:
-                        while True:
-                            b = src.read(1024 * 1024)
-                            if not b:
-                                break
-                            out.write(b)
-                            did += len(b)
-                            if progress:
-                                progress(min(1.0, did / total))
-                            if cancelled and cancelled():
-                                raise Cancelled("Cancelled")
+                    begun = did
+                    try:
+                        with z.open(e.arc) as src, open(part, "wb") as out:
+                            while True:
+                                b = src.read(1024 * 1024)
+                                if not b:
+                                    break
+                                out.write(b)
+                                did += len(b)
+                                if progress:
+                                    progress(min(1.0, did / total))
+                                if cancelled and cancelled():
+                                    raise Cancelled("Cancelled")
+                    except (zipfile.BadZipFile, zlib.error, EOFError):
+                        _quiet_remove(part)
+                        part, did = "", begun + e.size
+                        rec["damaged"].append(rel)
+                        if inner and _shown(inner) not in rec["damaged_in"]:
+                            rec["damaged_in"].append(_shown(inner))
+                        if (len(rec["damaged"]) - marks["damaged"]) * MAX_DAMAGED > counts[inner]:
+                            raise
+                        continue             # one broken file: everything else is still worth having
                     if size >= 0:
                         keep = os.path.join(store, *rel.split("/"))
                         os.makedirs(os.path.dirname(keep), exist_ok=True)
@@ -670,7 +707,7 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
             finally:
                 if inner and z is not None:
                     z.close()
-        if rec["broken"] and not any(rec[k] for k in _ROWS):
+        if rec["broken"] and not any(rec[k] for k in _ROWS if k != "damaged"):
             raise InstallError("; ".join("%s: %s" % tuple(b) for b in rec["broken"]))
         rec["done"] = True
         if not rec["created"] and not rec["replaced"] and was_installed(pkg.path, installed_files()):
@@ -750,6 +787,22 @@ def installs() -> list[dict]:
     return sorted(out, key=lambda r: r.get("time", 0), reverse=True)
 
 
+def _some(files) -> str:
+    names = [os.path.basename(f) for f in files]
+    return ", ".join(names[:4]) + (" and %d more" % (len(names) - 4) if len(names) > 4 else "")
+
+
+def _is_icon(rel: str) -> bool:
+    """A preview picture or a folder's icon. Products of one maker each bring their own for the folders they share."""
+    low = rel.lower()
+    return low.endswith((".png", ".jpg", ".jpeg")) and not low.startswith(("runtime/", "data/"))
+
+
+def really_kept(rec: dict) -> list[str]:
+    """Files of yours that differ from the download's and matter: not the icons."""
+    return [k for k in rec.get("kept") or [] if not _is_icon(k)]
+
+
 def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
     """'' when everything of an installed download is in the library, else what is not.
     ``deep`` reads the files that were written once more and compares their contents."""
@@ -757,8 +810,13 @@ def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
         return "the install was not finished"
     if rec.get("broken"):
         return "; ".join("%s in it could not be installed: %s" % tuple(b) for b in rec["broken"])
-    if rec.get("kept"):
-        return "%d of its files are different from yours, and yours were kept" % len(rec["kept"])
+    if rec.get("damaged"):
+        return "%s damaged in the download: %s" % (
+            "1 file is" if len(rec["damaged"]) == 1 else "%d files are" % len(rec["damaged"]), _some(rec["damaged"]))
+    kept = really_kept(rec)
+    if kept:
+        return "%s different from yours, and yours %s kept: %s" % (
+            "1 file is" if len(kept) == 1 else "%d files are" % len(kept), "was" if len(kept) == 1 else "were", _some(kept))
     # read-me files, pictures and the .dsx list of a DAZ zip do not go into the library
     left = [n for n in skipped if n.lower().endswith(tuple(DAZ_EXT - {".dsx"}) + ARCHIVES + _REFUSED)]
     if left:
@@ -799,7 +857,7 @@ def installed_files() -> dict[str, float]:
     """{download: when it was installed} for everything installed with AssetLoom and not undone."""
     out: dict[str, float] = {}
     for rec in installs():
-        if rec.get("done") and not rec.get("broken"):
+        if rec.get("done") and not rec.get("broken") and not rec.get("damaged"):
             key = os.path.normcase(os.path.normpath(rec.get("zip") or ""))
             out[key] = max(out.get(key, 0), rec.get("time") or 0)
     return out

@@ -457,7 +457,8 @@ def test_install_window_shows_each_download(home, monkeypatch):
     assert bar == sorted(bar) and bar[-1] == 1.0
     text = {it.data(0, 256).path.rsplit(os.sep, 1)[1]: it.text(1) for it in dlg._rows()}
     assert text["Coat.7z"] == "Installed with AssetLoom" and text["Shoes.zip"] == "Installed" and text["Broken.7z"].startswith("Failed: ")
-    assert "1 product could not be installed" in dlg.info.text() and "Broken" in dlg.info.text()
+    assert "1 not" in dlg.info.text() and "Broken" in dlg.result.toPlainText()
+    assert "Coat" not in dlg.result.toPlainText()        # nothing to say about what went well
     assert len(win.shown) == 2 and (root / "data/V/Coat/a.dsf").exists()
     bad = next(p for p in dlg.packages if p.failed)
     assert bad.kind == "packed"             # it can be ticked and tried again
@@ -473,7 +474,7 @@ def test_install_window_shows_each_download(home, monkeypatch):
     new.clean()
     wait(new)
     assert gone == ["Coat.7z"] and (home / "dl" / "Shoes.zip").exists() and (home / "dl" / "Broken.7z").exists()
-    assert "yours were kept" in new.info.text() and len(zipinstall.installs()) == 2
+    assert "different from yours" in new.result.toPlainText() and "a.dsf" in new.result.toPlainText() and len(zipinstall.installs()) == 2
     new.close()
     _zip(home / "dl" / "Ring.zip", {"data/V/Ring/a.dsf": "r", "Manifest.dsx": "x", "Read me.txt": "x"})
     third = InstallDialog(win)
@@ -483,7 +484,7 @@ def test_install_window_shows_each_download(home, monkeypatch):
     third.tidy.setChecked(True)
     third.install()
     wait(third)
-    assert gone == ["Coat.7z", "Ring.zip"] and "moved to the Recycle Bin" in third.info.text()
+    assert gone == ["Coat.7z", "Ring.zip"] and "One was moved to the Recycle Bin" in third.info.text()
     third.close()
     got = zipinstall.new_downloads(str(home / "dl"), [str(root)])
     assert sorted(os.path.basename(p.path) for p in got) == ["Broken.7z"]
@@ -611,3 +612,72 @@ def test_texture_templates_do_not_keep_a_download(home):
     assert "Guide models.zip" in zipinstall.all_there(rec, p.skipped)
     p.skipped = [x for x in p.skipped if not x.startswith("Guide models")]
     assert zipinstall.all_there(rec, p.skipped) == ""
+
+
+def _big(n, bad=()):
+    """A product of 40 files, some of them broken."""
+    b = bytearray(_z({"Content/data/V/%s/f%02d.dsf" % (n, i): "%s-%02d-" % (n, i) * 20 for i in range(40)}))
+    for i in bad:
+        b[b.index(("%s-%02d-" % (n, i) * 20).encode()) + 3] ^= 1
+    return bytes(b)
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+@pytest.mark.parametrize("pack", ["zip", "7z"])
+def test_a_few_broken_files_do_not_cost_the_product(home, pack):
+    inner = {"IM00066093-01_Good.zip": _big("Good"), "IM00066111-01_Night.zip": _big("Night", bad=[7])}
+    p, root = _all_of(home, "b." + pack, _z(inner) if pack == "zip" else _7z(home, inner))
+    rec = zipinstall.install(p, str(root))
+    assert len(os.listdir(root / "data/V/Good")) == 40 and len(os.listdir(root / "data/V/Night")) == 39
+    assert rec["damaged"] == ["data/V/Night/f07.dsf"] and rec["damaged_in"] == ["IM00066111-01_Night.zip"]
+    assert not rec["broken"] and "f07.dsf" in zipinstall.all_there(rec, p.skipped)
+    assert not zipinstall.was_installed(p.path, zipinstall.installed_files())
+    zipinstall.forget(p)
+    # the good download comes later: only what is missing is added
+    q, _ = _all_of(home, "again.zip", _z({"IM00066111-01_Night.zip": _big("Night")}))
+    rec = zipinstall.install(q, str(root))
+    assert [c[0] for c in rec["created"]] == ["data/V/Night/f07.dsf"] and zipinstall.all_there(rec, q.skipped) == ""
+
+
+def test_too_many_broken_files_are_not_installed(home):
+    p, root = _all_of(home, "b.zip", _z({"a.zip": _big("Good"), "b.zip": _big("Night", bad=range(9))}))
+    rec = zipinstall.install(p, str(root))
+    assert [b[0] for b in rec["broken"]] == ["b.zip"] and not (root / "data/V/Night").exists() and rec["damaged"] == []
+
+
+def test_broken_files_that_7zip_names(tmp_path):
+    from assetloom import unpack
+    assert unpack._bad_files("ERROR: CRC Failed : IM1_a.zip\r\n\r\nSub items Errors: 1") == ["IM1_a.zip"]
+    assert unpack._bad_files("ERROR: Data Error : x\\a b.jpg\nERROR: CRC Failed : c.duf") == ["x\\a b.jpg", "c.duf"]
+    assert unpack._bad_files("ERROR: CRC Failed : a\nERROR: Unexpected end of archive") is None
+    assert unpack._bad_files("ERROR: CRC Failed in encrypted file. Wrong password? : a") is None
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+def test_a_7z_with_one_broken_file_inside(home):
+    d = home / "src"
+    for i in range(30):
+        (d / "data/V/P").mkdir(parents=True, exist_ok=True)
+        (d / ("data/V/P/f%02d.dsf" % i)).write_text("name-%02d-" % i * 30)
+    out = home / "dl" / "loose.7z"
+    out.parent.mkdir()
+    subprocess.run(["7z", "a", "-mx0", "-ms=off", str(out), "."], cwd=d, check=True, capture_output=True)
+    b = bytearray(out.read_bytes())
+    b[b.index(b"name-11-") + 5] ^= 1
+    out.write_bytes(bytes(b))
+    p = zipinstall.open_packed(str(out))
+    assert p.kind == "daz" and p.damaged == ["data/V/P/f11.dsf"], p.problem
+    rec = zipinstall.install(p, str(home / "lib"))
+    assert len(os.listdir(home / "lib/data/V/P")) == 29 and "f11.dsf" in zipinstall.all_there(rec, p.skipped)
+    zipinstall.forget(p)
+
+
+def test_shared_icons_do_not_count_as_different(home):
+    root = home / "lib"
+    (root / "People/G8/Lully").mkdir(parents=True)
+    (root / "People/G8/lully.png").write_text("mine")
+    p, _ = _all_of(home, "b.zip", _z({"People/G8/lully.png": "theirs", "People/G8/Lully/a.duf": "x", "data/V/P/a.dsf": "x"}))
+    rec = zipinstall.install(p, str(root))
+    assert rec["kept"] == ["People/G8/lully.png"] and zipinstall.all_there(rec, p.skipped) == ""
+    assert (root / "People/G8/lully.png").read_text() == "mine"
+    assert zipinstall.compare(p, [str(root)]).status == zipinstall.INSTALLED

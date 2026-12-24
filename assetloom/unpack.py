@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,11 +24,22 @@ def unpackers() -> list[str]:
     return [p for p in map(shutil.which, ("7z", "7zz", "unrar", "bsdtar")) if p]
 
 
-def unpack(path: str, dest: str) -> str:
-    """Unpack with an outside program. Returns an error text or ''."""
+_BAD_FILE = re.compile(r"ERROR: (?:CRC Failed|Data Error)(?: in encrypted file\. Wrong password\?)? ?: (.+)")
+
+
+def _bad_files(text: str) -> list[str] | None:
+    """The damaged files 7-Zip names, when they are all that went wrong; it unpacks the others."""
+    errors = [x.strip() for x in text.splitlines() if x.strip().startswith("ERROR")]
+    names = [m.group(1).strip() for m in map(_BAD_FILE.match, errors) if m]
+    return names if names and len(names) == len(errors) and "password" not in text.lower() else None
+
+
+def unpack(path: str, dest: str, damaged: list | None = None) -> str:
+    """Unpack with an outside program. Returns an error text or ''. With a list for ``damaged``, a few files
+    that are broken inside the archive go there, and the rest counts as unpacked."""
     first = ""
     for prog in unpackers():
-        err = _unpack_with(prog, path, dest)
+        err = _unpack_with(prog, path, dest, damaged)
         if not err:
             return ""
         first = first or err             # another program may know the format (newer .rar files)
@@ -36,10 +48,10 @@ def unpack(path: str, dest: str) -> str:
     return first or "To open this file, install 7-Zip (7-zip.org)."
 
 
-def _unpack_with(prog: str, path: str, dest: str) -> str:
+def _unpack_with(prog: str, path: str, dest: str, damaged: list | None = None) -> str:
     exe = os.path.basename(prog).lower()
     if exe.startswith("7z"):
-        cmd = [prog, "x", "-y", "-p-", "-bd", "-o" + dest, "--", path]
+        cmd = [prog, "x", "-y", "-p-", "-bd", "-sccUTF-8", "-o" + dest, "--", path]
     elif exe.startswith("unrar"):
         cmd = [prog, "x", "-y", "-p-", "-idq", "--", path, dest + os.sep]
     else:
@@ -53,6 +65,10 @@ def _unpack_with(prog: str, path: str, dest: str) -> str:
         text = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()
         if "password" in text.lower() or "encrypted" in text.lower():
             return "It is protected with a password."
+        bad = _bad_files(text) if damaged is not None and exe.startswith("7z") else None
+        if bad:
+            damaged += bad
+            return ""
         last = text.splitlines()[-1][:200] if text else "error %d" % r.returncode
         return "Could not unpack it, it may be damaged or incomplete (%s)." % last
     return ""

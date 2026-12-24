@@ -123,6 +123,11 @@ class LibraryWatcher:
         with self._lock:
             return self.samples.pop(lib_id, [])
 
+    def has_changes(self, lib_id: int) -> bool:
+        """Did anything change that no scan was told of yet?"""
+        with self._lock:
+            return lib_id in self.folders
+
     def take_folders(self, lib_id: int) -> set | None:
         """The folders that changed since this was last asked, or None when they aren't known."""
         with self._lock:
