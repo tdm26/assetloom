@@ -7,6 +7,7 @@ add-on pack was installed, the base product's files are absent and DAZ Studio re
 "missing file". Nothing here changes any file; it only reads."""
 from __future__ import annotations
 
+import filecmp
 import itertools
 import json
 import os
@@ -33,7 +34,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 9
+RULES_REV = 10
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -97,7 +98,30 @@ def _same_folder(old: str, new: str, maker: str, own: list[str], textures: bool)
     # "Pendant" and "Pendant1", "OPS Tie" and "OPS Tie Iray", "Skirt(G8F)" and "Skirt(G8.1F)"
     keys = [re.sub(r"(?<!\d)1$", "", re.sub(r"[^a-z0-9]", "", re.sub(r"(?<![a-z])iray(?![a-z])", "",
                                                                   _FIGURE.sub("", n.lower())))) for n in (old, new)]
-    return keys[0] == keys[1] and len(keys[0]) > 2
+    if len(keys[0]) < 3 or re.findall(r"\d+", keys[0]) != re.findall(r"\d+", keys[1]):
+        return False
+    return keys[0] == keys[1] or _misspelt(*(_FIGURE.sub("", n.lower()) for n in (old, new)))
+
+
+def _misspelt(a: str, b: str) -> bool:
+    """"dFroce Skirt" for "dForce Skirt": every word is the same but for swapped letters or a plural. No looser:
+    "Shirt" and "Skirt", or "Bra U" and "Bra V", are one letter apart too."""
+    was, now = (re.findall(r"[a-z]+", n) for n in (a, b))
+    return len(was) == len(now) and all(x == y or x + "s" == y or y + "s" == x or (
+        len(x) > 4 and x[0] == y[0] and sorted(x) == sorted(y)) for x, y in zip(was, now))
+
+
+# file names that many products use
+_COMMON = re.compile(r"(?i)base|colou?r|diffuse|diff|albedo|normal|norm|nrm|nml|bump|spec|specular|gloss|glossy|glossiness|"
+                     r"rough|roughness|metal|metallic|metalness|height|displacement|disp|opacity|alpha|trans|transparency|"
+                     r"cutout|mask|ao|ambient|occlusion|emission|emissive|refl|reflection|map|maps|texture|tex|mat|material|"
+                     r"opengl|directx|dx|gl|mixed|default|custom|top|coat|weight|image|new|copy|final|left|right|front|back|"
+                     r"arms|legs|face|head|body|torso|eyes|nails|mouth|bra|panty|shirt|skirt|dress|pants|shoes|hair|logo|"
+                     r"tops|bottoms?|opac|rghnss|socks?|panties|briefs?|belts?|boots?|heels?|sole|straps?|sleeves?|collar|buttons?|"
+                     r"stockings?|gloves?|hat|bag|jacket|jeans|shorts|corset|thong|choker|bikini|robe|skin|lips|lash|lashes|"
+                     r"brows?|iris|sclera|pubic|tattoo|makeup|pattern|style|purple|yellow|orange|brown|"
+                     r"white|black|red|blue|green|pink|grey|gray|gold|silver|fabric|leather|lace|cotton|wood|glass|"
+                     r"k|jpg|png|tif|dsf|\d+")
 
 
 _DEEPER = re.compile(r"(?i)^.+?/((?:runtime/textures|data)/.+)$")
@@ -114,6 +138,7 @@ class Resolver:
         self._nested = None
         self._items: dict[str, list[dict]] = {}
         self._trees: dict[str, dict[str, list[str]]] = {}
+        self._makers: dict[str, dict] = {}
         self._loose_dirs: dict[str, dict[str, str]] = {}
 
     def misplaced(self, rel: str) -> str:
@@ -230,6 +255,81 @@ class Resolver:
                     if got:
                         fits.setdefault(name.lower(), got)
         return next(iter(fits.values())) if len(fits) == 1 else ""
+
+    def by_maker(self, rel: str, item: str) -> str:
+        """The file's full path when it is in another folder of the same maker, below data, People or Runtime ("data/
+        fabiana/..."), else ''. "normal.jpg" and "Pants01.jpg" are in many products, each time another picture. So
+        such a file counts only in a folder of the item's own product. Any other needs a name that says enough
+        ("strapon_9726.dsf") and must be there once, or be the same file each time."""
+        parts = rel.split("/")
+        top = [p.lower() for p in parts[:2]]
+        depth = 2 if top[0] == "data" else 3 if top == ["runtime", "textures"] else 0
+        name = parts[-1].lower()
+        if not depth or len(parts) < depth + 2 or name == "default.dsf" or parts[depth - 1].lower() in (
+                "daz 3d", "daz originals", "daz"):
+            return ""
+        maker = loose_name(parts[depth - 1])
+        if maker not in self._makers:
+            self._makers[maker] = self._maker_files(maker)
+        asked = "/".join(parts[depth:-1]).lower() + "/"
+        there = {}
+        for below, p in (self._makers[maker].get(name) or {}).items():
+            at = below.rpartition("/")[0] + "/"
+            # "Shoes/dirt/heel.jpg" is not "Shoes/clean/heel.jpg", but it can be "Shoes/heel.jpg"
+            if at.split("/")[0] != asked.split("/")[0] or at.startswith(asked) or asked.startswith(at):
+                there[below] = p
+        if not there or len(there) > 8:
+            return ""
+        own = {loose_name(p) for p in re.split(r"[\\/]", os.path.dirname(item)) if p}
+        mine = {b: p for b, p in there.items() if "/" in b and loose_name(b.split("/")[0]) in own}
+        if len(mine) == 1:
+            (b, p), = mine.items()
+            if not re.search(r"\d", name) or ("/" + b).split("/")[-2] == parts[-2].lower():
+                return p
+        said = [w for w in re.findall(r"[a-z]+", name.rpartition(".")[0]) if not _COMMON.fullmatch(w)]
+        if len("".join(said)) < 5 and not re.search(r"[a-z].*\d{4}", name):
+            return ""
+        got = list(there.values())
+        try:
+            if len({os.path.getsize(p) for p in got}) == 1 and os.path.getsize(got[0]) and all(
+                    filecmp.cmp(got[0], p, shallow=False) for p in got[1:]):
+                return got[0]
+        except OSError:
+            pass
+        return ""
+
+    def _maker_folders(self, maker: str):
+        for root in self.roots:
+            tops = [self.locate(root, "data"), self.locate(root, "Runtime/Textures")]
+            people = self.locate(root, "People")
+            for figure in (self._listing(people) or {}).values() if people else ():
+                figure = os.path.join(people, figure)
+                tops.append(figure)
+                tops += [os.path.join(figure, n) for n in (self._listing(figure) or {}).values() if "." not in n]
+            for top in filter(None, tops):
+                name = self._loose(top, self._listing(top) or {}).get(maker)
+                if name:
+                    yield os.path.join(top, name)
+
+    def _maker_files(self, maker: str) -> dict[str, dict[str, str]]:
+        """{file name: {path below the maker's folder: full path}}, or {} for a maker with too much to look through.
+        The small picture next to a preset is its preview, no texture."""
+        out: dict[str, dict[str, str]] = {}
+        n = 0
+        for top in self._maker_folders(maker):
+            for d, _dirs, names in os.walk(top):
+                below = "" if d == top else os.path.relpath(d, top).replace("\\", "/") + "/"
+                n += len(names) + 1
+                if n > 80000:
+                    return {}
+                low = {x.lower() for x in names}
+                for x in names:
+                    stem, ext = os.path.splitext(x.lower())
+                    if ext in (".duf", ".dsa", ".dse") or stem.endswith((".tip", ".duf")) or ext in (".png", ".jpg") and any(
+                            stem + e in low for e in (".duf", ".dsa", ".dse", ".dsf")):
+                        continue
+                    out.setdefault(x.lower(), {}).setdefault((below + x).lower(), os.path.join(d, x))
+        return out
 
     def _loose(self, d: str, names: dict) -> dict:
         got = self._loose_dirs.get(d)
@@ -462,7 +562,7 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     for g in groups:
         if g["kind"] != PARKED:
             found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.around(f, path) or resolver.similar(f)
-                                                   or resolver.renamed(f, path)] if p}
+                                                   or resolver.renamed(f, path) or resolver.by_maker(f, path)] if p}
             if found:
                 g["found"] = found
             elif g["kind"] == "textures" and not any(resolver.folder_exists(f) for f in g["files"]):
