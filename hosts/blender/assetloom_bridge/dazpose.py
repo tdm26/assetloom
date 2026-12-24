@@ -23,3 +23,14 @@ def pose_source(bones, path=""):
 def generation(name):
     m = re.search(r"genesis[_ ]?(\d)", (name or "").lower())
     return int(m.group(1)) if m else 0
+
+
+def other_figure(path, mesh):
+    """" It is made for Genesis 8, ..." when the file's folder names another generation than the character
+    (``mesh``: "Genesis9") has; sliders of one don't exist for the other. Else ""."""
+    here = {int(n) for n in re.findall(r"genesis[ _]?(\d)", path.replace("\\", "/").lower())}
+    here |= {int(n) for n in re.findall(r"(?<![a-z0-9])g([2389])[fm]?(?![a-z0-9])", path.replace("\\", "/").lower())}
+    has = generation(mesh)
+    if not has or not here or has in here:
+        return ""
+    return " It is made for Genesis %d, and the sliders it sets don't exist for your Genesis %d character." % (max(here), has)

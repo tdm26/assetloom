@@ -30,3 +30,11 @@ def test_figure_of_a_pose(bones, path, figure):
 def test_generation():
     assert [dp.generation(n) for n in ("Genesis8-female", "genesis_9", "Genesis81-male", "Victoria", None)] == \
         [8, 9, 8, 0, 0]
+
+
+def test_sliders_of_another_figure():
+    smile = "E:\\Library\\People\\Genesis 8 Female\\Expressions\\Smile.duf"
+    assert "made for Genesis 8" in dp.other_figure(smile, "Genesis9")
+    assert dp.other_figure(smile, "Genesis81-female") == dp.other_figure(smile, "") == ""
+    assert "made for Genesis 3" in dp.other_figure("Z Smile G3F.duf", "Genesis8-male")
+    assert dp.other_figure("Looks for G8F and G9.duf", "Genesis9") == dp.other_figure("Smile.duf", "Genesis9") == ""

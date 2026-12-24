@@ -486,4 +486,21 @@ dt._daz_props(rig).DazMesh, dt._daz_props(rig).DazRig = "Genesis9", "genesis9"
 posed = dt._apply_pose({"path": leg, "kind": "pose"}, C, rig, None)
 assert posed["ok"] and "l_thigh" in posed["detail"]["bones"], posed
 assert "made for Genesis 8 Female" in posed["message"], posed
+
+# a camera is looked through at once; one that comes with a set doesn't take over
+def camera(name, kind):
+    n = {"id": name, "name": name, "type": "camera", "label": name, "rotation_order": "XYZ",
+         "center_point": minigen._ch((0, 0, 0)), "end_point": minigen._ch((0, 0, 0)), "orientation": minigen._ch((0, 0, 0)),
+         "rotation": minigen._ch((0, 0, 0)), "translation": minigen._ch((0, 0, 0)), "scale": minigen._ch((1, 1, 1)),
+         "perspective": {"znear": 5, "zfar": 4000, "yfov": 0.5, "focal_length": 65, "depth_of_field": False,
+                         "focal_distance": 700, "fstop": 22}}
+    return preset(name, kind, {"nodes": [{"id": name + "-1", "url": "#" + name, "name": name, "label": name,
+                                          "translation": minigen._ch((0, 150, 400))}]}, node_library=[n])
+
+
+C.scene.camera = None
+assert "Close is the scene's camera now" in dt.send(camera("Close", "preset_camera"), C) and C.scene.camera.name == "Close"
+assert "camera now" not in dt.send(camera("Set", "scene_subset"), C) and C.scene.camera.name == "Close"
+dt.send(camera("Wide", "preset_camera"), C)
+assert C.scene.camera.name == "Wide"
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
