@@ -1,8 +1,12 @@
-# AssetLoom 0.10.6
+# AssetLoom 0.10.7
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.7
+
+- **The Blender add-on has an Install button.** Click **Blender add-on**, then **Install** (or **Update**). AssetLoom lets Blender itself install and switch on the add-on, and checks that the new version is really there. Close Blender first; the window tells you when it is still open. Dragging the zip still works.
 
 ## New in 0.10.6
 
@@ -524,7 +528,7 @@ Checked again on a real 238,000-item DAZ library:
 
 - **Drag and drop into Blender.** Drag a material onto an object in the 3D viewport and it lands on that object (on the material slot under the mouse). Drag a model and it's placed on the surface you dropped it on. Drag an HDRI and it becomes the world. Afterwards, the **Import AssetLoom Asset** panel (bottom left, or F9) changes mapping (UV, Box, Object), displacement (Normal only, Bump, Displacement), scale and **Reuse material**.
 - **Your library inside Blender.** The N sidebar > AssetLoom tab now has search, type and library filters, favorites and thumbnails, with **Apply 1K / 2K / 4K**, **Import FBX/GLB/...** and **Set World** buttons.
-- **One-step add-on install.** Click **Blender add-on** in the toolbar and drag the zip into Blender (installs as a Blender 4.2+ extension).
+- **One-step add-on install.** Click **Blender add-on** in the toolbar and then **Install** (Blender 4.2 or newer).
 - **Resolution sets.** 1K, 2K and 4K files of the same texture are one asset ("Texture · 1K, 2K, 4K · 12 Files"). Pick the resolution in the details panel or in Blender.
 - **Model previews without Blender.** glTF/GLB, OBJ, STL, PLY, OFF and 3MF models get a shaded 3D thumbnail automatically. FBX and .blend still use Blender.
 - **New layout.** A Local / Online / Create rail on the left; breadcrumbs; asset counts on every folder; **Type**, **Extension** and **Tiling** filters; a separate **Search folder** box (the top box searches everything); tiles that say what they are ("PBR Material · 7 Files", "Model · GLB"); and a progress bar while assets sync and previews build.
@@ -584,7 +588,7 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 
 ## Connect Blender (4.2 or newer)
 
-1. In AssetLoom, click **Blender add-on** in the toolbar and drag the zip into your Blender window. Blender installs it as an extension. (Or in Blender: **Edit > Preferences > Get Extensions > ⌄ > Install from Disk** and pick the zip.)
+1. In AssetLoom, click **Blender add-on** in the toolbar, close Blender, and click **Install**. (Or drag the zip into your Blender window, or in Blender: **Edit > Preferences > Get Extensions > ⌄ > Install from Disk** and pick the zip.)
 2. Drag tiles from AssetLoom onto objects in the viewport, or browse in the **N sidebar > AssetLoom** tab.
 3. **Send to Blender** still works too: while Blender is open, anything you send is imported within a second.
 
