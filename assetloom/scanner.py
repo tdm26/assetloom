@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 7
+SCAN_REV = 8
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -623,6 +623,8 @@ def scan_root(root: str, include_dsf: bool = False,
         # presets made for one item remember that item's name ("Office Shirt"), so DAZ Studio
         # can put them on it whatever is selected
         name_made_for(out)
+    # an empty "!!Info.duf" only carries a label for its folder: DAZ Studio can do nothing with it
+    out = [a for a in out if a.type != "daz" or (stats.get(a.primary) or (1,))[0] != 0]
     # a copy is the same content as its original: same category, product and figure
     originals = {a.primary: a for a in out if a.type in ("daz", "poser")}
     for a in out:

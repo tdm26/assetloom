@@ -12,6 +12,7 @@ import shutil
 import time
 
 from . import config
+from .missing import loose_name
 
 
 def journal_path() -> str:
@@ -30,8 +31,12 @@ def library_of(rel: str, now_at: str, roots) -> tuple[str, str] | None:
             if tail == os.path.normcase(os.path.join(r, *parts[i:])):
                 return r, r
     nested = os.path.normpath(now_at)
-    for _ in parts:
+    same = True
+    for part in reversed(parts):
+        same = same and loose_name(os.path.basename(nested)) == loose_name(part)
         nested = os.path.dirname(nested)
+    if not same:                             # only its name is the same, somewhere in the asset's own folder
+        nested = os.path.dirname(os.path.normpath(now_at))
     n = os.path.normcase(nested)
     for r in sorted(roots, key=len, reverse=True):
         if (n.rstrip("\\/") + os.sep).startswith(os.path.normcase(os.path.normpath(r)).rstrip("\\/") + os.sep):
@@ -72,6 +77,9 @@ def plan(found: dict[str, str], roots) -> list[tuple[str, str]]:
         lib, nested = where
         add(now_at, os.path.join(lib, *rel.split("/")))
         folder = product_folder(rel)
+        at = os.path.relpath(now_at, nested).split(os.sep)
+        if [loose_name(p) for p in at] != [loose_name(p) for p in rel.split("/")]:
+            continue                             # found by its name alone: only this one file
         # the folder as it is spelled on the drive
         src_dir = os.path.join(nested, *os.path.relpath(now_at, nested).split(os.sep)[:folder.count("/") + 1]) \
             if folder else ""
