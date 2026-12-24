@@ -959,6 +959,15 @@ class AssetModel(QAbstractListModel):
 
     ICON_CACHE = 3000
 
+    def picture(self, r) -> QIcon:
+        """An item's picture for a list next to the grid. Without one yet: the blank one, and signals.done
+        tells when it is there."""
+        icon = self.icons.get(r.id)
+        if icon is None:
+            self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals), 2 ** 30)
+            return self.blank
+        return blurred_icon(icon, 64) if self.is_blurred(r) else icon
+
     def _thumb_ready(self, asset_id: str, path: str):
         if path == "-":           # skipped: ask again if it comes back into view
             self.requested.discard(asset_id)
@@ -3399,6 +3408,7 @@ class MainWindow(QMainWindow):
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
         self.d_related.itemClicked.connect(lambda it: self.reveal_asset(it.data(Qt.UserRole)))
+        self.model.signals.done.connect(self._related_picture)
         lay.addWidget(self.d_related)
         lay.addStretch(1)
         self.previews: list[str] = []
@@ -4329,8 +4339,8 @@ class MainWindow(QMainWindow):
         self._fill_files(r)
         self._lap("files")
         rel = self.index.related(r)
-        self._lap("related")
         made = {x.id for x in self.index.made_for(r, 12)} if r.type == "daz" else set()
+        self._lap("related")
         self.d_rel_head.setText(("Made for this item and related (%d)" if made else
                                  "Related assets (%d)") % len(rel))
         self.d_rel_head.setVisible(bool(rel))
@@ -4338,14 +4348,9 @@ class MainWindow(QMainWindow):
         for rr in rel:
             it = QListWidgetItem("%s\n%s%s" % (rr.name, card_subtitle(rr),
                                                "  \u2022 made for this" if rr.id in made else ""))
-            icon = self.model.icons.get(rr.id)
-            if icon is None:
-                try:
-                    icon = QIcon(thumbs.make_thumbnail(rr, config.THUMB_DIR, 256))
-                except Exception:
-                    icon = self.model.blank
-            it.setIcon(icon)
+            it.setIcon(self.model.picture(rr))
             it.setData(Qt.UserRole, rr.id)
+            it.setData(Qt.UserRole + 1, rr)
             self.d_related.addItem(it)
         self._lap("their pictures")
         self.previews = [r.preview] if r.preview else []
@@ -4369,6 +4374,14 @@ class MainWindow(QMainWindow):
         self._show_preview_image()
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
+
+    def _related_picture(self, asset_id: str, path: str):
+        if not path or path == "-":
+            return
+        for i in range(self.d_related.count()):
+            it = self.d_related.item(i)
+            if it.data(Qt.UserRole) == asset_id and asset_id in self.model.icons:
+                it.setIcon(self.model.picture(it.data(Qt.UserRole + 1)))
 
     def _fill_files(self, r):
         """Files with what they are: 'Color Map (2K)  1.2 MB'."""

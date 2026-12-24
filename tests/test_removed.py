@@ -184,6 +184,19 @@ w.refresh(); wait()
 assert reads == [] and w.d_files.count() == 1 and w.current is not None
 w.view.setCurrentIndex(w.model.index(0)); wait()
 assert reads == [w.current.id]
+# related items: their pictures come in later, and adult ones are blurred
+w.model.icons.clear(); w._details_of = None
+w._open_details(w.view.currentIndex())
+first = w.d_related.item(0)
+assert first.icon().cacheKey() == w.model.blank.cacheKey()
+wait(1.5)
+rid = first.data(Qt.UserRole)
+assert rid in w.model.icons and first.icon().cacheKey() == w.model.icons[rid].cacheKey()
+w.model.blur_ids = {rid}
+w._related_picture(rid, "x")
+sharp, seen = (i.pixmap(40, 40).toImage() for i in (w.model.icons[rid], first.icon()))
+assert sharp != seen
+w.model.blur_ids = set()
 # the items a product is needed for, and back to the view from before
 def look(dlg):
     dlg.findChild(QTextBrowser).anchorClicked.emit(QUrl("assetloom:show:0"))

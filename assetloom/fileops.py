@@ -11,6 +11,8 @@ import sys
 import re
 import shutil
 
+from . import applog
+
 try:
     from send2trash import send2trash
 except ImportError:  # pragma: no cover
@@ -43,6 +45,7 @@ def rename_folder(path: str, new_name: str) -> str:
     if os.path.exists(dest):
         raise FileOpError("'%s' already exists." % new_name)
     os.rename(path, dest)
+    applog.log("folder renamed: %s to %s" % (path, os.path.basename(dest)))
     return dest
 
 
@@ -52,6 +55,7 @@ def trash(paths: list[str]) -> None:
     for p in paths:
         if os.path.exists(p):
             send2trash(os.path.normpath(p))
+            applog.log("moved to the Recycle Bin: %s" % p)
 
 
 def _common_stem(files: list[str]) -> str:
@@ -164,6 +168,7 @@ def paste_folder(src: str, dest_parent: str, cut: bool = False) -> str:
     dest = _unique(os.path.join(dest_parent, os.path.basename(src.rstrip("\\/"))))
     if cut:
         shutil.move(src, dest)
+        applog.log("folder moved: %s to %s" % (src, dest))
     else:
         shutil.copytree(src, dest)
     return dest
