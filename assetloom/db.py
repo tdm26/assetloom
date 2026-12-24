@@ -605,6 +605,11 @@ class Index:
         where, args = [], []
         words = spelling.expand(q.words, self.fuzzy)
         terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
+        for group in q.either:                  # "bikini or swimsuit"
+            some = [t for t in ('"%s"' % w.replace('"', "") if " " in w else spelling.expand([w], self.fuzzy)
+                                for w in group) if t]
+            if some:
+                terms.append("(%s)" % " OR ".join("(%s)" % t for t in some))
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" AND ".join(terms))
@@ -641,8 +646,11 @@ class Index:
             where.append("a.id IN (SELECT asset_id FROM asset_props WHERE tileable = ?)")
             args.append(1 if tile else 0)
         for t in q.tags:
-            where.append("(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?")
-            args.append("%," + t.lower() + "%")
+            any_of = [x.strip().lower() for x in t.split(",") if x.strip()]     # tag:hero,villain
+            if any_of:
+                where.append("(%s)" % " OR ".join(
+                    ["(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?"] * len(any_of)))
+                args += ["%," + x + "%" for x in any_of]
         for au in q.authors:
             where.append("LOWER(a.meta) LIKE ?")
             args.append('%"author": "%' + au.lower() + '%')
@@ -893,7 +901,7 @@ class Index:
         has, or '' when there is nothing to correct. Filters (type:, tag:...) are left alone."""
         q = parse_query(text)
         swap = {}
-        for w in q.words:
+        for w in q.words + [x for g in q.either for x in g if " " not in x]:
             expr = spelling.expand([w], True)
             if not expr:
                 continue
