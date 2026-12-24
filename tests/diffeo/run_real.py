@@ -134,4 +134,39 @@ assert "fitted to the character's own body shape" in msg, msg
 assert width(shirt) > width(body) and width(shirt) > plain * 1.4, (width(shirt), width(body), plain)
 shirt.data.vertices.add(500)                      # dense hair or clothing is not taken for the body
 assert len(shirt.data.vertices) > len(body.data.vertices) and dt.main_mesh(rig) == body
+
+# face sliders and joint corrections: DAZ's own morph folders of the figure's generation
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+from import_daz import finger  # noqa: E402
+finger.FingerPrints[finger.getFingerPrint(body)] = "Genesis8-female"     # the test figure plays Genesis 8
+import assetloom_bridge as bridge  # noqa: E402
+bridge.LIB.daz_roots = lambda: [root]
+C.view_layer.objects.active = body
+assert bridge.ASSETLOOM_PT_character.poll(C)
+try:
+    bpy.ops.assetloom.daz_sliders(what="FACE")                           # no such files in the library
+except RuntimeError as e:
+    print("without files:", e)
+vault = os.path.join(os.path.dirname(root), "SmartMorphLoader_Disabled", "Genesis8", "Library_001")
+for top, folder, name in ((vault, "Base Pose Head", "eCTRLvAA"), (root, "Expressions", "eCTRLSmile"),
+                          (vault, "Base Correctives", "pJCMHeadBend")):        # some are parked
+    base = os.path.join(top, "data", "DAZ 3D", "Genesis 8", "Female", "Morphs", "DAZ 3D")
+    os.makedirs(os.path.join(base, folder), exist_ok=True)
+    text = open(P["morph"], encoding="utf-8").read().replace("head_Wide", name)
+    open(os.path.join(base, folder, name + ".dsf"), "w", encoding="utf-8").write(text)
+was = dt._morphs_on(rig)
+assert bpy.ops.assetloom.daz_sliders(what="FACE") == {"FINISHED"}
+got = set.union(*dt._morphs_on(rig)) - set.union(*was)
+assert any("vAA" in k for k in got) and any("Smile" in k for k in got) and not any("HeadBend" in k for k in got), got
+assert C.view_layer.objects.active == body                               # the selection is as it was
+assert bpy.ops.assetloom.daz_sliders(what="JOINTS") == {"FINISHED"}
+assert any("HeadBend" in k for k in set.union(*dt._morphs_on(rig)))
+assert not any("Disabled" in d for d in dt.diffeo().get_global_setting("contentDirs"))
+smile = [k for k in rig.keys() if "Smile" in k][0]
+plain = width(body)
+slide(smile, 1.0)
+assert width(body) > plain, "the slider moves nothing"
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

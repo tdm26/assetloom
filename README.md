@@ -1,8 +1,12 @@
-# AssetLoom 0.10.11
+# AssetLoom 0.10.12
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.12
+
+- **Face sliders and joint corrections for DAZ characters in Blender.** A character arrives in Blender without its expressions, and its elbows and knees lose their shape in strong poses. The AssetLoom sidebar in Blender has two buttons for that now, under *DAZ Character*: **Load Face Sliders** and **Load Joint Corrections**. They use Diffeomorphic and DAZ's own morph files from your library, also the ones that are parked for a faster DAZ Studio; those stay parked. Update the add-on with **Blender add-on** in AssetLoom to get them.
 
 ## New in 0.10.11
 
