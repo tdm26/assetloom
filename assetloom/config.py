@@ -28,6 +28,7 @@ DEFAULTS = {
     "include_dsf": False,
     "daz_exe": "",
     "blender_exe": "",
+    "addon_auto": True,      # bring the installed Blender add-on to this version while Blender is closed
     "sort": "name",
     "daz_transfer_window": True,   # show the base item and its styles before Send to DAZ
     "ui_scale": 100,         # size of text, buttons and cards in percent, read at start

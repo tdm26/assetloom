@@ -2283,7 +2283,7 @@ class MainWindow(QMainWindow):
         bl.setToolTip("Install the AssetLoom add-on in Blender, or update it")
         bl.clicked.connect(self.export_blender_addon)
         self.b_addon = bl
-        QTimer.singleShot(5000, self._addon_hint)
+        QTimer.singleShot(5000, self._refresh_addon)
         tb.addWidget(bl)
         settings = QToolButton(text="\u2699")
         settings.setToolTip("Settings")
@@ -5917,9 +5917,35 @@ class MainWindow(QMainWindow):
             old = None
         self.b_addon.setText(" Update Blender add-on " if old else " Blender add-on ")
         self.b_addon.setStyleSheet("color:#f0b060" if old else "")
-        self.b_addon.setToolTip(
-            "Blender %s has version %s of the AssetLoom add-on. Click to update it." % old if old else
-            "Install the AssetLoom add-on in Blender, or update it")
+        tip = "Install the AssetLoom add-on in Blender, or update it"
+        if old:
+            tip = "Blender %s has version %s of the AssetLoom add-on. " % old + (
+                "It is updated by itself once Blender is closed." if self.settings.get("addon_auto", True) else
+                "Click to update it.")
+        self.b_addon.setToolTip(tip)
+
+    def _refresh_addon(self):
+        """After an app update: bring the add-on in Blender to the same version, once Blender is closed."""
+        from .. import blenderaddon
+        from .tools import _Task
+        self._addon_hint()
+        if not self.settings.get("addon_auto", True) or getattr(self, "_addon_task", None) is not None:
+            return
+        source = os.path.join(resource_dir(), "hosts", "blender", "assetloom_bridge")
+        self._addon_task = task = _Task(lambda _t: blenderaddon.refresh(source))
+        task.sig.done.connect(self._addon_refreshed)
+        QThreadPool.globalInstance().start(task)
+
+    def _addon_refreshed(self, result):
+        self._addon_task = None
+        if result == "open":
+            QTimer.singleShot(60000, self._refresh_addon)
+        elif isinstance(result, Exception):
+            applog.log("blender add-on: not updated: %s" % result)
+        elif result == "":
+            applog.log("blender add-on: updated by itself")
+            self.statusBar().showMessage("Updated the AssetLoom add-on in Blender", 8000)
+            self._addon_hint()
 
     def build_blender_zip(self, dest: str) -> str:
         """Package the add-on as a Blender extension zip (works for 4.2+ drag and drop,

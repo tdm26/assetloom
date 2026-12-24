@@ -123,6 +123,11 @@ class SettingsDialog(QDialog):
         self.newer_blender.setVisible(bool(newer))
         self.newer_blender.clicked.connect(lambda: (self.blender.edit.setText(newer), self.newer_blender.hide()))
         f.addRow("", self.newer_blender)
+        self.addon_auto = QCheckBox("Keep the AssetLoom add-on in Blender up to date")
+        self.addon_auto.setChecked(bool(self.s.get("addon_auto", True)))
+        self.addon_auto.setToolTip("After an update of AssetLoom, an installed add-on gets the same version as soon as "
+                                   "Blender is closed.")
+        f.addRow("", self.addon_auto)
         self.engine = QComboBox()
         self.engine.addItems(["auto", "eevee", "cycles"])
         self.engine.setCurrentText(self.s.get("render_engine", "auto"))
@@ -304,7 +309,8 @@ class SettingsDialog(QDialog):
         s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
                  downloads_dir=self.downloads.text(), install_from=self.install_from.text(), blender_material_assign=self.assign.currentData(),
-                 blender_exe=self.blender.text(), render_engine=self.engine.currentText(),
+                 blender_exe=self.blender.text(), addon_auto=self.addon_auto.isChecked(),
+                 render_engine=self.engine.currentText(),
                  render_size=self.rsize.value(), sync_dir=self.sync.text(), team_dir=self.team.text(),
                  auto_sync=self.auto_sync.isChecked(), daz_target=self.dz_target.currentData(),
                  daz_convert_uber=self.dz_uber.isChecked(), daz_height=self.dz_height.currentData(),
