@@ -149,3 +149,49 @@ def test_material_with_an_old_folder_name_finds_its_item(tmp_path):
         row = next(r for r in ix.search() if r.dir.replace("\\", "/").endswith("Materials/" + part))
         g = bases.plan(ix, [row], missing.Resolver([str(tmp_path)]))[0][0]
         assert g.status == "ready" and [b.name for b in g.bases] == [base]
+
+
+def _lynna(root):
+    """WF Lynna Hair: presets three folders below the main one, each with its small preview."""
+    top = root / "People" / "Genesis 8 Female" / "Hair" / "WF Lynna Hair"
+    d = top / "Materials 3Delight" / "Wolfie" / "T-Lynna"
+    d.mkdir(parents=True)
+    (root / "data" / "WindField").mkdir(parents=True)
+    f = d / "004-T-Lynna-Hair.duf"
+    f.write_text(json.dumps({"asset_info": {"type": "preset_material"}, "image_library": [{"map": [
+        {"url": "/Runtime/Textures/Wolfie/Lynna/T-Lynna/004-T-Lynna-Hair.jpg"},
+        {"url": "/Runtime/Textures/Wolfie/Lynna/T-Lynna/004-T-Lynna-Hair.png"}]}]}))
+    (d / "004-T-Lynna-Hair.png").write_bytes(b"preview")
+    (d / "!!Info.duf").write_text("")
+    (d / "!!Info.png").write_bytes(b"note")
+    return top, f
+
+
+def test_the_whole_main_folder_is_searched(tmp_path):
+    from assetloom import missing, placing
+    top, f = _lynna(tmp_path)
+
+    def found():
+        got = missing.check_file(str(f), missing.Resolver([str(tmp_path)]))
+        assert len(got["missing"]) == 2
+        return {k: v for g in got["needs"] for k, v in (g.get("found") or {}).items()}
+    assert found() == {}                         # a preview is not the texture
+    jpg = "Runtime/Textures/Wolfie/Lynna/T-Lynna/004-T-Lynna-Hair.jpg"
+    here = top / "Presets" / "More" / "Pictures" / "004 T Lynna Hair.jpg"
+    here.parent.mkdir(parents=True)
+    here.write_bytes(b"")
+    assert found() == {}                         # nor is an empty file
+    here.write_bytes(b"texture")
+    (here.parent / "other.jpg").write_bytes(b"x")
+    assert found() == {jpg: str(here)}
+    assert placing.plan(found(), [str(tmp_path)]) == [(str(here), str(tmp_path / jpg))]
+    assert placing.library_of(jpg, str(here), [str(tmp_path)]) == (str(tmp_path), str(here.parent))
+    two = top / "Old" / here.name
+    two.parent.mkdir()
+    two.write_bytes(b"another")
+    assert found() == {}                         # two of that name: nobody knows which
+
+
+def test_empty_label_files_are_no_items(tmp_path):
+    _lynna(tmp_path)
+    assert [a.primary.rsplit("Lynna", 1)[-1] for a in scan_root(str(tmp_path))] == ["-Hair.duf"]

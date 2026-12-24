@@ -7,6 +7,7 @@ add-on pack was installed, the base product's files are absent and DAZ Studio re
 "missing file". Nothing here changes any file; it only reads."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -32,7 +33,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 5
+RULES_REV = 6
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -85,6 +86,7 @@ class Resolver:
         self._dirs: dict[str, dict[str, str] | None] = {}
         self._nested = None
         self._items: dict[str, list[dict]] = {}
+        self._trees: dict[str, dict[str, list[str]]] = {}
         self._loose_dirs: dict[str, dict[str, str]] = {}
 
     def misplaced(self, rel: str) -> str:
@@ -126,7 +128,37 @@ class Resolver:
             if got:
                 return got
             d = os.path.dirname(d)
-        return ""
+        return self._in_main_folder(rel, item, home) if home else ""
+
+    def _in_main_folder(self, rel: str, item: str, home: str) -> str:
+        """The file by its name anywhere below the asset's main folder ("Hair/WF Lynna Hair"), at any depth. The small
+        picture next to a preset is its preview, never a texture; two different files of that name tell nothing."""
+        parts = os.path.dirname(item)[len(home.rstrip("\\/")):].replace("\\", "/").strip("/").split("/")
+        makers = self._listing(os.path.join(home, "data")) or {}
+        n = next((i for i, p in enumerate(parts) if p and p.lower() not in makers and not _SHELVES.match(p)
+                  and not _ABOVE.match(p)), None)
+        if n is None:
+            return ""
+        top = os.path.join(home, *parts[:n + 1])
+        if top not in self._trees:
+            tree: dict[str, list[str]] = {}
+            for d, _dirs, names in itertools.islice(os.walk(top), 3000):
+                low = {x.lower() for x in names}
+                for x in names:
+                    stem, ext = os.path.splitext(x.lower())
+                    if ext in (".duf", ".dsa", ".dse") or stem.endswith((".tip", ".duf")) or ext in (".png", ".jpg") and any(
+                            stem + e in low for e in (".duf", ".dsa", ".dse", ".dsf")):
+                        continue
+                    tree.setdefault(loose_name(x), []).append(os.path.join(d, x))
+            self._trees[top] = tree
+        got = self._trees[top].get(loose_name(rel.rsplit("/", 1)[-1])) or []
+        if len(got) > 1:                         # ".../Dress/Color.jpg" and ".../Shoes/Color.jpg"
+            folder = loose_name(rel.split("/")[-2]) if "/" in rel else ""
+            got = [g for g in got if loose_name(os.path.basename(os.path.dirname(g))) == folder]
+        try:
+            return got[0] if len(got) == 1 and os.path.getsize(got[0]) else ""
+        except OSError:
+            return ""
 
     def similar(self, rel: str) -> str:
         """The file's full path when it is there under a name that differs only in spaces, hyphens and
@@ -307,6 +339,9 @@ def needs(missing: list[str]) -> list[dict]:
 _UV = re.compile(r"(?i)^data/([^/]+)/.*/uv sets/(.+)$")
 _SHELVES = re.compile(r"(?i)^(people|props|clothing|wardrobe|hair|accessories|characters|anatomy|poses|footwear|"
                       r"environments?|genesis.*)$")
+# folders above an asset's main folder
+_ABOVE = re.compile(r"(?i)^(clothes|character|scenes?|materials?|runtime|libraries|architecture|vehicles|animals|"
+                    r"daz originals|scene builder|(light|shader|camera|render) presets|.*[ _]folder)$")
 
 
 def _surfaces(path: str) -> set[str]:
