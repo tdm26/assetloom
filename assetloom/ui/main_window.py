@@ -5938,12 +5938,13 @@ class MainWindow(QMainWindow):
 
     def _addon_refreshed(self, result):
         self._addon_task = None
+        if result != "open" or not getattr(self, "_addon_waits", False):         # once, not every minute
+            applog.log("blender add-on: " + {None: "nothing to update", "open": "older, waits until Blender is closed",
+                                             "": "updated by itself"}.get(result, "not updated: %s" % result))
+        self._addon_waits = result == "open"
         if result == "open":
             QTimer.singleShot(60000, self._refresh_addon)
-        elif isinstance(result, Exception):
-            applog.log("blender add-on: not updated: %s" % result)
         elif result == "":
-            applog.log("blender add-on: updated by itself")
             self.statusBar().showMessage("Updated the AssetLoom add-on in Blender", 8000)
             self._addon_hint()
 
