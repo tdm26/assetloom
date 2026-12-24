@@ -185,11 +185,13 @@ class ScanWorker(QThread):
         # Python looks through all objects for unused ones each time many are made. A scan makes
         # millions that are all in use: that took a third of its time, and stopped the window meanwhile.
         import gc
+        on = gc.isenabled()              # off in the app (see tidy.py): it must stay off then
         gc.disable()
         try:
             self._scan()
         finally:
-            gc.enable()
+            if on:
+                gc.enable()
 
     def _scan(self):
         idx = Index(config.DB_PATH)   # own connection for this thread
@@ -2022,67 +2024,77 @@ class MainWindow(QMainWindow):
         o = self.menuBar().addMenu("&Online")
         self._act(o, "Browse Poly Haven / ambientCG / Poliigon...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
-        t = self.menuBar().addMenu("&Tools")
-        self.act_copies = t.addAction("Hide duplicate copies (\"Name (2)\")")
-        self.act_copies.setCheckable(True)
-        self.act_copies.setChecked(bool(self.settings.get("hide_copies", True)))
-        self.act_copies.setToolTip("Files Windows named 'Something (2)' that sit next to the original")
-        self.act_copies.toggled.connect(self._toggle_copies)
-        self._act(t, "Render thumbnails for selection (Blender)", self.render_selected,
-                  QKeySequence("Ctrl+R"))
-        self._act(t, "Render thumbnails for all models and materials", self.render_all)
-        self._act(t, "Add my library to Blender's Asset Browser...", lambda: self.to_asset_browser())
-        t.addSeparator()
-        self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
-        self._act(t, "Products I never use...", self.show_never_used)
-        self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
-        self._act(t, "Check for missing files: this list", lambda: self.start_missing_check(False))
-        self._act(t, "Check for missing files: whole library", lambda: self.start_missing_check(True))
-        self._act(t, "Stop checking for missing files", self.stop_missing_check)
-        self.act_miss_auto = t.addAction("Check for missing files automatically")
-        self.act_miss_auto.setCheckable(True)
-        self.act_miss_auto.setChecked(bool(self.settings.get("missing_auto", True)))
-        self.act_miss_auto.setToolTip("Checks the whole library in the background and keeps up with new items")
-        self.act_miss_auto.toggled.connect(self._toggle_missing_auto)
+        t = self.menuBar().addMenu("&Tools")         # what is used every day, then the rest by subject
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
+        self._act(t, "Products I never use...", self.show_never_used)
+        self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
         self._act(t, "Items I removed from my view", self.show_hidden_items)
         self._act(t, "Undo the last install...", self.undo_last_install)
-        self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
-        self._act(t, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
+
+        def switch(menu, text, on, slot, tip=""):
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(bool(on))
+            act.setToolTip(tip)
+            act.toggled.connect(slot)
+            return act
+        m = t.addMenu("Missing files")
+        self._act(m, "Check this list", lambda: self.start_missing_check(False))
+        self._act(m, "Check the whole library", lambda: self.start_missing_check(True))
+        self._act(m, "Stop checking", self.stop_missing_check)
+        self._act(m, "Find missing textures...", self.missing_textures)
+        m.addSeparator()
+        self.act_miss_auto = switch(m, "Check automatically", self.settings.get("missing_auto", True),
+                                    self._toggle_missing_auto,
+                                    "Checks the whole library in the background and keeps up with new items")
+        m = t.addMenu("Pictures")
+        self._act(m, "Fix picture of selection", lambda: self.flag_pictures(self.picture_rows()),
                   QKeySequence("Ctrl+Shift+F"))
-        self._act(t, "Fix all flagged pictures now", lambda: self.start_picture_fix(retry=True))
-        self._act(t, "Stop fixing pictures", self.stop_picture_fix)
-        self.auto_fix_action = QAction("Start fixing as soon as a picture is flagged", self, checkable=True,
-                                       checked=bool(self.settings.get("auto_fix_pictures", True)))
-        self.auto_fix_action.toggled.connect(self._toggle_auto_fix)
-        t.addAction(self.auto_fix_action)
+        self._act(m, "Fix all flagged pictures now", lambda: self.start_picture_fix(retry=True))
+        self._act(m, "Stop fixing pictures", self.stop_picture_fix)
+        m.addSeparator()
+        self._act(m, "Render thumbnails for selection (Blender)", self.render_selected, QKeySequence("Ctrl+R"))
+        self._act(m, "Render thumbnails for all models and materials", self.render_all)
+        self._act(m, "Clear thumbnail cache", self.clear_thumbs)
+        m.addSeparator()
+        self.auto_fix_action = switch(m, "Start fixing as soon as a picture is flagged",
+                                      self.settings.get("auto_fix_pictures", True), self._toggle_auto_fix)
+        m = t.addMenu("Tags and ratings")
+        self._act(m, "Tag / rate selection...", self.bulk_tag, QKeySequence("Ctrl+Shift+T"))
+        self._act(m, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
+        m = t.addMenu("Library folders")
+        self._act(m, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
+        m.addSeparator()
+        self.act_copies = switch(m, "Hide duplicate copies (\"Name (2)\")", self.settings.get("hide_copies", True),
+                                 self._toggle_copies,
+                                 "Files Windows named 'Something (2)' that sit next to the original")
+        self.watch_action = switch(m, "Watch library folders for changes", self.settings.get("watch_folders", True),
+                                   self._toggle_watch)
+        self.dsf_action = switch(m, "Show DAZ support files (data/ .dsf, Runtime/Textures)",
+                                 self.settings.get("include_dsf"), self._toggle_dsf)
         t.addSeparator()
-        self._act(t, "Tag / rate selection...", self.bulk_tag, QKeySequence("Ctrl+Shift+T"))
-        self._act(t, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
-        self._act(t, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
-        self._act(t, "Find missing textures...", self.missing_textures)
-        self._act(t, "DAZ library report...", self.daz_report)
-        self._act(t, "DAZ compatibility and Blender transfer...", lambda: self.open_compat(),
+        m = t.addMenu("DAZ Studio")
+        self._act(m, "DAZ compatibility and Blender transfer...", lambda: self.open_compat(),
                   QKeySequence("Ctrl+Shift+D"))
-        self.watch_action = QAction("Watch library folders for changes", self, checkable=True,
-                                    checked=bool(self.settings.get("watch_folders", True)))
-        self.watch_action.toggled.connect(self._toggle_watch)
-        t.addAction(self.watch_action)
-        t.addSeparator()
-        self._act(t, "Sync now (cloud and team)", lambda: self.sync_now(quiet=False))
-        self._act(t, "Set up team folder...", self.setup_team)
-        t.addSeparator()
-        self._act(t, "Connect AI assistants (MCP)...", lambda: MCPDialog(resource_dir(), self).exec())
-        self._act(t, "Install Blender add-on...", self.export_blender_addon)
-        self._act(t, "Install DAZ Studio scripts...", self.export_daz_scripts)
-        self._act(t, "Open job queue folder", lambda: QDesktopServices.openUrl(
+        self._act(m, "Morph packs (park and restore)...", self.show_morph_packs)
+        self._act(m, "DAZ library report...", self.daz_report)
+        m.addSeparator()
+        self._act(m, "Install DAZ Studio scripts...", self.export_daz_scripts)
+        m = t.addMenu("Blender")
+        self._act(m, "Add my library to Blender's Asset Browser...", lambda: self.to_asset_browser())
+        m.addSeparator()
+        self._act(m, "Install Blender add-on...", self.export_blender_addon)
+        m = t.addMenu("Sync, team and AI")
+        self._act(m, "Sync now (cloud and team)", lambda: self.sync_now(quiet=False))
+        self._act(m, "Set up team folder...", self.setup_team)
+        m.addSeparator()
+        self._act(m, "Connect AI assistants (MCP)...", lambda: MCPDialog(resource_dir(), self).exec())
+        self._act(m, "Open job queue folder", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(config.QUEUE_DIR)))
-        self._act(t, "Clear thumbnail cache", self.clear_thumbs)
-        self.dsf_action = QAction("Show DAZ support files (data/ .dsf, Runtime/Textures)", self, checkable=True,
-                                  checked=bool(self.settings.get("include_dsf")))
-        self.dsf_action.toggled.connect(self._toggle_dsf)
-        t.addAction(self.dsf_action)
+        for sub in t.findChildren(QMenu):
+            sub.setToolTipsVisible(True)
         h = self.menuBar().addMenu("&Help")
         self._act(h, "Pro Search syntax", lambda: SearchHelpDialog(self).show())
         self._act(h, "How to connect Blender and DAZ", self.show_help)
@@ -2249,7 +2261,7 @@ class MainWindow(QMainWindow):
             self.missing_combo.addItem(label, key)
         self.missing_combo.setToolTip("DAZ items that need files which are not in any of your libraries\n"
                                       "(for example an add-on whose base product is not installed).\n"
-                                      "Only items that were checked are listed: Tools > Check for missing files.")
+                                      "Only items that were checked are listed: Tools > Missing files.")
         self.missing_combo.currentIndexChanged.connect(self.refresh)
         self.group_combo = QComboBox()
         self.group_combo.addItem("Show: Items", "items")
@@ -4214,29 +4226,29 @@ class MainWindow(QMainWindow):
         rows = self.selected_rows()
         if not rows:
             return
-        r = rows[0]
-        ids = [x.id for x in rows]
+        menu = self._items_menu(rows)
+        menu.exec(self.view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _items_menu(self, rows) -> QMenu:
+        """The right-click menu of one or more items: what is done most is on top, Delete is last."""
+        r, ids = rows[0], [x.id for x in rows]
+        clip = QApplication.clipboard
         menu = QMenu(self)
-        menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
-        menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
-            "\n".join(x.primary_path for x in rows)))
-        menu.addAction("Copy asset name", lambda: QApplication.clipboard().setText(
-            "\n".join(x.name for x in rows)))
-        if len(rows) == 1:
-            menu.addAction("Find items that look like this", lambda: self.find_look_alikes(r))
-        menu.addSeparator()
-        am = menu.addMenu("Adult content")
-        am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
-        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
-        am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
-        if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
-            menu.addAction("Find compatible morphs and modifications...", lambda: self.open_compat(r))
-            menu.addAction("What does it use?...", lambda: self.show_scene_use(
-                [x.primary_path for x in rows if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
+        menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
         menu.addSeparator()
+        menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
+                       lambda: self._set_fav_rows(rows, not r.favorite))
+        rm = menu.addMenu("Rating")
+        for n in range(6):
+            rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating  (0)",
+                         lambda n=n: self.rate_rows(rows, n))
+        tm = menu.addMenu("Tags")
+        tm.addAction("Tag / rate... (Ctrl+Shift+T)", self.bulk_tag)
+        tm.addAction("Auto-tag...", self.auto_tag)
         cm = menu.addMenu("Add to collection")
         for c in self.index.collections():
             cm.addAction(c["name"], lambda cid=c["id"]: (self.index.add_to_collection(cid, ids),
@@ -4247,37 +4259,46 @@ class MainWindow(QMainWindow):
             cid = self.filter["collection_id"]
             menu.addAction("Remove from this collection", lambda: (
                 self.index.remove_from_collection(cid, ids), self.reload_sidebar(), self.refresh()))
-        menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
-                       lambda: self._set_fav_rows(rows, not r.favorite))
-        rm = menu.addMenu("Rating")
-        for n in range(6):
-            rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating  (0)",
-                         lambda n=n: self.rate_rows(rows, n))
-        menu.addAction("Tag / rate... (Ctrl+Shift+T)", self.bulk_tag)
-        menu.addAction("Auto-tag...", self.auto_tag)
+        menu.addSeparator()
+        fm = menu.addMenu("Find")
+        if len(rows) == 1:
+            fm.addAction("Items that look like this", lambda: self.find_look_alikes(r))
+        if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
+            fm.addAction("Compatible morphs and modifications...", lambda: self.open_compat(r))
+            fm.addAction("What does it use?...", lambda: self.show_scene_use(
+                [x.primary_path for x in rows if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
         if any(x.type in ("daz", "material", "model") for x in rows):
-            menu.addAction("Find missing textures", lambda: self.missing_textures(rows))
+            fm.addAction("Missing textures...", lambda: self.missing_textures(rows))
+        fm.menuAction().setVisible(bool(fm.actions()))
+        pm = self._add_fix_menu(menu, rows)
+        pm.addSeparator()
+        pm.addAction("Render thumbnail (Blender)", self.render_selected)
+        ym = menu.addMenu("Copy")
+        ym.addAction("Name", lambda: clip().setText("\n".join(x.name for x in rows)))
+        ym.addAction("Path", lambda: clip().setText("\n".join(x.primary_path for x in rows)))
+        ym.addAction("The files (Ctrl+C)", lambda: self.clip_rows(False))
+        em = menu.addMenu("File")
+        em.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
+        em.addAction("Rename... (F2)", self.rename_selected)
+        em.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
+        em.addAction("Move to folder...", lambda: self.move_rows(rows, None))
+        sm = menu.addMenu("Share")
+        if any(x.type in ("material", "model", "hdri") for x in rows):
+            sm.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(rows))
+        sm.addAction("Export as asset pack...", lambda: self.export_pack(rows))
+        if self.settings.get("team_dir"):
+            sm.addAction("Publish to team folder", lambda: self.publish_team(rows))
+        if self.settings.get("sync_dir"):
+            sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(rows))
         menu.addSeparator()
-        menu.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
-        menu.addAction("Copy (Ctrl+C)", lambda: self.clip_rows(False))
-        menu.addAction("Rename... (F2)", self.rename_selected)
-        menu.addAction("Move to folder...", lambda: self.move_rows(rows, None))
-        menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
-        menu.addSeparator()
+        am = menu.addMenu("Adult content")
+        am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
+        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
+        am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
         self._marks_menu(menu, rows)
         menu.addSeparator()
-        self._add_fix_menu(menu, rows)
-        menu.addAction("Render thumbnail (Blender)", self.render_selected)
-        if any(r.type in ("material", "model", "hdri") for r in rows):
-            menu.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(rows))
-        menu.addAction("Export as asset pack...", lambda: self.export_pack(rows))
-        if self.settings.get("team_dir"):
-            menu.addAction("Publish to team folder", lambda: self.publish_team(rows))
-        if self.settings.get("sync_dir"):
-            menu.addAction("Copy files to cloud folder", lambda: self.upload_cloud(rows))
-        menu.addSeparator()
-        menu.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
-        menu.exec(self.view.viewport().mapToGlobal(pos))
+        menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
+        return menu
 
     # ------------------------------------------------------------ look-alikes
     def find_look_alikes(self, row):
@@ -5162,7 +5183,7 @@ class MainWindow(QMainWindow):
 
     def _add_fix_menu(self, menu, rows):
         if not rows:
-            return
+            return None
         fm = menu.addMenu("Fix picture" if len(rows) == 1 else "Fix pictures (%s)" % _n(len(rows)))
         fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(rows))
         if any((r.meta or {}).get("product_image") for r in rows if r.type != "product"):
@@ -5178,6 +5199,7 @@ class MainWindow(QMainWindow):
         known = [r for r in rows if picfix.info(self.index, r.id) is not None]
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
         a.setEnabled(bool(known))
+        return fm
 
     def flag_pictures(self, rows, mode="auto", source=""):
         if not rows:
@@ -6152,7 +6174,7 @@ class MainWindow(QMainWindow):
             if n is None:
                 n = self._copy_count = self.index.copy_count()
             if n:
-                msg += "   |   %s duplicate copies hidden (Tools menu to show)" % _n(n)
+                msg += "   |   %s duplicate copies hidden (Tools > Library folders to show)" % _n(n)
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
         if pb or pd:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)

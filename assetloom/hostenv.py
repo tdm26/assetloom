@@ -270,9 +270,9 @@ def detect(settings: dict | None = None, daz_roots=()) -> dict:
         info["issues"].append("Diffeomorphic DAZ Importer is not installed in Blender. Get it from "
                               "github.com/Diffeomorphic/import_daz (Blender 4.2+: install as extension).")
     if not info["bridge_addon"]:
-        info["issues"].append("The AssetLoom Blender add-on isn't installed (Tools > Install Blender add-on).")
+        info["issues"].append("The AssetLoom Blender add-on isn't installed (Tools > Blender > Install Blender add-on).")
     elif _older(info.get("bridge_version", ""), "0.4.0"):
-        info["issues"].append("The AssetLoom Blender add-on is version %s; reinstall it (Tools > Install Blender "
+        info["issues"].append("The AssetLoom Blender add-on is version %s; reinstall it (Tools > Blender > Install Blender "
                               "add-on) to apply and check DAZ items in Blender." % (info.get("bridge_version") or "?"))
     elif info.get("bridge_enabled") is False:
         info["issues"].append("The AssetLoom Blender add-on is installed but not enabled in Blender's preferences.")

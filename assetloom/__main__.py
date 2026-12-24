@@ -51,6 +51,8 @@ def load_steps():
 
 
 def main() -> int:
+    import gc
+    gc.disable()                # from the first thread on; ui/tidy.py does this work in the main thread
     from assetloom import config
     threading.Thread(target=read_ahead, args=(config.DB_PATH,), daemon=True).start()
     from PySide6.QtWidgets import QApplication
@@ -71,7 +73,11 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     from assetloom.ui.main_window import apply_theme
     apply_theme(app)
+    from PySide6.QtCore import Qt
+    from assetloom.ui.tidy import Tidy
     w = MainWindow()
+    tidy = Tidy(app, idle=lambda: app.applicationState() != Qt.ApplicationActive,      # noqa: F841
+                busy=lambda: w.scan_worker is not None and w.scan_worker.isRunning())
     if "--minimized" in sys.argv:
         w.showMinimized()
     else:
