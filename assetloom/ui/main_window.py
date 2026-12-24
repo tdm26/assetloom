@@ -3072,6 +3072,10 @@ class MainWindow(QMainWindow):
                 _scheme, what, i = url.toString().split(":")
                 self._mark_ids(want[int(i)]["ids"], "hidden" if what == "hide" else "miss_ok", True)
                 self.show_wanted_products()
+            elif url.toString().startswith("assetloom:show:"):
+                dlg.accept()
+                e = want[int(url.toString().rsplit(":", 1)[1])]
+                viewstate.show_picked(self, e["ids"], "Items that need " + (e["name"] or "an unknown product"))
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -3092,10 +3096,14 @@ class MainWindow(QMainWindow):
                         "all in place</a></p>" % (_n(len(found)), _n(n_placed), "" if n_placed == 1 else "s",
                                                   "s" if n_placed == 1 else ""))
         if want:
-            rows.append("<h3>Products to get, most needed first</h3>")
+            rows.append("<h3>%s product%s to get, most needed first</h3>" % (_n(len(want)), "" if len(want) == 1 else "s"))
+            top = len({i for e in want[:25] for i in e["ids"]})
+            if len(want) > 50:
+                rows.append("<p>The first 25 are behind %s of the items, so start at the top.</p>" % _n(top))
         elif not found and not old:
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
                         "Check for missing files to check more.</p>")
+        head = len(rows)             # what comes before the products
         text = []
         for i, e in enumerate(want):
             page = missing.product_page(e)
@@ -3103,16 +3111,28 @@ class MainWindow(QMainWindow):
                 else self._search_links(e)
             text.append("%s%s\t%d items\t%s" % (e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
-            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s%s</span><br>%s"
+            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by</span> <a href='assetloom:show:%d'>%s item%s</a>"
+                        "<span style='color:#999'>%s</span><br>%s"
                         "<br><span style='color:#999'>Do not want %s?</span> <a href='assetloom:hide:%d'>Remove from my "
                         "view</a> \u00b7 <a href='assetloom:drop:%d'>Only take off this list</a></p>" % (
                 _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
-                _n(e["items"]), "" if e["items"] == 1 else "s",
+                i, _n(e["items"]), "" if e["items"] == 1 else "s",
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
                                                 for label, u in links)),
                 "this item" if e["items"] == 1 else "these items", i, i))
-        tb.setHtml("".join(rows))
+        names = [("%s %s" % (e["name"], e["vendor"])).lower() for e in want]
+
+        def fill(typed=""):
+            words = typed.lower().split()
+            hits = [r for r, n in zip(rows[head:], names) if all(w in n for w in words)]
+            tb.setHtml("".join(hits or ["<p>No product to get has that name.</p>"]) if words else "".join(rows))
+        fill()
+        if len(want) > 10:
+            find = QLineEdit(placeholderText="Find a product or maker in this list")
+            find.setClearButtonEnabled(True)
+            find.textChanged.connect(fill)
+            v.addWidget(find)
         v.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         if text:
@@ -3955,9 +3975,14 @@ class MainWindow(QMainWindow):
         if global_search:
             parts.append("Search results")
         elif viewstate.showing_added(self):
-            parts.append("<b>%s</b> &nbsp; " % ("Removed from my view" if self.filter["extra"] == viewstate.HIDDEN
-                                                else "Just added") + link.replace("#ccc", "#d9822b") % (
-                "back", "Back to your view"))
+            import html as _h
+            picked = self.filter["extra"] == viewstate.PICKED
+            link = link.replace("#ccc", "#d9822b")
+            parts.append("<b>%s</b> &nbsp; " % (
+                _h.escape(self._picked_title) if picked else
+                "Removed from my view" if self.filter["extra"] == viewstate.HIDDEN else "Just added")
+                + (link % ("wanted", "Back to the products to get") + " &nbsp; " if picked else "")
+                + link % ("back", "Back to your view"))
         else:
             sel = self.tree.selectedItems()
             data = sel[0].data(0, Qt.UserRole) if sel else None
@@ -3984,6 +4009,10 @@ class MainWindow(QMainWindow):
     def _crumb_clicked(self, href: str):
         if href == "back":
             viewstate.leave_added(self)
+            return
+        if href == "wanted":
+            viewstate.leave_added(self)
+            self.show_wanted_products()
             return
         self.search.clear()
         if href == "all":
@@ -5372,8 +5401,10 @@ class MainWindow(QMainWindow):
             txt = ("Your library is empty.<br><br>%s &nbsp; \u00b7 &nbsp; %s &nbsp; \u00b7 &nbsp; %s" % (
                 link % ("add", "Add a folder"), link % ("daz", "Find DAZ libraries"),
                 link % ("online", "Browse online")))
-        elif not searching and self.filter.get("extra") == viewstate.HIDDEN:
-            txt = "Nothing is removed from your view any more.<br><br>%s" % (link % ("back", "Back to your view"))
+        elif not searching and self.filter.get("extra") in (viewstate.HIDDEN, viewstate.PICKED):
+            txt = "%s<br><br>%s" % ("Nothing is removed from your view any more." if self.filter["extra"] == viewstate.HIDDEN
+                                    else "These items are not in your view any more.",
+                                    link % ("back", "Back to your view"))
         elif not searching and viewstate.showing_added(self) and self.scan_worker and self.scan_worker.isRunning():
             txt = "AssetLoom is reading the new files. They show up here in a moment."
         else:

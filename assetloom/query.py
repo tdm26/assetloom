@@ -68,6 +68,7 @@ class Query:
     products: list[str] = field(default_factory=list)
     stores: list[str] = field(default_factory=list)
     smarts: list[str] = field(default_factory=list)     # Smart Content category paths
+    picked: bool = False               # is:picked, the items the window put in Index.picked
     hidden: bool = False               # is:hidden, items taken out of the library view by the user
     copies: bool | None = None         # is:copy -> True, -is:copy -> False
     genders: list[str] = field(default_factory=list)
@@ -122,6 +123,9 @@ def parse(text: str) -> Query:
             continue
         if low in ("is:unused", "is:new", "used:never"):
             q.unused = True
+            continue
+        if low == "is:picked":
+            q.picked = True
             continue
         if low == "is:hidden":
             q.hidden = True

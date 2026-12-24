@@ -24,15 +24,21 @@ def _tuples(x):
     return tuple(_tuples(v) for v in x) if isinstance(x, list) else x
 
 
-ADDED, HIDDEN = "added:1h", "is:hidden"
+ADDED, HIDDEN, PICKED = "added:1h", "is:hidden", "is:picked"
 
 
 def showing_added(win) -> bool:
-    return win.filter.get("extra") in (ADDED, HIDDEN) and not win.search.text().strip()
+    return win.filter.get("extra") in (ADDED, HIDDEN, PICKED) and not win.search.text().strip()
+
+
+def show_picked(win, ids, title: str) -> None:
+    """Just these items, under a title, with a way back."""
+    win.index.picked, win._picked_title = list(ids), title
+    show_added(win, PICKED)
 
 
 def show_added(win, what: str = ADDED) -> None:
-    """The newest items (or the ones removed from the view), whatever is filtered or searched now. That view is kept: "Back" brings it
+    """The newest items (or the ones removed from the view, or picked ones), whatever is filtered or searched now. That view is kept: "Back" brings it
     back, and it is also the one a restart brings back."""
     if not showing_added(win):
         win._before_added = capture(win)

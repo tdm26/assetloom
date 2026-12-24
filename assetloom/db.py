@@ -643,6 +643,9 @@ class Index:
             where.append("a.id IN " + own)
         if q.hidden:
             where.append("a.id IN (SELECT asset_id FROM user_data WHERE hidden = 1)")
+        if q.picked:
+            where.append("a.id IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(list(self.picked)))
         if picture_fix:        # "open": still to do or failed, "done": has a fixed picture
             where.append("a.id IN (SELECT asset_id FROM picture_fixes WHERE state %s 'done')"
                          % ("=" if picture_fix == "done" else "<>"))
@@ -684,7 +687,7 @@ class Index:
             where.append("u.favorite = 1")
         if q.copies is True:
             where.append("a.id IN (SELECT asset_id FROM asset_copies)")
-        elif q.copies is False or (hide_copies and q.copies is None):
+        elif q.copies is False or (hide_copies and q.copies is None and not q.picked):
             where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
         order = {"name": NAME_ORDER, "newest": "a.mtime DESC", "added": "a.added DESC, " + NAME_ORDER,
                  "random": "(a.rowid * %d + %d) %% 1000003" % self.shuffle,
@@ -788,6 +791,7 @@ class Index:
         except Unknown:
             return None
 
+    picked: list[str] = []          # what is:picked shows, set by the window
     shuffle = (7919, 1)   # the "Surprise me" order; the same until reshuffle() is called
 
     def reshuffle(self) -> None:
