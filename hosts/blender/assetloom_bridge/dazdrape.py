@@ -187,12 +187,13 @@ class _Pull:
         self.share, self.n = 1.6 / np.maximum(count, 1), n
 
     def __call__(self, x):
-        d = x[self.b] - x[self.a]
-        far = np.sqrt((d * d).sum(1)) + 1e-9
-        off = far - self.rest
-        d *= (off / far * np.where(off > 0, self.long, self.short) * 0.5)[:, None]
+        d = [c.take(self.b) - c.take(self.a) for c in x.T]
+        far = np.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-9
+        off = 1 - self.rest / far
+        off *= np.where(off > 0, self.long, self.short) * 0.5
         for k in range(3):
-            x[:, k] += (np.bincount(self.a, d[:, k], self.n) - np.bincount(self.b, d[:, k], self.n)) * self.share
+            d[k] *= off
+            x[:, k] += (np.bincount(self.a, d[k], self.n) - np.bincount(self.b, d[k], self.n)) * self.share
 
 
 def _nearest(tree, points, reach):
@@ -227,7 +228,8 @@ def _fall(ob, way, skins, faces, under=()):
     from mathutils.bvhtree import BVHTree
     start = way[0].astype(np.float64)
     edges, sides = _pairs(ob)
-    pull = _Pull(len(start), start, (edges, 1.0, 0.6), (_sewn(start, edges), 1.0, 1.0), (sides, 0.15, 0.15))
+    pull = _Pull(len(start), start, (edges, 1.0, 0.6), (_sewn(start, edges), 1.0, 1.0))
+    smooth = _Pull(len(start), start, (sides, 0.4, 0.4))
     held = _held(ob, start, BVHTree.FromPolygons(skins[0].tolist(), faces)).astype(np.float64)[:, None]
     x, v, before = start.copy(), np.zeros_like(start), start
     layer = None
@@ -258,12 +260,14 @@ def _fall(ob, way, skins, faces, under=()):
             v[:, 2] -= GRAVITY * h
             x += v * h
             pull(x)
+            if turn % 3 == 0:
+                smooth(x)
             x += (goal - move * (PULLS - 1 - turn) - x) * held * 0.2
-            deep = np.where(near, ((x - spot) * out).sum(1) - AIR, 1)
+            deep = np.where(near, np.einsum("ij,ij->i", x - spot, out) - AIR, 1)
             on = deep < 0
             x[on] -= out[on] * deep[on, None]
             if under:
-                deep = np.where(near2, ((x - spot2) * out2).sum(1) - AIR, 1)
+                deep = np.where(near2, np.einsum("ij,ij->i", x - spot2, out2) - AIR, 1)
                 x[deep < 0] -= out2[deep < 0] * deep[deep < 0, None]
             v = (x - old) / h * LOSS
             v[on] *= 0.3                                          # it rubs on the skin
