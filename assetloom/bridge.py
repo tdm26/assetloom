@@ -56,6 +56,31 @@ def make_job(row, host: str, options: dict | None = None, action: str = "import"
     }
 
 
+PERSON = ("Figure", "Character")
+ON_PERSON = ("Shape Preset", "Material Preset", "Layered Image", "Properties Preset", "Pose", "Expression")
+
+
+def send_order(rows, host: str) -> tuple[list, list]:
+    """(what goes first, what goes after the clothing that is sent with its styles). A preset goes on what is
+    selected in DAZ Studio, and a prop that was just added is selected: so the person comes first, then the skin,
+    shape, pose and expression, then what is worn or stands around, and what is made for that comes last. (Looks
+    of clothing are sent with their clothing, see bases.py.) In Blender the character is found in the scene, and
+    is posed when it is dressed."""
+    def step(r):
+        if r.type != "daz":
+            return 2
+        if r.subtype in PERSON:
+            return 0
+        if r.subtype in ON_PERSON:
+            made_for = (r.meta or {}).get("fits_name") or ""         # a chair's own poses need the chair
+            made_for = made_for and not made_for.startswith(("Genesis", "Victoria", "Michael"))
+            return (4 if host == "blender" or made_for else 1) + ON_PERSON.index(r.subtype) / 10
+        return 3 if r.subtype == "Shader Preset" else 2
+    rows = sorted(rows, key=step)       # keeps the order the user sees within one step
+    n = sum(step(r) < 2 for r in rows)
+    return rows[:n], rows[n:]
+
+
 def send(row, host: str, options: dict | None = None, queue_dir: str | None = None,
          action: str = "import", extra: dict | None = None) -> str:
     qdir = os.path.join(queue_dir or config.QUEUE_DIR, host)
