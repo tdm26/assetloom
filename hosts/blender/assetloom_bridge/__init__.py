@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 1),
+    "version": (0, 10, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -254,6 +254,7 @@ def _timer():
 class Library:
     """Reads the AssetLoom index (SQLite) that the app keeps up to date."""
     BLENDER_TYPES = ("material", "model", "hdri", "daz")
+    MOST = 2000
 
     def __init__(self):
         self.results = []
@@ -292,9 +293,34 @@ class Library:
             return []
         return [p for p in paths if os.path.isdir(os.path.join(p, "data"))]
 
+    @staticmethod
+    def adult_choice():
+        """What the app does with 18+ items: "show", "blur", "hide" or "only"."""
+        try:
+            with open(os.path.join(home_dir(), "settings.json"), encoding="utf-8") as fh:
+                return json.load(fh).get("adult_filter") or ""
+        except (OSError, ValueError, AttributeError):
+            return ""
+
+    @staticmethod
+    def _as_in_app(c, adult):
+        """Conditions that leave out what the app leaves out, and the expression for 18+. A library from an
+        older version of the app does not have all of it."""
+        def cols(table):
+            return {r[1] for r in c.execute("PRAGMA table_info(%s)" % table)}
+        user, where = cols("user_data"), []
+        if "hidden" in user:
+            where.append("COALESCE(u.hidden, 0) = 0")
+        if cols("asset_copies"):
+            where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
+        is_adult = "COALESCE(u.adult, a.adult, 0)" if "adult" in user and "adult" in cols("assets") else "0"
+        if adult == "hide":
+            where.append(is_adult + " = 0")
+        return where, is_adult
+
     def search(self, text, kind, lib, favorites):
         self.error = ""
-        sql = ("SELECT a.*, COALESCE(u.favorite, 0) AS favorite, COALESCE(u.tags, '') AS tags "
+        sql = ("SELECT a.*, COALESCE(u.favorite, 0) AS favorite, COALESCE(u.tags, '') AS tags, %s AS is_adult "
                "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id")
         where, args = [], []
         types = self.BLENDER_TYPES if kind == "ALL" else (kind,)
@@ -309,11 +335,15 @@ class Library:
             args.append(int(lib))
         if favorites:
             where.append("u.favorite = 1")
-        sql += " WHERE " + " AND ".join(where) + " ORDER BY a.name COLLATE NOCASE LIMIT 2000"
+        adult = self.adult_choice()
         try:
             c = self._conn()
-            rows = list(c.execute(sql, args))
-            c.close()
+            try:
+                more, is_adult = self._as_in_app(c, adult)
+                sql = (sql % is_adult) + " WHERE " + " AND ".join(where + more)
+                rows = list(c.execute(sql + " ORDER BY a.name COLLATE NOCASE LIMIT %d" % self.MOST, args))
+            finally:
+                c.close()
         except Exception as exc:
             self.results, self.error = [], "AssetLoom library not found (%s)" % exc
             return self.results
@@ -326,13 +356,13 @@ class Library:
                 "files": json.loads(r["files"] or "[]"), "maps": json.loads(r["maps"] or "{}"),
                 "formats": json.loads(r["formats"] or "[]"), "dir": r["dir"],
                 "materials": meta.get("materials", []), "res_maps": meta.get("res_maps", {}),
-                "favorite": bool(r["favorite"]),
+                "favorite": bool(r["favorite"]), "no_picture": adult == "blur" and bool(r["is_adult"]),
             })
         self.results = out
         return out
 
     def icon(self, asset):
-        if self.previews is None:
+        if self.previews is None or asset.get("no_picture"):
             return 0
         aid = asset["id"]
         if aid in self.previews:
@@ -645,7 +675,8 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
         res = LIB.results
         pages = max(1, (len(res) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(wm.assetloom_page, pages - 1)
-        lay.label(text="%d asset(s)" % len(res))
+        lay.label(text="First %d assets, search for more" % LIB.MOST if len(res) == LIB.MOST else
+                  "%d asset(s)" % len(res))
         grid = lay.grid_flow(row_major=True, columns=wm.assetloom_columns, even_columns=True)
         for a in res[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
             box = grid.box()
@@ -653,6 +684,8 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
             icon = LIB.icon(a)
             if icon:
                 col.template_icon(icon_value=icon, scale=5.0)
+            elif a.get("no_picture"):
+                col.label(text="18+", icon="HIDE_ON")
             col.label(text=a["name"][:28])
             self.draw_buttons(col, a)
         row = lay.row(align=True)
