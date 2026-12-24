@@ -2,10 +2,12 @@
 import ast
 import json
 import os
+import re
 import sqlite3
 
 import pytest
 
+from assetloom import query, spelling
 from assetloom.db import Index
 from assetloom.scanner import scan_root
 
@@ -16,8 +18,8 @@ ADDON = os.path.join(os.path.dirname(__file__), "..", "hosts", "blender", "asset
 def panel(tmp_path):
     tree = ast.parse(open(ADDON, encoding="utf-8").read())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Library")
-    names = {"os": os, "json": json, "sqlite3": sqlite3, "home_dir": lambda: str(tmp_path),
-             "__package__": "assetloom", "__name__": "assetloom.panel"}     # for its copy of spelling.py
+    names = {"os": os, "re": re, "json": json, "Query": query.Query, "fts_terms": query.fts_terms,
+             "parse_query": query.parse, "expand": spelling.expand, "sqlite3": sqlite3, "home_dir": lambda: str(tmp_path)}
     exec(compile(ast.Module([cls], []), ADDON, "exec"), names)
     lib = tmp_path / "lib" / "People" / "Genesis 9" / "Clothing" / "Set"
     lib.mkdir(parents=True)
@@ -73,10 +75,30 @@ def test_library_of_an_older_app(panel, tmp_path):
 def test_the_add_on_searches_like_the_app(panel):
     lib, _ix, _home = panel
     here = os.path.dirname(ADDON)
-    assert open(os.path.join(here, "spelling.py"), encoding="utf-8").read() == \
-        open(os.path.join(here, "..", "..", "..", "assetloom", "spelling.py"), encoding="utf-8").read()
+    for name in ("spelling.py", "query.py"):
+        assert open(os.path.join(here, name), encoding="utf-8").read() == \
+            open(os.path.join(here, "..", "..", "..", "assetloom", name), encoding="utf-8").read()
     assert shown(lib, "coats") == ["Coat"] and shown(lib, "genesis scarf") == ["Scarf"]
-    assert shown(lib, "arf") == [] and shown(lib, '"') == ["Coat", "Hat", "Scarf"][:0]
+    assert shown(lib, "arf") == [] and shown(lib, '"') == ["Coat", "Hat", "Scarf"]
+
+
+def test_filters_in_the_search_box(panel):
+    lib, ix, _home = panel
+    ids = {r.primary_path.rsplit(os.sep, 1)[1][:-4]: r.id for r in ix.search()}
+    ix.set_tags(ids["Hat"], "hero, night")
+    ix.set_tags(ids["Scarf"], "villain")
+    with ix.conn:
+        ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.figure', 'Genesis 8 Female') WHERE id = ?",
+                        (ids["Scarf"],))
+    for text in ("hat or scarf", "coat|scarf", '"scarf"', "genesis -hat", "tag:hero", "tag:hero,villain", "figure:g9",
+                 "figure:g8", "figure:g8f", "figure:g8m", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
+                 "in:clothing scarf", "is:fav", "rating>=1", "has:normal", "res:4k", "coll:none", "author:nobody",
+                 'product:"set"', "cat:clothing"):
+        app = [r.primary_path.rsplit(os.sep, 1)[1][:-4] for r in ix.search(text, hide_copies=True)]
+        assert sorted(shown(lib, text)) == sorted(app), text
+    assert shown(lib, "figure:g8f") == ["Scarf"] and shown(lib, "hat or scarf") == ["Hat", "Scarf"]
+    assert lib.not_here("hat tag:x") == "" and "only works" in lib.not_here("hat color:red")
+    assert "unknown type" in lib.not_here("type:what")
 
 
 def test_categories_missing_files_and_one_item(panel):

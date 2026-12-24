@@ -695,12 +695,13 @@ SEARCH_HELP = """
 <p>Type words to search names, folders and tags. Other spellings are found too: "scifi" finds "Sci-Fi",
 "swim suit" finds "Swimsuit", "boots" finds "Boot". Combine with filters:</p>
 <table cellspacing=6>
+<tr><td><b>bikini or swimsuit</b></td><td>has one of the two words (also "bikini|swimsuit")</td></tr>
 <tr><td><b>type:material</b> model hdri daz poser</td><td>asset type</td></tr>
 <tr><td><b>cat:pose</b></td><td>DAZ category (Figure, Wardrobe, Pose, Material Preset...)</td></tr>
 <tr><td><b>ext:fbx</b></td><td>has a file of this format</td></tr>
 <tr><td><b>res:4k</b></td><td>texture resolution</td></tr>
 <tr><td><b>has:normal</b> has:height has:ao</td><td>has this texture map</td></tr>
-<tr><td><b>tag:hero</b></td><td>tagged</td></tr>
+<tr><td><b>tag:hero</b> / <b>tag:hero,villain</b></td><td>has the tag / has one of the tags</td></tr>
 <tr><td><b>author:"DAZ 3D"</b></td><td>DAZ content author</td></tr>
 <tr><td><b>in:Downloads</b></td><td>folder path contains</td></tr>
 <tr><td><b>coll:"Client X"</b></td><td>in a collection</td></tr>

@@ -1,8 +1,16 @@
-# AssetLoom 0.10.59
+# AssetLoom 0.10.61
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.61
+
+- **The search box in Blender understands the app's filters.** `figure:g9`, `tag:hero`, `cat:hair`, `coll:"Client X"`, `res:4k`, `bikini or swimsuit` and `-word` work in the AssetLoom panel too, and it says when a filter only works in the app. Update the Blender add-on (now 0.10.5).
+
+## New in 0.10.60
+
+- **Search for one thing or another.** `bikini or swimsuit` finds items with either word, and `black|white dress` finds black and white dresses. `tag:hero,villain` finds items with one of the tags.
 
 ## New in 0.10.59
 

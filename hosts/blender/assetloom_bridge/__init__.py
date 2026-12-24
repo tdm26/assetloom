@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 4),
+    "version": (0, 10, 5),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -23,6 +23,7 @@ bl_info = {
 
 import json
 import os
+import re
 import sqlite3
 import time
 import traceback
@@ -34,6 +35,8 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
 from . import core
 from . import daztransfer
 from . import lighten
+from .query import Query, fts_terms, parse as parse_query
+from .spelling import expand
 from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
                    _material_has_images)
 
@@ -376,21 +379,99 @@ class Library:
                 lacks = "CASE WHEN COALESCE(u.miss_ok, 0) THEN 0 ELSE %s END" % lacks
         return where, is_adult, lacks
 
+    # what the search box here understands; the app knows more
+    KNOWN = ("words", "phrases", "either", "exclude", "types", "subtypes", "exts", "resolutions", "tags", "authors",
+             "paths", "has_maps", "collections", "favorite", "min_rating", "figures", "products")
+
+    def not_here(self, text):
+        """A note for the user when a filter only works in the app, or is not right."""
+        q, empty = parse_query(text), Query()
+        if q.errors:
+            return q.errors[0]
+        rest = [k for k in vars(empty) if k not in self.KNOWN and getattr(q, k) != getattr(empty, k)]
+        return "One of these filters only works in the AssetLoom window" if rest else ""
+
     @staticmethod
-    def _has_words(c, text):
-        """The items with these words, found like the app finds them: (condition, arguments)."""
-        try:
-            from .spelling import expand
-        except ImportError:
-            expand = None
-        found = expand(text.split()) if expand else ""
-        if found and c.execute("SELECT 1 FROM sqlite_master WHERE name = 'assets_fts'").fetchone():
-            return ["a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)"], [found]
+    def _figure(text):
+        """figure:g9, figure:"genesis 8 female"... as (condition, argument), like the app reads it."""
+        col = "json_extract(a.meta, '$.figure')"
+        m = re.match(r"^\s*(?:genesis|g)\s*(\d(?:\.\d)?)\s*(f|m|female|male)?\s*$", text, re.I)
+        if not m:
+            return "LOWER(%s) LIKE ?" % col, "%" + text.lower() + "%"
+        name = "Genesis " + m.group(1)
+        sex = (m.group(2) or "").lower()[:1]
+        if sex and m.group(1) != "9":
+            return col + " = ?", name + (" Female" if sex == "f" else " Male")
+        return col + " LIKE ?", name + "%"
+
+    @classmethod
+    def _has_words(cls, c, text):
+        """The items that the typed text finds, like in the app: (conditions, arguments)."""
+        q = parse_query(text)
         where, args = [], []
-        for w in text.lower().split():
+        words = q.words + q.phrases
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'assets_fts'").fetchone():
+            def spelled(w):
+                return '"%s"' % w.replace('"', "") if " " in w else expand([w])
+            terms = [expand(q.words)] + [spelled(p) for p in q.phrases]
+            for group in q.either:
+                terms.append(" OR ".join("(%s)" % t for t in map(spelled, group) if t))
+            terms = ["(%s)" % t for t in terms if t]
+            if terms:
+                where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
+                args.append(" AND ".join(terms))
+            words = []
+            no = fts_terms(q.exclude)
+            if no:
+                where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
+                args.append(" OR ".join(no))
+        for w in words:
             where.append("(LOWER(a.name) LIKE ? OR LOWER(a.dir) LIKE ? "
                          "OR LOWER(COALESCE(u.tags, '')) LIKE ? OR LOWER(a.subtype) LIKE ?)")
-            args += ["%" + w + "%"] * 4
+            args += ["%" + w.lower() + "%"] * 4
+        for f in q.figures:
+            cond, arg = cls._figure(f)
+            where.append(cond)
+            args.append(arg)
+        for t in q.tags:
+            some = [x.strip().lower() for x in t.split(",") if x.strip()]
+            if some:
+                where.append("(%s)" % " OR ".join(
+                    ["(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?"] * len(some)))
+                args += ["%," + x + "%" for x in some]
+        for p in q.products:
+            where.append("LOWER(json_extract(a.meta, '$.product')) LIKE ?")
+            args.append("%" + p.lower() + "%")
+        for p in q.paths:
+            where.append("LOWER(a.dir) LIKE ?")
+            args.append("%" + p.lower() + "%")
+        if q.types:
+            where.append("a.type IN (%s)" % ",".join("?" * len(q.types)))
+            args += q.types
+        if q.subtypes:
+            where.append("(%s)" % " OR ".join(["a.subtype LIKE ?"] * len(q.subtypes)))
+            args += ["%" + s + "%" for s in q.subtypes]
+        for col, some in (("(' ' || a.exts || ' ')", ["% " + e + " %" for e in q.exts]),
+                          ("(',' || REPLACE(UPPER(a.resolution), ' ', '') || ',')",
+                           ["%," + r + ",%" for r in q.resolutions])):
+            if some:
+                where.append("(%s)" % " OR ".join([col + " LIKE ?"] * len(some)))
+                args += some
+        for m in q.has_maps:
+            where.append("a.maps LIKE ?")
+            args.append('%"' + m + '":%')
+        for a in q.authors:
+            where.append("LOWER(a.meta) LIKE ?")
+            args.append('%"author": "%' + a.lower() + "%")
+        for n in q.collections:
+            where.append("a.id IN (SELECT ci.asset_id FROM collection_items ci JOIN collections c "
+                         "ON c.id = ci.collection_id WHERE LOWER(c.name) LIKE ?)")
+            args.append("%" + n.lower() + "%")
+        if q.favorite:
+            where.append("u.favorite = 1")
+        if q.min_rating:
+            where.append("COALESCE(u.rating, 0) >= ?")
+            args.append(q.min_rating)
         return where, args
 
     def search(self, text, kind, lib, favorites, category="ALL"):
@@ -755,6 +836,10 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
         row.prop(wm, "assetloom_favorites", text="", icon="SOLO_ON")
         if wm.assetloom_type in ("ALL", "daz"):
             lay.prop(wm, "assetloom_category", text="")
+        note = LIB.not_here(wm.assetloom_search)
+        if note:
+            for line in _wrap(note, 34):
+                lay.label(text=line, icon="INFO")
         if LIB.error:
             box = lay.box()
             for line in _wrap(LIB.error, 34):
