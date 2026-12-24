@@ -1551,17 +1551,56 @@ class DragFileLabel(QLabel):
         drag.exec(Qt.CopyAction)
 
 
+class AddonInstallWorker(QThread):
+    done = Signal(bool, str)
+
+    def __init__(self, exe: str, zip_path: str):
+        super().__init__()
+        self.exe, self.zip_path = exe, zip_path
+
+    def run(self):
+        from .. import blenderaddon
+        try:
+            ok, text = blenderaddon.install(self.exe, self.zip_path)
+        except Exception as e:
+            ok, text = False, str(e)
+        applog.log("blender add-on: %s in %s: %s" % ("installed" if ok else "not installed", self.exe, text))
+        self.done.emit(ok, text)
+
+
 class AddonInstallDialog(QDialog):
-    def __init__(self, zip_path: str, parent=None):
+    def __init__(self, zip_path: str, parent=None, blender: str = ""):
         super().__init__(parent)
+        from .. import blenderaddon
+        self.zip_path, self.worker, self._anyway = zip_path, None, False
         self.setWindowTitle("Install the Blender add-on")
         lay = QVBoxLayout(self)
-        t = QLabel("Drag the .zip below into your Blender window")
+        t = QLabel("Install AssetLoom into Blender")
         t.setStyleSheet("font-size:16px;font-weight:600")
         lay.addWidget(t, 0, Qt.AlignCenter)
-        lay.addWidget(QLabel("Blender 4.2 or newer installs it as an extension. Say yes when "
-                             "Blender asks, and the AssetLoom tab appears in the 3D View sidebar "
-                             "(press N).", wordWrap=True))
+        self.which = QComboBox()
+        for exe, ver in blenderaddon.blenders(blender):
+            self.which.addItem("Blender " + ver, (exe, ver))
+            self.which.setItemData(self.which.count() - 1, exe, Qt.ToolTipRole)
+        self.b_install = QPushButton("Install")
+        self.b_install.setDefault(True)
+        self.b_install.setMinimumHeight(34)
+        self.b_install.clicked.connect(self._install)
+        self.which.currentIndexChanged.connect(self._show_state)
+        self.which.setVisible(self.which.count() > 1)
+        top = QHBoxLayout()
+        top.addStretch(1)
+        top.addWidget(self.which)
+        top.addWidget(self.b_install)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self.state = QLabel("", wordWrap=True)
+        self.state.setAlignment(Qt.AlignCenter)
+        self.state.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.state)
+        self._show_state()
+        lay.addWidget(QLabel("Or drag the zip into your Blender window and say yes when Blender asks (Blender 4.2 "
+                             "or newer).", wordWrap=True))
         lay.addWidget(DragFileLabel(zip_path, self), 0, Qt.AlignCenter)
         alt = QLabel("No drag and drop? In Blender: Edit > Preferences > Get Extensions > "
                      "\u2304 > Install from Disk, and pick the zip.", wordWrap=True)
@@ -1579,7 +1618,61 @@ class AddonInstallDialog(QDialog):
         row.addStretch(1)
         row.addWidget(close)
         lay.addLayout(row)
-        self.resize(460, 340)
+        self.resize(480, 400)
+
+    def _show_state(self, *_):
+        from .. import blenderaddon
+        self._anyway = False
+        got = self.which.currentData()
+        self.b_install.setEnabled(got is not None)
+        if got is None:
+            self.b_install.setText("Install")
+            self.state.setText("No Blender 4.2 or newer found. Choose your blender.exe in Settings, or use the zip "
+                               "below.")
+            return
+        have, new = blenderaddon.installed_version(got[1]), blenderaddon.zip_version(self.zip_path)
+        self.b_install.setText("%s in Blender %s" % ("Install" if not have else "Reinstall" if have == new else
+                                                     "Update", got[1]))
+        self.state.setText("Version %s is not installed yet." % new if not have else
+                           "Version %s is installed." % have if have == new else
+                           "Version %s is installed, this is %s." % (have, new))
+
+    def _install(self):
+        from .. import blenderaddon
+        got = self.which.currentData()
+        if got is None or self.worker is not None:
+            return
+        if not self._anyway and blenderaddon.is_running():
+            self._anyway = True
+            self.b_install.setText("Install anyway")
+            self.state.setText("Blender is open. Save your work and close Blender, then click again. If Blender stays "
+                               "open, it can switch the add-on off again when it closes.")
+            return
+        self.b_install.setEnabled(False)
+        self.which.setEnabled(False)
+        self.state.setText("Installing. Blender runs in the background for a moment...")
+        self.worker = w = AddonInstallWorker(got[0], self.zip_path)
+        w.done.connect(self._installed)
+        w.start()
+
+    def _installed(self, ok: bool, text: str):
+        from .. import blenderaddon
+        self.worker.wait()
+        self.worker = None
+        self.which.setEnabled(True)
+        self._show_state()
+        if not ok:
+            self.state.setText("That didn't work. Blender says:\n%s\n\nYou can still use the zip below." % text)
+            return
+        msg = ("Installed version %s. Start Blender: the AssetLoom tab is in the 3D View sidebar (press N)." % text)
+        old = blenderaddon.old_style_copy(self.which.currentData()[1])
+        if old:
+            msg += "\nAn older copy is in the way. Remove it in Blender's Preferences > Add-ons, or delete " + old
+        self.state.setText(msg)
+
+    def done(self, r):
+        if self.worker is None:             # not while Blender is writing the add-on
+            super().done(r)
 
     def _save(self, zip_path):
         dest, _ = QFileDialog.getSaveFileName(self, "Save Blender add-on",
@@ -1947,7 +2040,7 @@ class MainWindow(QMainWindow):
         dz.clicked.connect(self.export_daz_scripts)
         tb.addWidget(dz)
         bl = QToolButton(text=" Blender add-on ")
-        bl.setToolTip("Install the Blender add-on (drag and drop the zip into Blender)")
+        bl.setToolTip("Install the AssetLoom add-on in Blender, or update it")
         bl.clicked.connect(self.export_blender_addon)
         tb.addWidget(bl)
         settings = QToolButton(text="\u2699")
@@ -4900,7 +4993,7 @@ class MainWindow(QMainWindow):
 
     def export_blender_addon(self):
         path = self.build_blender_zip(os.path.join(config.HOME, "addon", "assetloom_bridge.zip"))
-        AddonInstallDialog(path, self).exec()
+        AddonInstallDialog(path, self, self.settings.get("blender_exe", "")).exec()
 
     def daz_library_roots(self) -> list[str]:
         return services.daz_roots(self.index)
@@ -4946,7 +5039,7 @@ class MainWindow(QMainWindow):
     def show_help(self):
         QMessageBox.information(self, APP_NAME, (
             "Blender\n"
-            "1. Click 'Blender add-on' in the toolbar and drag the zip into Blender.\n"
+            "1. Click 'Blender add-on' in the toolbar and then Install.\n"
             "2. Drag tiles from AssetLoom onto objects in the 3D viewport: materials go on the "
             "object under the mouse, models land where you drop them. Change mapping, "
             "displacement and scale in the panel that appears bottom left.\n"

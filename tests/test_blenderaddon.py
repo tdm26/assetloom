@@ -1,0 +1,67 @@
+"""Installing the add-on with Blender's command line, against a stand-in Blender."""
+import os
+import stat
+import sys
+import zipfile
+
+import pytest
+
+from assetloom import blenderaddon, hostenv, render
+
+FAKE = '''#!%s
+import os, sys, zipfile
+if %r == "fail":
+    print("Error: repository not found"); sys.exit(1)
+assert sys.argv[1:7] == ["--command", "extension", "install-file", "--repo", "user_default", "--enable"]
+if %r == "ok":
+    zipfile.ZipFile(sys.argv[7]).extractall(%r)
+'''
+
+
+@pytest.fixture
+def pc(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "4.5"
+    cfg.mkdir(parents=True)
+    monkeypatch.setattr(hostenv, "blender_config_dirs", lambda: [str(cfg)])
+    z = tmp_path / "assetloom_bridge.zip"
+    with zipfile.ZipFile(z, "w") as fh:
+        fh.writestr("assetloom_bridge/blender_manifest.toml", 'id = "assetloom_bridge"\nversion = "0.6.0"\n')
+
+    def blender(mode, version="4.5"):
+        d = tmp_path / ("Blender " + version)
+        (d / version).mkdir(parents=True, exist_ok=True)
+        exe = d / "blender"
+        exe.write_text(FAKE % (sys.executable, mode, mode, str(cfg / "extensions" / "user_default")))
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+        return str(exe)
+    return blender, str(z), cfg
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="the stand-in is a script")
+def test_install_is_checked_not_assumed(pc):
+    blender, z, cfg = pc
+    assert blenderaddon.installed_version("4.5") == ""
+    assert blenderaddon.install(blender("ok"), z) == (True, "0.6.0")
+    assert blenderaddon.installed_version("4.5") == "0.6.0"
+    ok, why = blenderaddon.install(blender("fail"), z)
+    assert not ok and "repository not found" in why
+    (cfg / "extensions" / "user_default" / "assetloom_bridge" / "blender_manifest.toml").write_text('version = "0.5.0"\n')
+    ok, why = blenderaddon.install(blender("nothing"), z)           # says fine, but the old one is still there
+    assert not ok and "0.5.0" in why
+    ok, why = blenderaddon.install(os.path.join(str(cfg), "gone.exe"), z)
+    assert not ok and "could not be started" in why
+
+
+def test_only_blenders_that_take_extensions(pc, monkeypatch):
+    blender, _z, _cfg = pc
+    exes = [blender("ok", v) for v in ("5.1", "4.5", "4.1", "3.6")]
+    monkeypatch.setattr(render, "find_blenders", lambda configured="": exes + exes[:1])
+    assert [v for _e, v in blenderaddon.blenders()] == ["5.1", "4.5"]
+
+
+def test_old_style_copy_is_reported(pc):
+    _b, _z, cfg = pc
+    assert blenderaddon.old_style_copy("4.5") == ""
+    p = cfg / "scripts" / "addons" / "assetloom_bridge"
+    p.mkdir(parents=True)
+    assert blenderaddon.old_style_copy("4.5") == str(p)
