@@ -153,6 +153,39 @@ def with_files(conn: sqlite3.Connection, wanted: set[str]) -> list[tuple[str, in
     return out
 
 
+def where(files) -> dict[str, list[tuple[str, int]]]:
+    """{file: [(download, its size)]} for the files that a download read earlier has. Nothing is read now."""
+    if not os.path.isfile(os.path.join(config.HOME, "saved.sqlite")):
+        return {}
+    conn = open_db()
+    try:
+        out: dict[str, list] = {}
+        want = list(files)
+        for k in range(0, len(want), 500):
+            part = want[k:k + 500]
+            for low, path, size in conn.execute("SELECT f.low, p.path, p.size FROM files f JOIN packs p ON p.id = f.pack "
+                                                "WHERE f.low IN (%s)" % ",".join("?" * len(part)), part):
+                out.setdefault(low, []).append((path, size))
+        return out
+    except sqlite3.Error as exc:                    # being written, or damaged: the rest works without it
+        applog.log("saved downloads: %s" % exc)
+        return {}
+    finally:
+        conn.close()
+
+
+def best(files, at: dict) -> tuple[str, int]:
+    """(the download with the most of these files, how many). The smaller of two that have the same."""
+    tally: dict[tuple, int] = {}
+    for f in files:
+        for d in at.get(f, ()):
+            tally[d] = tally.get(d, 0) + 1
+    if not tally:
+        return "", 0
+    d = max(tally, key=lambda d: (tally[d], -d[1], d[0]))
+    return d[0], tally[d]
+
+
 def with_names(conn: sqlite3.Connection, products: list[str]) -> list[tuple[str, str, int]]:
     """(download, product, its size) for downloads that can't be looked into without unpacking them, by their name
     or the name of an archive inside: they may hold that product."""

@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, faces, fileops, looks, missing, picfix, placing, render, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, faces, fileops, looks, missing, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -2791,6 +2791,14 @@ class MainWindow(QMainWindow):
             res = dict(res, needs=[g for g in real if g["files"]])
         if res["needs"]:
             note = self._texture_note(res["needs"], res.get("refs") or 0) + note
+            files = {f.lower() for g in res["needs"] for f in g["files"]}
+            pack, k = saved.best(files, saved.where(files))
+            if pack:
+                out.append("%s<span style='color:#7c7'><b>You have this in your saved downloads:</b></span> %s has %s. "
+                           "<a style='color:#8ab4f8' href='assetloom:fromsaved'><b>Install it</b></a>" % (
+                               "<br><br>" if out else "", _h.escape(os.path.basename(pack)),
+                               "the missing file" if len(files) == 1 else "all %d missing files" % k if k == len(files)
+                               else "%d of the %d missing files" % (k, len(files))))
             note += ("<br>Downloaded it already? <a style='color:#8ab4f8' href='assetloom:install'>Install a "
                      "download</a>")
             out.append("%s<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
@@ -3100,6 +3108,12 @@ class MainWindow(QMainWindow):
                 self.drop_missing([self.current], href == "assetloom:drop")
         elif href == "assetloom:install":
             self.install_zips()
+        elif href == "assetloom:fromsaved":
+            files = {f.lower() for g in missing.real_groups((self._miss_result or {}).get("needs") or [])
+                     for f in g["files"] if f not in (g.get("found") or {})}
+            pack = saved.best(files, saved.where(files))[0]
+            if pack:
+                self.install_zips([pack], ready=True)
         elif href in ("assetloom:place", "assetloom:showfile"):
             found = {f: p for g in (self._miss_result or {}).get("needs", []) for f, p in (g.get("found") or {}).items()}
             if found and href == "assetloom:place":
@@ -3456,6 +3470,8 @@ class MainWindow(QMainWindow):
         old = missing.outdated(self.index)
         want = missing.wanted_products(self.index)
         n_placed, found = missing.misplaced_files(self.index)
+        at_saved = saved.where({f for e in want for f in e["files"]})
+        mine = [saved.best(e["files"], at_saved) for e in want]
         dlg = QDialog(self)
         dlg.setWindowTitle("What do I need to get?")
         dlg.resize(760, 600)
@@ -3470,6 +3486,10 @@ class MainWindow(QMainWindow):
             elif url.toString() == "assetloom:saved":
                 dlg.accept()
                 self.show_saved_downloads()
+            elif url.toString().startswith("assetloom:fromsaved:"):
+                dlg.accept()
+                self.install_zips([mine[int(url.toString().rsplit(":", 1)[1])][0]], ready=True)
+                self.show_wanted_products()
             elif url.toString().startswith("assetloom:gone?"):
                 dlg.accept()
                 self.show_gone(url.toEncoded().data().decode())
@@ -3503,8 +3523,11 @@ class MainWindow(QMainWindow):
                         "all in place</a></p>" % (_n(len(found)), _n(n_placed), "" if n_placed == 1 else "s",
                                                   "s" if n_placed == 1 else ""))
         if want:
-            rows.append("<p><b>You may have some of these already.</b> <a href='assetloom:saved'>Look in my saved "
-                        "downloads</a>, for example on your server.</p>")
+            n = sum(bool(p) for p, _k in mine)
+            rows.append("<p><b>%s</b> <a href='assetloom:saved'>Look in my saved downloads</a>%s.</p>" % (
+                ("%s of these products %s in your saved downloads." % (_n(n), "is" if n == 1 else "are"),
+                 " to install them all at once") if n else
+                ("You may have some of these already.", ", for example on your server")))
             rows.append("<h3>%s product%s to get, most needed first</h3>" % (_n(len(want)), "" if len(want) == 1 else "s"))
             top = len({i for e in want[:25] for i in e["ids"]})
             if len(want) > 50:
@@ -3526,13 +3549,16 @@ class MainWindow(QMainWindow):
             text.append("%s%s\t%d items\t%s" % (e.get("full") or e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
             rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by</span> <a href='assetloom:show:%d'>%s item%s</a>"
-                        "<span style='color:#999'>%s</span><br>%s"
+                        "<span style='color:#999'>%s</span><br>%s%s"
                         "<br><span style='color:#999'>Do not want %s?</span> <a href='assetloom:hide:%d'>Remove from my "
                         "view</a> \u00b7 <a href='assetloom:drop:%d'>Only take off this list</a></p>" % (
                 _h.escape(e.get("full") or e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
                 i, _n(e["items"]), "" if e["items"] == 1 else "s",
                 ", called %s in its files" % _h.escape(e["name"]) if e.get("full") else
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
+                "<span style='color:#7c7'>In your saved downloads:</span> %s (%s of %s missing files) "
+                "<a href='assetloom:fromsaved:%d'><b>Install it</b></a><br>" % (
+                    _h.escape(os.path.basename(mine[i][0])), _n(mine[i][1]), _n(len(e["files"])), i) if mine[i][0] else "",
                 ("Its folders are there, with %s other file%s. If you have the product, install it again.<br>" % (
                     _n(there), "" if there == 1 else "s") if there else "") +
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))

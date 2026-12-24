@@ -282,6 +282,29 @@ w._wanted_dlg = None
 M.missing.store(ix, [(i, M.missing.check_file(ix.get(i).primary_path, M.missing.Resolver([str(root)])), 1) for i in flagged])
 w.model.missing_ids |= flagged
 w.done_label.hide()
+# a download the user kept has what is missing: it is offered by the item and by the product
+import zipfile
+from assetloom import saved
+(root / "server").mkdir()
+with zipfile.ZipFile(root / "server" / "Kept.zip", "w") as z:
+    for f in need:
+        z.writestr("Content/" + f, "x")
+conn = saved.open_db(); saved.scan(conn, [str(root / "server")]); conn.close()
+got = []
+w.install_zips = lambda paths=(), ready=False: got.append(([os.path.basename(p) for p in paths], ready))
+w._open_details(w.model.index(0)); wait()
+assert "Kept.zip" in w.d_miss.text(), w.d_miss.text()
+w._missing_link("assetloom:fromsaved")
+texts = []
+def take(dlg):
+    tb = dlg.findChild(QTextBrowser)
+    texts.append(tb.toPlainText())
+    if len(texts) == 1:
+        tb.anchorClicked.emit(QUrl("assetloom:fromsaved:0"))
+QDialog.exec = take
+w.show_wanted_products(); wait()
+assert got == [(["Kept.zip"], True)] * 2 and "In your saved downloads: Kept.zip" in texts[0], (got, texts)
+os.remove(os.path.join(M.config.HOME, "saved.sqlite"))
 # all items of one product at once, from "What do I need to get?"
 opened = []
 def run(dlg):
