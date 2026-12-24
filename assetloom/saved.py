@@ -1,0 +1,172 @@
+"""Looks through the downloads the user keeps, on a server for example, for the library's missing files.
+
+What each zip, rar or 7z holds is written down once, in ``saved.sqlite``; later only new and changed ones are read.
+Nothing in those folders is ever changed."""
+from __future__ import annotations
+
+import os
+import sqlite3
+import zipfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+from . import applog, config, unpack, zipinstall
+from .zipinstall import ARCHIVES
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS packs (id INTEGER PRIMARY KEY, path TEXT UNIQUE, size INTEGER, mtime REAL, known INTEGER);
+CREATE TABLE IF NOT EXISTS files (low TEXT, pack INTEGER, PRIMARY KEY (low, pack)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS inner (pack INTEGER, name TEXT);
+CREATE INDEX IF NOT EXISTS ix_files_pack ON files(pack);
+CREATE INDEX IF NOT EXISTS ix_inner_pack ON inner(pack);
+"""
+READERS = 4               # at once: a server answers slowly, but answers several
+
+
+def folders(settings: dict) -> list[str]:
+    """Where the user keeps downloads: the folders they chose, else the one installed downloads are copied to."""
+    return [f for f in settings.get("saved_dirs") or [settings.get("install_copy_to")] if f]
+
+
+def open_db(path: str = "") -> sqlite3.Connection:
+    conn = sqlite3.connect(path or os.path.join(config.HOME, "saved.sqlite"), timeout=30)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def contents(path: str) -> tuple[list[str], list[str], bool]:
+    """(library paths in lower case, archives inside it that could not be looked into, whether it could be read).
+    Reads only the lists of names, so that it is quick over a network."""
+    rels, inner = [], []
+
+    def sort(infos):
+        infos = [i for i in infos if not zipinstall._JUNK.search(i.filename)]
+        pkg = zipinstall.Package(path)
+        try:
+            zipinstall._sort_files(infos, "", pkg)
+        except zipinstall.InstallError:
+            return []
+        rels.extend(e.rel.lower() for e in pkg.entries)
+        return [i for i in infos if i.filename.lower().endswith(ARCHIVES)]
+
+    def look(z: zipfile.ZipFile, depth: int):
+        for i in sort([i for i in z.infolist() if not i.is_dir()]):
+            # a zip that is packed again would have to be read from start to end
+            if i.filename.lower().endswith(".zip") and i.compress_type == zipfile.ZIP_STORED and depth < 5:
+                try:
+                    with z.open(i) as fh, zipfile.ZipFile(fh) as sub:
+                        look(sub, depth + 1)
+                    continue
+                except (OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, ValueError):
+                    pass
+            inner.append(os.path.basename(i.filename.replace("\\", "/")))
+    try:
+        if path.lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                look(z, 1)
+        else:
+            got = unpack.listing(path)
+            if got is None:
+                return [], [], False
+            inner += [os.path.basename(i.filename) for i in sort(
+                [SimpleNamespace(filename=n, file_size=size, CRC=0) for n, size in got])]
+    except (OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error, ValueError):
+        return [], [], False
+    return sorted(set(rels)), inner, True
+
+
+def _walk(root: str, stopped) -> dict[str, tuple[int, float]]:
+    out = {}
+    for d, dirs, names in os.walk(root):
+        if stopped():
+            break
+        dirs.sort()
+        names = [n for n in names if n.lower().endswith(ARCHIVES)]
+        split = {n for n in names if zipinstall._PART.match(n)}
+        for n in names:
+            if split and zipinstall._later_part(n, split):
+                continue
+            p = os.path.join(d, n)
+            try:
+                st = os.stat(p)
+                out[p] = (st.st_size, st.st_mtime)
+            except OSError:
+                pass
+    return out
+
+
+def scan(conn: sqlite3.Connection, roots, progress=lambda i, n: None, stopped=lambda: False) -> dict:
+    """Bring the lists up to date. What was read stays when it is stopped, and it goes on there next time.
+    Returns {'read', 'unread', 'away'}: ``away`` are the folders that can't be reached."""
+    away, now = [r for r in roots if not os.path.isdir(r)], {}
+    here = [r for r in roots if r not in away]
+    for r in here:
+        now.update(_walk(r, stopped))
+    if stopped():
+        return {"read": 0, "unread": 0, "away": away}
+    had = {p: (i, size, mtime) for i, p, size, mtime in conn.execute("SELECT id, path, size, mtime FROM packs")}
+    kept = tuple(os.path.normcase(r.rstrip("\\/")) + os.sep for r in away)
+    old = [had[p][0] for p in had if p not in now and not os.path.normcase(p).startswith(kept or ("\0",))]
+    todo = [p for p, st in now.items() if p not in had or had[p][1:] != st]
+    old += [had[p][0] for p in todo if p in had]
+    with conn:
+        for i in old:
+            for table, col in (("files", "pack"), ("inner", "pack"), ("packs", "id")):
+                conn.execute("DELETE FROM %s WHERE %s = ?" % (table, col), (i,))
+    read = 0
+    with ThreadPoolExecutor(READERS) as pool:
+        for start in range(0, len(todo), READERS * 4):
+            if stopped():
+                break
+            batch = todo[start:start + READERS * 4]
+            with conn:
+                for p, (rels, inner, ok) in zip(batch, pool.map(contents, batch)):
+                    i = conn.execute("INSERT INTO packs (path, size, mtime, known) VALUES (?, ?, ?, ?)",
+                                     (p, *now[p], int(ok))).lastrowid
+                    conn.executemany("INSERT OR IGNORE INTO files VALUES (?, ?)", ((f, i) for f in rels))
+                    conn.executemany("INSERT INTO inner VALUES (?, ?)", ((i, n) for n in inner))
+                    read += 1
+            progress(read, len(todo))
+    bad = conn.execute("SELECT COUNT(*) FROM packs WHERE known = 0").fetchone()[0]
+    applog.log("saved downloads: read %d of %d new ones, %d in the list, %d can't be read" % (read, len(todo), len(now), bad))
+    return {"read": read, "unread": len(todo) - read, "away": away}
+
+
+def with_files(conn: sqlite3.Connection, wanted: set[str]) -> list[tuple[str, int, int]]:
+    """(download, how many of the wanted files it adds, its size), most first. A file that several downloads have
+    counts for one of them, so that nothing needs to be installed twice."""
+    has: dict[int, set] = {}
+    want = list(wanted)
+    for k in range(0, len(want), 500):
+        part = want[k:k + 500]
+        for low, i in conn.execute("SELECT low, pack FROM files WHERE low IN (%s)" % ",".join("?" * len(part)), part):
+            has.setdefault(i, set()).add(low)
+    info = {i: (p, size) for i, p, size in conn.execute("SELECT id, path, size FROM packs")}
+    out = []
+    while has:
+        # the same number: the smaller one, which is the product and not a bundle around it
+        best = max(has, key=lambda i: (len(has[i]), -info[i][1]))
+        got = has.pop(best)
+        out.append((info[best][0], len(got), info[best][1]))
+        has = {i: left for i, files in has.items() if (left := files - got)}
+    return out
+
+
+def with_names(conn: sqlite3.Connection, products: list[str]) -> list[tuple[str, str, int]]:
+    """(download, product, its size) for downloads that can't be looked into without unpacking them, by their name
+    or the name of an archive inside: they may hold that product."""
+    from . import gone
+    names: dict[int, list] = {}
+    for i, n in conn.execute("SELECT pack, name FROM inner"):
+        names.setdefault(i, []).append(n)
+    want = [(p, core) for p in dict.fromkeys(products) if len(core := gone._core(p)) > 1]
+    out = []
+    for i, path, size, known in conn.execute("SELECT id, path, size, known FROM packs").fetchall():
+        if known and i not in names:
+            continue
+        cores = [gone._core(zipinstall.pretty_name(n)) for n in [os.path.basename(path)] + names.get(i, [])]
+        hit = next((p for p, core in want if any(core <= c for c in cores)), None)
+        if hit:
+            out.append((path, hit, size))
+    return sorted(out, key=lambda t: t[1].lower())

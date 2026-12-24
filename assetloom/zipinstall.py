@@ -171,6 +171,39 @@ def _library_prefixes(names: list[str]) -> list[str]:
     return [p for p, _t in sorted(good, key=lambda pt: (-len(pt[1] & SURE), -len(pt[1]), pt[0].count("/"), pt[0]))]
 
 
+# "Coat_Templ_266.zip", "CoatTemplates", "Coat UVMaps", "Coat_tmpl": pictures to paint new textures on. Not "Temple".
+_TEMPLATE = re.compile(r"(?<!con)templates?(?![a-z])|(?<![a-z])(templs?|templets?|temps?plates?|tmpls?|tmplts?|tplt?s?)(?![a-z])"
+                       r"|(?<![a-z])uv[ _-]?(maps?|templates?|layouts?)(?![a-z])")
+TEMPLATES = "Templates"                  # their folder in the library
+
+
+def is_template(name: str) -> bool:
+    return bool(_TEMPLATE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).lower()))
+
+
+def _stem(path: str) -> str:
+    """A download's own name as a folder name."""
+    stem = os.path.basename(path.replace("\\", "/"))
+    if stem.lower().endswith(ARCHIVES):
+        stem = os.path.splitext(stem)[0]
+    return re.sub(r'[<>:"/\\|?*]', "_", re.sub(r"\s*\(\d+\)$", "", stem)).strip(". ") or "Download"
+
+
+def _template_files(infos, inner: str, home: str, pkg: Package) -> bool:
+    """The files of a zip with templates go into a folder of their own below Templates, named like the zip."""
+    found = False
+    for i in infos:
+        ok = safe_rel(i.filename)
+        if not ok or ok.lower().endswith(_REFUSED + ARCHIVES):
+            continue
+        parts = ok.split("/")
+        while len(parts) > 1 and (parts[0].lower() in ("templates", "content", "my library") or parts[0] == home):
+            parts = parts[1:]
+        pkg.entries.append(Entry(i.filename, "/".join([TEMPLATES, home, *parts]), i.file_size, i.CRC, inner))
+        found = True
+    return found
+
+
 def _sort_files(infos, inner: str, pkg: Package) -> bool:
     """Fill ``pkg.entries`` from the files of one zip when it holds DAZ content."""
     by_name = {i.filename.replace("\\", "/"): i for i in infos}
@@ -191,6 +224,15 @@ def _sort_files(infos, inner: str, pkg: Package) -> bool:
             if top and (top in TOPS or ((head, daz_tops) == first and top in daz_tops)):
                 rel = r
                 break
+        if not rel and n.lower().endswith(_PAPER):                  # templates beside the content
+            *dirs, last = n.split("/")
+            at, own = next((k for k, d in enumerate(dirs) if is_template(d)), None), _stem(_shown(inner) or pkg.name)
+            if at is not None and dirs[at].lower().strip("_ ") not in ("templates", "template"):
+                rel = "/".join([TEMPLATES, *dirs[at:], last])
+            elif at is not None:             # with a folder for the product in it, or not
+                rel = "/".join([TEMPLATES, *(dirs[at + 1:] or [own]), last])
+            elif is_template(os.path.splitext(last)[0]):
+                rel = "/".join([TEMPLATES, own, last])
         if not rel or n.lower().endswith(_REFUSED):
             pkg.skipped.append(n)
             continue
@@ -410,6 +452,8 @@ def _look_inside(z: zipfile.ZipFile, name: str, pkg: Package, installed: bool, c
                         found = _look_inside(sub, s.filename, pkg, s.filename in mine, chain + "\n", depth + 1) or found
                     elif s.filename not in mine:
                         pkg.broken.append((_shown(chain + "\n" + s.filename), "It is packed too deep"))
+            if not found and not installed and is_template(os.path.basename(_shown(name))):
+                found = _template_files(infos, chain, _stem(_shown(name)), pkg)
             if not found:                    # pictures, templates, a manual: named, so it is not lost unseen
                 del pkg.skipped[before:]
                 if not installed:            # texture templates and guides are no part of the library
@@ -467,6 +511,9 @@ def read_zip(path: str, name: str = "") -> Package:
                     ok = safe_rel(i.filename)
                     if ok and not ok.lower().endswith(_REFUSED):
                         pkg.entries.append(Entry(i.filename, folder + "/" + ok, i.file_size, i.CRC))
+            if not found and is_template(os.path.basename(path if name == "" else name)) \
+                    and all(i.filename.lower().endswith(_PAPER) for i in infos):
+                found = _template_files(infos, "", _stem(path if name == "" else name), pkg)
             if not found:
                 use = [i for i in infos if os.path.splitext(i.filename)[1].lower() in OTHER_EXT]
                 if not use:
@@ -545,18 +592,20 @@ def compare(pkg: Package, roots, folders: Folders | None = None) -> Package:
     """Set ``status``: is it installed in one of the libraries already?"""
     folders = folders or Folders()
     pkg.status, pkg.have, pkg.differ, pkg.found_in = NEW, 0, 0, ""
+    # a product is installed without its templates too: earlier versions left them out
+    entries = [e for e in pkg.entries if not e.rel.startswith(TEMPLATES + "/")] or pkg.entries
     for root in roots:
         have = differ = 0
-        for e in pkg.entries:
+        for e in entries:
             size = folders.find(root, e.rel)[1]
             if size >= 0:
                 have += 1
                 differ += size != e.size and not _is_icon(e.rel)
         if have > pkg.have:
             pkg.have, pkg.differ, pkg.found_in = have, differ, root
-    if pkg.entries and pkg.have == len(pkg.entries):
+    if entries and pkg.have == len(entries):
         pkg.status = CHANGED if pkg.differ else INSTALLED
-    elif pkg.have > 0.2 * len(pkg.entries):       # a few shared files (a common shader) don't count
+    elif pkg.have > 0.2 * len(entries):       # a few shared files (a common shader) don't count
         pkg.status = PARTLY
     return pkg
 
@@ -1082,13 +1131,18 @@ def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda:
         return "it could not be copied to %s (%s)" % (folder, why)
 
 
+def in_folder(path: str, folder: str) -> bool:
+    here, top = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return here.startswith(top.rstrip("\\/") + os.sep)
+
+
 def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
     """Move an installed download out of the downloads folder, to the Recycle Bin. Returns '' or why
     it stays. A file from anywhere else is never touched.
     ``copy``: called with the path first; it stays when that says why there is no copy of it."""
     from . import fileops
-    here, top = os.path.realpath(path), os.path.realpath(folder)
-    if not os.path.normcase(here).startswith(os.path.normcase(top.rstrip("\\/")) + os.sep):
+    here = os.path.realpath(path)
+    if not in_folder(path, folder):
         return "it is not in your downloads folder"
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"

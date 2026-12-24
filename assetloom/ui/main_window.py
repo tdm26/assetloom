@@ -2108,6 +2108,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
         t = self.menuBar().addMenu("&Tools")         # what is used every day, then the rest by subject
         self._act(t, "What do I need to get? (missing products)...", lambda: self.show_wanted_products())
+        self._act(t, "Look in my saved downloads for missing files...", self.show_saved_downloads)
         self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
         self._act(t, "Products I never use...", self.show_never_used)
         self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
@@ -3466,6 +3467,9 @@ class MainWindow(QMainWindow):
             if url.toString() == "assetloom:place":
                 dlg.accept()
                 self.put_in_place(found)
+            elif url.toString() == "assetloom:saved":
+                dlg.accept()
+                self.show_saved_downloads()
             elif url.toString().startswith("assetloom:gone?"):
                 dlg.accept()
                 self.show_gone(url.toEncoded().data().decode())
@@ -3499,6 +3503,8 @@ class MainWindow(QMainWindow):
                         "all in place</a></p>" % (_n(len(found)), _n(n_placed), "" if n_placed == 1 else "s",
                                                   "s" if n_placed == 1 else ""))
         if want:
+            rows.append("<p><b>You may have some of these already.</b> <a href='assetloom:saved'>Look in my saved "
+                        "downloads</a>, for example on your server.</p>")
             rows.append("<h3>%s product%s to get, most needed first</h3>" % (_n(len(want)), "" if len(want) == 1 else "s"))
             top = len({i for e in want[:25] for i in e["ids"]})
             if len(want) > 50:
@@ -6216,9 +6222,13 @@ class MainWindow(QMainWindow):
             # after the drop is finished: a window opened here would freeze the program it came from
             QTimer.singleShot(0, lambda: self.install_zips(got))
 
-    def install_zips(self, paths=()):
+    def install_zips(self, paths=(), ready=False):
         from .workflow import InstallDialog
-        InstallDialog(self, paths).exec()
+        InstallDialog(self, paths, ready=ready).exec()
+
+    def show_saved_downloads(self):
+        from .workflow import SavedDialog
+        SavedDialog(self).exec()
 
     def undo_last_install(self):
         """The newest of: an installed download, or files that were put in their place."""

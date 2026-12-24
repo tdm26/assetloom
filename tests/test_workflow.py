@@ -686,6 +686,39 @@ def test_texture_templates_do_not_keep_a_download(home):
     assert "Guide models.zip" in zipinstall.all_there(rec, p.skipped)
     p.skipped = [x for x in p.skipped if not x.startswith("Guide models")]
     assert zipinstall.all_there(rec, p.skipped) == ""
+    assert (root / "Templates" / "Lully-Dress-TemplatesGuides_32" / "t.jpg").exists()
+
+
+def test_templates_go_into_their_folder(home):
+    yes = ["LF_ReactionDress_Templ_266261", "CoatTemplates", "Coat template", "COAT_TMPL", "coat_uvmaps_3", "Coat-UV Map", "TemplatesGuides"]
+    assert all(map(zipinstall.is_template, yes))
+    assert not any(map(zipinstall.is_template, ["Temple of Isis", "Templar Knight", "Contemplate", "Dress", "Luv Maps Hair"]))
+    root = home / "lib"
+
+    def there(p):
+        assert zipinstall.compare(p, [str(root)]).status == zipinstall.NEW and p.kind == "daz", (p.kind, p.problem)
+        rec = zipinstall.install(p, str(root))
+        assert zipinstall.all_there(rec, p.skipped) == ""
+        assert zipinstall.compare(p, [str(root)]).status == zipinstall.INSTALLED
+        return sorted(e.rel for e in p.entries if e.rel.startswith("Templates/"))
+    # packed beside the product; the pictures' own folder has the zip's name again
+    dress = _z({"LF_Dress.zip": _p("Aa"), "LF_Dress_Templ_26.zip": _z({"Templates/a.jpg": "a", "Templates/sub/b.psd": "b"})})
+    (home / "x.zip").write_bytes(dress)
+    assert there(zipinstall.read_zip(str(home / "x.zip"))) == [
+        "Templates/LF_Dress_Templ_26/a.jpg", "Templates/LF_Dress_Templ_26/sub/b.psd"]
+    # a download of its own
+    assert there(zipinstall.read_zip(_zip(home / "Hat_Templates_9.zip", {"a.jpg": "a", "b.png": "b"}))) == [
+        "Templates/Hat_Templates_9/a.jpg", "Templates/Hat_Templates_9/b.png"]
+    # a folder or single pictures beside the content
+    assert there(zipinstall.read_zip(_zip(home / "Boot.zip", {
+        "Content/data/V/Boot/a.dsf": "a", "Templates/a.jpg": "a", "Templates/7_Boot/b.jpg": "b", "Boot UVs/x.jpg": "x",
+        "Boot UV Maps/c.jpg": "c", "Boot_template.png": "d", "promo.jpg": "p"}))) == [
+        "Templates/7_Boot/b.jpg", "Templates/Boot UV Maps/c.jpg", "Templates/Boot/Boot_template.png", "Templates/Boot/a.jpg"]
+    # a product that was installed before without its templates counts as installed
+    old = zipinstall.read_zip(_zip(home / "Old.zip", {"data/V/Old/a.dsf": "a", "Templates/o.jpg": "o"}))
+    (root / "data" / "V" / "Old").mkdir(parents=True)
+    (root / "data" / "V" / "Old" / "a.dsf").write_text("a")
+    assert zipinstall.compare(old, [str(root)]).status == zipinstall.INSTALLED
 
 
 def _big(n, bad=()):

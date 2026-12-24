@@ -20,6 +20,7 @@ DEFAULTS = {
     "created_dir": os.path.join(DOCS, "Created"),
     "downloads_dir": os.path.join(DOCS, "Online Downloads"),
     "install_copy_to": "",   # an installed download is copied here before it leaves the downloads folder
+    "saved_dirs": [],        # where the user keeps downloads: looked through for missing files (see saved.py)
     "sync_dir": "",          # a OneDrive / Dropbox / Google Drive folder
     "team_dir": "",          # shared team folder (NAS, network drive, shared Dropbox)
     "user_name": os.environ.get("USERNAME") or os.environ.get("USER") or "me",
