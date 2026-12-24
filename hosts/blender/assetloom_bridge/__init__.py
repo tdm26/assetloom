@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 14),
+    "version": (0, 10, 15),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",

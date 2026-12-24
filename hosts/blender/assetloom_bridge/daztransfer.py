@@ -572,13 +572,34 @@ def _send_material(path, context, rig, bases, person, others, dirs, joints):
     return said + r["message"]
 
 
+def _light_scene(path, context):
+    """Render settings: of these, Blender can use the HDRI around the scene."""
+    from mathutils import Matrix
+    light = _beside("dazlight").surroundings(_read_duf(path))
+    name = os.path.splitext(os.path.basename(path))[0]
+    if light and light["sun"]:
+        raise TransferError("%s uses DAZ Studio's own sun and sky, which can't be moved to Blender. Use an HDRI "
+                            "or Blender's Sky Texture." % name)
+    if not light or not light["picture"]:
+        raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
+    file = _library_file(light["picture"])
+    if not file:
+        raise TransferError("The HDRI picture of %s is not in your DAZ library: %s" % (name, light["picture"]))
+    _beside("core").set_world_hdri({"primary": file, "name": name}, context, light["strength"],
+                                   Matrix(light["turn"]).to_euler(), light["tint"])
+    if light["show"] is not None:
+        context.scene.render.film_transparent = not light["show"]
+    return "%s lights the scene now.%s" % (name, "" if light["show"] is not False else
+                                           " As in DAZ Studio, the picture itself doesn't show in the render.")
+
+
 def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=()):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
     (the selected one, else the first); everything else is imported. ``bases``, ``person``, ``others``: see
     _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
     kind = duf_kind(path)
     if kind == "settings":
-        raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
+        return _light_scene(path, context)
     if kind == "shader":
         ob = on or context.object
         if ob is None or ob.type != "MESH":
