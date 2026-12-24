@@ -1,8 +1,12 @@
-# AssetLoom 0.10.55
+# AssetLoom 0.10.56
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.56
+
+- **Send a whole outfit or collection in one go.** Select a character with its clothing, hair, props and pose (or right-click a collection and choose **Send all**), and they arrive in an order that works: in DAZ Studio the pose and skin go on the person before a prop is selected, in Blender the character is dressed before it is posed.
 
 ## New in 0.10.55
 

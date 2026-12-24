@@ -4974,9 +4974,7 @@ class MainWindow(QMainWindow):
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
                 "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \
             if host == "blender" else self.daz_options()
-        # a person first, then what they wear, then loose presets that go on the selection
-        first = [r for r in ok if r.type == "daz" and r.subtype in ("Figure", "Character")]
-        rest = [r for r in ok if r not in first]
+        first, rest = bridge.send_order(ok, host)
         sent = len(ok) + sum(len(g.bases) + len(vs) for g, vs in groups)
 
         def send_row(r):
