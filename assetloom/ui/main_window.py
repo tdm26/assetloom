@@ -2219,6 +2219,8 @@ class MainWindow(QMainWindow):
         bl = QToolButton(text=" Blender add-on ")
         bl.setToolTip("Install the AssetLoom add-on in Blender, or update it")
         bl.clicked.connect(self.export_blender_addon)
+        self.b_addon = bl
+        QTimer.singleShot(5000, self._addon_hint)
         tb.addWidget(bl)
         settings = QToolButton(text="\u2699")
         settings.setToolTip("Settings")
@@ -5663,6 +5665,19 @@ class MainWindow(QMainWindow):
                 self.restart_bar.show()
 
     # ------------------------------------------------------------ host bridges
+    def _addon_hint(self):
+        """The toolbar button says when Blender still has an older add-on."""
+        from .. import blenderaddon
+        try:
+            old = blenderaddon.outdated(os.path.join(resource_dir(), "hosts", "blender", "assetloom_bridge"))
+        except (OSError, ValueError):
+            old = None
+        self.b_addon.setText(" Update Blender add-on " if old else " Blender add-on ")
+        self.b_addon.setStyleSheet("color:#f0b060" if old else "")
+        self.b_addon.setToolTip(
+            "Blender %s has version %s of the AssetLoom add-on. Click to update it." % old if old else
+            "Install the AssetLoom add-on in Blender, or update it")
+
     def build_blender_zip(self, dest: str) -> str:
         """Package the add-on as a Blender extension zip (works for 4.2+ drag and drop,
         and for Install from Disk)."""
@@ -5715,6 +5730,7 @@ class MainWindow(QMainWindow):
     def export_blender_addon(self):
         path = self.build_blender_zip(os.path.join(config.HOME, "addon", "assetloom_bridge.zip"))
         AddonInstallDialog(path, self, self.settings.get("blender_exe", "")).exec()
+        self._addon_hint()
 
     def daz_library_roots(self) -> list[str]:
         return services.daz_roots(self.index)

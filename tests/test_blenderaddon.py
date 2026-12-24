@@ -65,3 +65,20 @@ def test_old_style_copy_is_reported(pc):
     p = cfg / "scripts" / "addons" / "assetloom_bridge"
     p.mkdir(parents=True)
     assert blenderaddon.old_style_copy("4.5") == str(p)
+
+
+def test_outdated_addon_is_found(tmp_path, monkeypatch):
+    def addon(folder, version):
+        folder.mkdir(parents=True)
+        (folder / "blender_manifest.toml").write_text('version = "%s"\n' % version)
+        return str(folder)
+    source = addon(tmp_path / "app" / "assetloom_bridge", "0.10.2")
+    cfg = {v: tmp_path / "Blender" / v for v in ("4.2", "4.5", "5.0", "5.1")}
+    addon(cfg["4.5"] / "extensions" / "user_default" / "assetloom_bridge", "0.10.2")
+    addon(cfg["5.0"] / "extensions" / "user_default" / "assetloom_bridge", "0.9.12")
+    cfg["4.2"].mkdir(parents=True)
+    monkeypatch.setattr(blenderaddon.hostenv, "blender_config_dirs", lambda: [str(d) for d in cfg.values()])
+    assert blenderaddon.outdated(source) == ("5.0", "0.9.12")
+    # only the newest Blender that has it counts: nobody is told about a Blender they left behind
+    addon(cfg["5.1"] / "extensions" / "user_default" / "assetloom_bridge", "0.10.2")
+    assert blenderaddon.outdated(source) is None

@@ -51,6 +51,18 @@ def installed_version(blender_version: str) -> str:
     return hostenv.find_addon(d, MODULE)[1] if d else ""
 
 
+def outdated(source: str) -> tuple[str, str] | None:
+    """(Blender version, add-on version) when the newest Blender that has the AssetLoom add-on has an older one
+    than ``source``, the add-on's folder in this AssetLoom. Reads a few small files, starts nothing."""
+    have = [(_numbers(os.path.basename(d)), os.path.basename(d), hostenv.find_addon(d, MODULE)[1])
+            for d in hostenv.blender_config_dirs()]
+    have = [x for x in have if x[2] and x[0][:2] >= MIN_BLENDER]
+    if not have:
+        return None
+    _n, blender, version = max(have)
+    return (blender, version) if _numbers(version) < _numbers(hostenv._manifest_version(source)) else None
+
+
 def old_style_copy(blender_version: str) -> str:
     """The folder of a copy installed the old way (scripts/addons), which clashes with the extension."""
     d = _config_dir(blender_version)
