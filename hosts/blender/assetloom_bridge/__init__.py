@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 6, 0),
+    "version": (0, 7, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -32,6 +32,7 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
 
 from . import core
 from . import daztransfer
+from . import lighten
 from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
                    _material_has_images)
 
@@ -682,7 +683,7 @@ class AssetLoomPreferences(bpy.types.AddonPreferences):
 
 CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop, ASSETLOOM_OT_apply,
            ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
-           ASSETLOOM_OT_open_queue, ASSETLOOM_PT_browser, ASSETLOOM_PT_status)
+           ASSETLOOM_OT_open_queue, ASSETLOOM_PT_browser) + lighten.CLASSES + (ASSETLOOM_PT_status,)
 
 
 def _first_refresh():

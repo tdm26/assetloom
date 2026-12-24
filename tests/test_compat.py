@@ -290,6 +290,17 @@ def test_blender_side_in_real_blender(tmp_path):
     assert "BLENDER SIDE PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
 
 
+def test_lighter_scene_in_real_blender(tmp_path):
+    """Small textures and back, subdivision and heavy meshes. Needs ASSETLOOM_BPY_PYTHON."""
+    import subprocess
+    py = os.environ.get("ASSETLOOM_BPY_PYTHON")
+    if not py:
+        pytest.skip("set ASSETLOOM_BPY_PYTHON to a Python with the bpy module")
+    script = os.path.join(os.path.dirname(__file__), "blender_stub", "run_lighten.py")
+    r = subprocess.run([py, "-I", script], capture_output=True, text=True, timeout=300, cwd=str(tmp_path))
+    assert "LIGHTEN PASSED" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
 def test_real_figure_file_lists_bones_as_nodes(tmp_path):
     """Real DAZ figure files list every bone as a scene node: one target, not one per bone."""
     import sys
