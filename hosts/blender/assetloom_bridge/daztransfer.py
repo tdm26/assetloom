@@ -70,6 +70,9 @@ def _run(op_name, selection=None, **kw):
     op = getattr(bpy.ops.daz, op_name, None)
     if op is None:
         raise TransferError("This Diffeomorphic version has no '%s' operation." % op_name)
+    # an older Diffeomorphic does not know this option, and Blender then refuses the whole call
+    if "useClearMorphs" in kw and "useClearMorphs" not in op.get_rna_type().properties:
+        del kw["useClearMorphs"]
     try:
         mod.clear_selection()
         if selection is not None:

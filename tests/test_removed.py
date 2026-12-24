@@ -262,3 +262,23 @@ def test_the_window(tmp_path):
     r = subprocess.run([sys.executable, "-c", RUN, str(tmp_path), os.path.join(ROOT, "tests")], env=env, cwd=ROOT,
                        capture_output=True, text=True, timeout=90)
     assert "DONE" in r.stdout, r.stderr[-3000:]
+
+
+def test_product_cards_are_ready_before_the_products_view_opens(tmp_path, monkeypatch):
+    from assetloom.ui import main_window as mw
+    ix, lib, root, ids = make(tmp_path)
+    mw.warm_products(ix)
+    made = []
+    real = mw.group_products_fast
+    monkeypatch.setattr(mw, "group_products_fast", lambda index, i: made.append(len(i)) or real(index, i))
+    shown = lambda: mw.products_of_everything(ix, ix.search(lazy=True).ids)      # noqa: E731
+    (card,) = shown()
+    assert made == [] and card.meta["count"] == 4
+    ix.set_mark({ids["Dress 1"]}, "hidden", True)
+    (less,) = shown()                          # only that product's card is made again
+    assert made == [3] and less.meta["count"] == 3 and less.name == card.name and less.id == card.id
+    ix.set_mark(set(ids.values()), "hidden", True)
+    assert shown() == []
+    mw.warm_products(ix)
+    ix.set_mark(set(ids.values()), "hidden", False)
+    assert shown()[0].meta["count"] == 4 and made == [3]
