@@ -42,10 +42,14 @@ def portable_key(lib_path: str, primary: str) -> str:
     return lib_name + "|" + rel.replace("\\", "/").lower()
 
 
-def _key_maps(index):
+def _key_maps(index, used_only: bool = False):
+    """``used_only``: just the items with tags, stars... or in a collection. In a big library that is
+    a few of 280,000, and going through all of them takes seconds."""
     libs = {r["id"]: r["path"] for r in index.libraries()}
     key_to_id, id_to_key = {}, {}
-    for r in index.conn.execute("SELECT id, library_id, primary_path FROM assets"):
+    for r in index.conn.execute("SELECT id, library_id, primary_path FROM assets" + (
+            " WHERE id IN (SELECT asset_id FROM user_data UNION SELECT asset_id FROM collection_items)"
+            if used_only else "")):
         lp = libs.get(r["library_id"])
         if not lp:
             continue
@@ -58,7 +62,7 @@ def _key_maps(index):
 # ------------------------------------------------------------------ export / merge
 def export_state(index, author: str) -> dict:
     """Snapshot of this computer's user data, keyed portably."""
-    _, id_to_key = _key_maps(index)
+    _, id_to_key = _key_maps(index, used_only=True)
     assets = {}
     for u in index.all_user_data():
         k = id_to_key.get(u["asset_id"])
