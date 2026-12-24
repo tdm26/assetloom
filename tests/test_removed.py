@@ -324,3 +324,65 @@ def test_product_cards_are_ready_before_the_products_view_opens(tmp_path, monkey
     mw.warm_products(ix)
     ix.set_mark(set(ids.values()), "hidden", False)
     assert shown()[0].meta["count"] == 4 and made == [3]
+
+
+def test_a_folder_stays_away_with_what_is_added_to_it(tmp_path):
+    ix, lib, root, ids = make(tmp_path)
+    folder = root / "People" / "Genesis 9" / "Clothing" / "V"
+    other = root / "People" / "Genesis 9" / "Clothing" / "V2"        # the name starts the same
+    other.mkdir()
+    (other / "Hat.duf").write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {}}))
+
+    def scan():
+        ix.replace_library_assets(lib, scan_root(str(root)))
+        return {r.name for r in ix.search()}
+
+    scan()
+    assert set(ix.hide_dir(str(folder))) == set(ids.values()) and ix.hide_dir(str(folder)) == []
+    assert scan() == {"Hat"}
+    for where, got in everywhere(ix, lib).items():
+        assert not got & set(ids.values()), (where, got)
+    (folder / "Dress" / "Dress 9.duf").write_text((folder / "Dress" / "Dress 1.duf").read_text())
+    assert scan() == {"Hat"}
+    state = backup.snapshot(ix)
+    ix.set_mark([ids["Dress 1"]], "hidden", False)                  # one is back: the rule is gone
+    (folder / "Dress" / "Dress 8.duf").write_text((folder / "Dress" / "Dress 1.duf").read_text())
+    assert ix.hidden_dirs() == [] and scan() == {"Hat", "Dress 1", "Dress 8"}
+    backup.restore(ix, state)
+    assert ix.hidden_dirs() == [str(folder)]
+
+
+WINDOW = r'''
+import os, sys
+from PySide6.QtWidgets import QApplication, QMessageBox
+from assetloom import config
+from assetloom.scanner import scan_root
+config.ensure_dirs()
+app = QApplication([])
+from assetloom.ui import main_window as M
+M.MainWindow.first_run = lambda s: None
+w = M.MainWindow()
+root = sys.argv[1]
+w.index.replace_library_assets(w.index.add_library(root), scan_root(root))
+w.show(); w.reload_sidebar()
+folder = os.path.join(root, "A")
+w.filter["dir_prefix"] = os.path.join(folder, "Deep"); w.refresh()
+assert len(w.model.rows) == 1
+asked = []
+QMessageBox.question = lambda *a: (asked.append(a[2]), QMessageBox.Yes)[1]
+w.hide_folder(folder)
+assert "its 2 items" in asked[0], asked
+assert w.filter["dir_prefix"] is None and [r.name for r in w.model.rows] == ["Three"], [r.name for r in w.model.rows]
+print("fine", flush=True)
+os._exit(0)
+'''
+
+
+def test_removing_a_folder_in_the_window(tmp_path):
+    lib = tmp_path / "lib"
+    for d, n in (("A", "One"), ("A/Deep", "Two"), ("B", "Three")):
+        (lib / d).mkdir(parents=True, exist_ok=True)
+        (lib / d / (n + ".obj")).write_text("v 0 0 0\n")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
+    r = subprocess.run([sys.executable, "-c", WINDOW, str(lib)], env=env, capture_output=True, text=True, timeout=120)
+    assert "fine" in r.stdout, r.stdout + r.stderr

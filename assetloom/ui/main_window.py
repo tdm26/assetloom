@@ -2375,6 +2375,20 @@ class MainWindow(QMainWindow):
         """Items that should not show up in any result. The files on the drive stay as they are."""
         self._mark_ids([r.id for r in rows], "hidden", hide)
 
+    def hide_folder(self, path: str):
+        """The same for a whole folder, with everything that is added to it later."""
+        n = len(self.index.search(dir_prefix=path, lazy=True))
+        if QMessageBox.question(self, APP_NAME, "Remove this folder and its %s item%s from your view?\n\n%s\n\n"
+                                "Nothing is deleted. Items that are added to it later stay out of your view too. "
+                                "Tools > Items I removed from my view brings them back."
+                                % (_n(n), "" if n == 1 else "s", path)) != QMessageBox.Yes:
+            return
+        ids = self.index.hide_dir(path)
+        shown = self.filter["dir_prefix"] or ""
+        if shown == path or shown.startswith((path + "/", path + "\\")):
+            self.filter["dir_prefix"] = None
+        self._mark_ids(ids, "hidden", True)
+
     def drop_missing(self, rows, off: bool):
         """The user's own word that nothing is missing: checks that come later leave it alone."""
         self._mark_ids([r.id for r in rows], "miss_ok", off)
@@ -4159,6 +4173,7 @@ class MainWindow(QMainWindow):
             menu.addAction("New subfolder...", lambda: self.new_folder(val))
             menu.addAction("Rename folder...", lambda: self.rename_folder(val))
             menu.addSeparator()
+            menu.addAction("Remove this folder from my view", lambda: self.hide_folder(val))
             menu.addAction("Delete folder (to Recycle Bin)...", lambda: self.delete_folder(val))
         elif kind == "coll":
             menu.addAction("Rename collection...", lambda: self.rename_collection(val))
