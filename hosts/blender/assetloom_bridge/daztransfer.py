@@ -136,12 +136,23 @@ def _files(paths):
     return by_dir
 
 
+def studio_folders(programs=None):
+    """DAZ Studio's own program folders, the newest first. Paths like /resources/x.hdr (its default HDRI, some
+    textures) are in there and not in a library."""
+    import glob
+    for base in programs or [os.environ.get("ProgramFiles") or "", os.environ.get("ProgramW6432") or "", "/Applications"]:
+        found = [os.path.dirname(d) for d in glob.glob(os.path.join(glob.escape(base), "DAZ 3D", "DAZStudio*", "resources"))]
+        if base and found:
+            return sorted(found, reverse=True)
+    return []
+
+
 def set_content_dirs(dirs):
     """Point Diffeomorphic at the DAZ libraries for this Blender session (not saved)."""
     mod = ensure_diffeo()
     have = list(mod.get_global_setting("contentDirs") or [])
     norm = {os.path.normcase(os.path.normpath(d)) for d in have}
-    for d in dirs:
+    for d in [*dirs, *studio_folders()]:
         if os.path.normcase(os.path.normpath(d)) not in norm:
             have.append(d.replace("\\", "/"))
     mod.set_global_setting("contentDirs", have)
@@ -572,9 +583,10 @@ def _send_material(path, context, rig, bases, person, others, dirs, joints):
     return said + r["message"]
 
 
-def _light_scene(path, context):
+def _light_scene(path, context, dirs=()):
     """Render settings: of these, Blender can use the HDRI around the scene, or the place of the sun."""
     from mathutils import Matrix
+    set_content_dirs(dirs)
     light = _beside("dazlight").surroundings(_read_duf(path))
     name = os.path.splitext(os.path.basename(path))[0]
     if light and light["sun"]:
@@ -603,7 +615,7 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
     _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
     kind = duf_kind(path)
     if kind == "settings":
-        return _light_scene(path, context)
+        return _light_scene(path, context, dirs)
     if kind == "shader":
         ob = on or context.object
         if ob is None or ob.type != "MESH":

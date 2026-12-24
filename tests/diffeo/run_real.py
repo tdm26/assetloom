@@ -531,6 +531,14 @@ try:
     raise SystemExit("no light, no word")
 except dt.TransferError as e:
     assert "gone.exr" in str(e), e
+studio = os.path.join(root, "Programs")             # DAZ Studio's default HDRI comes with the program
+for v in ("DAZStudio4", "DAZStudio6"):
+    os.makedirs(os.path.join(studio, "DAZ 3D", v, "resources"))
+    minigen.png(os.path.join(studio, "DAZ 3D", v, "resources", "ruins.png"), (90, 120, 200))
+os.environ["ProgramFiles"] = studio
+assert "lights the scene" in dt.send(render_settings("Ruins", 0, "/resources/ruins.png"), C)
+nodes = {n.type: n for n in C.scene.world.node_tree.nodes}
+assert "DAZStudio6" in bpy.path.abspath(nodes["TEX_ENVIRONMENT"].image.filepath)
 assert "sun and sky" in dt.send(render_settings("Sun", 2, SKY + "sky.png"), C)
 nodes = {n.type: n for n in C.scene.world.node_tree.nodes}
 assert "TEX_ENVIRONMENT" not in nodes and 0.5 < nodes["TEX_SKY"].sun_elevation < 0.9, nodes["TEX_SKY"].sun_elevation
