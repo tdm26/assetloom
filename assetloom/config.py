@@ -41,6 +41,7 @@ DEFAULTS = {
     "drag_target": "blender",        # where dragged tiles go: blender | daz
     # 0.5
     "watch_folders": True,           # rescan libraries when files change
+    "restart_when_idle": False,      # start a new version by itself when AssetLoom isn't being used
     "watch_poll_network": True,      # poll network drives instead of OS events
     "ai_tags_model": "claude-opus-5-5",
     "anthropic_api_key": "",         # optional; `ant auth login` also works

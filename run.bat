@@ -18,4 +18,4 @@ if errorlevel 1 (
     .venv\Scripts\python -m pip install -r requirements.txt || (pause & exit /b 1)
     copy /y requirements.txt .venv\installed-requirements.txt >nul
 )
-start "" .venv\Scripts\pythonw -m assetloom
+start "" .venv\Scripts\pythonw -m assetloom %*
