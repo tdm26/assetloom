@@ -146,3 +146,24 @@ def test_part_of_the_settings_never_replaces_them(tmp_path, monkeypatch):
 def test_daz_store_search_uses_the_product_name_only():
     assert missing.search_url("daz3d.com", "Winterclad for Genesis 9", "TMDesign") == \
         "https://www.daz3d.com/catalogsearch/result/?q=Winterclad+for+Genesis+9"
+
+
+def test_finding_the_libraries_does_not_look_at_the_items(tmp_path, monkeypatch):
+    """It runs whenever an item with missing files is opened."""
+    from assetloom import dazmeta
+    monkeypatch.setattr(dazmeta, "find_daz_content_dirs", lambda: [])
+    lib, deep = tmp_path / "Lib", tmp_path / "Downloads" / "Pack" / "Content"
+    for root in (lib, deep):
+        for d in ["data", "Runtime"] + ["People/Dress %d" % i for i in range(30)]:
+            (root / d).mkdir(parents=True)
+            if d.startswith("People"):
+                (root / d / "Dress.duf").write_text("{}")
+    ix = Index(str(tmp_path / "x.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(lib), kind="daz"), scan_root(str(lib)))
+    seen, listdir = [], os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p=".": (seen.append(p), listdir(p))[1])
+    assert services.daz_roots(ix) == [str(lib)] and len(seen) < 6
+    monkeypatch.undo()
+    monkeypatch.setattr(dazmeta, "find_daz_content_dirs", lambda: [])
+    ix.replace_library_assets(ix.add_library(str(tmp_path / "Downloads")), scan_root(str(tmp_path / "Downloads")))
+    assert services.daz_roots(ix) == [str(lib), str(deep)]        # one inside an ordinary folder is still found

@@ -59,12 +59,18 @@ def daz_roots(index) -> list[str]:
 
     libs = index.libraries()
     cands = [r["path"] for r in libs if r["kind"] == "daz" or is_library(r["path"])]
-    for (pp,) in index.conn.execute(
-            "SELECT primary_path FROM assets WHERE type='daz' GROUP BY dir LIMIT 300"):
-        root = classify.daz_library_root(pp)
-        if root:
-            cands.append(root)
+    # Added folders that are no content library themselves can hold one further down. (One that is needs no
+    # look inside: what lies in it is left out below. This ran for each click on an item, for two seconds.)
+    for lib in libs:
+        if is_library(lib["path"]):
+            continue
+        for (pp,) in index.conn.execute(
+                "SELECT primary_path FROM assets WHERE library_id=? AND type='daz' GROUP BY dir LIMIT 300", (lib["id"],)):
+            root = classify.daz_library_root(pp)
+            if root:
+                cands.append(root)
     cands += dazmeta.find_daz_content_dirs()
+    cands = list(dict.fromkeys(cands))      # each folder is looked at once, not once per item in it
     out = []
     whole = [os.path.normcase(os.path.normpath(c)) for c in cands if is_library(c)]
     for c in cands:
