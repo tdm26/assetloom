@@ -248,7 +248,23 @@ class Index:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN note TEXT DEFAULT ''")
         if "adult" not in cols:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN adult INTEGER")
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+            self._name_expressions()
+            self.conn.execute("PRAGMA user_version=1")
         self.conn.commit()
+
+    def _name_expressions(self) -> None:
+        """Once: expressions were listed as poses until 0.10.7, and a scan skips files that didn't change."""
+        from .classify import is_expression
+        roots = {r[0]: len(r[1].rstrip("\\/")) for r in self.conn.execute("SELECT id, path FROM libraries")}
+        found = [(aid,) for aid, lib, path in self.conn.execute(
+            "SELECT id, library_id, primary_path FROM assets WHERE type='daz' AND subtype='Pose' "
+            "AND primary_path LIKE '%expression%'") if is_expression((path or "")[roots.get(lib, 0):])]
+        if not found:
+            return
+        self.conn.executemany("UPDATE assets SET subtype='Expression' WHERE id=?", found)
+        self._index_again(found)
+        self.conn.execute("DELETE FROM count_cache")
 
     def checkpoint(self) -> None:
         """Fold the write-ahead file back into the database and shrink it."""
@@ -993,14 +1009,18 @@ class Index:
             for _t, aid in pairs:
                 self._ensure_user(aid)
             self.conn.executemany("UPDATE user_data SET tags=? WHERE asset_id=?", pairs)
-            self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _ids(id TEXT PRIMARY KEY)")
-            self.conn.execute("DELETE FROM _ids")
-            self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", [(a,) for _t, a in pairs])
-            self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
-            self.conn.execute(
-                "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, " + FTS_TAGS_SQL + " "
-                "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-                "WHERE a.id IN (SELECT id FROM _ids)")
+            self._index_again([(a,) for _t, a in pairs])
+
+    def _index_again(self, ids: list[tuple[str]]) -> None:
+        """Write the search words of these items again, in one pass."""
+        self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _ids(id TEXT PRIMARY KEY)")
+        self.conn.execute("DELETE FROM _ids")
+        self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", ids)
+        self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
+        self.conn.execute(
+            "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, " + FTS_TAGS_SQL + " "
+            "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+            "WHERE a.id IN (SELECT id FROM _ids)")
 
     def all_tags(self) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}
