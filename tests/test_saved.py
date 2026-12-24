@@ -96,6 +96,24 @@ def test_a_zip_in_a_zip_is_unpacked_when_its_name_fits(server, tmp_path, monkeyp
     assert not set(first) & set(opened[len(first):])                         # each only once
 
 
+def test_one_inner_zip_can_not_be_opened(tmp_path, monkeypatch):
+    """What the others hold still counts."""
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    os.makedirs(config.HOME)
+    root = tmp_path / "server"
+    _zip(root / "Scarlett Cocktail Dress.zip", {"a.zip": _packed_in("bad.rar", b"no rar"), "b.zip": _packed(["data/V/Coat/a.dsf"])})
+    want, names = {"data/v/coat/a.dsf"}, lambda: ["Scarlett Cocktail Dress"]
+    assert saved.look([str(root)], want, products=names)["have"] == 1
+    # one that could not be opened at all is tried again by a version that can do more
+    with open(root / "Scarlett Cocktail Dress 2.rar", "wb") as fh:
+        fh.write(b"no rar")
+    opened, real = [], saved._unpacked
+    monkeypatch.setattr(saved, "_unpacked", lambda p, stopped: opened.append(os.path.basename(p)) or real(p, stopped))
+    saved.look([str(root)], want, products=names)
+    saved.look([str(root)], want, products=names)
+    assert opened == ["Scarlett Cocktail Dress 2.rar"]
+
+
 def test_the_server_goes_away_while_it_unpacks(server, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
     os.makedirs(config.HOME)

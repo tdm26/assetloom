@@ -27,7 +27,7 @@ CREATE INDEX IF NOT EXISTS ix_files_pack ON files(pack);
 CREATE INDEX IF NOT EXISTS ix_inner_pack ON inner(pack);
 """
 _ONE = threading.Lock()
-LOOK_REV = 2              # raise it when look() finds more than before: it then looks at once, not the next day
+LOOK_REV = 3              # raise it when look() finds more than before: it then looks at once, not the next day
 READERS = 4               # at once: a server answers slowly, but answers several
 
 
@@ -176,6 +176,10 @@ def open_likely(conn: sqlite3.Connection, products: list[str], stopped=lambda: F
     """Most downloads are a zip in a rar, and what is in that zip shows only when the rar is unpacked. That is too
     much for thousands of them, so only the ones whose name fits a missing product are, one after the other, in
     AssetLoom's own folder, and deleted again there. Each only once. Returns how many."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] < LOOK_REV:       # try those again that could not be opened
+        with conn:
+            conn.execute("DELETE FROM opened WHERE pack IN (SELECT pack FROM inner)")
+            conn.execute("PRAGMA user_version = %d" % LOOK_REV)
     n, seen = 0, set()
     for path, _product, size in likely(conn, products):
         if stopped():
@@ -225,8 +229,14 @@ def _unpacked(path: str, stopped) -> list[str] | None:
         while todo:
             p, depth = todo.pop()
             dest = tempfile.mkdtemp(dir=temp)
-            if stopped() or unpack.unpack(p, dest, [], stopped):
+            err = "" if stopped() else unpack.unpack(p, dest, [], stopped)
+            if stopped():
                 return None
+            if err:
+                applog.log("saved downloads: %s in %s: %s" % (os.path.basename(p), os.path.basename(path), err))
+                if depth == 1:
+                    return None
+                continue                         # one that can't be opened, for example with a password: keep the rest
             for d, _dirs, names in os.walk(dest):
                 for n in names:
                     if n.lower().endswith(ARCHIVES):
