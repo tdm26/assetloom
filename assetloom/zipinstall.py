@@ -18,7 +18,7 @@ import zlib
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from . import classify, config, unpack
+from . import classify, config, mend, unpack
 
 # folders that stand at the top of a content library
 TOPS = {"data", "runtime", "people", "props", "environments", "light presets", "shader presets", "scripts",
@@ -29,6 +29,7 @@ SURE = {"data", "runtime", "people"}
 DAZ_EXT = {".duf", ".dsf", ".dsa", ".dse", ".dsb", ".dsx", ".daz"} | set(classify.POSER_EXTS)
 OTHER_EXT = set(classify.MODEL_EXTS) | set(classify.IMAGE_EXTS) | set(classify.HDRI_EXTS)
 ARCHIVES = (".zip", ".rar", ".7z")
+_UNFINISHED = (".fdmdownload", ".crdownload", ".part", ".partial", ".download", ".opdownload", ".!ut")
 _SCRIPTS = {".dsa", ".dse", ".dsb"}
 # what a "Runtime" folder of content holds; DAZ Studio only looks for it at the top of the library
 _RUNTIME = {"textures", "geometries", "libraries", "support", "morphs", "python", "reflection maps", "weightmaps", "ui"}
@@ -62,6 +63,7 @@ class Package:
     skipped: list = field(default_factory=list)      # read-me files, promo pictures
     broken: list = field(default_factory=list)       # (archive inside it, why it can't be installed)
     damaged: list = field(default_factory=list)      # single files that are broken in the download
+    mended: list = field(default_factory=list)       # files that were broken in it and could be repaired
     packed_in: bool = False               # holds a .rar or .7z, so it must be unpacked first
     parts: list = field(default_factory=list)        # names of the products packed inside it
     status: str = NEW
@@ -234,9 +236,9 @@ def _holds_packed(z: zipfile.ZipFile, depth: int = 1) -> bool:
     return False
 
 
-def _unpack_all(path: str, dest: str, lost: list) -> str:
+def _unpack_all(path: str, dest: str, lost: list, mended: list) -> str:
     """Unpack a .rar or .7z. A broken file in it is left out and added to ``lost``; a broken archive stays, since
-    most of what is in it can be fine."""
+    most of what is in it can be fine. One wrong byte in a zip in it is put right."""
     bad: list[str] = []
     err = unpack.unpack(path, dest, bad)
     if err or not bad:
@@ -244,16 +246,23 @@ def _unpack_all(path: str, dest: str, lost: list) -> str:
     total = sum(len(f) for _b, _d, f in os.walk(dest))
     if len(bad) > 1 and len(bad) * MAX_DAMAGED > total:
         return "The download is damaged: %d of its %d files are broken. Download it again." % (len(bad), total)
+    sums = unpack.checksums(path) if any(n.lower().endswith(".zip") for n in bad) else {}
     for name in bad:
-        if not name.lower().endswith(ARCHIVES):
-            p = os.path.join(dest, *re.split(r"[\\/]", name))
+        p = os.path.join(dest, *re.split(r"[\\/]", name))
+        if name.lower().endswith(".zip"):
+            right = sums.get(name.replace("\\", "/"))
+            fixed = mend.mend(p, right) if right is not None and os.path.isfile(p) else ""
+            if fixed:
+                mended.append(fixed)
+        elif not name.lower().endswith(ARCHIVES):
             if os.path.isfile(p):
                 os.remove(p)
             lost.append(name.replace("\\", "/"))
     return ""
 
 
-def _repack(folder: str, out: str, broken: dict, lost: list, depth: int = 1, where: str = "") -> None:
+def _repack(folder: str, out: str, broken: dict, lost: list, mended: list, depth: int = 1,
+            where: str = "") -> None:
     """The files of a folder as one plain zip; archives in it become zips inside that zip. What can't be
     unpacked goes to ``broken``: {place: why}, and does not stop the rest."""
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
@@ -283,12 +292,12 @@ def _repack(folder: str, out: str, broken: dict, lost: list, depth: int = 1, whe
                         except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as exc:
                             err = reason(exc)
                     else:
-                        err = _unpack_all(p, sub, lost)
+                        err = _unpack_all(p, sub, lost, mended)
                     if err:
                         broken[chain] = err
                     else:
                         name = rel if plain is not None else rel + ".zip"
-                        _repack(sub, packed, broken, lost, depth + 1, where + name.replace("\\", "/") + "\n")
+                        _repack(sub, packed, broken, lost, mended, depth + 1, where + name.replace("\\", "/") + "\n")
                         z.write(packed, name)
                         os.remove(packed)
                     shutil.rmtree(sub, ignore_errors=True)
@@ -302,7 +311,7 @@ def _repack(folder: str, out: str, broken: dict, lost: list, depth: int = 1, whe
 def open_packed(path: str) -> Package:
     """Unpack a .rar or .7z (or a zip that holds one) to a temporary folder and read that.
     Call ``forget`` when it is installed or not wanted."""
-    temp, lost = "", []
+    temp, lost, mended = "", [], []
     try:
         temp = unpack.temp_dir(path)
         files = os.path.join(temp, "files")
@@ -311,15 +320,15 @@ def open_packed(path: str) -> Package:
             with zipfile.ZipFile(path) as z:
                 z.extractall(files)
         else:
-            err = _unpack_all(path, files, lost)
+            err = _unpack_all(path, files, lost, mended)
             if err:
                 raise InstallError(err)
         source, broken = os.path.join(temp, "content.zip"), {}
-        _repack(files, source, broken, lost)
+        _repack(files, source, broken, lost, mended)
         shutil.rmtree(files, ignore_errors=True)
         pkg = read_zip(source, name=pretty_name(path))
         pkg.path, pkg.source, pkg.temp = path, source, temp
-        pkg.damaged = lost
+        pkg.damaged, pkg.mended = lost, mended
         pkg.broken += [(_shown(k), why) for k, why in broken.items()]
         if pkg.kind == "bad" and broken:
             pkg.problem = "; ".join("%s: %s" % b for b in pkg.broken)
@@ -412,6 +421,13 @@ def _look_inside(z: zipfile.ZipFile, name: str, pkg: Package, installed: bool, c
 
 
 def read_zip(path: str, name: str = "") -> Package:
+    if path.lower().endswith(_UNFINISHED):
+        try:
+            since = " since " + time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(path)))
+        except OSError:
+            since = ""
+        return Package(path, name or pretty_name(os.path.splitext(path)[0]), kind="bad",
+                       problem="Not finished downloading%s. Start it again in your download program" % since)
     """What a downloaded file holds and where its files go. Never raises: a file that can't be
     used comes back with kind 'bad' and the reason in ``problem``."""
     pkg = Package(path, name or pretty_name(path))
@@ -561,6 +577,22 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
     return [p for _t, p in sorted(out, reverse=True)[:limit]]
 
 
+def unfinished(folder: str) -> list[str]:
+    """Downloads that a browser or download program started and did not finish: untouched for an hour."""
+    out = []
+    for d in [folder] + [e.path for e in _dirs(folder)]:
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    whole, ext = os.path.splitext(e.name.lower())
+                    if ext in _UNFINISHED and whole.endswith(ARCHIVES) and e.is_file() \
+                            and time.time() - e.stat().st_mtime > 3600 and not os.path.exists(os.path.splitext(e.path)[0]):
+                        out.append(e.path)
+        except OSError:
+            continue
+    return sorted(out)
+
+
 def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancelled=None) -> list[Package]:
     """Zips that came into ``folder`` after ``since`` and hold content that is not installed."""
     out, folders, done = [], Folders(), installed_files()
@@ -705,6 +737,7 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
     rec = {"id": rid, "name": pkg.name, "zip": pkg.path, "root": root, "time": time.time(), "kind": pkg.kind,
            "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False,
            "broken": [list(b) for b in pkg.broken], "damaged": list(pkg.damaged),
+           "mended": list(pkg.mended),
            "damaged_in": [], "asked": replace == "own"}
     _save(rec)
     store = os.path.join(records_dir(), rid, "replaced")
