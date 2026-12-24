@@ -211,6 +211,9 @@ def test_a_texture_folder_that_its_maker_renamed(tmp_path):
     assert found() == {want: str(here)}
     assert placing.library_of(want, str(here), [str(tmp_path)]) == (str(tmp_path), str(tmp_path))
     assert placing.plan(found(), [str(tmp_path)]) == [(str(here), str(tmp_path / want))]
+    # the same library under a second path is no second product
+    got = missing.check_file(str(f), missing.Resolver([str(tmp_path), str(tmp_path) + "/"]))
+    assert got["needs"][0].get("found") == {want: str(here)}
     (tex / "AC Upside Down Tears HD").mkdir()
     (tex / "AC Upside Down Tears HD" / "diffuse.png").write_bytes(b"y")
     assert found() == {}                         # two folders fit: nobody knows which

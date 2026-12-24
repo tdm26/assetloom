@@ -72,7 +72,7 @@ def daz_roots(index) -> list[str]:
                 cands.append(root)
     cands += dazmeta.find_daz_content_dirs()
     cands = list(dict.fromkeys(cands))      # each folder is looked at once, not once per item in it
-    out = []
+    out, have = [], set()
     whole = [os.path.normcase(os.path.normpath(c)) for c in cands if is_library(c)]
     for c in cands:
         # "<library>/Props" with a data folder in it is a product unpacked in the wrong place:
@@ -80,7 +80,8 @@ def daz_roots(index) -> list[str]:
         n = os.path.normcase(os.path.normpath(c))
         if any(n != w and n.startswith(w.rstrip("\\/") + os.sep) for w in whole):
             continue
-        if os.path.isdir(c) and os.path.normcase(c) not in [os.path.normcase(x) for x in out]:
+        if n not in have and os.path.isdir(c):  # "E:/Lib/" and "E:\\Lib" are one library
+            have.add(n)
             out.append(c)
     return out
 
