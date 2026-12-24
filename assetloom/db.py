@@ -388,11 +388,12 @@ class Index:
         return list(self.conn.execute("SELECT * FROM libraries ORDER BY name COLLATE NOCASE"))
 
     # ------------------------------------------------------------ assets
-    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset]) -> int:
+    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False) -> int:
         """Swap a library's assets for a fresh scan result (user data is kept).
 
         Only rows that really changed are written, so rescanning a 250,000-item
-        library that barely changed takes a few seconds instead of a minute."""
+        library that barely changed takes a few seconds instead of a minute. ``quick``: after a scan of a few
+        folders, look for adult content only near the items that changed."""
         now = time.time()
         old: dict[str, tuple] = {}
         for r in self.conn.execute(
@@ -467,22 +468,47 @@ class Index:
         for i, in gone + changed:
             self._json_cache.pop(i, None)
         self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
-        self.mark_adult(lib_id)
+        self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} if quick else None)
         return len(seen)
 
-    def mark_adult(self, lib_id: int) -> int:
+    def _adult_places(self, lib_id: int, root: str, dirs) -> list[tuple[str, list]] | None:
+        """Conditions for all items that share a product or vendor folder with these folders (adult.mark()
+        starts at four levels down). None: too many, look at the whole library."""
+        out = set()
+        for d in dirs:
+            parts = [x for x in re.split(r"[\\/]", d[len(root.rstrip("\\/")):]) if x]
+            end = len(d)
+            for _x in parts[4:]:
+                end = max(d.rfind("\\", 0, end), d.rfind("/", 0, end))
+            out.add((d[:end], len(parts) >= 4))
+        if len(out) > 40:
+            return None
+        ranges = []
+        for d, deep in sorted(out):
+            sep = "\\" if "\\" in d else "/"
+            if not deep:
+                ranges.append((" AND dir = ?", [d]))
+                continue
+            ranges.append((" AND (dir = ? OR (dir > ? AND dir < ?))", [d, d + sep, d + chr(ord(sep) + 1)]))
+        return ranges
+
+    def mark_adult(self, lib_id: int, dirs=None) -> int:
         """Work out which items of a library are adult content (see adult.py). Kept apart
-        from the scan result, so it never counts as a change. Returns how many are."""
+        from the scan result, so it never counts as a change. Returns how many are.
+        ``dirs``: only items in these folders changed, so only their surroundings are looked at."""
         from .adult import mark
         lib = self.conn.execute("SELECT path FROM libraries WHERE id=?", (lib_id,)).fetchone()
         n = len((lib["path"] if lib else "").rstrip("\\/")) + 1
         items, was = [], {}
-        for r in self.conn.execute(
-                "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
-                "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
-                "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?", (lib_id,)):
-            items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
-            was[r[0]] = 1 if r[8] else 0
+        places = self._adult_places(lib_id, lib["path"], dirs) if lib and dirs is not None else None
+        for where, args in [("", [])] if places is None else places:
+            for r in self.conn.execute(
+                    "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
+                    "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
+                    "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?" + where, [lib_id] + args):
+                if r[0] not in was:
+                    items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
+                    was[r[0]] = 1 if r[8] else 0
         adult = mark(items)
         diff = [(1 if i in adult else 0, i) for i, w in was.items() if w != (1 if i in adult else 0)]
         if diff:
@@ -839,14 +865,27 @@ class Index:
 
     fuzzy = True          # accept other spellings of the typed words (see spelling.py)
 
-    def vocabulary(self) -> list[tuple[str, int]]:
-        """Every word in the library with the number of items that have it."""
+    def vocabulary(self, renew: bool = False) -> list[tuple[str, int]]:
+        """Every word in the library with the number of items that have it. It serves to correct typing
+        mistakes, so the words from before the last scan are good enough until ``renew``."""
         def run():
             self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.assets_words "
                               "USING fts5vocab('main', 'assets_fts', 'row')")
             return [(r[0], r[1]) for r in self.conn.execute(
                 "SELECT term, doc FROM temp.assets_words WHERE length(term) BETWEEN 4 AND 24 "
                 "AND term NOT GLOB '*[0-9]*'")]
+        if not renew:
+            mem = self._count_mem.get("words")
+            if mem:
+                return mem[1]
+            try:
+                import pickle
+                r = self.conn.execute("SELECT value FROM count_cache WHERE key='words|%d'" % bool(self.hide_copies)).fetchone()
+                if r:
+                    self._count_mem["words"] = ("", pickle.loads(r[0]))
+                    return self._count_mem["words"][1]
+            except Exception:
+                pass
         return self._cached("words", run)
 
     def corrected(self, text: str) -> str:
@@ -956,15 +995,18 @@ class Index:
             pass
         return val
 
-    def warm_counts(self) -> None:
-        """Work out everything the sidebar shows, for both settings of "hide copies".
-        Called by the scan in its own thread so the window never waits for it."""
+    def warm_counts(self, rest: bool | None = None) -> None:
+        """Work out everything the sidebar shows, called in a thread so the window never waits for it.
+        ``rest`` False: what the window shows now, with the present setting of "hide copies". True: what it
+        may need later, with the other setting and the words for corrections. None: both."""
         with self.conn:      # these hold all that the two orders need; without them every row is read from the drive
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_newest ON assets(mtime DESC, id)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_bysize ON assets(size DESC, id)")
         keep = self.hide_copies
         try:
-            for hide in (not keep, keep):
+            if rest is not False:
+                self.vocabulary(renew=True)
+            for hide in {None: (not keep, keep), False: (keep,), True: (not keep,)}[rest]:
                 self.hide_copies = hide
                 self.search(lazy=True, hide_copies=hide)
                 types = list(self.counts())
@@ -975,7 +1017,6 @@ class Index:
                     self.daz_groups(k)
                 self.smart_paths()
                 self.extensions()
-                self.vocabulary()
                 for lib in self.libraries():
                     self.dir_counts(lib["id"])
         finally:

@@ -167,16 +167,18 @@ class ScanWorker(QThread):
     progress = Signal(str)
     library_done = Signal(int, int)
 
-    def __init__(self, lib_rows, include_dsf: bool, quick: dict | None = None):
+    def __init__(self, lib_rows, include_dsf: bool, quick: dict | None = None, hide_copies: bool = True):
         """``quick``: library id -> folders that changed. Those libraries get a quick scan (see
         listing.py) when an earlier scan left a listing of their folders."""
         super().__init__()
         self.libs = [(r["id"], r["path"]) for r in lib_rows]
         self.quick = quick or {}
+        self.hide_copies = hide_copies       # the counts are made ready for what the window shows
         self.include_dsf = include_dsf
         self._stop = False
         self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
         self.mirrors_found = False
+        self.products = False
 
     def stop(self):
         self._stop = True
@@ -228,7 +230,7 @@ class ScanWorker(QThread):
                 dsx.save(path)
             except Exception as exc:
                 applog.log("product files not remembered: %r" % exc)
-            n = idx.replace_library_assets(lib_id, assets)
+            n = idx.replace_library_assets(lib_id, assets, quick=quick)
             self.diffs[lib_id] = idx.last_diff
             if idx.diff_samples:
                 applog.log("changed, for example: " + "; ".join(idx.diff_samples))
@@ -246,8 +248,10 @@ class ScanWorker(QThread):
             if not self._stop:
                 self.progress.emit("Updating counts...")
                 self.mirrors_found = bool(idx.detect_mirrors())
-                idx.warm_counts()           # only works out what is not up to date
-                warm_products(idx)
+                idx.hide_copies = self.hide_copies
+                idx.warm_counts(rest=False)     # only works out what is not up to date
+                if self.products:               # they are on screen: ready before the window asks for them
+                    warm_products(idx)
         except Exception as exc:
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
@@ -270,15 +274,31 @@ class AnalyzeWorker(QThread):
     fast) and record each asset's dominant colour for color: searches."""
     progress = Signal(int, int)
 
-    def __init__(self):
+    def __init__(self, hide_copies: bool = True):
         super().__init__()
         self._stop = False
+        self.hide_copies = hide_copies
+        self._counting = None           # the connection, while a long count runs on it
 
     def stop(self):
         self._stop = True
+        counting = self._counting
+        if counting is not None:
+            counting.interrupt()
 
     def run(self):
         idx = Index(config.DB_PATH)
+        idx.hide_copies = self.hide_copies
+        self._counting = idx.conn
+        try:        # what the window may need later; the scan itself did not wait for this
+            for job in (lambda: warm_products(idx), lambda: idx.warm_counts(rest=True)):
+                if not self._stop:
+                    job()
+        except Exception as exc:
+            if not self._stop:          # stopped on purpose is no error
+                applog.log("warm counts: %r" % exc)
+        self._counting = None
+        idx.hide_copies = False
         todo = idx.unanalyzed_ids()
         applog.log("analysis: %d items to look at" % len(todo))
         done = 0
@@ -5240,6 +5260,7 @@ class MainWindow(QMainWindow):
             self.pending_after_scan.append(then)
         if self.analyze_worker and self.analyze_worker.isRunning():
             self.analyze_worker.stop()
+            self._analyzed_once = False     # not finished: go on after the scan, also when it finds nothing
         if self.scan_worker and self.scan_worker.isRunning():
             for r in libs:              # the folders to look at are kept, or a small change would mean a full scan
                 known = self.scan_folders.get(r["id"], set()) if r["id"] in self.scan_queue else set()
@@ -5253,7 +5274,9 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_scan_began", 0):
             self._scan_began = _t.time()
         self.rescan_btn.setEnabled(False)
-        self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")), quick)
+        self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")), quick,
+                                      bool(self.settings.get("hide_copies", True)))
+        self.scan_worker.products = self.group_combo.currentData() == "products"
         self._scan_workers.append(self.scan_worker)
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
         self._set_progress(-1, "Assets syncing...")
@@ -5320,8 +5343,14 @@ class MainWindow(QMainWindow):
     def start_analyze(self):
         self._analyzed_once = True
         if self.analyze_worker and self.analyze_worker.isRunning():
-            self.analyze_worker.wait(2000)
-        self.analyze_worker = AnalyzeWorker()
+            # never replace a running thread, that would end the app; look again shortly
+            self.analyze_worker.stop()
+            QTimer.singleShot(500, self.start_analyze)
+            return
+        if self.scan_worker and self.scan_worker.isRunning():
+            self._analyzed_once = False
+            return                          # it starts again when the scan is done
+        self.analyze_worker = AnalyzeWorker(bool(self.settings.get("hide_copies", True)))
         self.analyze_worker.progress.connect(self._analyze_progress)
         self.analyze_worker.finished.connect(lambda: (self._set_progress(None),
                                                       self.export_daz_index()))
@@ -6437,7 +6466,7 @@ class MainWindow(QMainWindow):
         for w in (self.scan_worker, self.analyze_worker):
             if w and w.isRunning():
                 w.stop()
-                w.wait(3000)
+                w.wait(10000)
         if self.render_worker and self.render_worker.isRunning():
             self.render_worker._stop = True
             self.render_worker.wait(3000)
