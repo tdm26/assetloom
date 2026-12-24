@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 10
+RULES_REV = 11
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -138,7 +138,7 @@ class Resolver:
         self._nested = None
         self._items: dict[str, list[dict]] = {}
         self._trees: dict[str, dict[str, list[str]]] = {}
-        self._makers: dict[str, dict] = {}
+        self._makers: dict[tuple, dict] = {}
         self._loose_dirs: dict[str, dict[str, str]] = {}
 
     def misplaced(self, rel: str) -> str:
@@ -257,8 +257,8 @@ class Resolver:
         return next(iter(fits.values())) if len(fits) == 1 else ""
 
     def by_maker(self, rel: str, item: str) -> str:
-        """The file's full path when it is in another folder of the same maker, below data, People or Runtime ("data/
-        fabiana/..."), else ''. "normal.jpg" and "Pants01.jpg" are in many products, each time another picture. So
+        """The file's full path when it is in another folder of the same maker ("data/fabiana/..."), else ''. Most is
+        in data, People and Runtime, so these come first, and Props, Environments and the rest only after them. "normal.jpg" and "Pants01.jpg" are in many products, each time another picture. So
         such a file counts only in a folder of the item's own product. Any other needs a name that says enough
         ("strapon_9726.dsf") and must be there once, or be the same file each time."""
         parts = rel.split("/")
@@ -268,9 +268,13 @@ class Resolver:
         if not depth or len(parts) < depth + 2 or name == "default.dsf" or parts[depth - 1].lower() in (
                 "daz 3d", "daz originals", "daz"):
             return ""
-        maker = loose_name(parts[depth - 1])
+        return self._in_branch(parts, depth, item, False) or self._in_branch(parts, depth, item, True)
+
+    def _in_branch(self, parts: list[str], depth: int, item: str, rest: bool) -> str:
+        name = parts[-1].lower()
+        maker = loose_name(parts[depth - 1]), rest
         if maker not in self._makers:
-            self._makers[maker] = self._maker_files(maker)
+            self._makers[maker] = self._maker_files(*maker)
         asked = "/".join(parts[depth:-1]).lower() + "/"
         there = {}
         for below, p in (self._makers[maker].get(name) or {}).items():
@@ -298,25 +302,28 @@ class Resolver:
             pass
         return ""
 
-    def _maker_folders(self, maker: str):
+    def _maker_folders(self, maker: str, rest: bool):
         for root in self.roots:
-            tops = [self.locate(root, "data"), self.locate(root, "Runtime/Textures")]
-            people = self.locate(root, "People")
-            for figure in (self._listing(people) or {}).values() if people else ():
-                figure = os.path.join(people, figure)
-                tops.append(figure)
-                tops += [os.path.join(figure, n) for n in (self._listing(figure) or {}).values() if "." not in n]
+            tops = [] if rest else [self.locate(root, "data"), self.locate(root, "Runtime/Textures")]
+            for low, shelf in (self._listing(root) or {}).items():
+                if low in ("data", "runtime") or (low != "people") != rest or "." in low:
+                    continue
+                shelf = os.path.join(root, shelf)
+                inner = [os.path.join(shelf, n) for n in (self._listing(shelf) or {}).values() if "." not in n]
+                tops += [shelf, *inner]
+                if not rest:                 # People/<figure>/<kind>/<maker>
+                    tops += [os.path.join(d, n) for d in inner for n in (self._listing(d) or {}).values() if "." not in n]
             for top in filter(None, tops):
                 name = self._loose(top, self._listing(top) or {}).get(maker)
                 if name:
                     yield os.path.join(top, name)
 
-    def _maker_files(self, maker: str) -> dict[str, dict[str, str]]:
+    def _maker_files(self, maker: str, rest: bool) -> dict[str, dict[str, str]]:
         """{file name: {path below the maker's folder: full path}}, or {} for a maker with too much to look through.
         The small picture next to a preset is its preview, no texture."""
         out: dict[str, dict[str, str]] = {}
         n = 0
-        for top in self._maker_folders(maker):
+        for top in self._maker_folders(maker, rest):
             for d, _dirs, names in os.walk(top):
                 below = "" if d == top else os.path.relpath(d, top).replace("\\", "/") + "/"
                 n += len(names) + 1
