@@ -1,5 +1,6 @@
 """Items with a bare file name ("01.duf") carry the name of what they belong to."""
 import json
+import os
 
 import pytest
 
@@ -220,6 +221,31 @@ def test_a_texture_folder_that_its_maker_renamed(tmp_path):
     here.unlink()
     (tex / "AC Upside Down Tears HD" / "diffuse.png").unlink()
     assert found() == {}                         # "AC Happy Tears" is another product
+
+
+def test_a_data_folder_that_its_maker_renamed(tmp_path):
+    from assetloom import missing, placing
+    data, uv = tmp_path / "data" / "fabiana" / "Artissane", "UV Sets/fabiana/Base/default.dsf"
+    for d in ("ZERO-PendantComplete1", "ZERO-PendantMini1", "Belt G8", "Skirt(G8.1F)", "Skirt Long(G8F)"):
+        (data / d / uv).parent.mkdir(parents=True)
+        (data / d / uv).write_bytes(b"{}")
+    f = tmp_path / "People" / "Genesis 8 Female" / "Fabiana" / "Skirt(G8.1F)" / "Metal" / "01.duf"
+    f.parent.mkdir(parents=True)
+    f.write_text("{}")
+
+    def found(name, item=f):
+        rel = "data/fabiana/Artissane/%s/%s" % (name, uv)
+        got = missing.Resolver([str(tmp_path)]).renamed(rel, str(item))
+        assert not got or placing.plan({rel: got}, [str(tmp_path)]) == [(got, str(tmp_path / rel))]
+        return got and os.path.relpath(got, data).split(os.sep)[0]
+    assert found("ZERO-PendantComplete") == "ZERO-PendantComplete1"
+    assert found("ZERO-Pendant") == found("ZERO-PendantComplete2") == ""
+    assert found("Skirt(G8F)") == "Skirt(G8.1F)"     # the item's own folder has the new name
+    assert found("Belt G3") == ""                    # a belt for another figure is another mesh
+    assert found("ZERO-PendantComplete", tmp_path / "People" / "Other" / "01.duf") == ""
+    (data / "P\ue08fndant" / uv).parent.mkdir(parents=True)
+    (data / "P\ue08fndant" / uv).write_bytes(b"{}")
+    assert found("P\u00e9ndant") == "P\ue08fndant"     # a letter that broke while unpacking
 
 
 def test_empty_label_files_are_no_items(tmp_path):
