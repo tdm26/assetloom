@@ -183,9 +183,9 @@ def build(root):
     return P
 
 
-def _shirt(root, name="Mini Shirt", prefix=""):
+def _shirt(root, name="Mini Shirt", prefix="", base=""):
     """A conforming shirt around rings 9 to 14, with an extra bone of its own. ``prefix`` renames
-    its bones: then it is made for another figure."""
+    its bones: then it is made for another figure, ``base`` ("/Old/Female")."""
     url = "/data/AssetLoom Test/%s/%s.dsf" % (name, name)
     u, first, last = enc(url), 9, 14
     V = [[v[0] * 1.1, v[1], v[2] * 1.1] for v in verts()[first * SIDES:(last + 1) * SIDES]]
@@ -208,7 +208,7 @@ def _shirt(root, name="Mini Shirt", prefix=""):
                             "polygon_vertex_indices": []}],
         "node_library": [{"id": name, "name": name, "type": "figure", "label": name, "rotation_order": "YZX",
                           "center_point": _ch((0, 0, 0)), "end_point": _ch((0, 180, 0)), "orientation": _ch((0, 0, 0)),
-                          "presentation": {"type": "Follower/Wardrobe"}}] +
+                          "presentation": {"type": "Follower/Wardrobe", "preferred_base": base}}] +
         [{"id": b, "name": b, "type": "bone", "label": b, "parent": "#" + enc(p or name), "rotation_order": "YZX",
           "center_point": _ch(c), "end_point": _ch(e), "orientation": _ch((0, 0, 0)), "rotation": _ch((0, 0, 0)),
           "translation": _ch((0, 0, 0)), "scale": _ch((1, 1, 1))} for b, p, c, e in bones],
@@ -230,6 +230,18 @@ def _shirt(root, name="Mini Shirt", prefix=""):
         "scene": {"nodes": nodes,
                   "modifiers": [{"id": "SkinBinding", "url": u + "#SkinBinding", "parent": "#" + enc(name)}],
                   "materials": [{"id": "Cloth", "url": u + "#Cloth", "geometry": "#Shirt-1", "groups": ["Cloth"]}]}})
+
+
+def clone(root, figure="OldFemale", wider=1.2, turned="g8_spine1", angle=0):
+    """What DAZ Studio fits another figure's clothing with: MiniGen in that figure's shape, and how its joints turn."""
+    home = ROOT_URL.rsplit("/", 1)[0]
+    moves = [[i, v[0] * (wider - 1), 0, v[2] * (wider - 1)] for i, v in enumerate(verts())]
+    write_json(root, home + "/Morphs/AssetLoom/Clones/Clone%s.dsf" % figure, {"modifier_library": [{
+        "id": "Clone" + figure, "parent": enc(ROOT_URL) + "#MiniGen-1",
+        "morph": {"vertex_count": len(moves), "deltas": {"count": len(moves), "values": moves}}}]})
+    write_json(root, home + "/Tools/Clones/Clone%s.dsj" % figure, {"file_type": "template_clone", "nodes": [
+        {"id": turned, "center_point": [0, 100, 0], "end_point": [0, 140, 0], "orientation": [0, 0, 0],
+         "translation": [0, 0, 0], "rotation": [0, 0, angle], "scale": [1, 1, 1, 1]}]})
 
 
 if __name__ == "__main__":

@@ -1,8 +1,13 @@
-# AssetLoom 0.10.88
+# AssetLoom 0.10.89
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.89
+
+- **Genesis 8 clothing and hair fit a Genesis 9 character in Blender.** Until now they were only imported next to it. AssetLoom fits them with the same shapes DAZ Studio uses for that, which come with Genesis 9, and they follow the character's poses and body sliders. This works for Genesis, Genesis 2, 3 and 8, female and male. Shoes with heels still need their foot pose, and very tight or layered clothing can show small spots of what is under it.
+- After clothing that can't be put on, the next item you send goes to your character again, not to that clothing.
 
 ## New in 0.10.88
 
