@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 23),
+    "version": (0, 10, 24),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -918,6 +918,7 @@ class ASSETLOOM_OT_drape(bpy.types.Operator):
     first. Esc stops it. Do it again after you change the pose"""
     bl_idname = "assetloom.drape"
     bl_label = "Drape Clothing"
+    off = 'The shape key "Draped" turns it off'
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -940,8 +941,11 @@ class ASSETLOOM_OT_drape(bpy.types.Operator):
         found = self._pieces(context)
         if found is None:
             return False
-        self.count, self.work = len(found[2]), dazdrape.drape(context, *found)
-        return True
+        self.work = self._work(context, found)
+        return self.work is not None
+
+    def _work(self, context, found):
+        return dazdrape.drape(context, *found)
 
     def _step(self):
         """True while there is more to do."""
@@ -955,7 +959,7 @@ class ASSETLOOM_OT_drape(bpy.types.Operator):
     def _say(self):
         names = ", ".join(o.name.removesuffix(" Mesh") for o in self.done)
         if names:
-            self.report({"INFO"}, "Draped: %s. The shape key \"Draped\" turns it off" % names)
+            self.report({"INFO"}, "Draped: %s. %s" % (names, self.off))
         else:
             self.report({"WARNING"}, "The clothing could not be draped in this pose")
 
@@ -1010,6 +1014,22 @@ class ASSETLOOM_OT_drape(bpy.types.Operator):
         context.workspace.status_text_set(None)
 
 
+class ASSETLOOM_OT_drape_all(ASSETLOOM_OT_drape):
+    """Let the dForce clothing swing and fold while the character moves, in every frame of the scene. This takes a few
+    minutes; Esc stops it. The result is saved in a "drape" folder beside your .blend file. Do it again after you
+    change the animation"""
+    bl_idname = "assetloom.drape_all"
+    bl_label = "Drape the Animation"
+    off = 'The modifier "Draped" turns it off'
+
+    def _work(self, context, found):
+        if not dazdrape.moves(found[0]):
+            self.report({"WARNING"}, "%s has no animation. Drape Clothing is for a single pose" % found[0].name)
+            return None
+        folder = os.path.join(os.path.dirname(bpy.data.filepath) if bpy.data.is_saved else home_dir(), "drape")
+        return dazdrape.drape_all(context, *found, folder)
+
+
 class ASSETLOOM_OT_undrape(bpy.types.Operator):
     """The clothing only follows the character's bones again"""
     bl_idname = "assetloom.undrape"
@@ -1047,6 +1067,8 @@ class ASSETLOOM_PT_character(bpy.types.Panel):
         row = col.row(align=True)
         row.operator("assetloom.drape", icon="MOD_CLOTH")
         row.operator("assetloom.undrape", text="", icon="X")
+        if dazdrape.moves(daztransfer.find_rig(context)):
+            col.operator("assetloom.drape_all", icon="RENDER_ANIMATION")
 
 
 class ASSETLOOM_PT_browser(bpy.types.Panel):
@@ -1190,7 +1212,7 @@ class AssetLoomPreferences(bpy.types.AddonPreferences):
             self.layout.prop(self, p)
 
 
-CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drape, ASSETLOOM_OT_undrape, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop,
+CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drape, ASSETLOOM_OT_drape_all, ASSETLOOM_OT_undrape, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop,
            ASSETLOOM_OT_apply, ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
            ASSETLOOM_OT_open_queue, ASSETLOOM_OT_daz_sliders, ASSETLOOM_PT_browser,
            ASSETLOOM_PT_character) + lighten.CLASSES + (ASSETLOOM_PT_status,)

@@ -97,4 +97,57 @@ assert [k.name for k in cloth.data.shape_keys.key_blocks] == ["Basis", "Draped"]
 assert rig.animation_data.action == action and abs(rig.pose.bones["arm"].rotation_euler.y - 0.6) < 1e-5
 assert cloth.modifiers["Subdivision"].show_viewport
 assert dd.undo(rig) == 1 and dd.undo(rig) == 0 and cloth.data.shape_keys is None
+
+# a whole animation: the beam turns back and the character walks off; the cloth stays on it, and lags behind
+import tempfile  # noqa: E402
+
+S = C.scene
+S.frame_start, S.frame_end = 5, 24
+bone = rig.pose.bones["arm"]
+bone.rotation_euler.y = 0
+bone.keyframe_insert("rotation_euler", frame=20)
+for f, x in ((5, 3), (10, 3), (16, 3.4), (24, 3.4)):
+    rig.location.x = x
+    rig.keyframe_insert("location", index=0, frame=f)
+S.frame_set(7)
+folder = tempfile.mkdtemp()
+assert dd.moves(rig)
+work, seen = dd.drape_all(C, rig, beam, [cloth], [], folder), []
+while True:
+    try:
+        seen.append(next(work))
+    except StopIteration as e:
+        assert e.value == [cloth]
+        break
+assert seen == sorted(seen) and seen[-1] == 1 and S.frame_current == 7
+assert [m.name for m in cloth.modifiers] == ["Armature", "Draped", "Subdivision"] and cloth.data.shape_keys is None
+assert cloth.modifiers["Subdivision"].show_viewport and len(os.listdir(folder)) == 1
+
+
+def sizes(frame):
+    S.frame_set(frame)
+    sub = cloth.modifiers["Subdivision"]
+    sub.show_viewport = False
+    co = dd._shapes(C, [cloth])[0]
+    cloth.modifiers["Draped"].show_viewport = False
+    follows = dd._shapes(C, [cloth])[0]
+    cloth.modifiers["Draped"].show_viewport = sub.show_viewport = True
+    m = np.array((rig.matrix_world @ bone.matrix @ arm.bones["arm"].matrix_local.inverted()).inverted())
+    own = co @ m[:3, :3].T + m[:3, 3]
+    return own, co - follows
+
+
+lag = []
+for f in range(5, 25):
+    own, off = sizes(f)
+    assert np.hypot(own[:, 1], own[:, 2] - 1).min() > R * math.cos(turn / 2) - 2e-3, "it cuts the beam in %d" % f
+    drop = 1.13 - own[:size * size, 2].reshape(size, size)
+    assert drop[:, 0].min() > 0.12 and drop[:, 12].max() < 0.09, (f, drop[:, 0].min(), drop[:, 12].max())
+    lag.append(off[:size * size].reshape(size, size, 3)[:, 0, 0].mean())
+assert min(lag[6:10]) < lag[5] - 0.01, lag
+work = dd.drape_all(C, rig, beam, [cloth], [], folder)       # stopped half way: nothing is left behind
+for _ in range(90):
+    next(work)
+work.close()
+assert len(os.listdir(folder)) == 1 and "Draped" not in cloth.modifiers and cloth.modifiers["Subdivision"].show_viewport
 print("DRAPE PASSED")
