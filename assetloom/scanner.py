@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 11
+SCAN_REV = 12
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -522,7 +522,7 @@ def _is_daz_dir(d: str) -> bool:
 _FIGURE_WORDS = re.compile(r"\b(?:for\s+)?(?:genesis\s*\d(?:\.\d)?|gf?\d(?:\.\d)?)(?:\s*(?:fe)?males?\b|[fm]\b|\b)", re.I)
 
 
-def _plain_name(name: str) -> str:
+def plain_name(name: str) -> str:
     """The same for "Flat Sandals G8F" and "Flat Sandals for Genesis 9"."""
     return re.sub(r"[\W_]+", "", _FIGURE_WORDS.sub(" ", name.replace("_", " "))).lower()
 
@@ -549,7 +549,7 @@ def name_made_for(out: list) -> None:
             if iid not in item_names or rank < item_names[iid][0]:
                 item_names[iid] = (rank, a)
         if a.type == "daz" and a.meta.get("product") and a.subtype not in NOT_LOADERS and figure_key(a.meta)[0]:
-            twins.setdefault((a.meta["product"], _plain_name(a.name)), []).append(a)
+            twins.setdefault((a.meta["product"], plain_name(a.name)), []).append(a)
     for a in out:
         a.meta.pop("fits_path", None)
         fits = a.meta.get("fits_item")
@@ -558,7 +558,7 @@ def name_made_for(out: list) -> None:
         item = item_names[fits][1]
         mine, its = figure_key(a.meta), figure_key(item.meta)
         if mine[0] and its[0] and not same_figure(mine, its):
-            own = [t for t in twins.get((a.meta.get("product"), _plain_name(item.name)), ())
+            own = [t for t in twins.get((a.meta.get("product"), plain_name(item.name)), ())
                    if t is not a and t.subtype == item.subtype and same_figure(mine, figure_key(t.meta))]
             if own:
                 item = min(own, key=lambda t: (len(t.name), t.name.lower(), t.primary.lower()))

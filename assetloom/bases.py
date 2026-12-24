@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
-from . import dazfile, missing
+from . import dazfile, dazmeta, missing, scanner
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS daz_loads (        -- what each loadable DAZ item puts in the scene
@@ -442,18 +442,36 @@ class Finder:
                 and need.type != "preset_shape" and (need.type == "preset_shader" or not need.surfaces or not any(
                     i["surfaces"] for i in self.items(only[0]))):
             return "ready", only[:1], "This is the only item in the same product", only[1:12]
+        # 5: a hair calls its surfaces "Base" and "Hairline", its colours "FE Base" and "FE Hairline"
+        if len(need.surfaces) > 1:
+            hit = [c for c in only if self._ends_alike(c, need)]
+            if not hit:              # colours for all sweaters of an outfit: the one with most of the surfaces
+                own = {c.id: {s for i in self.items(c) for s in i["surfaces"]} for c in only}
+                hit = sorted((c for c in only if len(own[c.id]) > 1 and own[c.id] <= need.surfaces),
+                             key=lambda c: -len(own[c.id]))
+            if hit:
+                return "ready", hit[:1], "Same product, and it has these surfaces", hit[1:12]
+        # one hair, made for each figure: its strands have surfaces the hair's file does not list
+        if only and all(c.subtype == "Hair" and (c.meta or {}).get("product") == (row.meta or {}).get("product")
+                        for c in only) and len({scanner.plain_name(_file_name(c)) for c in only}) == 1:
+            return "ready", only[:1], "This is the only hair in the same product", only[1:12]
+        # 6: skin
+        body = self._body_for(row, need, only) if need.type in MATERIAL_TYPES and not fits else []
+        if body:
+            return "ready", body[:1], "It changes the skin of this figure", body[1:12]
         return "unknown", [], "", near[:30]
 
     def _own_version(self, row, need: Need, bases, near):
         """Vendors ship one outfit for several figures and reuse the style files as they are, so
         the Genesis 9 style still names the Genesis 8 pants. The piece next to the style, for the
         style's own figure and with the same surfaces, is the one it goes on."""
-        fig = _generation(row)
-        if not fig or not need.surfaces or any(b.id in self.selected for b in bases) \
-                or any(_generation(b) in ("", fig) for b in bases):
+        fig = dazmeta.figure_key(row.meta or {})
+        theirs = [dazmeta.figure_key(b.meta or {}) for b in bases]
+        if not fig[0] or not need.surfaces or any(b.id in self.selected for b in bases) \
+                or any(not k[0] or dazmeta.same_figure(k, fig) for k in theirs):
             return None
         kinds = {b.subtype for b in bases}
-        own = [c for c in near if _generation(c) == fig and self._covers(c, need)
+        own = [c for c in near if dazmeta.same_figure(dazmeta.figure_key(c.meta or {}), fig) and self._covers(c, need)
                and (c.subtype != "Prop" or "Prop" in kinds)]        # a loose shoe is not the worn pair
         rank = self._rank(row, False)
         return min(own, key=lambda c: (c.subtype not in kinds, rank(c))) if own else None
@@ -472,6 +490,27 @@ class Finder:
         return sorted(own, key=lambda c: (c.id not in self.selected, -max(
             len(want & words(i["dir"])) for i in self.items(c)), rank(c)))
 
+    def _ends_alike(self, row, need: Need) -> bool:
+        def words(x):
+            return tuple(re.findall(r"[a-z0-9]+", x.lower()))
+        have = {words(s) for i in self.items(row) for s in i["surfaces"]} - {()}
+        return all(any(w[-len(h):] == h for h in have) for w in map(words, need.surfaces))
+
+    def _body_for(self, row, need: Need, worn) -> list:
+        """The plain figure, for makeup and skin that names only surfaces such as "Head" and "Legs". Not
+        when something of the same product has such a surface too: a bandage can have "Legs" as well."""
+        gen, sex = dazmeta.figure_key(row.meta or {})
+        if not need.surfaces or not gen or (_WORN.search(row.dir + "/") and len(need.surfaces) < (5 if worn else 2)) \
+                or any(need.surfaces & set(i["surfaces"]) for c in worn for i in self.items(c)):
+            return []
+        people = [n for x, n in (("f", "female"), ("m", "male")) if sex in ("", x)]
+        keys = ["d:/data/daz 3d/genesis 9/base"] if gen == "9" else [
+            "d:/data/daz 3d/genesis %s/%s%s" % (gen, n, v) for n in people for v in ("", " 8_1")]
+        got = [c for c in self.by_keys(keys) if _PLAIN_FIGURE.match(_file_name(c).strip()) and self._covers(c, need)]
+        same = (row.meta or {}).get("figure")
+        return sorted(got, key=lambda c: (c.id not in self.selected, (c.meta or {}).get("figure") != same,
+                                          len(_file_name(c)), _file_name(c)))
+
     def _covers(self, row, need: Need) -> bool:
         return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}
 
@@ -483,12 +522,6 @@ _SHELVES = {"people", "props", "environments", "clothing", "hair", "characters",
             "vehicles", "figures", "wardrobe", "architecture", "shader presets", "genesis 9",
             "genesis 8 female", "genesis 8 male", "genesis 3 female", "genesis 3 male", "genesis 2 female",
             "genesis 2 male", "genesis", "animals", "my library", "footwear"}
-
-
-def _generation(row) -> str:
-    """'9' for Genesis 9, '8' for Genesis 8 and 8.1 Female: clothing fits within a generation."""
-    m = re.match(r"genesis\s*(\d*)", str((row.meta or {}).get("figure") or ""), re.I)
-    return (m.group(1) or "1") if m else ""
 
 
 # ------------------------------------------------------------------ the other way: an item's styles
