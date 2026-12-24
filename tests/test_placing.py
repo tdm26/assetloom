@@ -183,6 +183,8 @@ def test_page_of_a_product_known_by_its_folder():
     assert page("RainbowLight", "dForce Bra & Panties(G8F)") == page("RainbowLight", "dForce Bra & Panties")
     assert page("lilflame", "Outline").endswith("/outline-for-genesis-3-female-s") and page("Lilflame", "Outline IV") == ""
     assert page("", "MbM dForce Criss Cross Dress").endswith("/mbm-dforce-criss-cross-dress")
+    assert page("Sveva", "dForce Midnight Angel").endswith("/167152/dforce-midnight-angel-g8g81f")
+    assert page("daz", "victoria7") == "https://www.daz3d.com/victoria-7"
     # the same name by someone else, another product of this maker, no maker
     assert page("KrashWerks", "Serina") == page("RuDy Studio", "SS08") == page("", "SS09") == ""
     from assetloom import dazpages
@@ -204,3 +206,10 @@ def test_pages_for_products_named_in_full_and_old_daz_ones():
     assert page("Alchemy Chasm", "DAZ 3D") == "https://www.daz3d.com/the-alchemy-chasm"
     assert page("G2Corset", "RPublishing").endswith("/g2-corset-lingerie-set")
     assert page("Faertara") == "" and page("G2Corset") == ""        # not sure enough
+
+
+def test_a_makers_uv_set_in_the_figures_folder():
+    g = missing.needs(["data/DAZ 3D/Genesis 8/Male/UV Sets/SloshWerks/Base/Base Female.dsf"])[0]
+    assert (g["vendor"], g["product"]) == ("SloshWerks", "SloshWerks")
+    g = missing.needs(["data/DAZ 3D/Genesis 8/Male/UV Sets/DAZ 3D/Base/Base Male.dsf"])[0]
+    assert g["product"] == "Genesis 8 Male"
