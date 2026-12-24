@@ -1,6 +1,8 @@
 """Missing files in the downloads the user keeps."""
 import io
 import os
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -91,6 +93,9 @@ def test_the_window(server, tmp_path, monkeypatch):
         wanted = {"data/v/coat/a.dsf", "data/v/coat/b.dsf"}
         got = []
 
+        def stop_saved_look(self):
+            pass
+
         def missing_file_paths(self):
             return self.wanted
 
@@ -167,3 +172,49 @@ def test_installing_from_the_server(server, tmp_path, monkeypatch):
     assert all(os.path.exists(p) for p in paths) and not (tmp_path / "copies").exists()
     assert "stays in the folder" not in dlg.result.toPlainText()
     dlg.close()
+
+
+def test_it_looks_by_itself_once_a_day(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    s = {"saved_dirs": [str(server)]}
+    assert saved.due({}) == [] and saved.due(dict(s, saved_auto=False)) == []
+    assert saved.due(s) == [str(server)]
+    got = saved.look(saved.due(s), {"data/v/coat/a.dsf", "data/v/coat/b.dsf", "data/none.dsf"})
+    assert got["have"] == 2 and got["read"] == 4
+    s["saved_looked"] = got
+    assert saved.due(s) == [] and saved.due(dict(s, saved_dirs=["elsewhere"])) == ["elsewhere"]
+    assert saved.due(dict(s, saved_looked=dict(got, next=1))) == [str(server)]
+    # stopped: it goes on at the next chance
+    s["saved_looked"] = saved.look([str(server)], set(), stopped=lambda: True)
+    assert saved.due(s) == [str(server)]
+
+
+WINDOW = r'''
+import os, sys, time
+from PySide6.QtCore import QThreadPool
+from PySide6.QtWidgets import QApplication
+from assetloom import config, missing
+config.ensure_dirs()
+app = QApplication([])
+from assetloom.ui import main_window as M
+w = M.MainWindow()
+w.missing_file_paths = lambda: {"data/v/coat/a.dsf"}
+w.settings["saved_dirs"] = [sys.argv[1]]
+w.look_in_saved()
+end = time.time() + 20
+while w.saved_task.running or not w.settings.get("saved_looked"):
+    app.processEvents(); time.sleep(.02)
+    assert time.time() < end
+assert w.saved_label.isVisibleTo(w) and "1 missing file<" in w.saved_label.text(), w.saved_label.text()
+t = w.saved_task
+w.look_in_saved()
+assert w.saved_task is t                 # not again today
+print("fine", flush=True)
+os._exit(0)
+'''
+
+
+def test_the_window_says_what_it_found(server, tmp_path):
+    env = dict(os.environ, ASSETLOOM_HOME=str(tmp_path / "home"), QT_QPA_PLATFORM="offscreen")
+    r = subprocess.run([sys.executable, "-c", WINDOW, str(server)], env=env, capture_output=True, text=True, timeout=120)
+    assert "fine" in r.stdout, r.stderr[-1500:]

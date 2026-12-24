@@ -2630,6 +2630,13 @@ class MainWindow(QMainWindow):
         self.fix_label.linkActivated.connect(self._fix_clicked)
         self.fix_label.hide()
         self.statusBar().addPermanentWidget(self.fix_label)
+        self.saved_task = None
+        self.saved_label = QLabel("")
+        self.saved_label.setStyleSheet("padding:0 8px")
+        self.saved_label.setToolTip("Click to see which of the downloads you keep have them, and to install those.")
+        self.saved_label.linkActivated.connect(lambda _h: (self.saved_label.hide(), self.show_saved_downloads()))
+        self.saved_label.hide()
+        self.statusBar().addPermanentWidget(self.saved_label)
         self.sent_label = QLabel(textFormat=Qt.RichText, visible=False)      # what became of a "Send to ..."
         self.sent_label.linkActivated.connect(self._show_arrivals)
         self.statusBar().addPermanentWidget(self.sent_label)
@@ -6709,6 +6716,8 @@ class MainWindow(QMainWindow):
         self._idle_minutes = 0 if used else self._idle_minutes + 1
         new = updates.version_on_disk()
         if not new:
+            if self._idle_minutes >= self.RESTART_AFTER:
+                self.look_in_saved()
             return
         if new != self._new_version:          # shown once for each version, "Later" hides it
             self._new_version = new
@@ -6728,6 +6737,38 @@ class MainWindow(QMainWindow):
         elif why != getattr(self, "_restart_waits", ""):   # once for each reason
             applog.log("restart waits: " + why)
         self._restart_waits = why
+
+    def look_in_saved(self):
+        """Nobody uses AssetLoom: read what is new in the downloads the user keeps, so that a missing item can name
+        the zip that has its files."""
+        dirs = [] if self.saved_task and self.saved_task.running else saved.due(self.settings)
+        if not dirs or self.busy_with(left_open=True):
+            return
+        from .tools import _Task
+        wanted = self.missing_file_paths()
+        self.saved_task = t = _Task(lambda task: saved.look(dirs, wanted, lambda: task.stop))
+        t.setAutoDelete(False)
+        t.sig.done.connect(self._saved_looked)
+        QThreadPool.globalInstance().start(t)
+
+    def _saved_looked(self, got):
+        if isinstance(got, Exception):
+            applog.log("saved downloads: %s" % got)
+            got = {"dirs": saved.folders(self.settings), "next": time.time() + 3600, "have": 0}
+        elif got["away"]:
+            applog.log("saved downloads: can't reach %s" % ", ".join(got["away"]))
+        n = got["have"]
+        seen = (self.settings.get("saved_looked") or {}).get("have", 0)
+        self.settings["saved_looked"] = {k: got[k] for k in ("dirs", "next", "have")}
+        config.save(self.settings)
+        if n > seen:
+            self.saved_label.setText('<a style="color:#7c7" href="saved">Your saved downloads have %s missing file%s</a>' % (
+                _n(n), "" if n == 1 else "s"))
+            self.saved_label.show()
+
+    def stop_saved_look(self):
+        if self.saved_task:
+            self.saved_task.stop = True
 
     def busy_with(self, left_open=False) -> str:
         """What a restart would interrupt, or ''. Background checks don't count: they go on afterwards.
@@ -6816,6 +6857,7 @@ class MainWindow(QMainWindow):
         self._settings_saved = None
         self._keep_view()
         self.view_timer.stop()
+        self.stop_saved_look()
         if self.watcher:
             self.watcher.stop()
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,

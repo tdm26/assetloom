@@ -1038,8 +1038,17 @@ class SavedDialog(_Window):
         for b in (self.b_go, close):
             row.addWidget(b)
         lay.addLayout(row)
+        self.auto = QCheckBox("Look for new downloads there by itself, once a day while I'm not using AssetLoom")
+        self.auto.setChecked(self.win.settings.get("saved_auto", True))
+        self.auto.toggled.connect(self._toggle_auto)
+        lay.insertWidget(2, self.auto)
+        self.win.stop_saved_look()
         self._show_folders()
         self.look()
+
+    def _toggle_auto(self, on):
+        self.win.settings["saved_auto"] = bool(on)
+        config.save(self.win.settings)
 
     def _show_folders(self):
         dirs = saved.folders(self.win.settings)
