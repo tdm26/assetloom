@@ -2276,7 +2276,7 @@ class MainWindow(QMainWindow):
         self.view.setDragDropMode(QAbstractItemView.DragOnly)
         self.view.setLayoutMode(QListView.Batched)
         self.view.setBatchSize(200)
-        self.view.selectionModel().currentChanged.connect(lambda cur, _p: self.show_details(cur))
+        self.view.selectionModel().currentChanged.connect(lambda cur, _p: self._open_details(cur))
         self.view.activated.connect(self._default_action)     # double-click or Enter
         self.empty_label = QLabel(self.view.viewport())
         self.empty_label.setAlignment(Qt.AlignCenter)
@@ -4159,6 +4159,23 @@ class MainWindow(QMainWindow):
         self.send_rows([r], "daz" if want_daz else "blender")
 
     # ------------------------------------------------------------ details
+    def _open_details(self, ix):
+        """show_details, with a line in the log that tells which part was slow."""
+        self._laps = laps = [("", time.perf_counter())]
+        try:
+            self.show_details(ix)
+        finally:
+            self._laps = None
+        laps.append(("rest", time.perf_counter()))
+        whole = laps[-1][1] - laps[0][1]
+        if whole > 0.5:
+            applog.log("slow %.1fs  details  (%s)" % (whole, ", ".join(
+                "%s %.1fs" % (b[0], b[1] - a[1]) for a, b in zip(laps, laps[1:]) if b[1] - a[1] >= 0.05)))
+
+    def _lap(self, name: str):
+        if getattr(self, "_laps", None):
+            self._laps.append((name, time.perf_counter()))
+
     def show_details(self, ix):
         r = ix.data(Qt.UserRole) if ix and ix.isValid() else None
         prev = getattr(self, "current", None)
@@ -4180,7 +4197,9 @@ class MainWindow(QMainWindow):
             self.compat_panel.set_row(r)
         has = r is not None
         self._show_note_and_scenes(r if has and r.type != "product" else None)
+        self._lap("scenes")
         self._show_missing(r if has and r.type != "product" else None)
+        self._lap("missing files")
         for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
                     self.d_rating):
             wdg.setEnabled(has)
@@ -4277,8 +4296,11 @@ class MainWindow(QMainWindow):
             lab = self.d_form.labelForField(w)
             if lab:
                 lab.setVisible(r.type == "daz")
+        self._lap("facts")
         self._fill_files(r)
+        self._lap("files")
         rel = self.index.related(r)
+        self._lap("related")
         made = {x.id for x in self.index.made_for(r, 12)} if r.type == "daz" else set()
         self.d_rel_head.setText(("Made for this item and related (%d)" if made else
                                  "Related assets (%d)") % len(rel))
@@ -4296,6 +4318,7 @@ class MainWindow(QMainWindow):
             it.setIcon(icon)
             it.setData(Qt.UserRole, rr.id)
             self.d_related.addItem(it)
+        self._lap("their pictures")
         self.previews = [r.preview] if r.preview else []
         img_ext = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp")
         for f in r.files:
