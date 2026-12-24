@@ -1,8 +1,15 @@
-# AssetLoom 0.10.14
+# AssetLoom 0.10.15
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.15
+
+- **Bought characters look like themselves in Blender.** Most characters are one dial that turns a head shape, a body shape and the size. A direct import could not follow that, so they arrived with the plain figure's face and body. AssetLoom works the shape out from the character's files now, joints and height included. Shapes in parked morph packs count too.
+- **Genesis 9 characters bring their eyes, mouth, lashes, tears and brows.** DAZ Studio adds those with a script, which Blender can't run. AssetLoom reads the same list and puts them on, with the character's own materials.
+- The hourly check for a backup of your tags no longer stops the window for a few seconds in a big library.
+- Both are in the Blender add-on: update it with **Blender add-on** in AssetLoom. For a posed or dressed character, or the finest HD details, sending the scene from DAZ Studio is still the way.
 
 ## New in 0.10.14
 

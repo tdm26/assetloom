@@ -25,7 +25,7 @@ def folder() -> str:
 
 
 def snapshot(index) -> dict:
-    _, id_to_key = sync._key_maps(index)
+    _, id_to_key = sync._key_maps(index, used_only=True)
     assets = {}
     for u in index.all_user_data():
         k = id_to_key.get(u["asset_id"])
