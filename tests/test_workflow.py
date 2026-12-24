@@ -489,12 +489,49 @@ def test_install_window_shows_each_download(home, monkeypatch):
     for it in third._rows():
         it.setCheckState(0, Qt.Checked if it.data(0, 256).path.endswith("Ring.zip") else Qt.Unchecked)
     third.tidy.setChecked(True)
+    assert third.b_no_copy.isHidden() and "No copy" in third.copy_to.text()
+    server = home / "server"
+    monkeypatch.setattr("assetloom.ui.workflow.QFileDialog.getExistingDirectory", lambda *a: str(server))
+    third.pick_copy_folder()
+    assert win.settings["install_copy_to"] == str(server) and str(server) in third.copy_to.text()
     third.install()
     wait(third)
-    assert gone == ["Coat.7z", "Ring.zip"] and "One was moved to the Recycle Bin" in third.info.text()
+    assert gone == ["Coat.7z", "Ring.zip"] and "One was copied to %s and moved to the Recycle Bin" % server in third.info.text()
+    assert (server / "Ring.zip").exists()
     third.close()
     got = zipinstall.new_downloads(str(home / "dl"), [str(root)])
     assert sorted(os.path.basename(p.path) for p in got) == ["Broken.7z"]
+
+
+def test_a_download_is_copied_to_the_server(home, monkeypatch):
+    path, server, seen = _zip(home / "a.zip", DAZ), home / "server" / "new", []
+    names = lambda: sorted(p.name for p in server.iterdir())         # noqa: E731
+    assert zipinstall.keep_copy(path, str(server), seen.append) == ""
+    assert names() == ["a.zip"] and seen == sorted(seen) and seen[-1] == 1
+    assert (server / "a.zip").read_bytes() == open(path, "rb").read()
+    assert zipinstall.keep_copy(path, str(server)) == "" and names() == ["a.zip"]
+    (server / "a.zip").write_bytes(b"another one")                   # never overwritten
+    assert zipinstall.keep_copy(path, str(server)) == "" and names() == ["a (2).zip", "a.zip"]
+    assert (server / "a.zip").read_bytes() == b"another one"
+    os.remove(server / "a (2).zip")
+    assert "stopped" in zipinstall.keep_copy(path, str(server), cancelled=lambda: True) and names() == ["a.zip"]
+    monkeypatch.setattr(zipinstall, "_same_contents", lambda *_a: False)
+    assert "different" in zipinstall.keep_copy(path, str(server)) and names() == ["a.zip"]
+    monkeypatch.undo()
+    assert "folder it is in" in zipinstall.keep_copy(path, str(home))
+    (home / "file").write_text("x")                                  # as when the server can't be reached
+    assert "could not be copied" in zipinstall.keep_copy(path, str(home / "file" / "x")) and os.path.exists(path)
+
+
+def test_settings_for_one_pc(home, monkeypatch):
+    from assetloom import config
+    monkeypatch.setattr(config, "SETTINGS_PATH", str(home / "s.json"))
+    monkeypatch.setattr(config, "PC_PATH", str(home / "this-pc.json"))
+    assert config.load()["install_copy_to"] == ""
+    (home / "this-pc.json").write_text('{"install_copy_to": "Z:/zips"}')
+    assert config.load()["install_copy_to"] == "Z:/zips"
+    (home / "s.json").write_text('{"install_copy_to": ""}')          # turned off by the user
+    assert config.load()["install_copy_to"] == ""
 
 
 def test_a_download_is_removed_only_when_all_of_it_arrived(home):
@@ -516,6 +553,8 @@ def test_a_download_is_removed_only_when_all_of_it_arrived(home):
     assert "downloads folder" in zipinstall.remove_download(other, str(dl), gone.append)
     assert zipinstall.remove_download(str(dl), str(dl), gone.append) and gone == []
     assert zipinstall.remove_download(p.path, str(dl), lambda x: gone.append(x) or os.remove(x)) == "" and len(gone) == 1
+    assert "no server" in zipinstall.remove_download(other, str(home), gone.append, copy=lambda _p: "no server")
+    assert len(gone) == 1 and os.path.exists(other)
     from assetloom import fileops
     assert fileops.can_recycle(other) == ""        # on Windows this asks for the drive's kind and size
 

@@ -88,9 +88,10 @@ def _run(op_name, selection=None, **kw):
     op = getattr(bpy.ops.daz, op_name, None)
     if op is None:
         raise TransferError("This Diffeomorphic version has no '%s' operation." % op_name)
-    # an older Diffeomorphic does not know this option, and Blender then refuses the whole call
-    if "useClearMorphs" in kw and "useClearMorphs" not in op.get_rna_type().properties:
-        del kw["useClearMorphs"]
+    # an older Diffeomorphic does not know these options, and Blender then refuses the whole call
+    for name in ("useClearMorphs", "fps", "lastFrame"):
+        if name in kw and name not in op.get_rna_type().properties:
+            del kw[name]
     try:
         mod.clear_selection()
         if selection is not None:
@@ -1408,6 +1409,24 @@ def _turned(options):
     return " It is made for %s and was fitted to this character." % source.replace("_", " ").title() if source else ""
 
 
+def _seconds(path):
+    """How long the animation in the file is."""
+    try:
+        return max((k[0] for a in _read_duf(path)["scene"]["animations"] for k in a.get("keys") or ()), default=0)
+    except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError):
+        return 0
+
+
+def _fit_scene(scene, rig):
+    """The scene plays all of the character's animation; and nothing else, when nothing else in it moves."""
+    last = int(rig.animation_data.action.frame_range[1] + 0.99)
+    own = {rig, *rig.children_recursive}
+    if any(o.animation_data and o.animation_data.action for o in scene.objects if o not in own):
+        scene.frame_end = max(scene.frame_end, last)
+    else:
+        scene.frame_start, scene.frame_end = 1, max(last, 1)
+
+
 def _apply_pose(mod, context, rig, mesh):
     path = mod["path"]
     dials = bring_dials(path, context, rig, dirs=mod.get("dirs") or ())
@@ -1416,10 +1435,14 @@ def _apply_pose(mod, context, rig, mesh):
     vbefore = _mesh_positions(mesh, context) if mesh else []
     op = {"animation": "import_action", "expression": "import_expression"}.get(mod.get("kind"), "import_pose")
     turned = pose_conversion(path, rig) if op != "import_expression" else {}
+    whole = {}
+    if op == "import_action":           # by default it stops at frame 250, and plays slower in a scene of 24 a second
+        fps = context.scene.render.fps / context.scene.render.fps_base
+        whole = {"fps": fps, "lastFrame": max(int(_seconds(path) * fps) + 2, 250)}
     try:
         # (by default Diffeomorphic first sets every shape slider of the character to zero)
         _run(op, files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), useClearMorphs=False,
-             **turned)
+             **turned, **whole)
     except TransferError as e:
         if op == "import_action":
             try:
@@ -1436,8 +1459,11 @@ def _apply_pose(mod, context, rig, mesh):
     if rig.animation_data and rig.animation_data.action:
         fr = rig.animation_data.action.frame_range
         frames = " over frames %d-%d" % (fr[0], fr[1])
-    ok = bool(bones) or moved > 0
+        if whole:
+            _fit_scene(context.scene, rig)
+    ok = bool(bones) or moved > 0 or bool(whole and frames)      # it can start in the pose the character has
     return {"ok": ok, "message": _with_dials(
+            ("The character moves%s.%s" % (frames, _turned(turned))) if whole and frames else
             ("Posed %d bones%s.%s" % (len(bones), frames, _turned(turned))) if bones else
             ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved." + _other_figure(path, rig)), dials),
             "detail": {"bones": bones[:50], "moved": moved}}

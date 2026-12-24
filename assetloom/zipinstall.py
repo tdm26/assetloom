@@ -72,6 +72,7 @@ class Package:
     differ: int = 0
     stays: str = ""                       # why the download was not removed after installing
     removed: bool = False                 # the download went to the Recycle Bin
+    copied: str = ""                      # the folder it was copied to before that
     failed: str = ""                      # why the last try to install it did not work
 
     @property
@@ -962,9 +963,69 @@ def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
     return ""
 
 
-def remove_download(path: str, folder: str, delete=None) -> str:
+def _same_contents(a: str, b: str, cancelled) -> bool:
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            if cancelled():
+                raise Cancelled("Cancelled")
+            x, y = fa.read(1 << 22), fb.read(1 << 22)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda: False) -> str:
+    """Copy a download to ``folder``, such as one on a server, and compare the copy with it. Returns '' or why there
+    is no copy. Files that are there already are never changed; the same download is not copied twice."""
+    part = ""
+    try:
+        if os.path.normcase(os.path.realpath(folder)) == os.path.normcase(os.path.dirname(os.path.realpath(path))):
+            return "the folder for the copies is the folder it is in"
+        os.makedirs(folder, exist_ok=True)
+        stem, ext = os.path.splitext(os.path.basename(path))
+        target, n = os.path.join(folder, stem + ext), 1
+        while os.path.exists(target):
+            if _same_contents(path, target, cancelled):
+                return ""
+            n += 1
+            target = os.path.join(folder, "%s (%d)%s" % (stem, n, ext))
+        part, size, done = target + ".assetloom-part", os.path.getsize(path) or 1, 0
+        with open(path, "rb") as src, open(part, "wb") as dst:
+            while block := src.read(1 << 22):
+                if cancelled():
+                    raise Cancelled("Cancelled")
+                dst.write(block)
+                done += len(block)
+                progress(0.7 * done / size)
+            dst.flush()
+            os.fsync(dst.fileno())
+        try:
+            shutil.copystat(path, part)
+        except OSError:                  # a server that keeps its own dates
+            pass
+        if not _same_contents(path, part, cancelled):
+            return "the copy in %s came out different" % folder
+        os.rename(part, target)
+        part = ""
+        progress(1.0)
+        return ""
+    except Cancelled:
+        return "you stopped before it was copied to %s" % folder
+    except OSError as exc:
+        why = "that drive is full" if _full(exc) else exc.strerror or str(exc)
+        return "it could not be copied to %s (%s)" % (folder, why)
+    finally:
+        if part:
+            _quiet_remove(part)
+
+
+def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
     """Move an installed download out of the downloads folder, to the Recycle Bin. Returns '' or why
-    it stays. A file from anywhere else is never touched."""
+    it stays. A file from anywhere else is never touched.
+    ``copy``: called with the path first; it stays when that says why there is no copy of it."""
     from . import fileops
     here, top = os.path.realpath(path), os.path.realpath(folder)
     if not os.path.normcase(here).startswith(os.path.normcase(top.rstrip("\\/")) + os.sep):
@@ -972,6 +1033,8 @@ def remove_download(path: str, folder: str, delete=None) -> str:
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"
     why = fileops.can_recycle(here) if delete is None else ""
+    if not why and copy:
+        why = copy(here)
     if why:
         return why
     try:

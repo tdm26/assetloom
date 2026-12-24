@@ -89,6 +89,10 @@ class SettingsDialog(QDialog):
         self.install_from.setToolTip("Save your DAZ downloads here. File > Install DAZ downloads lists what is in it, "
                                      "and AssetLoom tells you when something new arrives.")
         f.addRow("Install downloads from", self.install_from)
+        self.install_copy = PathEdit(self.s.get("install_copy_to") or "")
+        self.install_copy.setToolTip("A folder on a server or another drive. An installed download is copied there before "
+                                     "it leaves the folder above. Leave it empty for no copy.")
+        f.addRow("Keep installed downloads in", self.install_copy)
         self.assign = QComboBox()
         for k, label in (("selected", "Selected objects"), ("new_plane", "New plane if nothing selected"),
                          ("none", "Don't assign")):
@@ -308,7 +312,8 @@ class SettingsDialog(QDialog):
         s["ui_scale"] = self.scale.currentData()
         s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
-                 downloads_dir=self.downloads.text(), install_from=self.install_from.text(), blender_material_assign=self.assign.currentData(),
+                 downloads_dir=self.downloads.text(), install_from=self.install_from.text(),
+                 install_copy_to=self.install_copy.text(), blender_material_assign=self.assign.currentData(),
                  blender_exe=self.blender.text(), addon_auto=self.addon_auto.isChecked(),
                  render_engine=self.engine.currentText(),
                  render_size=self.rsize.value(), sync_dir=self.sync.text(), team_dir=self.team.text(),
