@@ -29,7 +29,10 @@ gren-the-troll snow-queen jennie walter xola tara kai koa
 _OTHER = ("victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
           "genesis-8-male-body-morphs", "genesis-8-male-head-morphs") + tuple("touchable-" + n for n in (
               "lynna pina adeline kinley savanna heidi reine nomi lana skyla nyo lyall alma cutie wild-wind "
-              "wind-warrior short-hair classic-long classic-long-curly").split())
+              "wind-warrior short-hair classic-long classic-long-curly").split()) + (
+              # outfits that add-ons are made for
+              "dforce-front-cut-bodysuit-for-genesis-9", "dforce-su-simple-slip-dress-for-genesis-9",
+              "m8-dforce-ready-to-respawn-jumpsuit-for-genesis-9", "dforce-bardot-outfit-for-genesis-8-female-s")
 
 
 # Products that add-ons are made for, by the number of their page. An add-on's own data names its base product but not
@@ -74,6 +77,8 @@ def _key(name: str) -> str:
 
 _PAGES = {_key(s): s for s in [n + "-8" for n in _G8] + [n + "-9" for n in _G9] + list(_OTHER)}
 _PAGES.update({_key(n) + "9": n + "-9-hd" for n in _G9_HD})
+_PAGES.update({_key("Summertide Swimwear for Genesis 9"): "summertide-swimwear-outfit-for-genesis-9",    # sold under
+               _key("dForce SU Spicy Girl Dress for Genesis 9"): "dforce-su-spicy-girl-outfit-for-genesis-9"})  # these names
 _PAGES.update({_key(s[4:]): s for s in list(_PAGES.values()) if s.startswith("the-")})     # folder "Girl8"
 
 
@@ -117,6 +122,17 @@ _FOLDERS = (
     ("xtrart-3d", "X-Fashion_BikiniStars_Set", _D + "x-fashion-bikini-stars-set-for-genesis-8-81-and-genesis-9"),
     ("Sue Yee", "SU Halter Sheath Dress|SU Halter Sheath Dress G9", _D + "dforce-su-halter-sheath-for-genesis-9-81-and-8-female"),
     ("Sonada", "dForce Styling Milly Hair", _R + "154338/dforce-styling-milly-hair-for-genesis-8-and-81"),
+    ("RPublishing", "Fads Summer Romper", _R + "121727/fads-summer-romper-for-the-g3-and-g8-females"),
+    ("Rhiannon", "CruX Rogue RavenG8", _D + "crux-rogue-raven-bodysuit-with-dforce"),
+    ("Rhiannon", "Mercy Poet Shirt G8", _R + "143395/mercy-poet-shirt-for-g3-and-g8-females"),
+    ("RainbowLight", "dForce Sunkissed(G8F)|dForce Sunkissed", _R + "144644/dforce-sunkissed-for-genesis-8-females"),
+    ("Lilflame", "Joy Underwear", _D + "joy-underwear-for-genesis-8-females"),
+    ("Avatar Haven", "AH Dark Temptation Set For G8|AH Dark Temptation Set For G9",
+     _D + "ah-dark-temptation-set-for-genesis-9-8-and-81-female"),
+    ("LilFlameV", "LF_SideCut_Swimsuit", _R + "171746/vision-addon-side-cut-swimsuit-g8-81f-g9"),
+    ("Color Galeria", "0522 Lilybell Dress", _R + "154782/dforce--lilybell-dress-for-genesis-8-and-8-1-females"),
+    ("Tim82", "Elegant Kitchen", _R + "160614/elegant-kitchen"),
+    ("Sprite", "SPR Line Bikini G9", _D + "spr-line-bikini-for-genesis-9"),
     ("Chevybabe25", "Beautiful Brows II", _D + "beautiful-brows-ii-merchant-resource-for-genesis-8-and-genesis-81-females"),
 )
 

@@ -690,7 +690,7 @@ def better_name(folder: str, product: str, vendor: str) -> str:
 
 def wanted_products(index, limit: int | None = None) -> list[dict]:
     """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}
-    and 'full', a better name to search for (see better_name()).
+    and 'full', a better name to search for (see better_name()). 'dirs' are the folders its files belong in.
     Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
     outdated()): they sent people shopping for products they already have."""
     ensure_table(index)
@@ -714,11 +714,14 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
                 continue
             # "dForcePixieTop" and "dForce Pixie Top", "Skirt" and "Skirt(G8F)" are one product
             key = (_letters(re.sub(r"\(%s\)$" % _FIGURE_CODE, "", e["name"])) or e["name"], e["vendor"].lower())
+            if key in tally:
+                tally[key]["dirs"].update(f.rsplit("/", 1)[0] for f in g["files"])
             if key not in seen:
                 seen.add(key)
-                got = tally.setdefault(key, dict(e, items=0, ids=[]))
+                got = tally.setdefault(key, dict(e, items=0, ids=[], dirs=set()))
                 got["items"] += 1
                 got["ids"].append(aid)
+                got["dirs"].update(f.rsplit("/", 1)[0] for f in g["files"])
                 if " " in e["name"].strip() and " " not in got["name"]:
                     got["name"] = e["name"]
                 if e["why"] == "folder":
@@ -730,6 +733,24 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
         if best and names[best] * 2 > sum(names.values()):
             tally[key]["full"] = best
     return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+
+
+def partly_there(dirs, roots, most: int = 20) -> int:
+    """How many files are in the folders that the missing ones belong in. 0 when one of these folders is not
+    there or empty: then the product, or a part of it, was never installed."""
+    total = 0
+    for d in sorted(dirs)[:most]:
+        n = 0
+        for root in roots:
+            try:
+                with os.scandir(os.path.join(root, *d.split("/"))) as it:
+                    n += sum(x.is_file() for x in it)
+            except OSError:
+                pass
+        if not n:
+            return 0
+        total += n
+    return total
 
 
 def missing_paths(index) -> set[str]:

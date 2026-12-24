@@ -253,3 +253,15 @@ def test_one_product_spelled_two_ways_is_listed_once(tmp_path):
     missing.store(ix, rows)
     got = {e["name"]: (e["items"], e.get("full")) for e in missing.wanted_products(ix)}
     assert got == {"dForce Pixie Top": (2, None), "SS09": (1, "Secret Style 09")}
+
+
+def test_partly_there(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    (a / "Runtime/Textures/X/Dress").mkdir(parents=True)
+    (b / "Runtime/Textures/X/Dress").mkdir(parents=True)
+    (a / "Runtime/Textures/X/Dress/1.jpg").write_bytes(b"1")
+    (b / "Runtime/Textures/X/Dress/2.jpg").write_bytes(b"1")
+    roots = [str(a), str(b)]
+    assert missing.partly_there({"Runtime/Textures/X/Dress"}, roots) == 2
+    assert missing.partly_there({"Runtime/Textures/X/Dress", "data/X/Dress"}, roots) == 0
+    assert missing.partly_there(set(), roots) == 0
