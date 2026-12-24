@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, faces, fileops, looks, missing, picfix, placing, render, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -1967,6 +1967,7 @@ class MainWindow(QMainWindow):
         self._watch_mute: dict[int, float] = {}      # library id -> ignore its changes until then
         self._watch_deferred: set[int] = set()       # changed during such a pause: check afterwards
         self.remove_worker = None
+        self._face_tasks: dict = {}
         self.scan_queue: set[int] = set()
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
@@ -4771,6 +4772,8 @@ class MainWindow(QMainWindow):
             r.primary_path, _breakable(r.dir)))
         self.d_maps.setText(", ".join(MAP_LABELS.get(m, m) for m in sorted(r.maps)) or "-")
         self.d_size.setText(human_size(r.size))
+        if r.type == "daz":
+            QTimer.singleShot(200, lambda: self._count_faces(r))
         self.d_formats.setText(", ".join(f[1:].upper() for f in r.formats) or "-")
         tile = self.index.tileable(r.id) if r.type in ("material", "image") else None
         self.d_tile.setText({True: "Seamless", False: "Not seamless", None: "-"}[tile])
@@ -4847,6 +4850,23 @@ class MainWindow(QMainWindow):
         self._show_preview_image()
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
+
+    def _count_faces(self, r):
+        """Add to the size how many faces the item has. Reading its meshes takes a moment: in the background."""
+        from .tools import _Task
+        still = lambda: self.current is not None and self.current.id == r.id        # noqa: E731
+        if not still():                      # only passed by on the way to another item
+            return
+        roots = self.daz_library_roots()
+
+        def done(res):
+            self._face_tasks.pop(r.id, None)
+            if isinstance(res, int) and res and still():
+                self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res)))
+        if r.id not in self._face_tasks:
+            self._face_tasks[r.id] = task = _Task(lambda _t: faces.of_item(r.primary_path, roots))
+            task.sig.done.connect(done)
+            QThreadPool.globalInstance().start(task)
 
     def _styles_link(self, r, busy=False):
         ok = r is not None and bases.may_have_styles(self.index, r)
