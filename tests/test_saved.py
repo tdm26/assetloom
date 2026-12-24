@@ -245,6 +245,7 @@ def test_it_looks_by_itself_once_a_day(server, tmp_path, monkeypatch):
     s["saved_looked"] = got
     assert saved.due(s) == [] and saved.due(dict(s, saved_dirs=["elsewhere"])) == ["elsewhere"]
     assert saved.due(dict(s, saved_looked=dict(got, next=1))) == [str(server)]
+    assert saved.due(dict(s, saved_looked=dict(got, rev=1))) == [str(server)]        # it can find more now
     # stopped: it goes on at the next chance
     s["saved_looked"] = saved.look([str(server)], set(), stopped=lambda: True)
     assert saved.due(s) == [str(server)]

@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS ix_files_pack ON files(pack);
 CREATE INDEX IF NOT EXISTS ix_inner_pack ON inner(pack);
 """
 _ONE = threading.Lock()
+LOOK_REV = 2              # raise it when look() finds more than before: it then looks at once, not the next day
 READERS = 4               # at once: a server answers slowly, but answers several
 
 
@@ -150,7 +151,8 @@ def _scan(conn, roots, progress, stopped) -> dict:
 def due(settings: dict) -> list[str]:
     """The folders to look through now without being asked: once a day, and an hour after they could not be reached."""
     dirs, last = folders(settings), settings.get("saved_looked") or {}
-    if not settings.get("saved_auto", True) or (last.get("dirs") == dirs and time.time() < last.get("next", 0)):
+    if not settings.get("saved_auto", True) or (
+            last.get("dirs") == dirs and last.get("rev") == LOOK_REV and time.time() < last.get("next", 0)):
         return []
     return dirs
 
@@ -167,7 +169,7 @@ def look(dirs, wanted: set[str], stopped=lambda: False, products=lambda: []) -> 
     finally:
         conn.close()
     wait = 0 if stopped() or got["unread"] else 3600 if got["away"] else 86400
-    return dict(got, dirs=dirs, next=time.time() + wait, have=have)
+    return dict(got, dirs=dirs, rev=LOOK_REV, next=time.time() + wait, have=have)
 
 
 def open_likely(conn: sqlite3.Connection, products: list[str], stopped=lambda: False) -> int:

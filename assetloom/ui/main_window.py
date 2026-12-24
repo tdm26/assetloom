@@ -6757,12 +6757,12 @@ class MainWindow(QMainWindow):
     def _saved_looked(self, got):
         if isinstance(got, Exception):
             applog.log("saved downloads: %s" % got)
-            got = {"dirs": saved.folders(self.settings), "next": time.time() + 3600, "have": 0}
+            got = {"dirs": saved.folders(self.settings), "rev": saved.LOOK_REV, "next": time.time() + 3600, "have": 0}
         elif got["away"]:
             applog.log("saved downloads: can't reach %s" % ", ".join(got["away"]))
         n = got["have"]
         seen = (self.settings.get("saved_looked") or {}).get("have", 0)
-        self.settings["saved_looked"] = {k: got[k] for k in ("dirs", "next", "have")}
+        self.settings["saved_looked"] = {k: got[k] for k in ("dirs", "rev", "next", "have")}
         config.save(self.settings)
         if n > seen:
             self.saved_label.setText('<a style="color:#7c7" href="saved">Your saved downloads have %s missing file%s</a>' % (
