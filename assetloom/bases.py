@@ -548,39 +548,74 @@ def _styles_below(index, row, limit: int, order="ORDER BY a.dir, a.name COLLATE 
         args + list(STYLES) + [limit])] if where else []
 
 
+def _styles_of_product(index, row, limit: int) -> list[str]:
+    """The presets of an item's product, wherever their folder is ("Outfit Presets" next to "Materials")."""
+    product = (row.meta or {}).get("product")
+    if not product:
+        return []
+    mine = dazmeta.figure_key(row.meta)
+    got = index.conn.execute(
+        "SELECT a.id, json_extract(a.meta, '$.figure') FROM assets a WHERE json_extract(a.meta, '$.product') = ? "
+        "AND a.library_id = ? AND a.type = 'daz' AND a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+        "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) ORDER BY a.dir, a.name COLLATE NOCASE LIMIT ?"
+        % ",".join("?" * len(STYLES)), [product, row.library_id] + list(STYLES) + [limit])
+    return [i for i, fig in got if not (fig and mine[0]) or dazmeta.same_figure(mine, dazmeta.figure_key({"figure": fig}))]
+
+
 def may_have_styles(index, row) -> bool:
     """Quick: is there anything styles_of() or family_of() could find?"""
     if row.type == "daz" and row.subtype in STYLES and row.subtype != "Shader Preset":
         return row.primary_path.lower().endswith(".duf")
     if row.type != "daz" or row.subtype in NOT_LOADERS:
         return False
-    return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5))
+    return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5)) \
+        or bool(_styles_of_product(index, row, 1500))
 
 
 def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
-    """Ids of the materials and other presets for an item: the ones made for it by DAZ's product data, and those in
-    its folder and the folders below. When other items share that folder, each preset is read to see whose it is."""
-    out = {r.id: 1 for r in index.made_for(row, limit) if r.subtype in STYLES}
+    """Ids of the materials and other presets for an item: the ones made for it by DAZ's product data, those in
+    its folder and the folders below, and those elsewhere in its product. When other items share that folder, each
+    preset is read to see whose it is."""
+    out = {r.id: 1 for r in index.made_for(row, limit) if r.subtype in STYLES
+           and (r.meta or {}).get("fits_path") in (None, row.primary_path)}     # else: for its Genesis 9 twin
     ids = [i for i in _styles_below(index, row, limit) if i not in out]
     finder = Finder(index, None, [row])
+    body = finder._has_body(row)                 # all in a character's folder is for that character
+    below = set(ids)
+    if not body:
+        ids += [i for i in _styles_of_product(index, row, limit) if i not in out and i not in below]
     where, args = _tree(row)
-    others = [r for r in finder._loaders(where, args) if r.id != row.id] if ids else []
-    if finder._has_body(row):
-        others = []                              # all in a character's folder is for that character
+    others = {r.id: r for r in finder._loaders(where, args)} if below else {}
+    alone = not body and not set(others) - {row.id}      # nothing else loads from this folder: all in it is for the item
+    if len(ids) > len(below):
+        others.update((r.id, r) for r in finder.near(row))
+    others = [] if body else [r for r in others.values() if r.id != row.id]
     mine = finder._keys(row)
     parts = {s for i in finder.items(row) for s in i["surfaces"]}
-    theirs = {s for r in others for i in finder.items(r) for s in i["surfaces"]}
+    has = [(r, {s for i in finder.items(r) for s in i["surfaces"]}) for r in others]
+    theirs = set().union(*(x for _r, x in has))
+    their_keys = set().union(*(finder._keys(r) for r in others))
     for i in ids:
         if stop():
             break
-        if others:
+        if i not in below or (others and not alone):
             r = index.get(i)
             need = read_need(r.primary_path) if r is not None else None
             keys = need and ({"d:" + d for d in need.dirs} or {"n:" + node_key(x) for x in need.names})
             if keys and not keys & mine:
-                continue                         # for another item, or for the figure
+                # for another item, or for the figure. But a Genesis 9 style often still names the Genesis 8
+                # item: when nothing here has that name and the surfaces are this item's, it is for this one
+                if keys & their_keys or not need.surfaces or not need.surfaces <= parts:
+                    continue
             if not keys and need and need.surfaces and not need.surfaces & parts and need.surfaces & theirs:
                 continue                         # it only names surfaces, and this item has none of them
+            if i not in below and not keys:      # from another folder: only what is clearly for this item
+                if not need or not need.surfaces & parts:
+                    continue
+                path = "/".join(re.split(r"[\\/]", r.primary_path)[-3:])     # "Ring 01 Gold" is not for the necklace
+                like = finder._likeness(row, path)
+                if any(x & need.surfaces and finder._likeness(o, path) > like for o, x in has):
+                    continue
         out[i] = 1
     return list(out)
 
