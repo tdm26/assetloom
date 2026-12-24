@@ -710,8 +710,11 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
     return list(groups.values()), [r for r in plain if r.id not in used], finder
 
 
+FOR_BLENDER = MATERIAL_TYPES + ("preset_layered_image", "preset_shape", "preset_properties")
+
+
 def for_blender(index, rows) -> dict:
-    """{row id: options for its job} for the materials among ``rows`` whose item is in the library:
+    """{row id: options for its job} for the materials and shapes among ``rows`` whose item is in the library:
     the Blender add-on brings that item along when neither it nor another one it could be for ("others":
     the pieces of a wardrobe that share a color) is in the scene yet."""
     rows = [r for r in rows if is_variation(r)]
@@ -720,7 +723,7 @@ def for_blender(index, rows) -> dict:
         if g.status == "ready":
             opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure,
                     "others": [] if g.figure else [o.primary_path for o in g.options]}
-            out.update((v.row.id, opts) for v in g.variations if v.need.type in MATERIAL_TYPES + ("preset_layered_image",))
+            out.update((v.row.id, opts) for v in g.variations if v.need.type in FOR_BLENDER)
     return out
 
 

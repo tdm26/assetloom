@@ -58,3 +58,18 @@ def test_plain_figure_and_half_a_dial():
     assert not s["moves"] and not s["bones"] and s["scale"] == 1
     s = ds.character_shape(scene((M + "Full.dsf#Full-0x1a", 0.5)), FIG, read, 10)
     assert s["moves"] == {3: [1.5, 0.0, 0.0]} and s["place"] == [0, 1, 0]
+
+
+def test_dials_of_a_preset_and_the_files_they_need():
+    def turn(url, *values):
+        return {"url": url, "keys": [[i, v] for i, v in enumerate(values)]}
+    doc = {"scene": {"animations": [
+        turn("name://@selection#facs%20ctrl_Smile:?value/value", 0.5), turn("name://@selection#Zero:?value/value", 0),
+        turn("name://@selection/head:?rotation/x/value", 9), turn("Genesis9:/data/x.dsf#Blink:?value/value", 0, -1, 0)]}}
+    assert ds.preset_dials(doc) == {"facs ctrl_Smile": 0.5, "Blink": -1}
+    lib = {"/m/Smile.dsf": ["/m/Left.dsf#Left?value", "/m/gone.dsf#x?value", "#jaw?rotation/x"],
+           "/m/Left.dsf": ["/m/Smile.dsf#Smile?value"]}
+
+    def read(path):
+        return {"modifier_library": [{"formulas": [{"output": "G9:" + o} for o in lib[path]]}]}
+    assert ds.needs(["/m/Smile.dsf"], read, lambda f: f if f in lib else "") == ["/m/Left.dsf", "/m/Smile.dsf"]

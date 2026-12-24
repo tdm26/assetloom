@@ -274,6 +274,53 @@ cube = C.object
 assert dt.send(wool, C) == "Wool is on Cube." and len(cube.data.materials) == 1, cube.data.materials
 assert any(n.type == "TEX_IMAGE" for n in cube.data.materials[0].node_tree.nodes)
 
+# an expression or shape turns dials the character doesn't have yet: they come along, with what those turn
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+body = dt.main_mesh(rig)
+
+
+def dialled(name, kind, **values):
+    return preset(name, kind, {"animations": [
+        {"url": "name://@selection#%s:?value/value" % k, "keys": [[0, v]]} for k, v in values.items()]})
+
+
+plain = width(body)
+msg = dt.send(dialled("Surprise", "preset_pose", head_Wide=0.5, not_there=1, body_Big=0), C, [root])
+assert rig["head_Wide"] == 0.5 and "1 morph it needs came along" in msg and "body_Big" not in rig.keys(), msg
+msg = dt.send(dialled("Surprise", "preset_pose", head_Wide=1), C, [root])
+assert rig["head_Wide"] == 1 and "came along" not in msg, msg
+doc = json.load(open(P["body_morph"], encoding="utf-8"))
+mod = doc["modifier_library"][0]
+del mod["morph"]
+mod.update(id="ctrl_Big", name="ctrl_Big", formulas=[{
+    "output": "MiniGen:" + doc["asset_info"]["id"] + "#body_Big?value",
+    "operations": [{"op": "push", "url": "MiniGen:#ctrl_Big?value"}, {"op": "push", "val": 2}, {"op": "mult"}]}])
+mod["channel"].update(name="ctrl_Big", label="Control")
+url = os.path.dirname(doc["asset_info"]["id"]) + "/ctrl_Big.dsf"
+doc["asset_info"]["id"], doc["scene"]["modifiers"][0] = url, {"id": "ctrl_Big-1", "url": url + "#ctrl_Big"}
+json.dump(doc, open(os.path.join(os.path.dirname(P["body_morph"]), "ctrl_Big.dsf"), "w"))
+dt._found.clear()
+msg = dt.send(dialled("Bigger", "preset_shape", ctrl_Big=0.5), C, [root])
+assert "2 morphs it needs came along" in msg and width(body) > plain * 1.2, (msg, width(body), plain)
+dt.send(shirt_path, C)
+shirt = [o for o in rig.children if o.type == "MESH" and o != body][0]
+doc = json.load(open(P["body_morph"], encoding="utf-8"))
+mod = doc["modifier_library"][0]
+mod.update(id="Longer", name="Longer", parent="/data/AssetLoom%20Test/Mini%20Shirt/Mini%20Shirt.dsf#Mini%20Shirt")
+mod["channel"].update(name="Longer", label="Longer")
+n = len(shirt.data.vertices)
+mod["morph"] = {"vertex_count": n, "deltas": {"count": n, "values": [[i, 0, -9, 0] for i in range(n)]}}
+url = "/data/AssetLoom%20Test/Mini%20Shirt/Morphs/Test/Longer.dsf"
+doc["asset_info"]["id"], doc["scene"]["modifiers"][0] = url, {"id": "Longer-1", "url": url + "#Longer"}
+minigen.write_json(root, "/data/AssetLoom Test/Mini Shirt/Morphs/Test/Longer.dsf", doc)
+C.view_layer.objects.active = rig
+was, stays = dt._mesh_positions(shirt, C), dt._mesh_positions(body, C)
+msg = dt.send(dialled("Longer shirt", "preset_shape", Longer=1), C, [root], bases=[shirt_path])
+assert "came along" in msg and dt._moved(was, dt._mesh_positions(shirt, C)) == n, msg
+assert dt._moved(stays, dt._mesh_positions(body, C)) == 0
+
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
