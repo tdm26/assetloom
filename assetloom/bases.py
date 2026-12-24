@@ -428,6 +428,11 @@ class Finder:
         if made:
             # an outfit's pieces can share one entry: the surfaces tell which piece it is
             made.sort(key=lambda c: (c.id not in self.selected, not self._covers(c, need), rank(c)))
+            if need.surfaces and need.type != "preset_shader" and not self._covers(made[0], need):
+                # one entry for eight pieces names only the first: a color for "cloth2" is for a piece that has it
+                hit = sorted((c for c in pool(near, chosen) if self._covers(c, need)), key=rank)
+                if hit:
+                    return "ready", hit[:1], "Same product, and it has these surfaces", hit[1:12]
             return "ready", made[:1], "The product file says it was made for this item", made[1:12]
         # 4: surfaces, only within the same product, where the names mean something
         near = sorted(pool(near, chosen), key=rank)
@@ -707,13 +712,15 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
 
 def for_blender(index, rows) -> dict:
     """{row id: options for its job} for the materials among ``rows`` whose item is in the library:
-    the Blender add-on brings that item along when it isn't in the scene yet."""
+    the Blender add-on brings that item along when neither it nor another one it could be for ("others":
+    the pieces of a wardrobe that share a color) is in the scene yet."""
     rows = [r for r in rows if is_variation(r)]
     out = {}
     for g in plan(index, rows)[0] if rows else ():
         if g.status == "ready":
-            opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure}
-            out.update((v.row.id, opts) for v in g.variations if v.need.type in MATERIAL_TYPES)
+            opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure,
+                    "others": [] if g.figure else [o.primary_path for o in g.options]}
+            out.update((v.row.id, opts) for v in g.variations if v.need.type in MATERIAL_TYPES + ("preset_layered_image",))
     return out
 
 
