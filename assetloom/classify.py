@@ -294,15 +294,20 @@ def daz_thumbnail(path: str) -> str | None:
     return None
 
 
-def daz_library_root(path: str) -> str | None:
-    """Walk up from a file to the folder that holds ``data`` or ``Runtime``."""
+def daz_library_root(path: str, seen: dict | None = None) -> str | None:
+    """Walk up from a file to the folder that holds ``data`` or ``Runtime``. ``seen`` keeps what each folder
+    holds, for asking about many files of the same folders."""
+    seen = {} if seen is None else seen
     d = os.path.dirname(path)
     for _ in range(12):
-        try:
-            names = {n.lower() for n in os.listdir(d)}
-        except OSError:
+        if d not in seen:
+            try:
+                seen[d] = not {"data", "runtime"}.isdisjoint(n.lower() for n in os.listdir(d))
+            except OSError:
+                seen[d] = None
+        if seen[d] is None:
             return None
-        if "data" in names or "runtime" in names:
+        if seen[d]:
             return d
         parent = os.path.dirname(d)
         if parent == d:

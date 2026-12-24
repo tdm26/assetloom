@@ -5295,6 +5295,7 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setEnabled(True)
         import time as _t
         self._scan_ended = _t.time()
+        self._roots_kept = None
         self._recheck_flagged()
         self._miss_auto_idle = self._loads_done = False
         QTimer.singleShot(20000, self._auto_missing_tick)
@@ -5762,7 +5763,13 @@ class MainWindow(QMainWindow):
         self._addon_hint()
 
     def daz_library_roots(self) -> list[str]:
-        return services.daz_roots(self.index)
+        """Asked several times for each click, and finding them opens hundreds of folders: kept for half an
+        hour, or until the library folders change or a scan ends."""
+        libs = tuple((r["id"], r["path"]) for r in self.index.libraries())
+        kept = getattr(self, "_roots_kept", None)
+        if not kept or kept[0] != libs or time.time() - kept[1] > 1800:
+            kept = self._roots_kept = (libs, time.time(), services.daz_roots(self.index))
+        return list(kept[2])
 
     def export_daz_scripts(self):
         DazInstallDialog(self).exec()
