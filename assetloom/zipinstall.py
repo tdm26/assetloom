@@ -63,6 +63,9 @@ class Package:
     found_in: str = ""                    # the library it is already in
     have: int = 0
     differ: int = 0
+    stays: str = ""                       # why the download was not removed after installing
+    removed: bool = False                 # the download went to the Recycle Bin
+    failed: str = ""                      # why the last try to install it did not work
 
     @property
     def size(self) -> int:
@@ -71,6 +74,26 @@ class Package:
 
 class InstallError(Exception):
     pass
+
+
+def reason(exc: BaseException) -> str:
+    """Why something could not be installed, in words that say what to do."""
+    import errno
+    if isinstance(exc, InstallError):
+        return str(exc)
+    if isinstance(exc, (zipfile.BadZipFile, zlib.error, EOFError)):
+        return "The download is damaged or not complete. Download it again. (%s)" % exc
+    if isinstance(exc, OSError):
+        where = os.path.basename(str(exc.filename or "").replace(".assetloom-part", ""))
+        if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112):
+            return "The drive is full. Make room and try again."
+        if isinstance(exc, PermissionError):
+            return "Windows did not allow writing %s. Close DAZ Studio or whatever has it open, and try again." % (
+                where or "a file")
+        if isinstance(exc, FileNotFoundError):
+            return "A file or folder was not found: %s. Was the download moved, or is the drive disconnected?" % (
+                where or exc)
+    return "Could not install it: %s" % (exc or type(exc).__name__)
 
 
 class Cancelled(InstallError):
@@ -101,7 +124,10 @@ def pretty_name(path: str) -> str:
 
 
 def _dsx_name(z: zipfile.ZipFile, names) -> str:
-    """The product's real name from its own product file, when the zip has one."""
+    """The product's real name from its own product file, when the zip has one. '' for a bundle
+    of several products: none of their names is the name of the whole."""
+    import html
+    found: list[str] = []
     for n in names:
         low = n.lower()
         if low.endswith("supplement.dsx") or (low.endswith(".dsx") and "runtime/support/" in low):
@@ -112,9 +138,12 @@ def _dsx_name(z: zipfile.ZipFile, names) -> str:
             except (OSError, RuntimeError, zipfile.BadZipFile, zlib.error, NotImplementedError):
                 continue
             if m:
-                import html
-                return html.unescape(m.group(1).decode("utf-8", "ignore")).strip()
-    return ""
+                name = html.unescape(m.group(1).decode("utf-8", "ignore")).strip()
+                if name and name not in found:
+                    found.append(name)
+                if len(found) > 1:
+                    return ""
+    return found[0] if found else ""
 
 
 def _library_prefixes(names: list[str]) -> list[str]:
@@ -377,6 +406,11 @@ def compare(pkg: Package, roots, folders: Folders | None = None) -> Package:
     return pkg
 
 
+def downloads_folder(settings: dict) -> str:
+    """The one folder downloads are saved to and installed from: the person's choice, else Windows' Downloads."""
+    return settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
+
+
 def find_archives(folder: str, limit: int = 2000) -> list[str]:
     """Zip files in a folder and the folders right below it, newest first."""
     out = []
@@ -392,7 +426,7 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
 
 def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancelled=None) -> list[Package]:
     """Zips that came into ``folder`` after ``since`` and hold content that is not installed."""
-    out, folders = [], Folders()
+    out, folders, done = [], Folders(), installed_files()
     for p in find_archives(folder, 300):
         if cancelled and cancelled():
             break
@@ -404,7 +438,10 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
         if max(st.st_mtime, st.st_ctime) <= since or time.time() - st.st_mtime < 20:
             continue
         pkg = read_zip(p)
-        if pkg.kind == "daz" and compare(pkg, roots, folders).status == NEW:
+        if pkg.kind == "packed":             # what is in it is only known once it is unpacked
+            if not was_installed(p, done):
+                out.append(pkg)
+        elif pkg.kind == "daz" and compare(pkg, roots, folders).status == NEW:
             out.append(pkg)
         elif pkg.kind == "other" and other and compare(pkg, [other], folders).status == NEW \
                 and any(os.path.splitext(e.rel)[1].lower() in classify.MODEL_EXTS for e in pkg.entries):
@@ -522,7 +559,11 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
                 if inner:
                     z.close()
         rec["done"] = True
-        _save(rec)
+        if not rec["created"] and not rec["replaced"] and was_installed(pkg.path, installed_files()):
+            # nothing new: the earlier install stays the one to undo
+            shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
+        else:
+            _save(rec)
         return rec
     except BaseException as exc:
         if part:
@@ -531,7 +572,7 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
         shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
         if isinstance(exc, (InstallError, KeyboardInterrupt, SystemExit)):
             raise
-        raise InstallError("Could not install it: %s" % exc) from exc
+        raise InstallError(reason(exc)) from exc
     finally:
         if outer is not None:
             outer.close()
@@ -593,6 +634,68 @@ def installs() -> list[dict]:
         except (OSError, ValueError, AttributeError):
             continue
     return sorted(out, key=lambda r: r.get("time", 0), reverse=True)
+
+
+def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
+    """'' when everything of an installed download is in the library, else what is not.
+    ``deep`` reads the files that were written once more and compares their contents."""
+    if not rec.get("done"):
+        return "the install was not finished"
+    if rec.get("kept"):
+        return "%d of its files are different from yours, and yours were kept" % len(rec["kept"])
+    # read-me files, pictures and the .dsx list of a DAZ zip do not go into the library
+    left = [n for n in skipped if n.lower().endswith(tuple(DAZ_EXT - {".dsx"}) + ARCHIVES + _REFUSED)]
+    if left:
+        return "%d of its files were not installed (%s)" % (len(left), os.path.basename(left[0].replace("\\", "/")))
+    for rel, size, crc in rec.get("created", []) + rec.get("replaced", []):
+        p = os.path.join(rec["root"], *rel.split("/"))
+        try:
+            if os.path.getsize(p) != size or (deep and _crc(p) != crc):
+                return "%s is not the same in the library" % os.path.basename(rel)
+        except OSError:
+            return "%s is not in the library" % os.path.basename(rel)
+    for rel in rec.get("same", []):
+        if not os.path.isfile(os.path.join(rec["root"], *rel.split("/"))):
+            return "%s is not in the library" % os.path.basename(rel)
+    return ""
+
+
+def remove_download(path: str, folder: str, delete=None) -> str:
+    """Move an installed download out of the downloads folder, to the Recycle Bin. Returns '' or why
+    it stays. A file from anywhere else is never touched."""
+    from . import fileops
+    here, top = os.path.realpath(path), os.path.realpath(folder)
+    if not os.path.normcase(here).startswith(os.path.normcase(top.rstrip("\\/")) + os.sep):
+        return "it is not in your downloads folder"
+    if not here.lower().endswith(ARCHIVES):
+        return "it is not a download"
+    why = fileops.can_recycle(here) if delete is None else ""
+    if why:
+        return why
+    try:
+        (delete or (lambda p: fileops.trash([p])))(here)
+    except Exception as exc:            # open in another program, no rights
+        return "it could not be moved to the Recycle Bin (%s)" % exc
+    return "" if not os.path.exists(here) else "it could not be moved to the Recycle Bin"
+
+
+def installed_files() -> dict[str, float]:
+    """{download: when it was installed} for everything installed with AssetLoom and not undone."""
+    out: dict[str, float] = {}
+    for rec in installs():
+        if rec.get("done"):
+            key = os.path.normcase(os.path.normpath(rec.get("zip") or ""))
+            out[key] = max(out.get(key, 0), rec.get("time") or 0)
+    return out
+
+
+def was_installed(path: str, done: dict[str, float]) -> bool:
+    """Was this very download installed? A newer file under the same name was not."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return done.get(os.path.normcase(os.path.normpath(path)), 0) > max(st.st_mtime, 1)
 
 
 def undo(rec: dict, delete=None) -> dict:

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import zipfile
 
 import pytest
@@ -372,3 +373,140 @@ def test_7z_and_a_zip_that_holds_one(home):
     (home / "bad.rar").write_bytes(b"Rar! no")
     p = zipinstall.open_packed(str(home / "bad.rar"))
     assert p.kind == "bad" and p.problem and not p.temp
+
+
+def _bundle(home, name, files, damaged=False):
+    """A .7z download."""
+    d = home / ("src-" + name)
+    for f, text in files.items():
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text(text)
+    out = home / "dl" / (name + ".7z")
+    out.parent.mkdir(exist_ok=True)
+    subprocess.run(["7z", "a", str(out), "."], cwd=d, check=True, capture_output=True)
+    if damaged:
+        out.write_bytes(out.read_bytes()[:-20])
+    os.utime(out, (time.time() - 60,) * 2)
+    return str(out)
+
+
+def test_a_bundle_is_not_named_after_one_of_its_products(tmp_path):
+    dsx = '<ContentDBInstall><Products><Product VALUE="x"></Product></Products><ProductName VALUE="%s"/></ContentDBInstall>'
+    one = {"Runtime/Support/A.dsx": dsx % "Summer Shoes", "data/V/P/x.dsf": "x"}
+    assert zipinstall.read_zip(_zip(tmp_path / "Zoey Bundle.zip", one)).name == "Summer Shoes"
+    two = dict(one, **{"Runtime/Support/B.dsx": dsx % "Zoey"})
+    assert zipinstall.read_zip(_zip(tmp_path / "Zoey Bundle.zip", two)).name == "Zoey Bundle"
+
+
+def test_reasons_say_what_to_do():
+    assert "full" in zipinstall.reason(OSError(28, "No space left"))
+    assert "a.duf" in zipinstall.reason(PermissionError(13, "denied", "x/a.duf.assetloom-part"))
+    assert "Download it again" in zipinstall.reason(zipfile.BadZipFile("Bad CRC-32"))
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+def test_install_window_shows_each_download(home, monkeypatch):
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+    from assetloom.ui.workflow import InstallDialog
+    app = QApplication.instance() or QApplication([])
+    root = home / "lib"
+    root.mkdir(exist_ok=True)
+    _bundle(home, "Coat", {"data/V/Coat/a.dsf": "a", "People/Coat.duf": "c"})
+    _bundle(home, "Broken", {"data/V/Hat/a.dsf": "b" * 500}, damaged=True)
+    _zip(home / "dl" / "Shoes.zip", {"data/V/Shoes/a.dsf": "s"})
+
+    class Win(QWidget):
+        settings = {"install_from": str(home / "dl"), "downloads_dir": str(home / "other")}
+        shown = []
+
+        def install_libraries(self):
+            return [str(root)]
+
+        def missing_file_paths(self):
+            return set()
+
+        def after_install(self, records, show=True):
+            self.shown += records
+
+    def wait(dlg):
+        end = time.time() + 20
+        while dlg.busy() and time.time() < end:
+            loop = QEventLoop()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
+        assert not dlg.busy()
+    win = Win()
+    dlg = InstallDialog(win)                # lists the downloads folder by itself
+    wait(dlg)
+    rows = {it.data(0, 256).path.rsplit(os.sep, 1)[1]: it for it in dlg._rows()}
+    assert set(rows) == {"Coat.7z", "Broken.7z", "Shoes.zip"} and str(home / "dl") in dlg.where.text()
+    seen, bar, step, progress = [], [], dlg._step, dlg._progress
+    dlg._step = lambda w: (seen.append((w[2].path.rsplit(os.sep, 1)[1], w[3])), step(w))
+    dlg._progress = lambda i, n: (bar.append(i / n), progress(i, n))
+    for it in dlg._rows():
+        it.setCheckState(0, Qt.Checked)
+    gone = []
+    monkeypatch.setattr("assetloom.fileops.trash", lambda ps: [gone.append(os.path.basename(p)) or os.remove(p) for p in ps])
+    dlg.tidy.setChecked(False)
+    dlg.install()
+    assert all(it.text(1) == "Waiting" for it in dlg._rows())
+    wait(dlg)
+    app.processEvents()
+    assert ("Coat.7z", "Unpacking...") in seen and ("Coat.7z", "Installed") in seen and ("Shoes.zip", "Installed") in seen
+    assert bar == sorted(bar) and bar[-1] == 1.0
+    text = {it.data(0, 256).path.rsplit(os.sep, 1)[1]: it.text(1) for it in dlg._rows()}
+    assert text["Coat.7z"] == "Installed with AssetLoom" and text["Shoes.zip"] == "Installed" and text["Broken.7z"].startswith("Failed: ")
+    assert "1 product could not be installed" in dlg.info.text() and "Broken" in dlg.info.text()
+    assert len(win.shown) == 2 and (root / "data/V/Coat/a.dsf").exists()
+    bad = next(p for p in dlg.packages if p.failed)
+    assert bad.kind == "packed"             # it can be ticked and tried again
+    dlg.close()
+    # the next time the installed ones are known, also the ones that must be unpacked to look inside
+    new = InstallDialog(win)
+    wait(new)
+    assert {p.path.rsplit(os.sep, 1)[1]: p.status for p in new.packages} == {
+        "Coat.7z": zipinstall.INSTALLED, "Shoes.zip": zipinstall.INSTALLED, "Broken.7z": zipinstall.NEW}
+    assert gone == [] and not new.b_clean.isHidden() and "2 installed" in new.b_clean.text()
+    monkeypatch.setattr("assetloom.ui.workflow.QMessageBox.question", lambda *a: QMessageBox.Yes)
+    (root / "data/V/Shoes/a.dsf").write_text("mine")        # this one is not the same any more
+    new.clean()
+    wait(new)
+    assert gone == ["Coat.7z"] and (home / "dl" / "Shoes.zip").exists() and (home / "dl" / "Broken.7z").exists()
+    assert "yours were kept" in new.info.text() and len(zipinstall.installs()) == 2
+    new.close()
+    _zip(home / "dl" / "Ring.zip", {"data/V/Ring/a.dsf": "r", "Manifest.dsx": "x", "Read me.txt": "x"})
+    third = InstallDialog(win)
+    wait(third)
+    for it in third._rows():
+        it.setCheckState(0, Qt.Checked if it.data(0, 256).path.endswith("Ring.zip") else Qt.Unchecked)
+    third.tidy.setChecked(True)
+    third.install()
+    wait(third)
+    assert gone == ["Coat.7z", "Ring.zip"] and "moved to the Recycle Bin" in third.info.text()
+    third.close()
+    got = zipinstall.new_downloads(str(home / "dl"), [str(root)])
+    assert sorted(os.path.basename(p.path) for p in got) == ["Broken.7z"]
+
+
+def test_a_download_is_removed_only_when_all_of_it_arrived(home):
+    root, dl = home / "lib", home / "dl"
+    dl.mkdir()
+    gone = []
+    p = zipinstall.read_zip(_zip(dl / "a.zip", dict(DAZ, **{"Manifest.dsx": "x"})))
+    rec = zipinstall.install(p, str(root))
+    assert zipinstall.all_there(rec, p.skipped) == ""
+    assert "x.duf" in zipinstall.all_there(rec, ["Extra/x.duf"]) and zipinstall.all_there(rec, ["plugin.dll"])
+    assert zipinstall.all_there(dict(rec, kept=["a"])) and zipinstall.all_there(dict(rec, done=False))
+    f = root / rec["created"][0][0]
+    old = f.read_bytes()
+    f.write_bytes(bytes(len(old)))          # same size, other contents
+    assert f.name in zipinstall.all_there(rec)
+    f.unlink()
+    assert "not in the library" in zipinstall.all_there(rec)
+    other = _zip(home / "b.zip", DAZ)
+    assert "downloads folder" in zipinstall.remove_download(other, str(dl), gone.append)
+    assert zipinstall.remove_download(str(dl), str(dl), gone.append) and gone == []
+    assert zipinstall.remove_download(p.path, str(dl), lambda x: gone.append(x) or os.remove(x)) == "" and len(gone) == 1
+    from assetloom import fileops
+    assert fileops.can_recycle(other) == ""        # on Windows this asks for the drive's kind and size

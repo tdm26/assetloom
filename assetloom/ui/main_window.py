@@ -5180,7 +5180,7 @@ class MainWindow(QMainWindow):
         from .workflow import InstallDialog
         done, copies = zipinstall.installs(), placing.last()
         if done and (not copies or done[0]["time"] > copies["at"]):
-            dlg = InstallDialog(self)
+            dlg = InstallDialog(self, look=False)
             dlg.tabs.setCurrentIndex(1)
             dlg.history.setCurrentItem(dlg.history.topLevelItem(0))
             dlg.exec()
@@ -5255,7 +5255,8 @@ class MainWindow(QMainWindow):
 
     # new zips in the Downloads folder
     def downloads_folder(self) -> str:
-        return self.settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
+        from .. import zipinstall
+        return zipinstall.downloads_folder(self.settings)
 
     def _toggle_downloads(self, on: bool):
         self.settings["watch_downloads"] = bool(on)
