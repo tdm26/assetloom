@@ -10,6 +10,7 @@ def _daz_lib(tmp):
     (root / "People/Genesis 9/Clothing/Vendor/Coat").mkdir(parents=True)
     (root / "People/Genesis 8 Female/Poses/Sit").mkdir(parents=True)
     (root / "Runtime/Support").mkdir(parents=True)
+    (root / "data/Vendor").mkdir(parents=True)
     (root / "Runtime/Textures/Vendor/Coat").mkdir(parents=True)
     coat = root / "People/Genesis 9/Clothing/Vendor/Coat/Coat.duf"
     coat.write_text(json.dumps({"asset_info": {"type": "wearable"},
@@ -232,7 +233,7 @@ def test_real_dsx_format_and_daz_pictures(tmp_path):
     (d / "Materials" / "promo Color Blue.png").write_bytes(png)
     assets = scan_root(str(lib))
     assert sorted(a.type for a in assets) == ["daz", "daz"]
-    shirt = next(a for a in assets if a.name.startswith("Office"))
+    shirt = next(a for a in assets if a.name == "Office Shirt")
     red = next(a for a in assets if "Red" in a.name)
     assert shirt.preview.endswith(".tip.png") and len(shirt.files) == 4
     assert shirt.meta["product"] == "dForce Office Shorts and Shirt for Genesis 9"
@@ -278,14 +279,14 @@ def test_smart_content_made_for_and_lazy_rows(tmp_path):
     lid = ix.add_library(str(lib), "DAZ", "daz")
     assert ix.replace_library_assets(lid, assets) == 3
     assert dict(ix.smart_paths()) == {"Wardrobe/Shirts": 2, "Materials/Iray/Wardrobe": 1}   # shirt + its copy
-    assert [r.name for r in ix.search('smart:"Materials"')] == ["Shirt Color Red"]
+    assert [r.name for r in ix.search('smart:"Materials"')] == ["Office Shirt Color Red"]
     assert [r.name for r in ix.search('smart:"wardrobe/shirts"', hide_copies=True)] == ["Office Shirt"]
     assert ix.search('smart:"Mat"') == []                 # whole path segments only
     shirt = ix.search('smart:"Wardrobe"')[0]
     red = ix.search("red")[0]
-    assert [r.name for r in ix.made_for(shirt)] == ["Shirt Color Red"]
+    assert [r.name for r in ix.made_for(shirt)] == ["Office Shirt Color Red"]
     assert [r.name for r in ix.made_for(red)] == ["Office Shirt"]
-    assert ix.related(shirt)[0].name == "Shirt Color Red"
+    assert ix.related(shirt)[0].name == "Office Shirt Color Red"
     # plain words find the product name and the DAZ tags (the unlisted copy joined the product)
     assert len(ix.search("dforce shorts")) == 3 and \
         [r.name for r in ix.search("office -red", hide_copies=True)] == ["Office Shirt"]    # not "-2": pytest-2x is in the path
@@ -360,7 +361,7 @@ def test_scan_skips_duf_files_dsx_already_describes(tmp_path):
     assets = scan_root(str(lib), duf_reader=reader)
     assert opened == ["Office Shirt (2).duf"]          # the two product items were not opened
     by = {a.name: a for a in assets}
-    assert by["Office Shirt"].subtype == "Wardrobe" and by["Shirt Color Red"].subtype == "Material Preset"
+    assert by["Office Shirt"].subtype == "Wardrobe" and by["Office Shirt Color Red"].subtype == "Material Preset"
     assert by["Office Shirt"].meta["author"] == "outoftouch"
     # scanning the parent folder finds the library root by itself
     opened.clear()
@@ -780,7 +781,7 @@ def test_vendor_morph_data_folders_are_not_content(tmp_path):
     plain = lib / "Pose" / "NoPics"; plain.mkdir(parents=True)
     (plain / "Sit.pz2").write_text("{}")
     names = sorted(a.name for a in scan_root(str(tmp_path / "L")) if a.type == "poser")
-    assert names == ["Sit", "Wave"]
+    assert names == ["NoPics Sit", "Wave"]
     assert len([a for a in scan_root(str(tmp_path / "L"), include_dsf=True) if a.type == "poser"]) == 4
 
 

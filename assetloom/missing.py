@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 4
+RULES_REV = 5
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -72,6 +72,9 @@ def loose_name(name: str) -> str:
     return re.sub(r"[\s_\-]+", "", re.sub(r"(?<=\d)[\s_\-]+(?=\d)", "~", name.lower()))
 
 
+_DEEPER = re.compile(r"(?i)^.+?/((?:runtime/textures|data)/.+)$")
+
+
 class Resolver:
     """Answers 'is this file in any content library?' for many items, without asking the
     drive twice about the same file or folder. Upper and lower case do not matter."""
@@ -81,6 +84,7 @@ class Resolver:
         self._hit: dict[str, bool] = {}
         self._dirs: dict[str, dict[str, str] | None] = {}
         self._nested = None
+        self._items: dict[str, list[dict]] = {}
         self._loose_dirs: dict[str, dict[str, str]] = {}
 
     def misplaced(self, rel: str) -> str:
@@ -91,6 +95,37 @@ class Resolver:
         for n in self._nested:
             if self._in_root(n, rel):
                 return os.path.join(n, *rel.split("/"))
+        return ""
+
+    def locate(self, root: str, rel: str) -> str:
+        """The file's full path below root as it is spelled there, or ''."""
+        cur = root
+        for part in rel.split("/"):
+            names = self._listing(cur)
+            real = names.get(part.lower()) if names else None
+            if real is None:
+                return ""
+            cur = os.path.join(cur, real)
+        return cur
+
+    def around(self, rel: str, item: str) -> str:
+        """The file's full path when it came with the item but one level off, else ''. Either the maker saved
+        "R_Characters/Runtime/Textures/x.jpg" for what is in Runtime/Textures, or the product's own
+        "Scenes/.../x.jpg" is in "<some folder>/Scenes/...", next to the item."""
+        m = _DEEPER.search(rel)
+        if m:
+            for root in self.roots:
+                got = self.locate(root, m.group(1))
+                if got:
+                    return got
+        home = next((r for r in sorted(self.roots, key=len, reverse=True)
+                     if os.path.normcase(item).startswith(os.path.normcase(r).rstrip("\\/") + os.sep)), "")
+        d = os.path.dirname(item)
+        while home and len(d) > len(home.rstrip("\\/")):
+            got = self.locate(d, rel)
+            if got:
+                return got
+            d = os.path.dirname(d)
         return ""
 
     def similar(self, rel: str) -> str:
@@ -114,6 +149,17 @@ class Resolver:
         if got is None:
             got = self._loose_dirs[d] = {loose_name(n): n for n in names.values()}
         return got
+
+    def items_in(self, d: str) -> list[dict]:
+        """The items that the .duf files of one folder load (bases.read_loader), read once."""
+        if d not in self._items:
+            from . import bases
+            try:
+                names = [n for n in os.listdir(d) if n.lower().endswith(".duf")][:60]
+            except OSError:
+                names = []
+            self._items[d] = [i for n in names for i in bases.read_loader(os.path.join(d, n))]
+        return self._items[d]
 
     def folder_exists(self, rel: str) -> bool:
         """Is the folder this file belongs in there at all?"""
@@ -258,6 +304,45 @@ def needs(missing: list[str]) -> list[dict]:
     return sorted(groups.values(), key=lambda g: (-len(g["files"]), g["product"].lower()))
 
 
+_UV = re.compile(r"(?i)^data/([^/]+)/.*/uv sets/(.+)$")
+_SHELVES = re.compile(r"(?i)^(people|props|clothing|wardrobe|hair|accessories|characters|anatomy|poses|footwear|"
+                      r"environments?|genesis.*)$")
+
+
+def _surfaces(path: str) -> set[str]:
+    """The surfaces a material preset is for."""
+    from . import dazfile
+    data = dazfile.load_json(path)
+    scene = data.get("scene") if isinstance(data, dict) else None
+    return {g for m in (scene or {}).get("materials") or [] for g in m.get("groups") or []}
+
+
+def renamed_uv(path: str, rel: str, resolver: Resolver) -> bool:
+    """True when a preset names a UV set by a folder its maker renamed later, and the item next to the
+    preset has that UV set under its new folder. "Hx Shorts 3 G8/Materials/01.duf" asks for
+    data/Humanxtextures/Hx Stretch Pants/.../default.dsf; the shorts bring it as data/Humanxtextures/
+    Hx Shorts 3 G8/.../default.dsf. No product holds the old one, so there is nothing to get.
+    The item has to be there, by the same maker, with the surfaces the preset is for."""
+    m = _UV.match(rel)
+    if not m:
+        return False
+    vendor, tail, want = m.group(1).lower(), m.group(2), None
+    d = os.path.dirname(path)
+    for _hop in range(5):
+        if not d or _SHELVES.match(os.path.basename(d)):
+            break
+        for item in resolver.items_in(d):
+            parts = item["dir"].strip("/").split("/")
+            if len(parts) < 3 or parts[1] != vendor or not resolver.exists("%s/UV Sets/%s" % ("/".join(parts), tail)):
+                continue
+            if want is None:
+                want = _surfaces(path)
+            if want and want <= set(item["surfaces"]):
+                return True
+        d = os.path.dirname(d)
+    return False
+
+
 def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     """{'refs': files needed, 'missing': [paths not found], 'needs': grouped by product}.
     ``parked`` (morphpacks.Parked): files in a parked morph pack are noted, not missing."""
@@ -279,17 +364,20 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     # nothing about the item, so it is noted but not counted as missing.
     studio = [r for r in absent if is_studio_file(r)]
     author = [r for r in absent if is_author_path(r)]
-    missing = [r for r in absent if not is_studio_file(r) and not is_author_path(r)]
+    renamed = [r for r in absent if renamed_uv(path, r, resolver)]
+    missing = [r for r in absent if not is_studio_file(r) and not is_author_path(r) and r not in renamed]
     groups = needs(missing) + list(held.values())
     for g in groups:
         if g["kind"] != PARKED:
-            found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.similar(f)] if p}
+            found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.around(f, path) or resolver.similar(f)] if p}
             if found:
                 g["found"] = found
             elif g["kind"] == "textures" and not any(resolver.folder_exists(f) for f in g["files"]):
                 g["no_folder"] = True
     if author:
         groups.append({"vendor": "", "product": "", "kind": AUTHOR, "files": author})
+    if renamed:
+        groups.append({"vendor": "", "product": "", "kind": RENAMED, "files": renamed})
     if studio:
         groups.append({"vendor": "", "product": "", "kind": STUDIO, "files": studio})
     if any(g["kind"] == "file" for g in groups):
@@ -306,7 +394,8 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
 STUDIO = "comes with DAZ Studio"
 PARKED = "parked morph pack"
 AUTHOR = "on the maker's computer"
-NOT_MISSING = (STUDIO, PARKED, AUTHOR)
+RENAMED = "renamed by the maker"
+NOT_MISSING = (STUDIO, PARKED, AUTHOR, RENAMED)
 
 
 def is_author_path(rel: str) -> bool:
@@ -326,12 +415,16 @@ def real_groups(groups) -> list:
 
 
 def studio_files(groups) -> list:
-    return [f for g in groups if g not in real_groups(groups) and g.get("kind") not in (PARKED, AUTHOR)
+    return [f for g in groups if g not in real_groups(groups) and g.get("kind") not in (PARKED, AUTHOR, RENAMED)
             for f in g["files"]]
 
 
 def author_files(groups) -> list:
     return [f for g in groups if g.get("kind") == AUTHOR for f in g["files"]]
+
+
+def renamed_files(groups) -> list:
+    return [f for g in groups if g.get("kind") == RENAMED for f in g["files"]]
 
 
 def parked_groups(groups) -> list:
@@ -357,6 +450,8 @@ def describe(group: dict) -> str:
         return "Comes with DAZ Studio, not checked (%d)" % n
     if group.get("kind") == AUTHOR:
         return "Files on the maker's own computer, not part of any product (%d)" % n
+    if group.get("kind") == RENAMED:
+        return "Old names of files the item has under a new name (%d)" % n
     if group.get("kind") == PARKED:
         return "Parked morph pack: %s by %s (%d files)" % (group["product"], group["vendor"], n)
     if group.get("kind") == "file":

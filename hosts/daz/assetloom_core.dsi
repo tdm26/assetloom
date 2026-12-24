@@ -687,7 +687,7 @@ function alSetInScene(set, looks, sel) {
 	if (!names.length) { names = set.nodes.length ? [set.nodes[0]] : []; }
 	var found = alNodesNamed(names, set.dirs, list), have = {};
 	if (!found.length && set.bases.length && !set.nodes.length) {
-		var byLabel = alNodeByLabel(set.bases[0].name);
+		var byLabel = alNodeByLabel(set.bases[0].own_name || set.bases[0].name);
 		if (byLabel) { return [[byLabel]]; }
 	}
 	for (i = 0; i < found.length; i++) { have["k" + alNodeKey(found[i].name)] = 1; }

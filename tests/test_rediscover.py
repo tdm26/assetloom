@@ -46,7 +46,7 @@ def lib(tmp_path, monkeypatch):
 
 
 def _row(idx, name):
-    return next(r for r in idx.search() if r.name == name)
+    return next(r for r in idx.search() if (r.meta.get("own_name") or r.name) == name)
 
 
 def test_scenes_that_use_an_item(lib, tmp_path):
@@ -125,7 +125,7 @@ def test_notes(lib):
     idx.set_tags(coat.id, "winter")
     idx.set_note(coat.id, "Clips at the elbow")
     for q in ("elbow", "note:clips", "has:note", "winter elbow", "tag:winter"):
-        assert [r.name for r in idx.search(q)] == ["Coat"], q
+        assert [r.name for r in idx.search(q)] == ["Coat Pack"], q
     assert idx.search("note:knee") == [] and idx.get(coat.id).tags == "winter"
     idx.set_tags(coat.id, "cold")                                          # changing tags keeps the note
     assert idx.search("elbow") and not idx.search("tag:winter")
@@ -150,7 +150,7 @@ def test_used_unused_and_shuffle(lib):
     idx, _ = lib
     hat = _row(idx, "Hat")
     idx.touch(hat.id)
-    assert [r.name for r in idx.search("used:1d")] == ["Hat"]
+    assert [r.name for r in idx.search("used:1d")] == ["Hat Pack"]
     assert "Hat" not in [r.name for r in idx.search("is:unused")] and len(idx.search("is:unused")) == 5
     a = [r.id for r in idx.search(sort="random", lazy=True)]
     assert a == [r.id for r in idx.search(sort="random")] and len(set(a)) == 6
@@ -187,7 +187,7 @@ def test_new_downloads(tmp_path):
 def test_catalog(lib, tmp_path):
     idx, _ = lib
     idx.set_adult([_row(idx, "Hat").id], True)
-    idx.conn.execute("UPDATE assets SET meta = json_set(meta, '$.product', 'A </script><b> & \"B\"') WHERE name='Coat'")
+    idx.conn.execute("UPDATE assets SET meta = json_set(meta, '$.product', 'A </script><b> & \"B\"') WHERE name='Coat Pack'")
     out = catalog.export(idx, str(tmp_path / "cat"))
     js = open(tmp_path / "cat/products.js", encoding="utf-8").read()
     rows = json.loads(js[len("window.PRODUCTS="):-1])
@@ -211,4 +211,4 @@ def test_damaged_file_does_not_stop_a_scan(tmp_path):
     (d / "Good.duf").write_bytes(whole)
     (d / "Half.duf").write_bytes(whole[:14])
     (d / "Bad.duf").write_bytes(whole[:12] + b"\xff" * 30)
-    assert sorted(a.name for a in scan_root(str(tmp_path / "DAZ"))) == ["Bad", "Good", "Half"]
+    assert sorted(a.name for a in scan_root(str(tmp_path / "DAZ"))) == ["Bad", "Coat Half", "Good"]

@@ -27,6 +27,7 @@ def job_asset(row) -> dict:
         "type": row.type,
         "subtype": row.subtype,
         "name": row.name,
+        "own_name": row.meta.get("own_name") or row.name,     # without the product in front: its name in a scene
         "primary": row.primary_path,
         "files": row.files,
         "maps": row.maps,

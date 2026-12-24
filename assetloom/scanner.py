@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 6
+SCAN_REV = 7
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -534,6 +534,41 @@ def name_made_for(out: list) -> None:
             a.meta["fits_name"] = item_names[fits][1]
 
 
+def _name_after_owner(out: list, root: str) -> None:
+    """"01" in "Hx Shorts 3 G8/Materials" is called "Hx Shorts 3 G8 01" (see naming.py)."""
+    from . import dazmeta, naming
+    below: dict[str, list[str]] = {}
+    tops: dict[str, str] = {}
+    known: dict[str, frozenset] = {}
+
+    def makers(top: str) -> frozenset:
+        """The folders in data/ carry the makers' names."""
+        if top not in known:
+            try:
+                known[top] = frozenset(n.lower() for n in os.listdir(os.path.join(top, "data")))
+            except OSError:
+                known[top] = frozenset()
+        return known[top]
+
+    taken = {(a.dir, a.name.lower()) for a in out}
+    for a in out:
+        if a.type not in ("daz", "poser"):
+            continue
+        if naming.names_a_figure(a.name) and not re.search(r"Preset|Image|Pose|Shader", a.subtype or ""):
+            continue
+        parts = below.get(a.dir)
+        if parts is None:
+            top = tops[a.dir] = dazmeta.daz_root_of(a.primary, root)
+            parts = below[a.dir] = [x for x in a.dir[len(top):].replace("\\", "/").split("/") if x]
+        name = naming.full_name(a.name, parts, a.meta.get("fits_name") or "",
+                                "" if a.meta.get("product_guess") else a.meta.get("product") or "",
+                                makers(tops[a.dir]) | makers(root), bool(re.search(r"Preset|Image|Pose|Shader", a.subtype or "")))
+        if name.lower() != a.name.lower():
+            if (a.dir, name.lower()) in taken:   # "Night Shorts" is there too, next to "Shorts"
+                name += " " + a.name
+            a.meta["own_name"], a.name = a.name, name
+
+
 def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
@@ -597,6 +632,7 @@ def scan_root(root: str, include_dsf: bool = False,
             for k, v in src.meta.items():
                 if k not in ("copy_of", "id", "item_id") and v and not a.meta.get(k):
                     a.meta[k] = v
+    _name_after_owner(out, root)
     # Models whose textures live in a "textures"/"maps" subfolder
     by_dir: dict[str, list[Asset]] = defaultdict(list)
     for a in out:

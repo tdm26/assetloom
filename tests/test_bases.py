@@ -64,12 +64,17 @@ def lib(tmp_path):
     return ix, missing.Resolver([str(root)]), root
 
 
+def stem(r):
+    """The file's own name: the shown name can have the product in front (see naming.py)."""
+    return os.path.splitext(os.path.basename(r.primary_path))[0]
+
+
 def rows(ix, *names):
-    return [next(r for r in ix.search() if r.name == n) for n in names]
+    return [next(r for r in ix.search() if stem(r) == n) for n in names]
 
 
 def names(g):
-    return [b.name for b in g.bases], [v.row.name for v in g.variations]
+    return [stem(b) for b in g.bases], [stem(v.row) for v in g.variations]
 
 
 def test_item_found_by_uv_set_and_by_surface(lib):
@@ -114,7 +119,7 @@ def test_colours_get_a_copy_each_and_opacity_goes_on_all(lib):
     g = bases.plan(ix, rows(ix, "0.25", "Panties Red"), res)[0][0]
     assert bases.alternatives(g.variations) == []
     g2 = bases.plan(ix, rows(ix, "Dress Red", "Dress Blue"), res)[0][0]
-    look = lambda s: [[x["asset"]["name"] for x in l] for l in s["looks"]]
+    look = lambda s: [[x["asset"]["own_name"] for x in l] for l in s["looks"]]
     assert look(bases.job_set(g, g.variations, True)) == [["Panties Red", "0.25"]]
     assert look(bases.job_set(g2, g2.variations, True)) == [["Dress Red"], ["Dress Blue"]]
     assert look(bases.job_set(g2, g2.variations, False)) == [["Dress Red", "Dress Blue"]]
@@ -142,7 +147,7 @@ def test_style_shared_by_two_figures_goes_on_its_own_version(lib):
     assert names(g8)[0] == ["Pants G8"] and names(g9)[0] == ["Pants G9"]
     look = bases.job_set(g9, g9.variations)["looks"][0][0]
     assert look["nodes"] == ["Pants G9_34"] and look["surfaces"] == ["Fabric"]
-    assert "Pants G8" in [o.name for o in g9.options]          # can still be picked in the window
+    assert "Pants G8" in [stem(o) for o in g9.options]          # can still be picked in the window
 
 
 def test_reading_in_a_helper_process(lib):
@@ -197,7 +202,7 @@ def test_job_file(lib, tmp_path):
     ix, res, _ = lib
     g = bases.plan(ix, rows(ix, "Dress Red"), res)[0][0]
     job = json.load(open(bases.send(g, g.variations, False, {}, str(tmp_path / "q"))))
-    assert job["action"] == "import_set" and job["asset"]["name"] == "Dress"
+    assert job["action"] == "import_set" and job["asset"]["own_name"] == "Dress"
     assert job["set"]["nodes"] == ["Dress_52"] and job["set"]["dirs"] == ["/data/v/night set/dress"]
 
 
@@ -219,7 +224,7 @@ def test_window_shows_and_returns_the_choice(lib, monkeypatch):
     assert "passion wish" in d.need.text().lower()
     chosen, loose = d.chosen()
     assert [names(g)[0] for g, _ in chosen] == [["Dress"]] and [r.name for r in loose] == ["Leather"]
-    next(c for _g, v, c in d._ticks if getattr(v, "row", v).name == "Dress Blue").setCheckState(0, Qt.Unchecked)
+    next(c for _g, v, c in d._ticks if stem(getattr(v, "row", v)) == "Dress Blue").setCheckState(0, Qt.Unchecked)
     assert d.b_send.text() == "Send 3 items to DAZ Studio" and not d.want_copies()
     app.processEvents()
 
@@ -250,7 +255,7 @@ def test_window_can_be_switched_off(lib, monkeypatch):
     transfer.confirm(win, rows(ix, "Dress Red"), res)
     assert len(shown) == 1 and win.settings["daz_transfer_window"] is False
     groups, _plain, _copies = transfer.confirm(win, rows(ix, "Dress Red"), res)       # ticked: not shown again
-    assert len(shown) == 1 and [b.name for b in groups[0][0].bases] == ["Dress"] and len(groups[0][1]) == 1
+    assert len(shown) == 1 and [stem(b) for b in groups[0][0].bases] == ["Dress"] and len(groups[0][1]) == 1
     transfer.confirm(win, rows(ix, "Dress Red", "Silk"), res)                         # not installed: shown
     assert shown[-1] == ["ready", "missing"]
 
@@ -266,4 +271,4 @@ def test_browser_list_names_the_item(tmp_path):
     services.rescan_library(ix, ix.add_library(str(root), "L", "daz"))
     d = json.load(open(services.export_daz_index(ix, str(tmp_path / "i.json"), str(tmp_path / "t"))))
     got = [(d["rows"][int(i)], d["rows"][x["base"]], x["made_for"]) for i, x in d["extra"].items() if "base" in x]
-    assert got and all(base[0] == made for _row, base, made in got)
+    assert got and all(base[0].endswith(made) for _row, base, made in got)
