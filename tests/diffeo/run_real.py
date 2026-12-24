@@ -114,6 +114,11 @@ rig.pose.bones["spine1"].rotation_euler.x += 0.3
 C.view_layer.update()
 assert dt._moved(before, dt._mesh_positions(old, C)) > 0
 rig.pose.bones["spine1"].rotation_euler.x -= 0.3
+assert dt._made_for([old, rig])[0] == "OldFemale"
+nameless = bpy.data.objects.new("Nameless", None)                  # its file doesn't say it, its folder does
+nameless[dt.LOOK] = '[["E:\\\\Lib\\\\People\\\\Genesis 8.1 Male\\\\Clothing\\\\Shirt.duf", null]]'
+assert dt._made_for([nameless]) == ("Genesis8Male", set())
+bpy.data.objects.remove(nameless)
 bpy.data.objects.remove(old)
 
 
