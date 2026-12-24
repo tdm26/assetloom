@@ -1,5 +1,5 @@
 """Come back the way the window was left: search, filters, sorting, folder, open branches, the item looked at,
-the place in the list, and the window's own size and layout. Kept in ``<home>/view.json``."""
+the place in the list, the Online page's search, and the window's own size and layout. Kept in ``<home>/view.json``."""
 from __future__ import annotations
 
 import base64
@@ -24,15 +24,15 @@ def _tuples(x):
     return tuple(_tuples(v) for v in x) if isinstance(x, list) else x
 
 
-ADDED = "added:1h"
+ADDED, HIDDEN = "added:1h", "is:hidden"
 
 
 def showing_added(win) -> bool:
-    return win.filter.get("extra") == ADDED and not win.search.text().strip()
+    return win.filter.get("extra") in (ADDED, HIDDEN) and not win.search.text().strip()
 
 
-def show_added(win) -> None:
-    """The newest items, whatever is filtered or searched now. That view is kept: "Back" brings it
+def show_added(win, what: str = ADDED) -> None:
+    """The newest items (or the ones removed from the view), whatever is filtered or searched now. That view is kept: "Back" brings it
     back, and it is also the one a restart brings back."""
     if not showing_added(win):
         win._before_added = capture(win)
@@ -49,7 +49,7 @@ def show_added(win) -> None:
     finally:
         for w in quiet:
             w.blockSignals(False)
-    win.filter = dict(win._blank_filter(), extra=ADDED)
+    win.filter = dict(win._blank_filter(), extra=what)
     win.show_page(0)
     win.refresh()
     win.view.verticalScrollBar().setValue(0)
@@ -63,10 +63,15 @@ def leave_added(win) -> None:
     go_back(win, state)
 
 
+def _online(win) -> dict:
+    page = getattr(win, "online_win", None)
+    return page.state() if page is not None else getattr(win, "_online_view", {})
+
+
 def capture(win) -> dict:
     before = getattr(win, "_before_added", None)
     if before and showing_added(win):
-        return before
+        return dict(before, online=_online(win))
     sel = win.tree.selectedItems()
     return {
         "search": win.search.text(), "folder_search": win.folder_search.text(),
@@ -76,6 +81,7 @@ def capture(win) -> dict:
         "current": win.current.id if win.current is not None else None,
         "top": _top_row(win),
         "page": win.stack.currentIndex(), "split": win.split.sizes(),
+        "online": _online(win),
         "geometry": base64.b64encode(bytes(win.saveGeometry())).decode("ascii"),
     }
 
@@ -106,6 +112,8 @@ def restore(win, state: dict) -> None:
     if not state:
         return
     try:
+        if isinstance(state.get("online"), dict):
+            win._online_view = state["online"]
         if state.get("geometry"):
             win.restoreGeometry(QByteArray(base64.b64decode(state["geometry"])))
         sizes = state.get("split") or []

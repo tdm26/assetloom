@@ -37,7 +37,7 @@ class OnlineWindow(QDialog):
     "" / "blender" / "daz" so the main window can rescan and send."""
     downloaded = Signal(str, str)
 
-    def __init__(self, settings: dict, parent=None):
+    def __init__(self, settings: dict, parent=None, state: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("Online libraries")
         self.resize(1100, 720)
@@ -123,13 +123,25 @@ class OnlineWindow(QDialog):
         lay.addWidget(split, 1)
         lay.addWidget(self.status)
         self._select(None, None)
-        self._source_changed()
+        self._come_back(state or {})
+
+    def state(self) -> dict:
+        """What is looked for, to come back to after a restart."""
+        return {"source": self.source.currentData(), "type": self.type.currentData(), "query": self.query.text()}
+
+    def _come_back(self, state: dict):
+        self.query.setText(str(state.get("query") or ""))
+        for combo, val in ((self.source, state.get("source")), (self.type, state.get("type"))):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(max(0, combo.findData(val)))
+            combo.blockSignals(False)
+        self._source_changed(open_site=False)
 
     # ---------------------------------------------------------- search
     def _src(self):
         return online.SOURCES.get(self.source.currentData())
 
-    def _source_changed(self):
+    def _source_changed(self, _index=0, open_site=True):
         key = self.source.currentData()
         credits = {
             "polyhaven": '<a style="color:#d9822b" href="https://polyhaven.com">Powered by Poly Haven</a>'
@@ -140,14 +152,14 @@ class OnlineWindow(QDialog):
                         "add your Poliigon downloads folder as a library to browse what you own.",
         }
         self.credit.setText(credits[key])
-        self.search()
+        self.search(open_site=open_site)
 
-    def search(self):
+    def search(self, _index=0, open_site=True):
         key = self.source.currentData()
         if key == "poliigon":
             self.grid.clear()
             self.status.setText("Poliigon opens in your web browser.")
-            if self.query.text().strip():
+            if open_site and self.query.text().strip():
                 QDesktopServices.openUrl(QUrl(online.Poliigon.search_url(self.query.text().strip(),
                                                                          self.type.currentData())))
             return

@@ -141,4 +141,5 @@ def saved_scenes(index) -> list[tuple[str, str]]:
     """(name, path) of the scenes in the library, newest first."""
     return [(r[0], r[1]) for r in index.conn.execute(
         "SELECT name, primary_path FROM assets WHERE type='daz' AND subtype='Scene' "
-        "AND id NOT IN (SELECT asset_id FROM asset_copies) ORDER BY mtime DESC LIMIT 500")]
+        "AND id NOT IN (SELECT asset_id FROM asset_copies) "
+        "AND id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) ORDER BY mtime DESC LIMIT 500")]

@@ -406,23 +406,32 @@ def stored(index, asset_id: str):
     return {"n": r[0], "refs": r[1], "needs": json.loads(r[2] or "[]"), "mtime": r[3]}
 
 
+# Items the user took off the list, or hid from the library, count for nothing below.
+_OFF = "(SELECT asset_id FROM user_data WHERE miss_ok = 1 UNION SELECT asset_id FROM user_data WHERE hidden = 1)"
+
+
 def missing_ids(index) -> set:
     ensure_table(index)
-    return {r[0] for r in index.conn.execute("SELECT asset_id FROM missing_files WHERE n > 0")}
+    return {r[0] for r in index.conn.execute("SELECT asset_id FROM missing_files WHERE n > 0")} - off_ids(index)
+
+
+def off_ids(index) -> set:
+    return index.marked_ids("miss_ok") | index.marked_ids("hidden")
 
 
 def counts(index) -> tuple[int, int]:
     """(items checked, items with missing files)."""
     ensure_table(index)
     r = index.conn.execute("SELECT COUNT(*), COALESCE(SUM(n > 0), 0) FROM missing_files").fetchone()
-    return r[0], r[1]
+    off = index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND asset_id IN " + _OFF).fetchone()[0]
+    return r[0], r[1] - off
 
 
 def outdated(index) -> int:
     """Items flagged under older rules that still wait for a new check. Most of them turn out fine."""
     ensure_table(index)
-    return index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND COALESCE(rev, 0) < ?",
-                              (RULES_REV,)).fetchone()[0]
+    return index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND COALESCE(rev, 0) < ? "
+                              "AND asset_id NOT IN " + _OFF, (RULES_REV,)).fetchone()[0]
 
 
 def unchecked(index, ids=None) -> list[tuple[str, str]]:
@@ -495,15 +504,15 @@ def readme_page(lead: dict) -> str:
 
 
 def wanted_products(index, limit: int = 200) -> list[dict]:
-    """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items'}.
+    """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}.
     Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
     outdated()): they sent people shopping for products they already have."""
     ensure_table(index)
     tally: dict[tuple, dict] = {}
     cache: dict = {}
-    for js, meta in index.conn.execute(
-            "SELECT m.needs, a.meta FROM missing_files m JOIN assets a ON a.id = m.asset_id "
-            "WHERE m.n > 0 AND m.rev >= ?", (RULES_REV,)).fetchall():
+    for js, meta, aid in index.conn.execute(
+            "SELECT m.needs, a.meta, a.id FROM missing_files m JOIN assets a ON a.id = m.asset_id "
+            "WHERE m.n > 0 AND m.rev >= ? AND m.asset_id NOT IN " + _OFF, (RULES_REV,)).fetchall():
         seen, meta = set(), json.loads(meta or "{}")
         for g in real_groups(json.loads(js or "[]")):
             if len(g.get("found") or ()) == len(g["files"]):
@@ -519,14 +528,16 @@ def wanted_products(index, limit: int = 200) -> list[dict]:
             key = (e["name"].lower(), e["vendor"].lower())
             if key not in seen:
                 seen.add(key)
-                tally.setdefault(key, dict(e, items=0))["items"] += 1
+                got = tally.setdefault(key, dict(e, items=0, ids=[]))
+                got["items"] += 1
+                got["ids"].append(aid)
     return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
 
 
 def missing_paths(index) -> set[str]:
     """Every file some checked item needs and does not find, as a library path in lower case."""
     ensure_table(index)
-    return {f.lower() for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0")
+    return {f.lower() for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND asset_id NOT IN " + _OFF)
             for g in real_groups(json.loads(js or "[]")) for f in g["files"]}
 
 
@@ -534,7 +545,8 @@ def misplaced_files(index) -> tuple[int, dict[str, str]]:
     """(items that need them, {library path: where the file is now}) over all flagged items."""
     ensure_table(index)
     items, files = 0, {}
-    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND needs LIKE '%\"found\"%'"):
+    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND needs LIKE '%\"found\"%' "
+                                 "AND asset_id NOT IN " + _OFF):
         items += 1
         for g in json.loads(js):
             files.update(g.get("found") or {})

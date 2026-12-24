@@ -42,6 +42,9 @@ def snapshot(index) -> dict:
             d["rating"] = u["rating"]
         if u["adult"] is not None:
             d["adult"] = bool(u["adult"])
+        for mark in ("miss_ok", "hidden"):
+            if u[mark]:
+                d[mark] = True
         if u["last_used"]:
             d["used"] = u["last_used"]
         if d:
@@ -149,7 +152,7 @@ def restore(index, state: dict, replace: bool = False) -> dict:
         tags += [("", a) for a, u in now.items() if u["tags"] and a not in known]
         notes += [("", a) for a, u in now.items() if u["note"] and a not in known]
         with index.conn:
-            index.conn.execute("UPDATE user_data SET favorite=0, rating=0, adult=NULL")
+            index.conn.execute("UPDATE user_data SET favorite=0, rating=0, adult=NULL, miss_ok=0, hidden=0")
             index.conn.execute("DELETE FROM collections")
             index.conn.execute("DELETE FROM saved_searches")
     for aid, d in known.items():
@@ -171,12 +174,14 @@ def restore(index, state: dict, replace: bool = False) -> dict:
         if not replace and u and u["note"]:
             note = u["note"]
         notes.append((note, aid))
-        rows.append((int(fav), int(rating), None if adult is None else int(adult), used, aid))
+        marks = [int(bool(d.get(m)) or (not replace and bool(u and u[m]))) for m in ("miss_ok", "hidden")]
+        rows.append((int(fav), int(rating), None if adult is None else int(adult), used, *marks, aid))
     with index.conn:
         for r in rows:
             index._ensure_user(r[-1])
         index.conn.executemany(
-            "UPDATE user_data SET favorite=?, rating=?, adult=?, last_used=? WHERE asset_id=?", rows)
+            "UPDATE user_data SET favorite=?, rating=?, adult=?, last_used=?, miss_ok=?, hidden=? "
+            "WHERE asset_id=?", rows)
     index.set_many_tags(tags)
     for note, aid in notes:
         index.set_note(aid, note)

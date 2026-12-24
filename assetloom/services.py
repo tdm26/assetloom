@@ -126,7 +126,7 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
            "COALESCE(json_extract(a.meta, '$.fits_name'), json_extract(a.meta, '$.fits_item')), "
            "u.favorite, u.rating, u.tags, json_extract(a.meta, '$.item_id'), "
            "json_extract(a.meta, '$.fits_item') FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-           "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+           "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) AND COALESCE(u.hidden, 0) = 0 "
            "ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
     for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
          fits, fav, rating, tags, item_id, fits_item) in index.conn.execute(sql):

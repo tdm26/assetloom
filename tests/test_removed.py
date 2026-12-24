@@ -1,0 +1,177 @@
+"""Items taken out of the view, or off the missing files, stay away until they are brought back."""
+import json
+import os
+import subprocess
+import sys
+
+from assetloom import backup, missing
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def make(tmp_path, n=4):
+    root = tmp_path / "lib"
+    d = root / "People" / "Genesis 9" / "Clothing" / "V" / "Dress"
+    d.mkdir(parents=True)
+    (root / "data").mkdir()
+    for i in range(n):
+        (d / ("Dress %d.duf" % i)).write_text(json.dumps({
+            "asset_info": {"type": "wearable"},
+            "scene": {"nodes": [{"url": "/data/V/Gone/gone.dsf#a"}]}}))
+    ix = Index(str(tmp_path / "db.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    check(ix, root)
+    return ix, lib, root, {r.name: r.id for r in ix.search()}
+
+
+def check(ix, root):
+    res = missing.Resolver([str(root)])
+    missing.store(ix, [(a, missing.check_file(p, res), os.path.getmtime(p))
+                       for a, p in ix.conn.execute("SELECT id, primary_path FROM assets").fetchall()])
+
+
+def everywhere(ix, lib):
+    """Every place an item can turn up in: the ids each of them shows."""
+    from assetloom.ui.main_window import group_products_fast, products_of_everything
+    rows = ix.search(lazy=True)
+    first = rows[0]
+    out = {"all": set(rows.ids), "full rows": {r.id for r in ix.search()},
+           "words": set(ix.search("dress", lazy=True).ids), "type": set(ix.search(types=["daz"], lazy=True).ids),
+           "added": set(ix.search(lazy=True, sort="added").ids), "18+": set(ix.search(lazy=True, adult="hide").ids),
+           "missing": set(ix.search(missing="only", lazy=True).ids),
+           "related": {r.id for r in ix.related(first)} | {first.id},
+           "cards": {i for c in products_of_everything(ix, rows.ids) for i in c.meta["item_ids"]},
+           "some cards": {i for c in group_products_fast(ix, rows.ids) for i in c.meta["item_ids"]}}
+    assert ix.counts() == {"daz": len(rows)} and sum(ix.dir_counts(lib).values()) == len(rows)
+    assert sum(n for _s, n in ix.subtypes("daz")) == len(rows)
+    return out
+
+
+def test_a_removed_item_is_in_no_result(tmp_path):
+    ix, lib, root, ids = make(tmp_path)
+    every = set(ids.values())
+    assert all(v == every for v in everywhere(ix, lib).values())
+    gone = {ids["Dress 1"], ids["Dress 2"]}
+    ix.set_mark(gone, "hidden", True)
+    for where, got in everywhere(ix, lib).items():
+        assert got == every - gone, where
+    assert missing.missing_ids(ix) == every - gone and missing.counts(ix) == (4, 2)
+    assert [e["items"] for e in missing.wanted_products(ix)] == [2]
+    assert set(ix.search("is:hidden", lazy=True).ids) == gone
+    # a new scan, a new check and a restart leave it alone, and the files are untouched
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    check(ix, root)
+    ix = Index(str(tmp_path / "db.sqlite"))
+    assert everywhere(ix, lib)["all"] == every - gone and len(list(root.rglob("*.duf"))) == 4
+    ix.set_mark(gone, "hidden", False)
+    assert all(v == every for v in everywhere(ix, lib).values())
+
+
+def test_an_item_can_only_leave_the_missing_files(tmp_path):
+    ix, lib, root, ids = make(tmp_path)
+    one = ids["Dress 1"]
+    ix.set_mark([one], "miss_ok", True)
+    check(ix, root)
+    assert one not in missing.missing_ids(ix) and missing.counts(ix) == (4, 3)
+    assert one not in {r.id for r in ix.search(missing="only")} and len(ix.search()) == 4
+    assert [r.id for r in ix.search(missing="own")] == [r.id for r in ix.search(missing="complete")] == [one]
+    assert one not in missing.wanted_products(ix)[0]["ids"]
+    ix.set_mark([one], "miss_ok", False)
+    assert len(missing.missing_ids(ix)) == 4
+
+
+def test_marks_are_in_the_backup(tmp_path):
+    ix, _lib, _root, ids = make(tmp_path)
+    ix.set_mark([ids["Dress 1"]], "hidden", True)
+    ix.set_mark([ids["Dress 2"]], "miss_ok", True)
+    state = json.loads(json.dumps(backup.snapshot(ix)))
+    ix.set_mark(ids.values(), "hidden", False)
+    ix.set_mark(ids.values(), "miss_ok", False)
+    ix.set_mark([ids["Dress 3"]], "hidden", True)
+    backup.restore(ix, state)
+    assert ix.marked_ids("hidden") == {ids["Dress 1"], ids["Dress 3"]} and ix.marked_ids("miss_ok") == {ids["Dress 2"]}
+    backup.restore(ix, state, replace=True)
+    assert ix.marked_ids("hidden") == {ids["Dress 1"]}
+
+
+RUN = r'''
+import os, sys, time
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QTextBrowser
+from PySide6.QtCore import QUrl
+app = QApplication([])
+sys.path.insert(0, sys.argv[2])
+from test_removed import make
+from pathlib import Path
+from assetloom import config
+from assetloom.ui import main_window as M, viewstate
+config.ensure_dirs()
+ix, lib, root, ids = make(Path(sys.argv[1]))
+config.DB_PATH = str(Path(sys.argv[1]) / "db.sqlite")
+for n in ("sync_now", "resume_analyze", "refresh_daz_scripts", "_auto_fix", "_auto_backup", "check_updates",
+          "start_watching", "rescan_after_update", "start_analyze", "_check_missing_current", "_recheck_flagged"):
+    if hasattr(M.MainWindow, n):
+        setattr(M.MainWindow, n, lambda s, *a, **k: None)
+w = M.MainWindow()
+w.show()
+def wait(s=0.2):
+    end = time.time() + s
+    while time.time() < end:
+        app.processEvents(); time.sleep(0.005)
+def shown():
+    return sorted(w.model.index(i).data(Qt.UserRole).name for i in range(w.model.rowCount()))
+def labels(rows):
+    m = QMenu(); w._marks_menu(m, rows); return [a.text() for a in m.actions()]
+wait(0.5)
+w.missing_combo.setCurrentIndex(w.missing_combo.findData("only")); wait()
+assert len(shown()) == 4, shown()
+w.view.setCurrentIndex(w.model.index(0)); wait()
+name = w.current.name
+assert "assetloom:hide" in w.d_miss.text() and "assetloom:drop" in w.d_miss.text(), w.d_miss.text()
+assert labels([w.current]) == ["Remove from my view", "Only take off my missing files"]
+w._missing_link("assetloom:hide"); wait()
+assert name not in shown() and len(shown()) == 3
+w.missing_combo.setCurrentIndex(0); wait()
+assert name not in shown() and len(shown()) == 3
+w.show_hidden_items(); wait()
+assert shown() == [name] and "Removed from my view" in w.crumbs.text()
+rows = [w.model.index(0).data(Qt.UserRole)]
+assert labels(rows)[0] == "Bring back to my view"
+w.hide_rows(rows, False); wait()
+assert shown() == [] and "Nothing is removed" in w.empty_label.text()
+w._empty_link("back"); wait(0.5)
+assert len(shown()) == 4
+# only off the missing files, and back
+w.view.setCurrentIndex(w.model.index(1)); wait()
+w._missing_link("assetloom:drop"); wait()
+assert len(shown()) == 4 and w.current.id not in w.model.missing_ids and "putback" in w.d_miss.text()
+w._missing_batch([(w.current.id, {"missing": ["/data/V/Gone/gone.dsf"], "refs": 1,
+                    "needs": M.missing.stored(ix, w.current.id)["needs"]}, 1)]); wait()
+assert w.current.id not in w.model.missing_ids
+w._missing_link("assetloom:putback"); wait()
+assert w.current.id in w.model.missing_ids
+# all items of one product at once, from "What do I need to get?"
+opened = []
+def run(dlg):
+    tb = dlg.findChild(QTextBrowser)
+    opened.append(tb.toPlainText())
+    if len(opened) == 1:
+        tb.anchorClicked.emit(QUrl("assetloom:hide:0"))
+QDialog.exec = run
+w.show_wanted_products(); wait()
+assert len(opened) == 2 and "Remove from my view" in opened[0] and "Nothing is missing" in opened[1], opened
+assert shown() == []
+w.close()
+print("DONE")
+'''
+
+
+def test_the_window(tmp_path):
+    env = dict(os.environ, ASSETLOOM_HOME=str(tmp_path / "home"), QT_QPA_PLATFORM="offscreen", PYTHONPATH=ROOT,
+               HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    r = subprocess.run([sys.executable, "-c", RUN, str(tmp_path), os.path.join(ROOT, "tests")], env=env, cwd=ROOT,
+                       capture_output=True, text=True, timeout=90)
+    assert "DONE" in r.stdout, r.stderr[-3000:]

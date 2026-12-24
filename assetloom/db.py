@@ -222,6 +222,9 @@ class Index:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
+        # SQLite keeps only 2 MB in memory unless told otherwise; a big library's lists are read again
+        # and again, and from the drive that takes a second
+        self.conn.execute("PRAGMA cache_size=-65536")
         # without a limit the write-ahead file only ever grows (it reached 700 MB on a
         # 480,000-item library), which slows every read
         self.conn.execute("PRAGMA journal_size_limit=%d" % (64 * 1024 * 1024))
@@ -248,6 +251,11 @@ class Index:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN note TEXT DEFAULT ''")
         if "adult" not in cols:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN adult INTEGER")
+        # 0.10.25: items the user took off the missing files, and items hidden from the library
+        for mark in ("miss_ok", "hidden"):
+            if mark not in cols:
+                self.conn.execute("ALTER TABLE user_data ADD COLUMN %s INTEGER DEFAULT 0" % mark)
+            self.conn.execute("CREATE INDEX IF NOT EXISTS ix_user_%s ON user_data(asset_id) WHERE %s = 1" % (mark, mark))
         # asked for each time the list is filled: without this, every item of the library is read for it
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_adult ON assets(id) WHERE adult = 1")
         self.conn.commit()
@@ -468,6 +476,23 @@ class Index:
                 self.conn.execute("UPDATE user_data SET adult=? WHERE asset_id=?",
                                   (None if adult is None else int(bool(adult)), aid))
 
+    def set_mark(self, asset_ids, mark: str, on: bool) -> None:
+        """"miss_ok": the user says nothing is missing. "hidden": kept out of the library view."""
+        if mark not in ("miss_ok", "hidden"):
+            raise ValueError(mark)
+        with self.conn:
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % mark, (int(on), aid))
+            if mark == "hidden":            # product cards without the items hidden before
+                self.conn.execute("DELETE FROM count_cache WHERE key LIKE 'cards-%'")
+
+    def marked_ids(self, mark: str) -> set:
+        """Items with a mark of set_mark()."""
+        if mark not in ("miss_ok", "hidden"):
+            raise ValueError(mark)
+        return {r[0] for r in self.conn.execute("SELECT asset_id FROM user_data WHERE %s = 1" % mark)}
+
     def adult_ids(self) -> set:
         """Ids of all adult items (the app's guess, overruled by the user's own marks)."""
         ids = {r[0] for r in self.conn.execute("SELECT id FROM assets WHERE adult = 1")}
@@ -512,12 +537,14 @@ class Index:
                works_with: str | None = None, figure: str | None = None,
                lazy: bool = False, hide_copies: bool = False,
                adult: str | None = None, picture_fix: str | None = None,
-               missing: str | None = None) -> list[Row]:
+               missing: str | None = None, with_hidden: bool = False) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py).
 
         ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
         that are looked at, which keeps a 250,000-item library instant to browse."""
         q = parse_query(text)
+        # taken out at the end, so the sorted list of the whole library stays usable
+        hidden = set() if with_hidden or q.hidden else self.marked_ids("hidden")
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
@@ -607,9 +634,15 @@ class Index:
         if collection_id:
             where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
             args.append(collection_id)
-        if missing in ("only", "complete"):     # checked DAZ items with / without missing files
-            where.append("a.id IN (SELECT asset_id FROM missing_files WHERE n %s 0)"
-                         % (">" if missing == "only" else "="))
+        own = "(SELECT asset_id FROM user_data WHERE miss_ok = 1)"
+        if missing == "only":                   # checked DAZ items with / without missing files
+            where.append("a.id IN (SELECT asset_id FROM missing_files WHERE n > 0) AND a.id NOT IN " + own)
+        elif missing == "complete":
+            where.append("(a.id IN (SELECT asset_id FROM missing_files WHERE n = 0) OR a.id IN %s)" % own)
+        elif missing == "own":                  # taken off the missing files by the user
+            where.append("a.id IN " + own)
+        if q.hidden:
+            where.append("a.id IN (SELECT asset_id FROM user_data WHERE hidden = 1)")
         if picture_fix:        # "open": still to do or failed, "done": has a fixed picture
             where.append("a.id IN (SELECT asset_id FROM picture_fixes WHERE state %s 'done')"
                          % ("=" if picture_fix == "done" else "<>"))
@@ -697,12 +730,15 @@ class Index:
                     "SELECT COUNT(*), COALESCE(SUM(adult), 0), COALESCE(SUM(rowid * (adult + 1)), 0) "
                     "FROM user_data WHERE adult IS NOT NULL").fetchone()))
             if plain:
-                rows = LazyRows(self, self._cached(key, run))
+                ids = self._cached(key, run)
+                rows = LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
                 rows.everything = not by_adult
                 return rows
             ids = self._in_known_order(sort, where, args[:-1], limit)
-            return LazyRows(self, run() if ids is None else ids)
-        return [self._row(r) for r in self.conn.execute(" ".join(sql), args)]
+            if ids is None:
+                ids = run()
+            return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
+        return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
 
     def _in_known_order(self, sort: str, where: list, args: list, limit: int) -> list[str] | None:
         """A filtered list, put in order by a list of the whole library that is known already:
@@ -714,7 +750,7 @@ class Index:
         full = self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
         if full is None and sort == "added" and not self._stamp_now:
             # putting everything in order by date and name takes far longer than by name alone
-            full = self.search(lazy=True, hide_copies=self.hide_copies).ids
+            full = self.search(lazy=True, hide_copies=self.hide_copies, with_hidden=True).ids
         if full is None:
             return None
         if where:
@@ -828,6 +864,19 @@ class Index:
             out[tuple(r)[:n] if n > 1 else r[0]] = r[n]
         return out
 
+    def _less_hidden(self, rows, exprs: str, where: str = "", args: tuple = (), n: int = 1) -> list:
+        """[(value..., count)] without the items the user hid. Those few are looked up each time, so
+        hiding one does not mean counting the whole library again."""
+        if self.conn.execute("SELECT 1 FROM user_data WHERE hidden = 1 LIMIT 1").fetchone() is None:
+            return rows
+        off = {tuple(x)[:n]: x[n] for x in self.conn.execute(
+            # CROSS JOIN: SQLite starts at the few hidden items, not at all items of a type
+            "SELECT %s, COUNT(*) FROM (SELECT asset_id AS hid FROM user_data WHERE hidden = 1) "
+            "CROSS JOIN assets ON id = hid WHERE 1 %s %s "
+            "GROUP BY %s" % (exprs, "AND id NOT IN (SELECT asset_id FROM asset_copies)" if self.hide_copies else "",
+                             where, ",".join(str(i + 1) for i in range(n))), args)}
+        return [y for x in rows for y in [(*x[:n], x[n] - off.get(tuple(x[:n]), 0))] if y[n] > 0]
+
     # ------------------------------------------------------------ cached sidebar counts
     # On a 480,000-item library the sidebar's counts take 10-20 seconds to work out.
     # They only change when a scan writes something, so they are kept (also across
@@ -887,7 +936,7 @@ class Index:
             self.hide_copies = keep
 
     def counts(self) -> dict[str, int]:
-        return self._cached("counts", lambda: self._counts())
+        return dict(self._less_hidden(list(self._cached("counts", lambda: self._counts()).items()), "type"))
 
     def _counts(self) -> dict[str, int]:
         cp = self._copies("type")
@@ -895,7 +944,8 @@ class Index:
                 for r in self.conn.execute("SELECT type, COUNT(*) FROM assets GROUP BY type")}
 
     def subtypes(self, type_: str) -> list[tuple[str, int]]:
-        return self._cached("subtypes|%s" % type_, lambda: self._subtypes(type_))
+        return self._less_hidden(self._cached("subtypes|%s" % type_, lambda: self._subtypes(type_)), "subtype",
+                                 "AND type=?", (type_,))
 
     def _subtypes(self, type_: str) -> list[tuple[str, int]]:
         cp = self._copies("subtype", "AND type=?", (type_,))
@@ -905,7 +955,12 @@ class Index:
         return [x for x in rows if x[1] > 0]
 
     def category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
-        return self._cached("catdet|%s" % type_, lambda: self._category_details(type_))
+        got = self._cached("catdet|%s" % type_, lambda: self._category_details(type_))
+        out: dict[str, list[tuple[str, int]]] = {}
+        for sub, cat, n in self._less_hidden([(s, c, n) for s, v in got.items() for c, n in v],
+                                             "subtype, json_extract(meta, '$.category')", "AND type=?", (type_,), n=2):
+            out.setdefault(sub, []).append((cat, n))
+        return out
 
     def _category_details(self, type_: str) -> dict[str, list[tuple[str, int]]]:
         """DAZ product categories under each subtype: {'Wardrobe': [('Wardrobe/Outerwear', 12)]}."""
@@ -1018,7 +1073,7 @@ class Index:
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
 
     def smart_paths(self) -> list[tuple[str, int]]:
-        return self._cached("smart", lambda: self._smart_paths())
+        return self._less_hidden(self._cached("smart", lambda: self._smart_paths()), "json_extract(meta, '$.smart')")
 
     def _smart_paths(self) -> list[tuple[str, int]]:
         """Smart Content category paths ('Wardrobe/Shirts') with item counts."""
@@ -1039,7 +1094,7 @@ class Index:
                 ids += [r[0] for r in self.conn.execute(
                     "SELECT id FROM assets WHERE json_extract(meta, '$.%s') = ? AND id != ? "
                     "ORDER BY subtype, name COLLATE NOCASE LIMIT ?" % other, (v, row.id, limit))]
-        seen: set[str] = set()
+        seen: set[str] = self.marked_ids("hidden")
         ids = [i for i in ids if not (i in seen or seen.add(i))][:limit]
         return self.get_many(ids)
 
@@ -1048,7 +1103,8 @@ class Index:
                                  "ON a.id = c.asset_id").fetchone()[0]
 
     def daz_groups(self, key: str) -> list[tuple[str, int]]:
-        return self._cached("groups|%s" % key, lambda: self._daz_groups(key))
+        return self._less_hidden(self._cached("groups|%s" % key, lambda: self._daz_groups(key)),
+                                 "json_extract(meta, '$.%s')" % key)
 
     def _daz_groups(self, key: str) -> list[tuple[str, int]]:
         """Counts of DAZ items by 'figure', 'product' or 'store'."""
@@ -1149,7 +1205,8 @@ class Index:
         return None if r is None or r[0] is None else bool(r[0])
 
     def dir_counts(self, library_id: int) -> dict[str, int]:
-        return self._cached("dirs|%s" % library_id, lambda: self._dir_counts(library_id))
+        return dict(self._less_hidden(list(self._cached(
+            "dirs|%s" % library_id, lambda: self._dir_counts(library_id)).items()), "dir", "AND library_id=?", (library_id,)))
 
     def _dir_counts(self, library_id: int) -> dict[str, int]:
         """Assets per folder of a library (only direct children; the UI sums up)."""
@@ -1172,7 +1229,7 @@ class Index:
         if prod:     # DAZ: everything else in the same product comes next
             for r in self.conn.execute(
                     "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
-                    "ON u.asset_id=a.id WHERE a.id != ? AND json_extract(a.meta, '$.product') = ? "
+                    "ON u.asset_id=a.id WHERE a.id != ? AND COALESCE(u.hidden, 0) = 0 AND json_extract(a.meta, '$.product') = ? "
                     "ORDER BY a.subtype, a.name LIMIT ?", (row.id, prod, limit)):
                 if all(x.id != r["id"] for x in out):
                     out.append(self._row(r))
@@ -1181,7 +1238,7 @@ class Index:
         seen = {x.id for x in out}
         for r in self.conn.execute(
                 "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
-                "ON u.asset_id=a.id WHERE a.id != ? AND (a.name LIKE ? OR a.dir = ?) "
+                "ON u.asset_id=a.id WHERE a.id != ? AND COALESCE(u.hidden, 0) = 0 AND (a.name LIKE ? OR a.dir = ?) "
                 "ORDER BY (a.dir = ?) DESC, a.name LIMIT ?",
                 (row.id, stem + "%", row.dir, row.dir, limit * 4)):
             rr = self._row(r)
