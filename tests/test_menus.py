@@ -12,6 +12,7 @@ app = QApplication([])
 from assetloom.db import Row
 from assetloom.ui.main_window import MainWindow, apply_theme
 apply_theme(app)
+MainWindow.first_run = lambda s: None       # the welcome window would wait for a click
 w = MainWindow()
 
 def leaves(menu):

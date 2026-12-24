@@ -16,6 +16,7 @@ root = sys.argv[1]
 config.ensure_dirs()
 app = QApplication([])
 from assetloom.ui.main_window import MainWindow
+MainWindow.first_run = lambda s: None       # the welcome window would wait for a click
 w = MainWindow()
 lib = w.index.add_library(root)
 w.index.replace_library_assets(lib, scan_root(root))

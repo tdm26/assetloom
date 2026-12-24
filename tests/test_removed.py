@@ -126,6 +126,7 @@ for n in ("sync_now", "resume_analyze", "refresh_daz_scripts", "_auto_fix", "_au
           "start_watching", "rescan_after_update", "start_analyze", "_check_missing_current", "_recheck_flagged"):
     if hasattr(M.MainWindow, n):
         setattr(M.MainWindow, n, lambda s, *a, **k: None)
+M.MainWindow.first_run = lambda s: None     # the welcome window would wait for a click
 w = M.MainWindow()
 w.show()
 def wait(s=0.2):
