@@ -985,7 +985,7 @@ class OwnedDialog(_Window):
 
 
 # ------------------------------------------------------------------ missing files in downloads the user keeps
-def _wanted_names() -> list[str]:
+def wanted_names() -> list[str]:
     index = Index(config.DB_PATH)
     try:
         return [e.get("full") or e["name"] for e in missing.wanted_products(index) if e["name"]]
@@ -1080,7 +1080,7 @@ class SavedDialog(_Window):
             conn = saved.open_db()
             try:
                 got = saved.scan(conn, dirs, lambda i, n: task.sig.progress.emit(i, n), lambda: task.stop) if scan else {}
-                return got, saved.with_files(conn, wanted), saved.with_names(conn, _wanted_names()), len(wanted)
+                return got, saved.with_files(conn, wanted), saved.with_names(conn, wanted_names()), len(wanted)
             finally:
                 conn.close()
         self.info.setText("Looking through your downloads. The first time can take a while; you can close this window, "

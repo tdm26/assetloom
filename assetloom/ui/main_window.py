@@ -6714,6 +6714,8 @@ class MainWindow(QMainWindow):
         from .tidy import in_use
         used = in_use(QApplication.applicationState() == Qt.ApplicationActive)
         self._idle_minutes = 0 if used else self._idle_minutes + 1
+        if used:
+            self.stop_saved_look()               # it goes on when nobody uses AssetLoom
         new = updates.version_on_disk()
         if not new:
             if self._idle_minutes >= self.RESTART_AFTER:
@@ -6745,8 +6747,9 @@ class MainWindow(QMainWindow):
         if not dirs or self.busy_with(left_open=True):
             return
         from .tools import _Task
+        from .workflow import wanted_names
         wanted = self.missing_file_paths()
-        self.saved_task = t = _Task(lambda task: saved.look(dirs, wanted, lambda: task.stop))
+        self.saved_task = t = _Task(lambda task: saved.look(dirs, wanted, lambda: task.stop, wanted_names))
         t.setAutoDelete(False)
         t.sig.done.connect(self._saved_looked)
         QThreadPool.globalInstance().start(t)
@@ -6754,12 +6757,12 @@ class MainWindow(QMainWindow):
     def _saved_looked(self, got):
         if isinstance(got, Exception):
             applog.log("saved downloads: %s" % got)
-            got = {"dirs": saved.folders(self.settings), "next": time.time() + 3600, "have": 0}
+            got = {"dirs": saved.folders(self.settings), "rev": saved.LOOK_REV, "next": time.time() + 3600, "have": 0}
         elif got["away"]:
             applog.log("saved downloads: can't reach %s" % ", ".join(got["away"]))
         n = got["have"]
         seen = (self.settings.get("saved_looked") or {}).get("have", 0)
-        self.settings["saved_looked"] = {k: got[k] for k in ("dirs", "next", "have")}
+        self.settings["saved_looked"] = {k: got[k] for k in ("dirs", "rev", "next", "have")}
         config.save(self.settings)
         if n > seen:
             self.saved_label.setText('<a style="color:#7c7" href="saved">Your saved downloads have %s missing file%s</a>' % (

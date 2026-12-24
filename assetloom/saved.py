@@ -5,7 +5,9 @@ Nothing in those folders is ever changed."""
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import zipfile
@@ -20,10 +22,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS packs (id INTEGER PRIMARY KEY, path TEXT UNIQUE, size INTEGER, mtime REAL, known INTEGER);
 CREATE TABLE IF NOT EXISTS files (low TEXT, pack INTEGER, PRIMARY KEY (low, pack)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS inner (pack INTEGER, name TEXT);
+CREATE TABLE IF NOT EXISTS opened (pack INTEGER PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS ix_files_pack ON files(pack);
 CREATE INDEX IF NOT EXISTS ix_inner_pack ON inner(pack);
 """
 _ONE = threading.Lock()
+LOOK_REV = 2              # raise it when look() finds more than before: it then looks at once, not the next day
 READERS = 4               # at once: a server answers slowly, but answers several
 
 
@@ -120,7 +124,7 @@ def _scan(conn, roots, progress, stopped) -> dict:
     old += [had[p][0] for p in todo if p in had]
     with conn:
         for i in old:
-            for table, col in (("files", "pack"), ("inner", "pack"), ("packs", "id")):
+            for table, col in (("files", "pack"), ("inner", "pack"), ("opened", "pack"), ("packs", "id")):
                 conn.execute("DELETE FROM %s WHERE %s = ?" % (table, col), (i,))
     read = 0
     with ThreadPoolExecutor(READERS) as pool:
@@ -147,21 +151,95 @@ def _scan(conn, roots, progress, stopped) -> dict:
 def due(settings: dict) -> list[str]:
     """The folders to look through now without being asked: once a day, and an hour after they could not be reached."""
     dirs, last = folders(settings), settings.get("saved_looked") or {}
-    if not settings.get("saved_auto", True) or (last.get("dirs") == dirs and time.time() < last.get("next", 0)):
+    if not settings.get("saved_auto", True) or (
+            last.get("dirs") == dirs and last.get("rev") == LOOK_REV and time.time() < last.get("next", 0)):
         return []
     return dirs
 
 
-def look(dirs, wanted: set[str], stopped=lambda: False) -> dict:
-    """scan(), and how many of the ``wanted`` files are in the saved downloads: {..., 'dirs', 'next', 'have'}."""
+def look(dirs, wanted: set[str], stopped=lambda: False, products=lambda: []) -> dict:
+    """scan(), and how many of the ``wanted`` files are in the saved downloads: {..., 'dirs', 'next', 'have'}.
+    ``products``: names of the missing ones, most needed first; see open_likely()."""
     conn = open_db()
     try:
         got = scan(conn, dirs, stopped=stopped)
+        if not stopped():
+            open_likely(conn, products(), stopped)
         have = sum(k for _p, k, _s in with_files(conn, wanted))
     finally:
         conn.close()
     wait = 0 if stopped() or got["unread"] else 3600 if got["away"] else 86400
-    return dict(got, dirs=dirs, next=time.time() + wait, have=have)
+    return dict(got, dirs=dirs, rev=LOOK_REV, next=time.time() + wait, have=have)
+
+
+def open_likely(conn: sqlite3.Connection, products: list[str], stopped=lambda: False) -> int:
+    """Most downloads are a zip in a rar, and what is in that zip shows only when the rar is unpacked. That is too
+    much for thousands of them, so only the ones whose name fits a missing product are, one after the other, in
+    AssetLoom's own folder, and deleted again there. Each only once. Returns how many."""
+    n, seen = 0, set()
+    for path, _product, size in likely(conn, products):
+        if stopped():
+            break
+        i, names = conn.execute("SELECT id FROM packs WHERE path = ?", (path,)).fetchone()[0], []
+        names = sorted(x for (x,) in conn.execute("SELECT name FROM inner WHERE pack = ?", (i,)))
+        if (size, *names) in seen or not os.path.isfile(path):
+            continue                                 # "Shirt (2).rar" is "Shirt.rar" once more
+        seen.add((size, *names))
+        rels = _unpacked(path, stopped)
+        if stopped() or (rels is None and not os.path.isfile(path)):      # the server went away
+            break
+        with conn:
+            conn.execute("INSERT OR IGNORE INTO opened VALUES (?)", (i,))
+            if rels is not None:
+                conn.executemany("INSERT OR IGNORE INTO files VALUES (?, ?)", ((f, i) for f in rels))
+                conn.execute("DELETE FROM inner WHERE pack = ?", (i,))
+        n += 1
+    if n:
+        applog.log("saved downloads: unpacked %d to see what is in them" % n)
+    return n
+
+
+def likely(conn: sqlite3.Connection, products: list[str], each: int = 6) -> list[tuple[str, str, int]]:
+    """with_names() without those opened before: per product the ones with the closest name, in order of need."""
+    from . import gone
+    done = {p for (p,) in conn.execute("SELECT p.path FROM packs p JOIN opened o ON o.pack = p.id")}
+    by: dict[str, list] = {}
+    for path, product, size in with_names(conn, products):
+        more = gone._core(zipinstall.pretty_name(os.path.basename(path))) - gone._core(product)
+        by.setdefault(product, []).append((len(more), size, path))
+    out = []
+    for product in dict.fromkeys(products):
+        out += [(path, product, size) for _more, size, path in sorted(by.get(product, ()))[:each] if path not in done]
+    return out
+
+
+def _unpacked(path: str, stopped) -> list[str] | None:
+    """The library paths in a download, and in the archives in it."""
+    base = os.path.join(config.HOME, "unpack")
+    temp = unpack.temp_dir()
+    rels: set[str] = set()
+    try:
+        if shutil.disk_usage(base).free < 4 * os.path.getsize(path) + (5 << 30):
+            return None
+        todo = [(path, 1)]
+        while todo:
+            p, depth = todo.pop()
+            dest = tempfile.mkdtemp(dir=temp)
+            if stopped() or unpack.unpack(p, dest, [], stopped):
+                return None
+            for d, _dirs, names in os.walk(dest):
+                for n in names:
+                    if n.lower().endswith(ARCHIVES):
+                        got, inner, ok = contents(os.path.join(d, n))
+                        rels.update(got)
+                        if inner and ok and depth < 4:
+                            todo.append((os.path.join(d, n), depth + 1))
+        return sorted(rels)
+    except OSError as exc:
+        applog.log("saved downloads: %s" % exc)
+        return None
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
 
 
 def with_files(conn: sqlite3.Connection, wanted: set[str]) -> list[tuple[str, int, int]]:

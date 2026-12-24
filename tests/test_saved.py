@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from assetloom import config, saved, zipinstall
+from assetloom import config, saved, unpack, zipinstall
 
 
 def _zip(path, files, how=zipfile.ZIP_DEFLATED):
@@ -23,6 +23,13 @@ def _packed(files):
     with zipfile.ZipFile(fh, "w") as z:
         for n in files:
             z.writestr(n, "x")
+    return fh.getvalue()
+
+
+def _packed_in(name, data):
+    fh = io.BytesIO()
+    with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(name, data)
     return fh.getvalue()
 
 
@@ -60,6 +67,60 @@ def test_what_is_in_them_is_read_once(server, tmp_path, monkeypatch):
     assert len(saved.with_files(conn, {"data/v/new/a.dsf"})) == 1
 
 
+def test_a_zip_in_a_zip_is_unpacked_when_its_name_fits(server, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setattr(config, "HOME", str(home))
+    home.mkdir()
+    dress = _packed(["data/V/Dress/a.dsf"])
+    _zip(server / "Scarlett Cocktail Dress.zip", {"in.zip": _packed_in("IM1.zip", dress)})
+    _zip(server / "Scarlett Cocktail Dress (2).zip", {"in.zip": _packed_in("IM1.zip", dress)})
+    _zip(server / "Other Thing.zip", {"in.zip": _packed_in("IM2.zip", _packed(["data/V/Other/a.dsf"]))})
+    opened, real = [], saved._unpacked
+    monkeypatch.setattr(saved, "_unpacked", lambda p, stopped: opened.append(os.path.basename(p)) or real(p, stopped))
+    want = {"data/v/dress/a.dsf", "data/v/other/a.dsf"}
+    names = lambda: ["Scarlett Cocktail Dress"]
+    before = sorted(os.listdir(server))
+
+    # stopped in the middle: nothing is written down, and it is tried again
+    calls = []
+    assert saved.look([str(server)], want, lambda: bool(calls), lambda: calls.append(1) or names())["next"] < 1e12
+    assert not opened
+
+    assert saved.look([str(server)], want, products=names)["have"] == 1
+    assert "Other Thing.zip" not in opened
+    assert len([n for n in opened if n.startswith("Scarlett")]) == 1         # the second is the same once more
+    assert os.path.basename(saved.best(want, saved.where(want))[0]).startswith("Scarlett")
+    assert os.listdir(home / "unpack") == [] and sorted(os.listdir(server)) == before
+    first = list(opened)
+    saved.look([str(server)], want, products=names)
+    assert not set(first) & set(opened[len(first):])                         # each only once
+
+
+def test_the_server_goes_away_while_it_unpacks(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    os.makedirs(config.HOME)
+
+    def gone(path, stopped):
+        os.rename(server, tmp_path / "off")
+    monkeypatch.setattr(saved, "_unpacked", gone)
+    saved.look([str(server)], set(), products=lambda: ["Scarlett Cocktail Dress"])
+    conn = saved.open_db()
+    assert conn.execute("SELECT COUNT(*) FROM opened").fetchone()[0] == 0
+    conn.close()
+
+
+@pytest.mark.skipif(not unpack.unpackers(), reason="no 7-Zip here")
+def test_unpacking_stops_at_once(tmp_path):
+    import time
+    big = _zip(tmp_path / "big.zip", {"a.bin": os.urandom(1 << 20) * 200})
+    prog = unpack.unpackers()[0]
+    start = time.time()
+    assert unpack._unpack_with(prog, big, str(tmp_path / "x"), None, lambda: True)
+    assert time.time() - start < 5
+    assert unpack._unpack_with(prog, big, str(tmp_path / "y"), None, lambda: False) == ""
+    assert (tmp_path / "y" / "a.bin").stat().st_size == 200 << 20
+
+
 def test_which_download_has_the_files(server, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HOME", str(tmp_path))
     files = {"data/v/coat/a.dsf", "data/v/coat/b.dsf", "data/none.dsf"}
@@ -86,7 +147,7 @@ def test_the_window(server, tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(config, "HOME", str(tmp_path))
     monkeypatch.setattr(config, "SETTINGS_PATH", str(tmp_path / "s.json"))
-    monkeypatch.setattr(workflow, "_wanted_names", lambda: ["Scarlett Cocktail Dress"])
+    monkeypatch.setattr(workflow, "wanted_names", lambda: ["Scarlett Cocktail Dress"])
 
     class Win(QWidget):
         settings = {"saved_dirs": [str(server)]}
@@ -184,6 +245,7 @@ def test_it_looks_by_itself_once_a_day(server, tmp_path, monkeypatch):
     s["saved_looked"] = got
     assert saved.due(s) == [] and saved.due(dict(s, saved_dirs=["elsewhere"])) == ["elsewhere"]
     assert saved.due(dict(s, saved_looked=dict(got, next=1))) == [str(server)]
+    assert saved.due(dict(s, saved_looked=dict(got, rev=1))) == [str(server)]        # it can find more now
     # stopped: it goes on at the next chance
     s["saved_looked"] = saved.look([str(server)], set(), stopped=lambda: True)
     assert saved.due(s) == [str(server)]
