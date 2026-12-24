@@ -251,3 +251,41 @@ def test_a_data_folder_that_its_maker_renamed(tmp_path):
 def test_empty_label_files_are_no_items(tmp_path):
     _lynna(tmp_path)
     assert [a.primary.rsplit("Lynna", 1)[-1] for a in scan_root(str(tmp_path))] == ["-Hair.duf"]
+
+
+def test_the_whole_branch_of_the_maker_is_searched(tmp_path):
+    from assetloom import missing, placing
+    tex, data = tmp_path / "Runtime" / "Textures" / "Kaos", tmp_path / "data" / "Kaos"
+    people = tmp_path / "People" / "Genesis 9" / "Clothing"
+
+    def put(p, b=b"x"):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b)
+        return str(p)
+    item = put(people / "Kaos" / "Overalls" / "Mats" / "01.duf")
+
+    def found(rel):
+        got = missing.Resolver([str(tmp_path)]).by_maker(rel, item)
+        assert not got or placing.plan({rel: got}, [str(tmp_path)]) == [(got, str(tmp_path / rel))]
+        return got
+    mesh = put(data / "Fantasy" / "Hook" / "hookon_9726.dsf")
+    assert found("data/Kaos/Old Hook/Hook/hookon_9726.dsf") == mesh
+    bra = put(tex / "Overalls" / "Bra.jpg")
+    assert found("Runtime/Textures/Kaos/JKShirt/Bra.jpg") == bra             # in the item's own product
+    put(tex / "Dress" / "Bottoms_diff01.jpg")
+    put(tex / "Overalls" / "Pants01.jpg")
+    assert found("Runtime/Textures/Kaos/String/Bottoms_diff01.jpg") == ""    # every product has one
+    assert found("Runtime/Textures/Kaos/Diverse/Pants01.jpg") == ""
+    put(tex / "Shoes" / "clean" / "kaosheel.jpg")
+    assert found("Runtime/Textures/Kaos/Shoes/dirt/kaosheel.jpg") == ""      # another look of the same shoes
+    up = put(tex / "Shoes" / "kaoslace_x.jpg")
+    assert found("Runtime/Textures/Kaos/Shoes/dirt/kaoslace_x.jpg") == up    # one folder higher
+    wrong = put(people / "Kaos" / "Overalls" / "Textures" / "kaosdenim.jpg")
+    put(people / "Kaos" / "Overalls" / "kaospreview.duf")
+    put(people / "Kaos" / "Overalls" / "kaospreview.png")
+    assert found("Runtime/Textures/Kaos/JKShirt/kaosdenim.jpg") == wrong     # unpacked below People
+    assert found("Runtime/Textures/Kaos/JKShirt/kaospreview.png") == ""
+    put(tex / "Other" / "kaosdenim.jpg", b"y")
+    assert found("Runtime/Textures/Kaos/JKShirt/kaosdenim.jpg") == wrong     # the own product goes first
+    put(data / "Other" / "Hook" / "hookon_9726.dsf", b"other")
+    assert found("data/Kaos/Old Hook/Hook/hookon_9726.dsf") == ""            # two different ones: nobody knows which
