@@ -340,13 +340,22 @@ def counts(index) -> tuple[int, int]:
     return r[0], r[1]
 
 
+def outdated(index) -> int:
+    """Items flagged under older rules that still wait for a new check. Most of them turn out fine."""
+    ensure_table(index)
+    return index.conn.execute("SELECT COUNT(*) FROM missing_files WHERE n > 0 AND COALESCE(rev, 0) < ?",
+                              (RULES_REV,)).fetchone()[0]
+
+
 def unchecked(index, ids=None) -> list[tuple[str, str]]:
-    """(id, path) of DAZ items not checked yet, or changed since. ``ids`` limits it."""
+    """(id, path) of DAZ items not checked yet, or changed since. ``ids`` limits it.
+    Flagged ones come first: they may be false alarms from older rules."""
     ensure_table(index)
     sql = ("SELECT a.id, a.primary_path FROM assets a LEFT JOIN missing_files m ON m.asset_id = a.id "
            "WHERE a.type = 'daz' AND (m.asset_id IS NULL OR COALESCE(m.seen, m.mtime) < a.mtime - 1 "
            "OR (m.n > 0 AND COALESCE(m.rev, 0) < %d)) "
-           "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL)" % RULES_REV)
+           "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) "
+           "ORDER BY COALESCE(m.n, 0) > 0 DESC" % RULES_REV)
     rows = index.conn.execute(sql).fetchall()
     want = set(ids) if ids is not None else None
     return [(r[0], r[1]) for r in rows
@@ -407,12 +416,14 @@ def readme_page(lead: dict) -> str:
 
 def wanted_products(index, limit: int = 200) -> list[dict]:
     """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items'}.
-    Files that are on the drive in the wrong folder are left out: they need no shopping."""
+    Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
+    outdated()): they sent people shopping for products they already have."""
     ensure_table(index)
     tally: dict[tuple, dict] = {}
     cache: dict = {}
     for js, meta in index.conn.execute(
-            "SELECT m.needs, a.meta FROM missing_files m JOIN assets a ON a.id = m.asset_id WHERE m.n > 0").fetchall():
+            "SELECT m.needs, a.meta FROM missing_files m JOIN assets a ON a.id = m.asset_id "
+            "WHERE m.n > 0 AND m.rev >= ?", (RULES_REV,)).fetchall():
         seen, meta = set(), json.loads(meta or "{}")
         for g in real_groups(json.loads(js or "[]")):
             if len(g.get("found") or ()) == len(g["files"]):
@@ -506,8 +517,28 @@ def stores(settings: dict | None) -> list[tuple[str, str]]:
     return list(DEFAULT_STORES)
 
 
+_FIGURE_CODE = r"G[2389](?:[._]?1)?[FM]?"
+
+
+def shop_name(product: str) -> str:
+    """A folder's name as a shop would write it: 'dforce-SoleMioG8F' is sold as "dforce Sole Mio".
+    Names that already are words stay as they are, but for a figure code at the end."""
+    name = product.strip()
+    out = re.sub(r"\s*\(%s\)$" % _FIGURE_CODE, "", name)
+    out = re.sub(r"(?<=[a-z])%s$" % _FIGURE_CODE, "", out)
+    if " " not in name:
+        out = re.sub(r"[_\-]+", " ", out)
+        out = re.sub(r"^%s(?=[A-Z][a-z])" % _FIGURE_CODE, "", out)
+        out = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", out)
+        out = re.sub(r"\bd Force\b", "dForce", out)
+        out = " ".join(w for w in out.split() if not re.fullmatch(_FIGURE_CODE, w))
+    return out.strip() or name
+
+
 def search_words(product: str, vendor: str = "") -> str:
-    words = '"%s"' % product.strip() if product.strip() else ""
+    name = shop_name(product)
+    # an exact phrase only for a name that is known, not for one made from a folder's name
+    words = ('"%s"' % name if name == product.strip() else name) if name else ""
     if vendor.strip():
         words += " " + vendor.strip()
     return words.strip()
@@ -517,9 +548,9 @@ def search_url(where: str, product: str, vendor: str = "") -> str:
     """The address that looks for a product at one store."""
     from urllib.parse import quote_plus
     if where == "daz3d.com":             # the store's own search; it knows no vendor folders
-        return "https://www.daz3d.com/catalogsearch/result/?q=" + quote_plus(product.strip())
+        return "https://www.daz3d.com/catalogsearch/result/?q=" + quote_plus(shop_name(product))
     if "{query}" in where:
-        return where.replace("{query}", quote_plus(("%s %s" % (product.strip(), vendor.strip())).strip()))
+        return where.replace("{query}", quote_plus(("%s %s" % (shop_name(product), vendor.strip())).strip()))
     return "https://duckduckgo.com/?q=" + quote_plus(search_words(product, vendor) + " site:" + where)
 
 

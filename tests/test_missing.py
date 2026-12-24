@@ -1,3 +1,4 @@
+import pytest
 import gzip, json, os
 from assetloom import missing
 from assetloom.db import Index
@@ -117,3 +118,43 @@ def test_daz_own_products_are_named_one_folder_deeper():
     assert g["product"] == "Genesis 8 Female"
     g = m.needs(["data/DAZ 3D/Genesis 8/Female 8_1/UV Sets/x.dsf"])[0]
     assert g["product"] == "Genesis 8 Female 8.1"
+
+
+def test_results_from_older_rules_send_nobody_shopping(tmp_path):
+    root = tmp_path / "lib"
+    for n in ("Old", "New", "Fresh"):
+        p = root / "Props" / "V" / ("%s.duf" % n)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"asset_info": {"id": "/x.duf", "type": "prop"}, "a": "/data/AF/%s Wear/a/b.dsf"}' % n)
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    res = missing.Resolver([str(root)])
+    todo = {os.path.basename(p)[:-4]: (a, p) for a, p in missing.unchecked(ix)}
+    assert len(todo) == 3
+    for n in ("New", "Old"):
+        a, p = todo[n]
+        missing.store(ix, [(a, missing.check_file(p, res), os.path.getmtime(p))])
+    ix.conn.execute("UPDATE missing_files SET rev = NULL WHERE asset_id = ?", (todo["Old"][0],))
+    assert missing.outdated(ix) == 1
+    assert [e["name"] for e in missing.wanted_products(ix)] == ["New Wear"]
+    assert [os.path.basename(p) for _a, p in missing.unchecked(ix)] == ["Old.duf", "Fresh.duf"]
+    a, p = todo["Old"]
+    missing.store(ix, [(a, missing.check_file(p, res), os.path.getmtime(p))])
+    assert missing.outdated(ix) == 0 and len(missing.wanted_products(ix)) == 2
+
+
+@pytest.mark.parametrize("folder, name", [
+    ("dforce-SoleMioG8F", "dforce Sole Mio"), ("HighLegOnePieceSwimsuit", "High Leg One Piece Swimsuit"),
+    ("CW_Olivia_G9", "CW Olivia"), ("SpicySkinG8", "Spicy Skin"), ("G8Beachwear", "Beachwear"),
+    ("dForceCapriSleepwear", "dForce Capri Sleepwear"), ("dForce Bra & Panties(G8F)", "dForce Bra & Panties"),
+    ("CruX Rogue RavenG8", "CruX Rogue Raven"), ("Club Wear", "Club Wear"), ("USM 2.0", "USM 2.0"),
+    ("Hongyu's Tshirt for V6", "Hongyu's Tshirt for V6"), ("Fantasy Crowns for Genesis 9", "Fantasy Crowns for Genesis 9"),
+    ("G9", "G9"), ("", "")])
+def test_folder_names_become_shop_names(folder, name):
+    assert missing.shop_name(folder) == name
+
+
+def test_only_known_names_are_searched_as_a_phrase():
+    assert missing.search_words("Club Wear", "AF") == '"Club Wear" AF'
+    assert missing.search_words("SpicySkinG8", "AmourEtLuxure") == "Spicy Skin AmourEtLuxure"
+    assert missing.search_url("daz3d.com", "SpicySkinG8").endswith("?q=Spicy+Skin")
