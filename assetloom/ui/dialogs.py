@@ -730,6 +730,29 @@ SEARCH_HELP = """
 """
 
 
+class NewsDialog(QDialog):
+    """What changed, for the versions since the user last looked."""
+
+    def __init__(self, text: str, all_of_it: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("What's new")
+        self.resize(640, 560)
+        lay = QVBoxLayout(self)
+        self.text = QTextBrowser()
+        self.text.setMarkdown(text)
+        lay.addWidget(self.text)
+        row = QHBoxLayout()
+        more = QPushButton("Show older versions too")
+        more.clicked.connect(lambda: (self.text.setMarkdown(all_of_it), more.hide()))
+        more.setVisible(text != all_of_it)
+        row.addWidget(more)
+        row.addStretch(1)
+        b = QPushButton("Close")
+        b.clicked.connect(self.accept)
+        row.addWidget(b)
+        lay.addLayout(row)
+
+
 class SearchHelpDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)

@@ -15,6 +15,7 @@ SETTINGS_PATH = os.path.join(HOME, "settings.json")
 DOCS = os.path.join(os.path.expanduser("~"), "Documents", "AssetLoom")
 
 DEFAULTS = {
+    "news_seen": "",         # the version whose "What's new" the user has looked at
     "created_dir": os.path.join(DOCS, "Created"),
     "downloads_dir": os.path.join(DOCS, "Online Downloads"),
     "sync_dir": "",          # a OneDrive / Dropbox / Google Drive folder

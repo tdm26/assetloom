@@ -25,13 +25,13 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
-from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchHelpDialog,
+from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted
@@ -1986,8 +1986,10 @@ class MainWindow(QMainWindow):
         special = {os.path.normcase(self.settings.get(k) or "") for k in ("created_dir", "downloads_dir")}
         if not [l for l in self.index.libraries() if os.path.normcase(l["path"]) not in special]:
             QTimer.singleShot(300, self.first_run)
+            self._news_seen()               # everything is new to a new user
         elif self.settings.get("auto_sync"):
             QTimer.singleShot(1500, lambda: self.sync_now(quiet=True))
+        self._offer_news()
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
         QTimer.singleShot(8000, self.rescan_after_update)
@@ -2135,6 +2137,7 @@ class MainWindow(QMainWindow):
         for sub in t.findChildren(QMenu):
             sub.setToolTipsVisible(True)
         h = self.menuBar().addMenu("&Help")
+        self._act(h, "What's new", self.show_news)
         self._act(h, "Pro Search syntax", lambda: SearchHelpDialog(self).show())
         self._act(h, "How to connect Blender and DAZ", self.show_help)
         self._act(h, "Open DAZ log", lambda: self._open_home_file("logs/daz.log"))
@@ -2540,6 +2543,10 @@ class MainWindow(QMainWindow):
         self.zip_label.setStyleSheet("padding:0 8px")
         self.zip_label.linkActivated.connect(self._zip_link)
         self.statusBar().addPermanentWidget(self.zip_label)
+        self.news_label = QLabel(textFormat=Qt.RichText, visible=False)
+        self.news_label.setStyleSheet("padding:0 8px")
+        self.news_label.linkActivated.connect(lambda _l: self.show_news())
+        self.statusBar().addPermanentWidget(self.news_label)
         self.statusBar().addPermanentWidget(self.sync_label)
         self.statusBar().addPermanentWidget(self.sync_bar)
         self._set_progress(None)
@@ -5885,6 +5892,33 @@ class MainWindow(QMainWindow):
             "2. In DAZ Studio, run 'AssetLoom Listener.dsa'. Sent .duf files merge into the scene.\n\n"
             "Drag tiles into the DAZ viewport to load .duf files. Hold Shift while dragging to "
             "drag the original files instead (for Explorer or other apps)."))
+
+    # ---- the app updates and restarts by itself: say what is different
+    def _offer_news(self):
+        news = whatsnew.since(whatsnew.readme_path(resource_dir()), self.settings.get("news_seen") or "")
+        head = whatsnew.headline(news)
+        if head:
+            self.news_label.setText('<a href="news" style="color:#8ab4f8; text-decoration:none">New: %s%s</a>' % (
+                html.escape(head if len(head) < 60 else head[:57] + "..."),
+                " (+%d)" % (len(news) - 1) if len(news) > 1 else ""))
+            self.news_label.setToolTip("AssetLoom %s. Click to see what changed." % __version__)
+            self.news_label.show()
+
+    def _news_seen(self):
+        self.news_label.hide()
+        if self.settings.get("news_seen") != __version__:
+            self.settings["news_seen"] = __version__
+            config.save(self.settings)
+
+    def show_news(self):
+        path = whatsnew.readme_path(resource_dir())
+        every = whatsnew.versions(path)
+        if not every:
+            QMessageBox.information(self, APP_NAME, "The list of changes (README.md) is not there.")
+            return
+        news = whatsnew.since(path, self.settings.get("news_seen") or "") or every[:whatsnew.FIRST_TIME]
+        NewsDialog(whatsnew.as_markdown(news), whatsnew.as_markdown(every), self).show()
+        self._news_seen()
 
     def first_run(self):
         box = QMessageBox(self)
