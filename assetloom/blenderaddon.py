@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -61,6 +62,30 @@ def outdated(source: str) -> tuple[str, str] | None:
         return None
     _n, blender, version = max(have)
     return (blender, version) if _numbers(version) < _numbers(hostenv._manifest_version(source)) else None
+
+
+def refresh(source: str) -> str | None:
+    """Bring the add-on that ``outdated`` finds to the version in ``source``: only its files change, not Blender's
+    preferences. "" when that was done, "open" when a Blender is running, None when there is nothing to do."""
+    old = outdated(source)
+    if old is None:
+        return None
+    if is_running():
+        return "open"
+    folder = hostenv.find_addon(_config_dir(old[0]), MODULE)[0]
+    names = sorted((n for n in os.listdir(source) if n.endswith((".py", ".toml"))),
+                   key=lambda n: (n == "blender_manifest.toml", n))         # the version last: it says all is there
+    new = [os.path.join(folder, n + ".new") for n in names]
+    try:
+        for n, tmp in zip(names, new):
+            shutil.copyfile(os.path.join(source, n), tmp)
+        for n, tmp in zip(names, new):
+            os.replace(tmp, os.path.join(folder, n))
+    finally:
+        for tmp in new:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return ""
 
 
 def old_style_copy(blender_version: str) -> str:

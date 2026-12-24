@@ -82,3 +82,33 @@ def test_outdated_addon_is_found(tmp_path, monkeypatch):
     # only the newest Blender that has it counts: nobody is told about a Blender they left behind
     addon(cfg["5.1"] / "extensions" / "user_default" / "assetloom_bridge", "0.10.2")
     assert blenderaddon.outdated(source) is None
+
+
+def test_addon_is_brought_up_to_date_while_blender_is_closed(tmp_path, monkeypatch):
+    source, cfg = tmp_path / "app", tmp_path / "Blender" / "5.0"
+    there = cfg / "extensions" / "user_default" / "assetloom_bridge"
+    for d, version, code in ((source, "0.10.16", "new"), (there, "0.10.1", "old")):
+        d.mkdir(parents=True)
+        (d / "blender_manifest.toml").write_text('version = "%s"\n' % version)
+        (d / "__init__.py").write_text(code)
+    (source / "dazpose.py").write_text("new")
+    monkeypatch.setattr(blenderaddon.hostenv, "blender_config_dirs", lambda: [str(cfg)])
+    is_open = [True]
+    monkeypatch.setattr(blenderaddon, "is_running", lambda: is_open[0])
+    assert blenderaddon.refresh(str(source)) == "open" and (there / "__init__.py").read_text() == "old"
+    is_open[0] = False
+    copy = blenderaddon.shutil.copyfile
+
+    def full(src, dst):
+        if src.endswith("dazpose.py"):
+            raise OSError("disk full")
+        return copy(src, dst)
+    monkeypatch.setattr(blenderaddon.shutil, "copyfile", full)
+    with pytest.raises(OSError):
+        blenderaddon.refresh(str(source))
+    assert (there / "__init__.py").read_text() == "old" and len(list(there.iterdir())) == 2      # nothing half done
+    monkeypatch.setattr(blenderaddon.shutil, "copyfile", copy)
+    assert blenderaddon.refresh(str(source)) == ""
+    assert sorted(p.name for p in there.iterdir()) == ["__init__.py", "blender_manifest.toml", "dazpose.py"]
+    assert (there / "__init__.py").read_text() == "new" and blenderaddon.installed_version("5.0") == "0.10.16"
+    assert blenderaddon.refresh(str(source)) is None                # up to date
