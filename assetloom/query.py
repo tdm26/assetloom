@@ -13,6 +13,8 @@ Examples
 
 "or" (or |) between two words finds items with either. Free words are AND-ed and prefix-matched; "quoted words" match as a phrase;
 -word excludes. Unknown key:value pairs are treated as plain words.
+
+hosts/blender/assetloom_bridge/query.py is an exact copy of this file.
 """
 from __future__ import annotations
 
@@ -277,7 +279,10 @@ def parse(text: str) -> Query:
 
 
 def _canonical_map(v: str) -> str:
-    from .classify import _TOKEN_TO_MAP
+    try:
+        from .classify import _TOKEN_TO_MAP
+    except ImportError:         # the copy in the Blender add-on
+        return v.lower()
     return _TOKEN_TO_MAP.get(v.lower().replace("_", ""), v.lower())
 
 

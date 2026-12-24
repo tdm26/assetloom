@@ -63,7 +63,7 @@ def test_duplicates(tmp_path):
     data = os.urandom(300 * 1024)
     (a / "wood.png").write_bytes(data)
     (b / "wood.png").write_bytes(data)
-    (b / "other.png").write_bytes(data[:-1] + b"\0")
+    (b / "other.png").write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     groups = duplicates.find_duplicates([str(p) for p in (a / "wood.png", b / "wood.png", b / "other.png")])
     assert len(groups) == 1 and groups[0].wasted == len(data)
     assert duplicates.suggest_keep(groups[0]) == str(a / "wood.png")
