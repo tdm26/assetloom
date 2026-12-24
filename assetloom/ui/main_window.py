@@ -2708,7 +2708,25 @@ class MainWindow(QMainWindow):
         w.start()
 
     def _missing_batch(self, results):
-        missing.store(self.index, results)
+        """Save results of a check. While a scan writes its items the database takes nothing else: saving
+        then would stop the window for 5 seconds and fail, so the results wait for the scan."""
+        import sqlite3
+        waiting = self._miss_waiting = getattr(self, "_miss_waiting", []) + list(results)
+        if not waiting:
+            return
+        try:
+            if self.scan_worker and self.scan_worker.isRunning():
+                raise sqlite3.OperationalError("a scan is running")
+            missing.store(self.index, waiting)
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) and "scan" not in str(e):
+                self._miss_waiting = []
+                raise
+            if not getattr(self, "_miss_retry", False):
+                self._miss_retry = True
+                QTimer.singleShot(1000, self._missing_again)
+            return
+        self._miss_waiting, results = [], waiting
         changed, off = False, missing.off_ids(self.index)
         for aid, res, _m in results:
             had = aid in self.model.missing_ids
@@ -2722,6 +2740,10 @@ class MainWindow(QMainWindow):
                 self._show_missing(self.current)
         if changed:
             self.view.viewport().update()
+
+    def _missing_again(self):
+        self._miss_retry = False
+        self._missing_batch([])
 
     def _copy_missing(self):
         res, r = self._miss_result, self.current
