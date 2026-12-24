@@ -2809,7 +2809,8 @@ class MainWindow(QMainWindow):
             pack, k = saved.best(files, saved.where(files))
             if pack:
                 out.append("%s<span style='color:#7c7'><b>You have this in your saved downloads:</b></span> %s has %s. "
-                           "<a style='color:#8ab4f8' href='assetloom:fromsaved'><b>Install it</b></a>" % (
+                           "<a style='color:#8ab4f8' href='assetloom:fromsaved'><b>Install it</b></a> \u00b7 "
+                           "<a style='color:#8ab4f8' href='assetloom:allsaved'>Install them for all my items</a>" % (
                                "<br><br>" if out else "", _h.escape(os.path.basename(pack)),
                                "the missing file" if len(files) == 1 else "all %d missing files" % k if k == len(files)
                                else "%d of the %d missing files" % (k, len(files))))
@@ -3125,6 +3126,8 @@ class MainWindow(QMainWindow):
                 self.drop_missing([self.current], href == "assetloom:drop")
         elif href == "assetloom:install":
             self.install_zips()
+        elif href == "assetloom:allsaved":
+            self.install_all_saved()
         elif href == "assetloom:fromsaved":
             files = {f.lower() for g in missing.real_groups((self._miss_result or {}).get("needs") or [])
                      for f in g["files"] if f not in (g.get("found") or {})}
@@ -3518,6 +3521,9 @@ class MainWindow(QMainWindow):
             if url.toString() == "assetloom:place":
                 dlg.accept()
                 self.put_in_place(found)
+            elif url.toString() == "assetloom:allsaved":
+                dlg.accept()
+                self.install_all_saved()
             elif url.toString() == "assetloom:saved":
                 dlg.accept()
                 self.show_saved_downloads()
@@ -3559,10 +3565,11 @@ class MainWindow(QMainWindow):
                                                   "s" if n_placed == 1 else ""))
         if want:
             n = sum(bool(p) for p, _k in mine)
-            rows.append("<p><b>%s</b> <a href='assetloom:saved'>Look in my saved downloads</a>%s.</p>" % (
-                ("%s of these products %s in your saved downloads." % (_n(n), "is" if n == 1 else "are"),
-                 " to install them all at once") if n else
-                ("You may have some of these already.", ", for example on your server")))
+            rows.append("<p><b>%s of these products %s in your saved downloads.</b> <a href='assetloom:allsaved'><b>Install "
+                        "%s</b></a> \u00b7 <a href='assetloom:saved'>Show the downloads</a></p>" % (
+                            _n(n), "is" if n == 1 else "are", "it" if n == 1 else "them all") if n else
+                        "<p><b>You may have some of these already.</b> <a href='assetloom:saved'>Look in my saved "
+                        "downloads</a>, for example on your server.</p>")
             rows.append("<h3>%s product%s to get, most needed first</h3>" % (_n(len(want)), "" if len(want) == 1 else "s"))
             top = len({i for e in want[:25] for i in e["ids"]})
             if len(want) > 50:
@@ -6286,6 +6293,15 @@ class MainWindow(QMainWindow):
     def install_zips(self, paths=(), ready=False):
         from .workflow import InstallDialog
         InstallDialog(self, paths, ready=ready).exec()
+
+    def install_all_saved(self):
+        """Every saved download that has files some item is missing, ticked in the install window."""
+        self.stop_saved_look()
+        packs = saved.for_all(missing.paths_to_get(self.index))
+        if packs:
+            self.install_zips(packs, ready=True)
+        else:
+            QMessageBox.information(self, APP_NAME, "None of your saved downloads has files that your items are missing.")
 
     def show_saved_downloads(self):
         from .workflow import SavedDialog

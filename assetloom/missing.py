@@ -932,6 +932,13 @@ def missing_paths(index) -> set[str]:
             for g in real_groups(json.loads(js or "[]")) for f in g["files"]}
 
 
+def paths_to_get(index) -> set[str]:
+    """missing_paths() without the files that are on the drive in another place."""
+    ensure_table(index)
+    return {f.lower() for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND asset_id NOT IN " + _OFF)
+            for g in real_groups(json.loads(js or "[]")) for f in g["files"] if f not in (g.get("found") or {})}
+
+
 def misplaced_files(index) -> tuple[int, dict[str, str]]:
     """(items that need them, {library path: where the file is now}) over all flagged items."""
     ensure_table(index)

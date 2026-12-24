@@ -293,6 +293,20 @@ def where(files) -> dict[str, list[tuple[str, int]]]:
         conn.close()
 
 
+def for_all(wanted: set[str]) -> list[str]:
+    """The fewest saved downloads that together have all of these files that any of them has. Nothing is read now."""
+    if not wanted or not os.path.isfile(os.path.join(config.HOME, "saved.sqlite")):
+        return []
+    conn = open_db()
+    try:
+        return [p for p, _n, _size in with_files(conn, wanted)]
+    except sqlite3.Error as exc:
+        applog.log("saved downloads: %s" % exc)
+        return []
+    finally:
+        conn.close()
+
+
 def best(files, at: dict) -> tuple[str, int]:
     """(the download with the most of these files, how many). The smaller of two that have the same."""
     tally: dict[tuple, int] = {}

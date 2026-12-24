@@ -316,6 +316,18 @@ w.install_zips = lambda paths=(), ready=False: got.append(([os.path.basename(p) 
 w._open_details(w.model.index(0)); wait()
 assert "Kept.zip" in w.d_miss.text(), w.d_miss.text()
 w._missing_link("assetloom:fromsaved")
+# and all saved downloads that help any item, not only the one looked at
+assert "Install them for all my items" in w.d_miss.text()
+for name, f in (("Other.zip", "data/V/Other/a.dsf"), ("Unneeded.zip", "data/V/None/a.dsf")):
+    with zipfile.ZipFile(root / "server" / name, "w") as z:
+        z.writestr("Content/" + f, "x")
+conn = saved.open_db(); saved.scan(conn, [str(root / "server")]); conn.close()
+paths = M.missing.paths_to_get
+M.missing.paths_to_get = lambda index: paths(index) | {"data/v/other/a.dsf"}
+w._missing_link("assetloom:allsaved")
+names, ready = got.pop()
+assert sorted(names) == ["Kept.zip", "Other.zip"] and ready, names
+M.missing.paths_to_get = paths
 texts = []
 def take(dlg):
     tb = dlg.findChild(QTextBrowser)
