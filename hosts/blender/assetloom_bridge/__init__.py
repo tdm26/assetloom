@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 8),
+    "version": (0, 10, 9),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -241,6 +241,49 @@ def process_queue():
     return done
 
 
+# ------------------------------------------------------------------ asking the app
+_asked = {}             # {question file: (asset, when)}
+PATIENCE = 8            # the app looks every 2 seconds
+
+
+def ask_app(asset):
+    """Only the app knows which clothing or hair a DAZ material is made for: ask it to send the
+    material, with that item. False when Blender doesn't take what is sent."""
+    p = prefs()
+    if p is not None and not p.listen:
+        return False
+    folder = os.path.join(home_dir(), "queue", "ask")
+    path = os.path.join(folder, "%s.json" % asset["id"])
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"id": asset["id"]}, fh)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        return False
+    _asked[path] = (asset, time.time())
+    return True
+
+
+def unanswered():
+    """The app takes a question away and sends the item. One it left is for this add-on: the app is closed."""
+    for path, (asset, when) in list(_asked.items()):
+        if os.path.exists(path) and time.time() - when < PATIENCE:
+            continue
+        del _asked[path]
+        try:
+            os.remove(path)
+        except OSError:
+            continue                    # the app has it
+        try:
+            with bpy.context.temp_override(**_context_override()):
+                _state["last"] = apply_asset(asset, bpy.context)
+        except Exception as exc:
+            _state["last"] = "Failed: %s" % exc
+        print("[AssetLoom]", _state["last"])
+        _redraw()
+
+
 def _redraw():
     try:
         for win in bpy.context.window_manager.windows:
@@ -297,6 +340,7 @@ def _timer():
     sign_of_life()
     try:
         process_queue()
+        unanswered()
     except Exception:
         traceback.print_exc()
     return max(0.25, p.interval if p else 1.0)
@@ -712,6 +756,11 @@ class ASSETLOOM_OT_apply(_ImportOptions, bpy.types.Operator):
             self.report({"ERROR"}, "Asset not found in the AssetLoom library")
             return {"CANCELLED"}
         self.kind = asset["type"]
+        if asset["type"] == "daz" and daztransfer.duf_kind(asset.get("primary") or "") == "material" \
+                and ask_app(asset):
+            _state["last"] = "Getting %s from AssetLoom..." % asset["name"]
+            self.report({"INFO"}, _state["last"])
+            return {"FINISHED"}
         try:
             msg = apply_asset(asset, context, resolution=self.resolution, mapping=self.mapping,
                               disp_mode=self.displacement, scale=self.scale, reuse=self.reuse)
