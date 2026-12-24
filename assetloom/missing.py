@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 2
+RULES_REV = 3
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -155,6 +155,37 @@ def nested_roots(root: str, keep: float = 300.0) -> list[str]:
     return out
 
 
+# folders that sort a vendor's products and are no product themselves
+_SHELF = re.compile(r"characters?|people|clothing|wardrobe|hair|props?|environments?|materials?|textures?|"
+                    r"genesis ?\d?(\.1|_1)?[fm]?( ?(fe)?males?)?", re.I)
+
+
+def _figure_addon(parts: list[str]):
+    """(vendor, product) of a morph or UV set that a product puts in DAZ's own figure folder:
+    data/DAZ 3D/Genesis 9/Base/Morphs/<vendor>/<product>/x.dsf. None when it is the figure's own."""
+    low = [p.lower() for p in parts]
+    for word in ("morphs", "uv sets"):
+        if word not in low[3:]:
+            continue
+        i = low.index(word, 3)
+        rest = parts[i + 1:-1]
+        if len(rest) < 2 or rest[1].lower() == "base":
+            return None
+        if low[i + 1] == "daz 3d":       # "Genesis 3 Female Body Morphs" are products of their own
+            if word == "morphs" and rest[1].lower() in ("body", "head"):
+                figure = parts[2] + (" " + parts[3] if low[3] in ("female", "male") else "")
+                return "DAZ 3D", "%s %s Morphs" % (figure, rest[1])
+            return ("DAZ 3D", rest[1]) if word == "morphs" and rest[1].lower() not in ("base pose", "expressions", "facsexpressions") \
+                else None
+        return rest[0], rest[1]
+    return None
+
+
+def _is_figure(g: dict) -> bool:
+    """DAZ's own figure (Genesis 9, its mouth, its eyelashes...): every character uses it."""
+    return g["vendor"].lower() == "daz 3d" and bool(re.match(r"genesis\b", g["product"], re.I))
+
+
 def needs(missing: list[str]) -> list[dict]:
     """Group missing files by the product they belong to. DAZ keeps a product's own files
     under data/<vendor>/<product>/... and Runtime/Textures/<vendor>/<product>/..."""
@@ -162,6 +193,10 @@ def needs(missing: list[str]) -> list[dict]:
     for rel in missing:
         parts = rel.split("/")
         low = [p.lower() for p in parts]
+        # "R_Characters/Runtime/Textures/...": the maker's folder was one level too high
+        at = next((i for i in range(1, min(4, len(low) - 1))
+                   if low[i:i + 2] == ["runtime", "textures"]), 0) if low[0] not in ("data", "runtime") else 0
+        parts, low = parts[at:], low[at:]
         vendor = product = ""
         kind = "file"
         if low[0] == "data" and len(parts) >= 4:
@@ -171,11 +206,16 @@ def needs(missing: list[str]) -> list[dict]:
                 # data/DAZ 3D/Genesis 8/Victoria 8_1 Eyebrows/...; the figure itself is
                 # data/DAZ 3D/Genesis 8/Female/...
                 sub = parts[3]
-                product = "%s %s" % (parts[2], sub) if sub.lower().split(" ")[0] in ("female", "male") else sub
+                product = "%s %s" % (parts[2], sub) if sub.lower().split(" ")[0] in ("female", "male") else \
+                    parts[2] if sub.lower() == "base" else sub
                 product = re.sub(r"(?<=\d)_(?=\d)", ".", product)
+                vendor, product = _figure_addon(parts) or (vendor, product)
         elif low[:2] == ["runtime", "textures"] and len(parts) >= 4:
             vendor, kind = parts[2], "textures"
-            product = parts[3] if len(parts) >= 5 else ""
+            folders = parts[3:-1]
+            while len(folders) > 1 and _SHELF.fullmatch(folders[0]):
+                folders = folders[1:]
+            product = folders[0] if folders else ""
         key = (vendor.lower(), product.lower(), kind)
         g = groups.setdefault(key, {"vendor": vendor, "product": product, "kind": kind, "files": []})
         g["files"].append(rel)
@@ -217,7 +257,7 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     if any(g["kind"] == "file" for g in groups):
         # A file outside the product folders (/resources/x.jpg) does not say which product it is
         # from. The item's other files do: most of them belong to its own product.
-        own = [g for g in needs(refs) if g["kind"] != "file" and g["product"]]
+        own = [g for g in needs(refs) if g["kind"] != "file" and g["product"] and not _is_figure(g)]
         own.sort(key=lambda g: (g["kind"] != "product files", -len(g["files"])))
         for g in groups:
             if g["kind"] == "file" and own:
@@ -527,9 +567,11 @@ def shop_name(product: str) -> str:
     out = re.sub(r"\s*\(%s\)$" % _FIGURE_CODE, "", name)
     out = re.sub(r"(?<=[a-z])%s$" % _FIGURE_CODE, "", out)
     if " " not in name:
+        out = re.sub(r"(?<=[a-z])(\d)_(\d)$", r" \1.\2", out)       # Victoria8_1
         out = re.sub(r"[_\-]+", " ", out)
         out = re.sub(r"^%s(?=[A-Z][a-z])" % _FIGURE_CODE, "", out)
         out = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", out)
+        out = re.sub(r"(?<=[a-z]{3})(?=\d+$)", " ", out)
         out = re.sub(r"\bd Force\b", "dForce", out)
         out = " ".join(w for w in out.split() if not re.fullmatch(_FIGURE_CODE, w))
     return out.strip() or name

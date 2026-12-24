@@ -149,7 +149,7 @@ def test_results_from_older_rules_send_nobody_shopping(tmp_path):
     ("dForceCapriSleepwear", "dForce Capri Sleepwear"), ("dForce Bra & Panties(G8F)", "dForce Bra & Panties"),
     ("CruX Rogue RavenG8", "CruX Rogue Raven"), ("Club Wear", "Club Wear"), ("USM 2.0", "USM 2.0"),
     ("Hongyu's Tshirt for V6", "Hongyu's Tshirt for V6"), ("Fantasy Crowns for Genesis 9", "Fantasy Crowns for Genesis 9"),
-    ("G9", "G9"), ("", "")])
+    ("victoria7", "victoria 7"), ("RosaMaria8_1", "Rosa Maria 8.1"), ("ASB3", "ASB3"), ("G9", "G9"), ("", "")])
 def test_folder_names_become_shop_names(folder, name):
     assert missing.shop_name(folder) == name
 
@@ -158,3 +158,29 @@ def test_only_known_names_are_searched_as_a_phrase():
     assert missing.search_words("Club Wear", "AF") == '"Club Wear" AF'
     assert missing.search_words("SpicySkinG8", "AmourEtLuxure") == "Spicy Skin AmourEtLuxure"
     assert missing.search_url("daz3d.com", "SpicySkinG8").endswith("?q=Spicy+Skin")
+
+
+@pytest.mark.parametrize("path, vendor, product", [
+    ("runtime/textures/daz/characters/genesis3/victoria7/v7arms.jpg", "daz", "victoria7"),
+    ("Runtime/Textures/Deva3D/Genesis9/TDT-Marie/Nails/R.jpg", "Deva3D", "TDT-Marie"),
+    ("Runtime/Textures/AF/Club Wear/a.jpg", "AF", "Club Wear"),
+    ("Runtime/Textures/AF/Hair/a.jpg", "AF", "Hair"),
+    ("Runtime/Textures/x3d/Genesis 8 Male Real Gens/d.jpg", "x3d", "Genesis 8 Male Real Gens"),
+    ("R_Characters/Runtime/Textures/URQ/ToonT Texture/ToonT_Face.png", "URQ", "ToonT Texture"),
+    ("data/Daz 3D/Genesis 9/Genesis 9 Mouth/Morphs/P3Design/Rowan/Teeth.dsf", "P3Design", "Rowan"),
+    ("data/Daz 3D/Genesis 8/Male/Morphs/xenic101/Musculature/Flex/x.dsf", "xenic101", "Musculature"),
+    ("data/DAZ 3D/Genesis 3/Female/Morphs/DAZ 3D/Body/FBMThin.dsf", "DAZ 3D", "Genesis 3 Female Body Morphs"),
+    ("data/DAZ 3D/Genesis 9/Base/Genesis9.dsf", "DAZ 3D", "Genesis 9"),
+    ("data/DAZ 3D/Genesis 8/Female/Genesis8Female.dsf", "DAZ 3D", "Genesis 8 Female"),
+    ("data/DAZ 3D/Genesis 8/Female 8_1/UV Sets/DAZ 3D/Base/b.dsf", "DAZ 3D", "Genesis 8 Female 8.1"),
+    ("data/DAZ 3D/Genesis 8/Victoria 8_1 Eyebrows/e.dsf", "DAZ 3D", "Victoria 8.1 Eyebrows")])
+def test_product_is_read_from_the_right_folder(path, vendor, product):
+    g = missing.needs([path])[0]
+    assert (g["vendor"], g["product"]) == (vendor, product) and g["files"] == [path]
+
+
+def test_the_figure_is_no_guess_for_a_stray_file(tmp_path):
+    f = tmp_path / "x.duf"
+    f.write_text('{"a": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf", "b": "/Stray/pores.jpg"}')
+    g = next(g for g in missing.check_file(str(f), missing.Resolver([]))["needs"] if g["kind"] == "file")
+    assert missing.lookup(g) is None
