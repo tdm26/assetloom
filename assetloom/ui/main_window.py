@@ -245,6 +245,7 @@ class ScanWorker(QThread):
                 self.progress.emit("Updating counts...")
                 self.mirrors_found = bool(idx.detect_mirrors())
                 idx.warm_counts()           # only works out what is not up to date
+                warm_products(idx)
         except Exception as exc:
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
@@ -1324,13 +1325,40 @@ def group_products_fast(index, ids):
     return cards + index.get_many(other_ids)
 
 
+def _all_cards(index, ids):
+    """The product cards of the whole library, hidden items included: the same until a scan changes
+    something, so they are kept."""
+    def make():
+        have = set(ids)
+        off = index.marked_ids("hidden") - have
+        if off and index.hide_copies:
+            off -= {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
+        return group_products_fast(index, list(ids) + sorted(off))
+    return index._cached("cards", make)
+
+
+def warm_products(index) -> None:
+    """Make the product cards ahead of time (in the scan's thread), so that the Products view opens at once."""
+    _all_cards(index, index.search(lazy=True, hide_copies=index.hide_copies).ids)
+
+
 def products_of_everything(index, ids):
-    """The product cards of the whole library: the same until a scan changes something, so they are
-    kept. Favorites and ratings can change any time and are looked up."""
-    import hashlib
-    hidden = sorted(index.marked_ids("hidden"))
-    key = "cards" if not hidden else "cards-" + hashlib.sha1(" ".join(hidden).encode()).hexdigest()[:16]
-    rows = index._cached(key, lambda: group_products_fast(index, ids))
+    """The product cards of the whole library. Favorites, ratings and hidden items can change any time,
+    so they are looked up; hiding an item only makes the card of its own product again."""
+    from dataclasses import replace
+    rows = _all_cards(index, ids)
+    hidden = index.marked_ids("hidden")
+    if hidden:
+        out = []
+        for c in rows:
+            own = c.meta["item_ids"] if c.type == "product" else (c.id,)
+            if hidden.isdisjoint(own):
+                out.append(c)
+                continue
+            left = [i for i in own if i not in hidden]
+            if left:
+                out += [replace(x, name=c.name) for x in group_products_fast(index, left)]
+        rows = out
     marks = {r[0]: (r[1], r[2]) for r in index.conn.execute(
         "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE favorite = 1 OR rating > 0")}
     for c in rows:
