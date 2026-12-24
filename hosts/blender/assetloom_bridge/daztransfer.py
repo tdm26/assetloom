@@ -680,6 +680,8 @@ def apply_mod(mod, context, rig=None, value=None):
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
                     "detail": detail}
         _activate(context, rig)                  # also when it isn't worn: the next item is for the character
+        if worn["worn"] and worn.pop("heels", False):
+            worn["message"] += _into_heels(path, context, rig, mod.get("dirs") or ())
         detail.update(worn)
         detail["objects"] = worn["meshes"] or detail["objects"]
         return {"ok": worn["worn"], "message": worn["message"], "detail": detail}
@@ -999,6 +1001,87 @@ def _refit(context, rig, body, rigs, meshes):
     return True
 
 
+def _joints(file):
+    """{bone: (center, its axes)} from a figure's .dsf or a clone's .dsj, as DAZ Studio has them."""
+    from math import radians
+    from mathutils import Euler, Vector
+    found = {}
+    try:
+        doc = _read_duf(file) if file else {}
+        for n in doc.get("nodes") or doc.get("node_library") or ():
+            both = [[v.get("value", 0) if isinstance(v, dict) else v for v in n.get(k) or ()]
+                    for k in ("center_point", "orientation")]
+            if all(len(v) == 3 for v in both):
+                found[n["id"]] = (Vector(both[0]), Euler([radians(v) for v in both[1]]).to_matrix())
+    except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    return found
+
+
+def _flat_feet(rig, rigs, meshes):
+    """Some shoes are modelled for a foot that is bent already, and their joints say how far. Straightens those: the
+    foot pose bends them again, together with the foot. Returns True when there were any."""
+    from mathutils import Matrix
+    utils = sys.modules[diffeo().__name__ + ".utils"]
+    to_blender = Matrix([utils.d2b(v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]).transposed().to_4x4()
+    figure, _hair = _made_for([*meshes, *rigs])
+    home = os.path.dirname(_library_file(_daz_file(rig)))
+    plain = _joints(_library_file(_daz_file(rig)))
+    if not any(b in plain for r in rigs for b in r.data.bones.keys() if re.search("foot", b, re.I)):
+        plain = _joints(os.path.join(home, "Tools", "Clones", "Clone%s.dsj" % figure))
+    changed = False
+    for own in rigs:
+        bent, turned = _joints(_library_file(_daz_file(own))), {}
+        for foot, toe in (("l_foot", "l_toes"), ("r_foot", "r_toes"), ("lFoot", "lToe"), ("rFoot", "rToe")):
+            if not all(b in j for b in (foot, toe) for j in (plain, bent)):
+                continue
+            (c0, a0), (c1, a1) = plain[foot], bent[foot]
+            turn = a1 @ a0.inverted()
+            if turn.to_quaternion().angle < 0.05 or (c1 + turn @ (plain[toe][0] - c0) - bent[toe][0]).length > 1.5:
+                continue                                    # straight, or only other axes and not another shape
+            below = [foot] + [b.name for b in own.data.bones[foot].children_recursive]
+            for b in (b for b in below if b in plain and b in bent):
+                (c0, a0), (c1, a1) = plain[b], bent[b]
+                m = Matrix.Translation(c0) @ (a0 @ a1.inverted()).to_4x4() @ Matrix.Translation(-c1)
+                turned[b] = to_blender @ m @ to_blender.inverted()
+        for ob in (o for o in meshes if turned and o in own.children_recursive):
+            okeys = ob.data.shape_keys
+            base = [v.co.copy() for v in (okeys.reference_key.data if okeys else ob.data.vertices)]
+            flat = _turn_joints(ob, own, base, turned)
+            for points in [k.data for k in okeys.key_blocks] if okeys else []:
+                for v, a, b in zip(points, base, flat):
+                    v.co += b - a
+            for v, b in zip(ob.data.vertices, flat):
+                v.co = b
+            ob.data.update()
+            changed = True
+    return changed
+
+
+def _into_heels(path, context, rig, dirs):
+    """Shoes with heels come with a pose for the feet: it is applied, unless the feet are posed already."""
+    dazpose, folder = _beside("dazpose"), os.path.dirname(path)
+    feet = [b for b in rig.pose.bones if re.match(r"[lr]_?foot$", b.name, re.I)]
+    if any(b.matrix_basis.to_3x3().to_quaternion().angle > 0.05 for b in feet):
+        return ""
+    names = []
+    try:
+        for here in [folder] + [d.path for d in os.scandir(folder) if d.is_dir()]:
+            names += [f.path for f in os.scandir(here) if f.name.lower().endswith(".duf") and dazpose.FEET.search(f.name)]
+    except OSError:
+        pass
+    pose = dazpose.foot_pose(path, [n for n in names if duf_kind(n) in ("pose", "shape")])
+    if pose:
+        try:
+            r = _apply_pose({"kind": "pose", "path": pose, "dirs": dirs}, context, rig, main_mesh(rig))
+        except (TransferError, RuntimeError) as e:
+            print("AssetLoom: %s: %s" % (pose, e))
+            r = {"ok": False}
+        if r["ok"] and any(b.matrix_basis.to_3x3().to_quaternion().angle > 0.05 for b in feet):
+            return " The feet are in its foot pose, %s." % os.path.splitext(os.path.basename(pose))[0]
+    return " Shoes with heels need their foot pose."
+
+
 def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -1010,6 +1093,7 @@ def wear(context, rig, new, fit=True):
     meshes = [o for o in new if o.type == "MESH"]
     names = [o.name for o in meshes]
     have, refitted = set(rig.data.bones.keys()), False
+    straightened = fit and bool(rigs) and _flat_feet(rig, rigs, meshes)
     for r in rigs:
         own = set(r.data.bones.keys())
         same = len(own & have)
@@ -1064,17 +1148,15 @@ def wear(context, rig, new, fit=True):
     msg = "%s is on %s and follows its poses" % (names[0] if len(names) == 1 else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
     if refitted:
-        low = min((v.co.z for o in meshes for v in o.data.vertices), default=0)
-        sole = min(v.co.z for v in body.data.vertices)
-        heels = low < sole - 0.01 * body.dimensions.z
-        note = " It is made for another figure and was fitted to this one.%s" % (
-            " Shoes with heels need their foot pose." if heels else "") + note
+        note = " It is made for another figure and was fitted to this one." + note
     elif fitted:
         note = " It was fitted to the character's own body shape." + note
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
                 "dress it in DAZ Studio and send the scene then."
-    return {"worn": True, "message": msg + note, "meshes": names, "keys": keys}
+    low = min((v.co.z for o in meshes for v in o.data.vertices), default=0)
+    heels = straightened or body is not None and low < min(v.co.z for v in body.data.vertices) - 0.01 * body.dimensions.z
+    return {"worn": True, "message": msg + note, "meshes": names, "keys": keys, "heels": heels}
 
 
 def _apply_morphs(mod, context, rig, mesh, value):
@@ -1308,8 +1390,7 @@ def pose_conversion(path, rig):
         return {}
     if not dazpose.generation(mesh) or not kind.startswith("genesis"):
         return {}                                 # Rigify and MHX: Diffeomorphic has its own way
-    bones = {m.group(1) for a in animations
-             for m in [re.match(r"name://@selection/([^:/?#]+):\?rotation/", a.get("url") or "")] if m}
+    bones = dazpose.turned_bones(a.get("url") for a in animations)
     source = dazpose.pose_source(bones, path)
     if not source or dazpose.generation(source) == dazpose.generation(mesh):
         return {}
@@ -1343,7 +1424,7 @@ def _apply_pose(mod, context, rig, mesh):
         else:
             return {"ok": False, "message": "Diffeomorphic couldn't load it: %s" % e}
     after = _bone_state(rig)
-    bones = sorted(b for b in after if after[b] != before.get(b))
+    bones = sorted(b for b in after if after[b] != before.get(b) and not b.endswith("(drv)"))   # helpers of others
     moved = _moved(vbefore, _mesh_positions(mesh, context)) if mesh else 0
     frames = ""
     if rig.animation_data and rig.animation_data.action:
