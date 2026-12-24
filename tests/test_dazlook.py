@@ -48,6 +48,36 @@ def test_a_shader_takes_the_surface_it_is_put_on_and_a_later_full_look_starts_ag
     assert _ == ["Trim"]
 
 
+def layered(*urls, what="diffuse/image"):
+    doc = color(0, kind="preset_layered_image")
+    doc["scene"]["animations"] = [{"url": "name://@selection#materials/Cloth:?" + what, "keys": [[0, "#p%201"]]}]
+    doc["image_library"] = [{"id": "p 1", "map_size": [4, 4], "map": [{"url": u} for u in urls]}]
+    return doc
+
+
+def pictures(full):
+    a = full["scene"]["animations"][-1]
+    image, = [i for i in full["image_library"] if "#" + i["id"].replace(" ", "%20") == a["keys"][0][1]]
+    return [m["url"] for m in image["map"]]
+
+
+def test_make_up_goes_on_the_skin_the_character_has():
+    pants = dl.for_mesh(BASE, "/data/v/my pants.dsf")
+    lips, scar = layered("/white.png", "/lips.png"), layered("/other skin.jpg", "/scar.png")
+    full, unknown = dl.merged([(pants, None), (lips, None), (scar, None)], {"cloth": "Cloth"})
+    assert unknown == [] and pictures(full) == ["/Runtime/weave.jpg", "/lips.png", "/scar.png"]
+    # one picture and no layers: a new skin
+    assert pictures(dl.merged([(pants, None), (layered("/new.jpg"), None)], {"cloth": "Cloth"})[0]) == ["/new.jpg"]
+    # the picture is written as a path, in the material itself and in a channel of the shader
+    what = "extra/studio_material_channels/channels/Translucency%20Color/image"
+    own = {"scene": {"materials": [{"groups": ["Cloth"], "extra": [{"type": "studio_material_channels", "channels": [
+        {"channel": {"id": "Translucency Color", "image_file": "/sss.jpg"}}]}]}]}}
+    assert pictures(dl.merged([(own, None), (layered("/w.png", "/l.png", what=what), None)], {"cloth": "Cloth"})[0]) == \
+        ["/sss.jpg", "/l.png"]
+    # nothing known about the channel: the file stays as it is
+    assert pictures(dl.merged([(own, None), (lips, None)], {"cloth": "Cloth"})[0]) == ["/white.png", "/lips.png"]
+
+
 def test_the_note_on_a_mesh():
     layers = [("E:\\a.duf", None), ("E:\\b.duf", {"cloth"})]
     assert dl.remembered(dl.note(layers)) == layers

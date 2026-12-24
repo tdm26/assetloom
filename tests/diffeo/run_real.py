@@ -219,6 +219,40 @@ head = nodes_of(body, "head")[0]
 dt.send(glossy, C)
 assert nodes_of(body, "body")[1] == {"skin_red"} and 0.77 in rough(body, "body"), (nodes_of(body, "body"), rough(body, "body"))
 assert nodes_of(body, "head")[0] == head
+# make-up saved on a placeholder skin goes on the skin she has, a second one on top of that
+def makeup(name, *pictures):
+    for n, p in enumerate(pictures):
+        minigen.png(os.path.join(root, "Runtime", "Textures", "AssetLoom Test", p + ".png"), (90 * n, 40, 200))
+    return preset(name, "preset_layered_image", {"animations": [
+        {"url": "name://@selection#materials/Body:?diffuse/image", "keys": [[0, "#pic%201"]]}]}, image_library=[
+            {"id": "pic 1", "name": "pic 1", "map_size": [4, 4], "map_gamma": 0, "map": [
+                {"url": "/Runtime/Textures/AssetLoom%20Test/" + p + ".png", "label": p, "active": True, "color": [0, 0, 0],
+                 "transparency": 1, "invert": False, "rotation": 0, "xmirror": False, "ymirror": False, "xscale": 1,
+                 "yscale": 1, "xoffset": 0, "yoffset": 0, "operation": "blend_source_over"} for p in pictures]}])
+
+
+def pictures_of(ob, surface):
+    trees, out = [nodes_of(ob, surface)[0].node_tree], set()
+    while trees:
+        for n in trees.pop().nodes:
+            if n.type == "GROUP" and n.node_tree:
+                trees.append(n.node_tree)
+            elif n.type == "TEX_IMAGE" and n.image:
+                out.add(n.image.name.split(".")[0])
+    return out
+
+
+skin = preset("Skin", "preset_material", {"materials": [{"id": "Body", "url": "#Body", "groups": ["Body"], "diffuse": {
+    "channel": {"id": "diffuse", "type": "color", "value": [1, 1, 1],
+                "image_file": "/Runtime/Textures/AssetLoom%20Test/skin_red.png"}}}]})
+dt.send(skin, C)
+dt.send(makeup("Blush", "placeholder", "blush"), C)
+assert pictures_of(body, "body") == {"skin_red", "blush"}, pictures_of(body, "body")
+dt.send(makeup("Scar", "placeholder", "scar"), C)
+assert pictures_of(body, "body") == {"skin_red", "blush", "scar"}, pictures_of(body, "body")
+dt.send(P["material"], C)
+dt.send(glossy, C)
+assert pictures_of(body, "body") == {"skin_red"}
 softer = preset("Softer", "preset_material", {"animations": changes("Body", Glossy_Layered_Weight=0.5)})
 dt.send(softer, C)
 assert nodes_of(body, "body")[1] == {"skin_red"} and 0.77 in rough(body, "body")       # both changes
