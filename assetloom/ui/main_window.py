@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -1965,6 +1965,7 @@ class MainWindow(QMainWindow):
         self.search_timer = QTimer(self, singleShot=True, interval=180)
         self.search_timer.timeout.connect(self.refresh)
         self.queue_timer = QTimer(self, interval=2000)
+        self.queue_timer.timeout.connect(self._look_for_arrivals)
         self.queue_timer.timeout.connect(self._update_status)
         self.queue_timer.start()
         self.sync_timer = QTimer(self, interval=10 * 60 * 1000)
@@ -2516,6 +2517,11 @@ class MainWindow(QMainWindow):
         self.done_label.linkActivated.connect(self._show_completed)
         self.done_label.hide()
         self.statusBar().addPermanentWidget(self.done_label)
+        self.sent_label = QLabel(textFormat=Qt.RichText, visible=False)      # what became of a "Send to ..."
+        self.sent_label.linkActivated.connect(self._show_arrivals)
+        self.statusBar().addPermanentWidget(self.sent_label)
+        self._sent: dict[str, arrivals.Watch] = {}
+        self._sent_shown = None
         self.zip_label = QLabel("")
         self.zip_label.setStyleSheet("padding:0 8px")
         self.zip_label.linkActivated.connect(self._zip_link)
@@ -4977,6 +4983,10 @@ class MainWindow(QMainWindow):
         first, rest = bridge.send_order(ok, host)
         sent = len(ok) + sum(len(g.bases) + len(vs) for g, vs in groups)
 
+        # only now: what the program did before belongs to something else
+        if host not in self._sent or not self._sent[host].look():
+            self._sent[host] = arrivals.Watch(host)
+
         def send_row(r):
             o = dict(opts)
             res = self.model.drag_resolution
@@ -4996,6 +5006,43 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+
+    def _look_for_arrivals(self):
+        """Every two seconds while something is on its way to DAZ Studio or Blender."""
+        for host, watch in list(self._sent.items()):
+            waiting = watch.look()
+            kind, text = arrivals.summary(watch, waiting)
+            shown = (host, kind, text)
+            if shown != self._sent_shown:
+                self._sent_shown = shown
+                self.sent_label.setText('<a href="%s" style="color:%s; text-decoration:none">%s</a>' % (
+                    host, {"good": "#7fc98b", "bad": "#e57373", "wait": "#e0a84e"}[kind],
+                    html.escape(text if len(text) < 110 else text[:107] + "...")))
+                self.sent_label.setToolTip("Click for details")
+                self.sent_label.show()
+                self._sent_last = watch
+            if not waiting:
+                del self._sent[host]
+                if watch.results:
+                    applog.log("sent to %s: %d arrived, %d did not%s" % (
+                        arrivals.HOSTS[host], sum(ok for ok, _t in watch.results),
+                        sum(not ok for ok, _t in watch.results),
+                        "".join("; " + t[:200] for ok, t in watch.results if not ok)))
+                if kind == "good":      # good news goes away by itself
+                    QTimer.singleShot(30000, lambda s=shown: self._sent_shown == s and self.sent_label.hide())
+
+    def _show_arrivals(self, host: str):
+        watch = self._sent_last
+        waiting = bridge.pending(host)
+        lines = ["%s  %s" % ("\u2713" if ok else "\u2717", t) for ok, t in watch.results]
+        if waiting and host in self._sent:
+            lines.append("%d still waiting." % waiting)
+            if not watch.results and not watch.listening():
+                lines.append(arrivals.how_to_listen(host))
+        QMessageBox.information(self, "Sent to " + arrivals.HOSTS[host], "\n\n".join(lines[-20:]) or
+                                arrivals.HOSTS[host] + " took it and said nothing more.")
+        if host not in self._sent:
+            self.sent_label.hide()
 
     def set_transfer_window(self, on: bool):
         """Switch the window before Send to DAZ on or off (right panel, or in the window itself)."""
@@ -6451,7 +6498,7 @@ class MainWindow(QMainWindow):
             if n:
                 msg += "   |   %s duplicate copies hidden (Tools > Library folders to show)" % _n(n)
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
-        if pb or pd:
+        if (pb or pd) and not self._sent:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)
         if not self.statusBar().currentMessage().startswith(STATUS_STICKY):
             self.statusBar().showMessage(msg)
