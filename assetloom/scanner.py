@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 8
+SCAN_REV = 9
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -332,6 +332,7 @@ def group_directory(d: str, names: list[str], root: str,
     previews: list[str] = []
     hdris: list[str] = []
     plain: list[str] = []
+    flat_exr: list[str] = []           # textures saved as .exr, no surroundings to light a scene with
     # inside a DAZ content library, and next to .duf / Poser files, pictures are
     # thumbnails, promos and textures of that content: never materials of their own
     daz_pictures = not include_dsf and (has_daz_content or _in_daz_library(d))
@@ -365,7 +366,7 @@ def group_directory(d: str, names: list[str], root: str,
             else:
                 slot[map_type] = n
         elif ext == ".exr":
-            hdris.append(n)
+            (flat_exr if C.not_a_panorama(at(n)) else hdris).append(n)
         else:
             plain.append(n)
     mat_groups: dict[str, dict[str, str]] = {}
@@ -498,6 +499,10 @@ def group_directory(d: str, names: list[str], root: str,
             assets.append(Asset(type="image", name=_pretty(stem), root=root, dir=d, primary=p,
                                 files=[p], preview=p, subtype=(C.detect_map(stem)[0] or ""),
                                 resolution=C.size_tag(stem) or "", formats=[ext.lower()]))
+    for n in sorted(flat_exr):
+        stem = _splitext(n)[0]
+        assets.append(Asset(type="image", name=_pretty(stem), root=root, dir=d, primary=at(n), files=[at(n)],
+                            preview=at(n), resolution=C.size_tag(stem) or "", formats=[".exr"]))
     return assets
 
 

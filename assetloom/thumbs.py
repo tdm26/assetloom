@@ -127,7 +127,7 @@ def read_exr(path: str, most: int = 1024) -> Image.Image | None:
 
 def renew_exr(index, thumb_dir: str) -> int:
     """Once: forget the stand-in pictures of EXR files, made while AssetLoom could not read them."""
-    mark = os.path.join(thumb_dir, "exr-read")
+    mark = os.path.join(thumb_dir, "exr-read-2")
     if os.path.exists(mark):
         return 0
     try:
@@ -135,7 +135,7 @@ def renew_exr(index, thumb_dir: str) -> int:
     except ImportError:
         return 0
     ids = [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type IN ('hdri', 'image', 'material') "
-                                            "AND exts LIKE '%.exr%' AND COALESCE(preview, '') = ''")]
+                                            "AND exts LIKE '%.exr%' AND (COALESCE(preview, '') = '' OR preview LIKE '%.exr')")]
     for i in ids:
         try:
             os.remove(thumb_path(thumb_dir, i, 256))
