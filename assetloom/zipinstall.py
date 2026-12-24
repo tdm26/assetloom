@@ -121,6 +121,7 @@ def safe_rel(rel: str) -> str:
 def pretty_name(path: str) -> str:
     """'IM00012345-01_WinterCoat.zip' -> 'Winter Coat'."""
     stem = os.path.splitext(os.path.basename(path))[0]
+    stem = re.sub(r"\.part\d+$", "", stem, flags=re.I)
     stem = re.sub(r"^IM\d{6,}-\d+[_\-]", "", stem)
     stem = re.sub(r"\s*\(\d+\)$", "", stem)
     stem = stem.replace("_", " ")
@@ -321,7 +322,7 @@ def open_packed(path: str) -> Package:
             with zipfile.ZipFile(path) as z:
                 z.extractall(files)
         else:
-            err = _unpack_all(path, files, lost, mended)
+            err = missing_part(path) or _unpack_all(path, files, lost, mended)
             if err:
                 raise InstallError(err)
         source, broken = os.path.join(temp, "content.zip"), {}
@@ -565,14 +566,56 @@ def downloads_folder(settings: dict) -> str:
     return settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
 
 
+_PART = re.compile(r"(.*)(\.part(\d+)\.rar)$", re.I)
+_OLD_PART = re.compile(r"(.*)(\.r(\d\d))$", re.I)
+
+
+def volumes(path: str) -> list[str]:
+    """All files of a download that comes in parts (a.part1.rar, a.part2.rar; or a.rar, a.r00), in order.
+    Just the path itself for any other."""
+    folder, name = os.path.split(path)
+    low = name.lower()
+    m = _PART.match(name)
+    if not low.endswith(".rar"):
+        return [path]
+    out = []
+    try:
+        for n in os.listdir(folder or "."):
+            k = _PART.match(n) if m else _OLD_PART.match(n)
+            if k and k.group(1).lower() == (m.group(1) if m else name[:-4]).lower():
+                out.append((int(k.group(3)), os.path.join(folder, n)))
+    except OSError:
+        return [path]
+    return [p for _n, p in sorted(out)] if m and out else [path] + [p for _n, p in sorted(out)]
+
+
+def missing_part(path: str) -> str:
+    """Which part of a download is not there, in words, or ''. A missing last one can't be told from the names."""
+    parts = volumes(path)
+    kind, first = (_PART, 1) if _PART.match(path) else (_OLD_PART, 0)
+    numbers = [int(m.group(3)) for m in map(kind.match, parts) if m]
+    gap = next((n for i, n in enumerate(range(first, first + len(numbers))) if numbers[i] != n), None)
+    if gap is None:
+        return ""
+    return "Part %d of this download is missing. Save all parts in the same folder." % (gap + (0 if first else 2))
+
+
+def _later_part(name: str, names: set) -> bool:
+    """Is it a part of a download that another file stands for?"""
+    m = _PART.match(name)
+    return bool(m) and int(m.group(3)) > min(int(k.group(3)) for k in map(_PART.match, names)
+                                             if k and k.group(1).lower() == m.group(1).lower())
+
+
 def find_archives(folder: str, limit: int = 2000) -> list[str]:
-    """Zip files in a folder and the folders right below it, newest first."""
+    """Zip files in a folder and the folders right below it, newest first. One that comes in parts is listed once."""
     out = []
     for depth_dir in [folder] + [e.path for e in _dirs(folder)]:
         try:
             with os.scandir(depth_dir) as it:
-                out += [(e.stat().st_mtime, e.path) for e in it
-                        if e.is_file() and e.name.lower().endswith(ARCHIVES)]
+                found = [e for e in it if e.is_file() and e.name.lower().endswith(ARCHIVES)]
+            split = {e.name for e in found if _PART.match(e.name)}
+            out += [(e.stat().st_mtime, e.path) for e in found if not (split and _later_part(e.name, split))]
         except OSError:
             continue
     return [p for _t, p in sorted(out, reverse=True)[:limit]]
@@ -601,7 +644,7 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
         if cancelled and cancelled():
             break
         try:
-            st = os.stat(p)
+            st = max((os.stat(v) for v in volumes(p)), key=lambda s: s.st_mtime)
         except OSError:
             continue
         # the browser may still be writing a file that changed a moment ago
@@ -977,29 +1020,16 @@ def _same_contents(a: str, b: str, cancelled) -> bool:
                 return True
 
 
-def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda: False) -> str:
-    """Copy a download to ``folder``, such as one on a server, and compare the copy with it. Returns '' or why there
-    is no copy. Files that are there already are never changed; the same download is not copied twice."""
-    part = ""
+def _copy_file(path: str, target: str, step, cancelled) -> bool:
+    """Copy and compare; ``target`` only exists when it is complete. False when the copy came out different."""
+    part = target + ".assetloom-part"
     try:
-        if os.path.normcase(os.path.realpath(folder)) == os.path.normcase(os.path.dirname(os.path.realpath(path))):
-            return "the folder for the copies is the folder it is in"
-        os.makedirs(folder, exist_ok=True)
-        stem, ext = os.path.splitext(os.path.basename(path))
-        target, n = os.path.join(folder, stem + ext), 1
-        while os.path.exists(target):
-            if _same_contents(path, target, cancelled):
-                return ""
-            n += 1
-            target = os.path.join(folder, "%s (%d)%s" % (stem, n, ext))
-        part, size, done = target + ".assetloom-part", os.path.getsize(path) or 1, 0
         with open(path, "rb") as src, open(part, "wb") as dst:
             while block := src.read(1 << 22):
                 if cancelled():
                     raise Cancelled("Cancelled")
                 dst.write(block)
-                done += len(block)
-                progress(0.7 * done / size)
+                step(len(block))
             dst.flush()
             os.fsync(dst.fileno())
         try:
@@ -1007,19 +1037,49 @@ def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda:
         except OSError:                  # a server that keeps its own dates
             pass
         if not _same_contents(path, part, cancelled):
-            return "the copy in %s came out different" % folder
+            return False
         os.rename(part, target)
-        part = ""
-        progress(1.0)
+        return True
+    finally:
+        if os.path.exists(part):
+            _quiet_remove(part)
+
+
+def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda: False) -> str:
+    """Copy a download, with all its parts, to ``folder``, such as one on a server, and compare the copy with it.
+    Returns '' or why there is no copy. Files that are there already are never changed; the same download is not
+    copied twice."""
+    try:
+        if os.path.normcase(os.path.realpath(folder)) == os.path.normcase(os.path.dirname(os.path.realpath(path))):
+            return "the folder for the copies is the folder it is in"
+        os.makedirs(folder, exist_ok=True)
+        parts, n = [], 1
+        for p in volumes(path):
+            name = os.path.basename(p)
+            m = _PART.match(name)
+            parts.append((p, *((m.group(1), m.group(2)) if m else os.path.splitext(name))))
+        while True:                      # all parts get the same number behind their name, or they don't fit together
+            todo = [(p, os.path.join(folder, stem + (" (%d)" % n if n > 1 else "") + ext)) for p, stem, ext in parts]
+            there = [(p, t) for p, t in todo if os.path.exists(t)]
+            if all(_same_contents(p, t, cancelled) for p, t in there):
+                break
+            n += 1
+        todo = [x for x in todo if x not in there]
+        size, done = sum(os.path.getsize(p) for p, _t in todo) or 1, 0
+
+        def step(count):
+            nonlocal done
+            done += count
+            progress(done / size)
+        for p, target in todo:
+            if not _copy_file(p, target, step, cancelled):
+                return "the copy in %s came out different" % folder
         return ""
     except Cancelled:
         return "you stopped before it was copied to %s" % folder
     except OSError as exc:
         why = "that drive is full" if _full(exc) else exc.strerror or str(exc)
         return "it could not be copied to %s (%s)" % (folder, why)
-    finally:
-        if part:
-            _quiet_remove(part)
 
 
 def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
@@ -1032,13 +1092,15 @@ def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
         return "it is not in your downloads folder"
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"
-    why = fileops.can_recycle(here) if delete is None else ""
+    parts = volumes(here)
+    why = next(filter(None, map(fileops.can_recycle, parts)), "") if delete is None else ""
     if not why and copy:
         why = copy(here)
     if why:
         return why
     try:
-        (delete or (lambda p: fileops.trash([p])))(here)
+        for p in reversed(parts):        # the first one last: it stands for the others
+            (delete or (lambda p: fileops.trash([p])))(p)
     except Exception as exc:            # open in another program, no rights
         return "it could not be moved to the Recycle Bin (%s)" % exc
     return "" if not os.path.exists(here) else "it could not be moved to the Recycle Bin"
