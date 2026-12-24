@@ -44,9 +44,14 @@ r.start()
 while r.isRunning():
     app.processEvents()
 if sys.argv[1] == "tidy":
+    keep.last -= 400                         # long enough, but a scan runs or the window is in use
+    keep.busy = lambda: True
+    keep.look()
+    keep.busy, keep.idle = lambda: False, lambda: False
+    keep.look()
     assert freed == []
-    keep._full -= 10000
-    keep.round()
+    keep.idle = lambda: True
+    keep.look()
 print(freed.count(True), freed.count(False), flush=True)
 os._exit(0)
 '''

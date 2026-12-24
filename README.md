@@ -1,8 +1,13 @@
-# AssetLoom 0.10.39
+# AssetLoom 0.10.40
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.40
+
+- **Shorter menus.** The Tools menu had 35 entries in one list. The ones for every day are on top now, the others are in groups such as *Missing files*, *Pictures*, *DAZ Studio* and *Blender*. The right-click menu starts with sending, keeps what belongs together in groups (*Find*, *Copy*, *File*, *Share*), and has Delete at the end, away from the rest.
+- Fixed: short stops of about a second after a scan in 0.10.39.
 
 ## New in 0.10.39
 
@@ -220,7 +225,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 ## New in 0.9.0: from download to scene, faster
 
 - **Install downloads** (File menu, Ctrl+I, or drop them on the window). AssetLoom finds the part of a download that belongs in your DAZ library, however the store packed it, and unpacks it there. Point it at your Downloads folder and it lists every download with what is installed already, partly, or not at all. Textures and models go to your AssetLoom downloads folder. A file of the same asset that you already have is copied over; one that belongs to another product is kept unless you tick *Also copy over*. **Undo** takes a product out again (files go to the Recycle Bin) and puts replaced files back. It also has everything the 0.8.23 window did: .rar and .7z files (with 7-Zip, WinRAR, or the tar that comes with Windows), and how many of your **missing files** a download holds. Loose DAZ scripts go to the library's Scripts folder, and Blender add-ons are recognized instead of installed.
-- **What does this scene use?** (Tools menu, or right-click a DAZ item > What does it use?). Lists every product in one or more saved scenes, the library items behind them and what is missing, with store searches. Turn the list into a collection, or copy it for the credits of a render.
+- **What does this scene use?** (Tools menu, or right-click a DAZ item > Find > What does it use?). Lists every product in one or more saved scenes, the library items behind them and what is missing, with store searches. Turn the list into a collection, or copy it for the credits of a render.
 - **Do I already own this?** (Tools menu, Ctrl+Shift+O). Paste product names, store links or a whole wishlist, and see what is in your library, also when you only have it for another figure. Links are not opened. It knows what is installed, not what you bought and never installed.
 - **Search forgives spelling.** "scifi", "sci-fi" and "sci fi" find the same items, so do "swimsuit" and "swim suit", "boots" and "boot". When nothing matches because of a typing mistake, the closest words are searched and the line above the grid says so.
 - **Daily backup** of favorites, ratings, tags, collections and saved searches (File > Backups). The last 14 are kept, and they also fit when a library moved to another drive.
@@ -292,7 +297,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 - Morph packs: journal entries now name products the way Smart Morph Loader (Studio Edition) does, and the "Open Smart Morph Loader" button finds the manager from its launcher script in the library.
 
 ## New in 0.8.14
-- **Morph packs** (Tools > Morph packs): park the morph packs you are not using so figures load faster in DAZ Studio, and restore them any time. Parked packs are moved to a vault folder beside the library, never deleted. The vault has the same layout and journal as Smart Morph Loader (`SmartMorphLoader_Disabled`), so both tools see the same parked packs.
+- **Morph packs** (Tools > DAZ Studio > Morph packs): park the morph packs you are not using so figures load faster in DAZ Studio, and restore them any time. Parked packs are moved to a vault folder beside the library, never deleted. The vault has the same layout and journal as Smart Morph Loader (`SmartMorphLoader_Disabled`), so both tools see the same parked packs.
 - AssetLoom knows what is parked: an item that needs a parked pack says so in its details (with "Restore it now") instead of being flagged as missing files.
 - **Send to DAZ** checks first: if the item needs a parked pack it asks to restore it (or restores without asking, your choice), then sends.
 
@@ -335,7 +340,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 - **Missing files.** A DAZ item often needs files from another product (a texture add-on needs the base clothing, for example). AssetLoom now reads which files an item needs and looks for them in your DAZ libraries:
   - Select an item: the details panel shows **Missing files** right under the send buttons, with the product and vendor the missing files belong to (for example "Club Wear by AF") and the files themselves. **Copy list** copies it, **Check again** looks once more after you install something.
   - Cards with missing files get a red **!** in the corner, and the **Files** filter shows only those, or only complete items.
-  - **Tools > Check for missing files** checks the current list or the whole library in the background (about 30 items a second on a hard drive; it remembers what it checked, so it can be stopped and continued). **Tools > What do I need to get?** lists every missing product, most needed first.
+  - **Tools > Missing files** checks the current list or the whole library in the background (about 30 items a second on a hard drive; it remembers what it checked, so it can be stopped and continued). **Tools > What do I need to get?** lists every missing product, most needed first.
 - **Where to get it.** Beside each missing product are search links for stores: the DAZ 3D store and product index, Renderosity, RenderHub, CGTrader and others. **Settings > Where to get it** lets you add your own sites (a site name such as `renderosity.com`, or a search address with `{query}` where the product name goes), remove sites and change their order.
 
 ## New in 0.8.4
@@ -433,7 +438,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.7.0: verified DAZ compatibility and the Diffeomorphic bridge
 
-**Tools > DAZ compatibility and Blender transfer** (Ctrl+Shift+D), or right-click a DAZ
+**Tools > DAZ Studio > DAZ compatibility and Blender transfer** (Ctrl+Shift+D), or right-click a DAZ
 figure, character, clothing or hair item > **Find compatible morphs and modifications**.
 
 - **What fits is checked, not guessed from names.** AssetLoom reads inside every DAZ
@@ -582,7 +587,7 @@ figure, character, clothing or hair item > **Find compatible morphs and modifica
   drive and from the server it was copied from, AssetLoom notices that the files are the same
   and hides the second copy (the local drive wins). The folder stays in the sidebar marked
   "same as ..."; right-click it and choose **Use this copy as the main one** to switch.
-  Tools > Hide duplicate copies shows everything again.
+  Tools > Library folders > Hide duplicate copies shows everything again.
 
 ## New in 0.6.5
 
@@ -618,7 +623,7 @@ Checked again on a real 238,000-item DAZ library:
 
 ## New in 0.6.2
 
-- **Duplicate copies are tucked away.** Files Windows named `Something (2).duf` that sit next to the original are hidden by default (the status bar says how many). *Tools > Hide duplicate copies* shows them again, and `is:copy` lists them so you can clean up. A copy keeps its original's picture, category, product and figure.
+- **Duplicate copies are tucked away.** Files Windows named `Something (2).duf` that sit next to the original are hidden by default (the status bar says how many). *Tools > Library folders > Hide duplicate copies* shows them again, and `is:copy` lists them so you can clean up. A copy keeps its original's picture, category, product and figure.
 - **DAZ scripts update themselves.** After an app update, the scripts already installed in your DAZ library are refreshed to match.
 - **Poser content.** The morph data under `Runtime/Libraries/!DAZ` (thousands of files with no pictures) is treated as support files. Poser copies get their original's picture.
 - **Sharper categories.** Hierarchical material presets are filed as materials, not under their folder ("Wardrobe"). Vendor names such as "Starlight13" are no longer mistaken for lights.
@@ -648,7 +653,7 @@ Checked again on a real 238,000-item DAZ library:
 - **Daz Connect** installs (`data/cloud/...`) are recognised as products.
 - **Big libraries:** tested with 27,000 DAZ items. Rescans are about 50x faster, there's no 20,000-item display cap, and thumbnails load for what's on screen first with capped memory.
 - **Quick look:** press Space on a tile for a big preview (arrow keys step through). **F** favorites, **0-5** rates. *Help > Keyboard shortcuts* lists them all.
-- **Tools > DAZ library report** shows how much product, figure, category and thumbnail info AssetLoom found.
+- **Tools > DAZ Studio > DAZ library report** shows how much product, figure, category and thumbnail info AssetLoom found.
 - Double-click / Enter follows *Drag to*, so DAZ users get materials and HDRIs in DAZ.
 - Works on smaller screens (1366 px laptops): the filter bar wraps and the details panel no longer cuts off buttons.
 - *Create model* previews live as you change it. The Online page explains connection problems in plain words.
@@ -660,13 +665,13 @@ Checked again on a real 238,000-item DAZ library:
 - **Figure badges** (G9, G8F, G8.1F...) on tiles, and **big hover previews** using DAZ's large `.tip.png` images. DAZ's small icons now fill the tile.
 - **Product details.** The product picture, store, SKU and artists, a "Show every item in this product" link, and related assets from the same product first.
 - **In DAZ: Fits selected figure.** The AssetLoom Browser can follow the scene selection and show only content for the selected figure (or the figure a selected outfit is conformed to).
-- DAZ `Runtime/Textures` images no longer show up as separate materials. They belong to their products; *Tools > Show DAZ support files* brings them back.
+- DAZ `Runtime/Textures` images no longer show up as separate materials. They belong to their products; *Tools > Library folders > Show DAZ support files* brings them back.
 
 ## New in 0.5
 
 - **DAZ product smarts.** AssetLoom reads the `Runtime/Support/*.dsx` files that DAZ Install Manager and DAZ Central leave behind. Each DAZ item shows its product, store, SKU, artists and the figure it fits (Genesis 9, Genesis 8/8.1 Female/Male, Genesis 3, ...). Items installed by hand get the figure from their folder path. The sidebar has a **DAZ content** section that groups items by figure, product and store. Search with `figure:"genesis 9"`, `product:12345` or `store:"daz 3d"`. The in-DAZ Browser has a figure filter too.
 - **DAZ to Blender in one click.** Use **Send to Blender** on a DAZ item, or run the new **AssetLoom Send to Blender** script inside DAZ to send the whole saved scene. Blender imports it with the free [Diffeomorphic DAZ Importer](https://diffeomorphic.blogspot.com/), which must be installed and have your DAZ library folders set in its Global Settings. Settings > AI and updates chooses Easy Import or the manual importer.
-- **Ratings and bulk tags.** Rate tiles 0 to 5 stars with the number keys, the right-click menu or the details panel. Search with `rating>=4` and sort by rating. **Tools > Tag / rate selection** adds or removes tags on many assets at once.
+- **Ratings and bulk tags.** Rate tiles 0 to 5 stars with the number keys, the right-click menu or the details panel. Search with `rating>=4` and sort by rating. **Tools > Tags and ratings > Tag / rate selection** adds or removes tags on many assets at once.
 - **Auto-tags.** Offline tags come from colour, maps, resolution, tiling, DAZ figure, store and the name. They're free and nothing leaves your PC. Optional **AI tags** send each 256 px thumbnail to Claude for 5 to 10 descriptive tags. For AI tags, run `ant auth login` once, or put an Anthropic API key in Settings. Usage is billed to that Anthropic account.
 - **Folder watching.** New downloads appear without a rescan. Local disks report changes instantly. Network drives are checked every 30 seconds.
 - **Duplicate finder** (Tools menu). It finds byte-identical files across all libraries and shows how much space they waste. Ticked copies go to the Recycle Bin, and it never lets you tick every copy.
@@ -705,7 +710,7 @@ Checked again on a real 238,000-item DAZ library:
 ### Library and search
 - **Automatic asset identification.** PBR texture sets are grouped into one material, whatever naming scheme they use (Poliigon, Poly Haven, ambientCG, Unreal-style `T_*`, Substance exports). AssetLoom also recognizes models (`.blend .fbx .obj .glb .gltf .usd* .abc .stl .ply .dae .3ds .x3d`), HDRIs (`.hdr .exr`), DAZ `.duf` content (it reads each file's real type: Figure, Wardrobe, Pose, Material Preset and so on) and Poser files.
 - **Smart preview detection.** It uses the author's own previews, DAZ `.duf.png`/`.tip.png` thumbnails and HDRI preview JPGs. When there is no preview, it generates a lit material swatch or a tonemapped HDRI image.
-- **Thumbnail generation.** *Tools > Render thumbnails* starts background Blender and renders a studio shot of each model, a material sphere, or chrome and white balls lit by the HDRI. It uses EEVEE and falls back to Cycles.
+- **Thumbnail generation.** *Tools > Pictures > Render thumbnails* starts background Blender and renders a studio shot of each model, a material sphere, or chrome and white balls lit by the HDRI. It uses EEVEE and falls back to Cycles.
 - **Fast local search** with **Pro Search** filters: `type:` `cat:` `ext:` `res:` `has:normal` `tag:` `author:` `in:` `coll:` `color:red` `size>50mb` `newer:7d` `is:fav` `"exact phrase"` `-exclude`. You can save any search to the sidebar. Click **?** next to the search box for the full syntax.
 - **Filters** by asset type, DAZ category, file extension, folder, collection and favorites. You can sort by name, newest, size, type or recently used.
 - **Optimized network drive browsing.** Folders are listed in parallel (16 at a time on network drives), file sizes come from the directory listing rather than one request per file, and `.duf` metadata is cached locally. Thumbnails are built once and kept on your PC, so a NAS library browses as fast as a local one. Network libraries show a 🌐 icon.
@@ -729,7 +734,7 @@ Checked again on a real 238,000-item DAZ library:
 
 ### Share
 - **Cloud syncing.** In *Settings > Sync and team*, pick a folder that OneDrive, Dropbox, Google Drive or iCloud already syncs. Favorites, tags, collections and saved searches then follow you to every computer, matched by each file's path inside its library. Syncs never remove anything. *Copy files to cloud folder* sends asset files along too.
-- **Team sharing.** Use a shared folder on a NAS, network drive or shared cloud folder (*Tools > Set up team folder*). Members publish assets into it with right-click > *Publish to team folder*, and tags and collections are shared through per-member files, so nobody overwrites anyone else.
+- **Team sharing.** Use a shared folder on a NAS, network drive or shared cloud folder (*Tools > Sync, team and AI > Set up team folder*). Members publish assets into it with right-click > *Share > Publish to team folder*, and tags and collections are shared through per-member files, so nobody overwrites anyone else.
 - **Asset packs (`.alpack`).** Zip up a selection or collection with its tags for anyone outside the team. *File > Import asset pack* restores it.
 
 ### AI assistants (MCP)

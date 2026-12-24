@@ -198,7 +198,7 @@ class SettingsDialog(QDialog):
         self.ai_key.setEchoMode(QLineEdit.Password)
         self.ai_key.setPlaceholderText("leave empty to use 'ant auth login' or ANTHROPIC_API_KEY")
         f.addRow("Anthropic API key", self.ai_key)
-        f.addRow("", QLabel("AI tags are optional and only run from Tools > Auto-tag.\n"
+        f.addRow("", QLabel("AI tags are optional and only run from Tools > Tags and ratings > Auto-tag.\n"
                             "The key is stored in plain text in ~/.assetloom/settings.json."))
         self.upd = QCheckBox("Check for new versions when AssetLoom starts")
         self.upd.setChecked(bool(self.s.get("check_updates", True)))

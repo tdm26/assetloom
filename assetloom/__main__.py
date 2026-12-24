@@ -75,8 +75,9 @@ def main() -> int:
     apply_theme(app)
     from PySide6.QtCore import Qt
     from assetloom.ui.tidy import Tidy
-    tidy = Tidy(app, idle=lambda: app.applicationState() != Qt.ApplicationActive)      # noqa: F841
     w = MainWindow()
+    tidy = Tidy(app, idle=lambda: app.applicationState() != Qt.ApplicationActive,      # noqa: F841
+                busy=lambda: w.scan_worker is not None and w.scan_worker.isRunning())
     if "--minimized" in sys.argv:
         w.showMinimized()
     else:

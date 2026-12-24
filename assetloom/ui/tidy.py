@@ -11,31 +11,31 @@ from PySide6.QtCore import QObject, QTimer
 
 from .. import applog
 
-EVERY_MS = 2000
-YOUNG = 5000             # this many new objects are worth a small round
-FULL_SECONDS = 300       # a round through everything, only while nobody uses the window
+EVERY_MS = 30000
+IDLE_SECONDS = 300       # nobody uses the window: a round now and then
+USED_SECONDS = 1800      # it is in use: rarely, since a round can take a second in a large library
 
 
 class Tidy(QObject):
-    """Create it in the main thread and keep it for as long as the app runs."""
+    """Create it in the main thread and keep it for as long as the app runs. ``idle``: nobody uses the
+    window. ``busy``: a scan runs; it makes millions of objects that are all in use, so a round waits."""
 
-    def __init__(self, parent=None, idle=lambda: True):
+    def __init__(self, parent=None, idle=lambda: True, busy=lambda: False):
         super().__init__(parent)
-        self.idle = idle
-        self._full = time.monotonic()
+        self.idle, self.busy = idle, busy
+        self.last = time.monotonic()
         gc.disable()
         self.timer = QTimer(self)
         self.timer.setInterval(EVERY_MS)
-        self.timer.timeout.connect(self.round)
+        self.timer.timeout.connect(self.look)
         self.timer.start()
 
-    def round(self) -> None:
+    def look(self) -> None:
         if gc.isenabled():               # a library switched it on again
             gc.disable()
-        if time.monotonic() - self._full > FULL_SECONDS and self.idle():
-            with applog.timed("tidy up"):
-                gc.collect()
-            self._full = time.monotonic()
-        elif gc.get_count()[0] > YOUNG:
-            with applog.timed("tidy up (new objects)"):
-                gc.collect(0)
+        waited = time.monotonic() - self.last
+        if waited < IDLE_SECONDS or self.busy() or (waited < USED_SECONDS and not self.idle()):
+            return
+        with applog.timed("tidy up"):
+            gc.collect()
+        self.last = time.monotonic()
