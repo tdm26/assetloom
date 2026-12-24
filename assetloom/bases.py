@@ -256,6 +256,11 @@ class Group:
     hints: list = field(default_factory=list)      # names to show when the base is not known
 
 
+def _file_name(row) -> str:
+    """The name the item came with; the shown one can have its product in front (naming.py)."""
+    return (row.meta or {}).get("own_name") or row.name
+
+
 class Finder:
     """Finds the base of presets, remembering what it read."""
 
@@ -327,7 +332,7 @@ class Finder:
     def _likeness(c, path: str) -> float:
         """How many of the words in an item's name stand in the preset's folders and name:
         '.../Twisted Hoops/Bronze' is for 'SHE Twisted Hoops', not for 'SHE Chunky Hoops'."""
-        words = set(re.findall(r"[a-z0-9]+", c.name.lower()))
+        words = set(re.findall(r"[a-z0-9]+", _file_name(c).lower()))
         there = set(re.findall(r"[a-z0-9]+", path.lower()))
         return len(words & there) / len(words) if words else 0.0
 
@@ -345,11 +350,11 @@ class Finder:
                     want_figure and not self._has_body(c),
                     not (prod and m.get("product") == prod),
                     # a whole-scene file is the last choice; for skins the plain figure is the first
-                    sub == "Scene Subset", want_figure and not _PLAIN_FIGURE.match(c.name.strip()),
+                    sub == "Scene Subset", want_figure and not _PLAIN_FIGURE.match(_file_name(c).strip()),
                     bool(m.get("figure") and fig and m["figure"] != fig),
                     sub in ("Prop", "Accessory", "") and bool(_WORN.search(folder)),
                     0 if want_figure else -round(self._likeness(c, path), 1),
-                    len(self.items(c)), -len(os.path.commonprefix([c.dir, folder])), len(c.name), c.name)
+                    len(self.items(c)), -len(os.path.commonprefix([c.dir, folder])), len(_file_name(c)), _file_name(c))
         return key
 
     def _has_body(self, row) -> bool:
@@ -409,6 +414,9 @@ class Finder:
                 return "ready", bases, why, rest
             if keys[0].startswith("d:") and self.resolver is not None \
                     and not any(self.resolver.exists(f.strip("/")) for f in need.files):
+                old = self._renamed(row, need, near)
+                if old:
+                    return "ready", old[:1], "Same folder, same maker, and it has these surfaces", old[1:12]
                 return "missing", [], "", []
         # 3: the vendor's product file
         rank = self._rank(row, False)
@@ -444,6 +452,20 @@ class Finder:
                and (c.subtype != "Prop" or "Prop" in kinds)]        # a loose shoe is not the worn pair
         rank = self._rank(row, False)
         return min(own, key=lambda c: (c.subtype not in kinds, rank(c))) if own else None
+
+    def _renamed(self, row, need: Need, near) -> list:
+        """Items for a preset that names a data folder its maker renamed later (see missing.renamed_uv): from the
+        same product, by the same maker, with the same surfaces. The part of the outfit is told by its folder:
+        ".../Hx Micro Bikini/Top" is now ".../Hx Micro Bikini/Hx Top"."""
+        def words(d):
+            return set(re.findall(r"[a-z]+", d.rsplit("/", 1)[-1]))
+        makers = {d.split("/")[2] for d in need.dirs if d.count("/") > 2}
+        want = set().union(*(words(d) for d in need.dirs)) if need.dirs else set()
+        own = [c for c in near if self._covers(c, need) and any(i["dir"].split("/")[2] in makers for i in self.items(c)
+                                                                 if i["dir"].count("/") > 2)]
+        rank = self._rank(row, False)
+        return sorted(own, key=lambda c: (c.id not in self.selected, -max(
+            len(want & words(i["dir"])) for i in self.items(c)), rank(c)))
 
     def _covers(self, row, need: Need) -> bool:
         return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}

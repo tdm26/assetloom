@@ -153,6 +153,14 @@ w._missing_batch([(w.current.id, {"missing": ["/data/V/Gone/gone.dsf"], "refs": 
 assert w.current.id not in w.model.missing_ids
 w._missing_link("assetloom:putback"); wait()
 assert w.current.id in w.model.missing_ids
+# filling the list again does not read the open item's files again, another item does
+reads = []
+fill = M.MainWindow._fill_files
+M.MainWindow._fill_files = lambda s, r: (reads.append(r.id), fill(s, r))
+w.refresh(); wait()
+assert reads == [] and w.d_files.count() == 1 and w.current is not None
+w.view.setCurrentIndex(w.model.index(0)); wait()
+assert reads == [w.current.id]
 # all items of one product at once, from "What do I need to get?"
 opened = []
 def run(dlg):

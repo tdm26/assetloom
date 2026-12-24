@@ -1,0 +1,151 @@
+"""Items with a bare file name ("01.duf") carry the name of what they belong to."""
+import json
+
+import pytest
+
+from assetloom import bases, naming
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+
+@pytest.mark.parametrize("name, folder, fits, want", [
+    ("01", "People/Genesis 8 Female/Clothing/Hx Shorts 3 G8/Materials", "", "Hx Shorts 3 G8 01"),
+    ("Top 3", "People/Genesis 9/Clothing/Hailey Outfit/Materials", "", "Hailey Outfit Top 3"),
+    ("02", "People/Genesis 9/Clothing/Hx Micro Bikini/Materials/Top", "", "Hx Micro Bikini Top 02"),
+    ("Black", "Props/V/Pilot Sunglasses/Mats Iray", "", "Pilot Sunglasses Black"),
+    ("Yellow", "People/Genesis 9/Clothing/Romar/Leather Jacket/MATs/Shirt", "", "Leather Jacket Shirt Yellow"),
+    ("Style 02", "People/Genesis 8 Female/Clothing/RQL/Cheer Outfit/Materials/Pom-Poms", "RQL Pom Poms", "RQL Pom Poms Style 02"),
+    ("Pose 07", "People/Genesis 8 Female/Poses/oomphy/Workout Pose Pack/Mirror", "", "Workout Pose Pack 07"),
+    ("03", "Props/Romar/Vintage Stool/Poses/Genesis 8 Female", "", "Vintage Stool 03"),
+    ("SHORTS", "People/Genesis 9/Clothing/CR8/NIGHT SHORTS", "", "NIGHT SHORTS"),
+    ("Style 04", "People/Genesis 9/Accessories/Arah3D/Lucky Hat 02/Materials", "", "Lucky Hat 02 Style 04"),
+    # a name that says something stays, and so does one without anything to put in front
+    ("Hx Shorts 3 G8", "People/Genesis 8 Female/Clothing/Hx Shorts 3 G8", "", "Hx Shorts 3 G8"),
+    ("Office Lady", "People/Genesis 9/Clothing/V/Office/Materials", "", "Office Lady"),
+    ("01", "People/Genesis 2 Female/Poses", "", "01"),
+])
+def test_names(name, folder, fits, want):
+    assert naming.full_name(name, folder.split("/"), fits) == want
+
+
+def test_hx_shorts(tmp_path):
+    root = tmp_path / "My DAZ 3D Library"
+    d = root / "People" / "Genesis 8 Female" / "Clothing" / "Hx Shorts 3 G8"
+    (d / "Materials").mkdir(parents=True)
+    geo = root / "data" / "Humanxtextures" / "Hx Shorts 3 G8"
+    geo.mkdir(parents=True)
+    (geo / "Hx Stretch Pants.dsf").write_text("{}")
+    (d / "Hx Shorts 3 G8.duf").write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {
+        "nodes": [{"id": "Hx Stretch Pants", "url": "/data/Humanxtextures/Hx%20Shorts%203%20G8/Hx%20Stretch%20Pants.dsf#x",
+                   "label": "Hx Shorts 3 G8", "geometries": [{"id": "g"}]}],
+        "materials": [{"id": "default-1", "geometry": "#g", "groups": ["default"]}]}}))
+    for n in ("01", "02"):
+        (d / "Materials" / (n + ".duf")).write_text(json.dumps({"asset_info": {"type": "preset_material"},
+                                                               "scene": {"materials": [{"groups": ["default"]}]}}))
+    ix = Index(str(tmp_path / "db.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    names = {r.name: r for r in ix.search("hx shorts")}
+    assert set(names) == {"Hx Shorts 3 G8", "Hx Shorts 3 G8 01", "Hx Shorts 3 G8 02"}
+    assert names["Hx Shorts 3 G8 01"].meta["own_name"] == "01"
+    assert sorted(p.name for p in (d / "Materials").iterdir()) == ["01.duf", "02.duf"]      # the files stay
+    assert scan_root(str(root))[0].name == ix.search("hx shorts")[0].name                    # the same every time
+    # sent alone, the material brings the shorts it is for
+    groups, plain = bases.plan(ix, [names["Hx Shorts 3 G8 02"]])
+    assert not plain and [b.name for b in groups[0].bases] == ["Hx Shorts 3 G8"]
+
+
+def _duf(path, kind, scene):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"asset_info": {"type": kind}, "scene": scene}))
+
+
+def _bikini(root):
+    """The folders of Hx Micro Bikini: the maker renamed the data folders after saving the materials."""
+    d = root / "People" / "Genesis 9" / "Clothing" / "Hx Micro Bikini"
+    for part, folder in (("Bikini", "Hx Bikini"), ("Top", "Hx Top")):
+        geo = root / "data" / "Humanxtextures" / "Hx Micro Bikini" / folder
+        uv = geo / "UV Sets" / "Humanxtextures" / "Base"
+        uv.mkdir(parents=True)
+        (uv / "default.dsf").write_text("{}")
+        (geo / (part + ".dsf")).write_text("{}")
+        _duf(d / (part + ".duf"), "wearable", {
+            "nodes": [{"id": part, "url": "/data/Humanxtextures/Hx%%20Micro%%20Bikini/%s/%s.dsf#x" % (folder.replace(" ", "%20"), part),
+                       "geometries": [{"id": "g"}]}],
+            "materials": [{"geometry": "#g", "groups": ["default"]}]})
+        _duf(d / "Materials" / part / "1.duf", "preset_material", {"materials": [{
+            "groups": ["default"],
+            "uv_set": "/data/Humanxtextures/Hx%%20Micro%%20Bikini/%s/UV%%20Sets/Humanxtextures/Base/default.dsf#default" % part}]})
+    return d
+
+
+def test_main_items_get_the_product_name(tmp_path):
+    d = _bikini(tmp_path)
+    got = {a.primary[len(str(d)) + 1:].replace("\\", "/"): a.name for a in scan_root(str(tmp_path)) if a.type == "daz"}
+    assert got == {"Bikini.duf": "Hx Micro Bikini", "Top.duf": "Hx Micro Bikini Top",
+                   "Materials/Bikini/1.duf": "Hx Micro Bikini 1", "Materials/Top/1.duf": "Hx Micro Bikini Top 1"}
+
+
+@pytest.mark.parametrize("name, yes", [("Genesis 9", True), ("Genesis 8.1 Female", True), ("Victoria 8", True),
+                                       ("Bikini", False), ("01", False), ("Pants G8", False)])
+def test_figures_keep_their_name(name, yes):
+    assert naming.names_a_figure(name) is yes
+
+
+def test_renamed_uv_set_is_not_missing(tmp_path):
+    from assetloom import missing
+    d = _bikini(tmp_path)
+    f = str(d / "Materials" / "Bikini" / "1.duf")
+    got = missing.check_file(f, missing.Resolver([str(tmp_path)]))
+    assert got["missing"] == [] and missing.renamed_files(got["needs"]) and not missing.real_groups(got["needs"])
+
+
+@pytest.mark.parametrize("why", ["no base item", "other surfaces", "other maker"])
+def test_really_absent_uv_set_stays_missing(tmp_path, why):
+    from assetloom import missing
+    d = _bikini(tmp_path)
+    f = d / "Materials" / "Bikini" / "1.duf"
+    if why == "no base item":
+        (d / "Bikini.duf").unlink(), (d / "Top.duf").unlink()
+    elif why == "other surfaces":
+        f.write_text(f.read_text().replace('["default"]', '["Lace"]'))
+    else:
+        f.write_text(f.read_text().replace("/data/Humanxtextures", "/data/Lilflame"))
+    got = missing.check_file(str(f), missing.Resolver([str(tmp_path)]))
+    assert len(got["missing"]) == 1
+
+
+def test_a_makers_folder_is_no_product():
+    where, makers = ["People", "Genesis 9", "Clothing", "AF"], frozenset(["af"])
+    assert naming.full_name("Dress", where, makers=makers, preset=False) == "Dress"
+    assert naming.full_name("Dress", where, product="Club Wear", makers=makers, preset=False) == "Club Wear Dress"
+    assert naming.full_name("01", where, makers=makers) == "AF 01"             # better than a bare number
+
+
+def test_files_one_level_off_are_found_and_put_in_place(tmp_path):
+    from assetloom import missing, placing
+    lib = tmp_path / "Lib"
+    deep = lib / "Other" / "Lab ported" / "My Library" / "Scenes" / "Lab"
+    want = {"Scenes/Lab/textures/wall.jpg": deep / "Textures" / "wall.jpg",
+            "R_Characters/Runtime/Textures/URQ/Raven.png": lib / "Runtime" / "Textures" / "URQ" / "Raven.png"}
+    for p in want.values():
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"x")
+    f = deep / "Lab.duf"
+    f.write_text(json.dumps({"image_library": [{"map": [{"url": "/" + u}]} for u in [*want, "Scenes/Lab/textures/gone.jpg"]]}))
+    got = missing.check_file(str(f), missing.Resolver([str(lib)]))
+    found = {k: v for g in got["needs"] for k, v in (g.get("found") or {}).items()}
+    assert found == {k: str(v) for k, v in want.items()} and len(got["missing"]) == 3
+    pairs = placing.plan(found, [str(lib)])
+    assert sorted(pairs) == sorted((str(v), str(lib / k)) for k, v in want.items())
+
+
+def test_material_with_an_old_folder_name_finds_its_item(tmp_path):
+    from assetloom import missing
+    _bikini(tmp_path)
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(tmp_path), kind="daz"), scan_root(str(tmp_path)))
+    for part, base in (("Bikini", "Hx Micro Bikini"), ("Top", "Hx Micro Bikini Top")):
+        row = next(r for r in ix.search() if r.dir.replace("\\", "/").endswith("Materials/" + part))
+        g = bases.plan(ix, [row], missing.Resolver([str(tmp_path)]))[0][0]
+        assert g.status == "ready" and [b.name for b in g.bases] == [base]

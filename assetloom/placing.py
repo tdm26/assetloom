@@ -22,6 +22,13 @@ def library_of(rel: str, now_at: str, roots) -> tuple[str, str] | None:
     """(library, the folder in it that wrongly holds the file) for one misplaced file. Both are the same for a
     file that only has another name (missing.Resolver.similar)."""
     parts = rel.split("/")
+    # saved as "R_Characters/Runtime/Textures/x", there as "Runtime/Textures/x": the library itself
+    tail = os.path.normcase(os.path.normpath(now_at))
+    for r in sorted(roots, key=len, reverse=True):
+        r = os.path.normpath(r)
+        for i in range(1, len(parts) - 1):
+            if tail == os.path.normcase(os.path.join(r, *parts[i:])):
+                return r, r
     nested = os.path.normpath(now_at)
     for _ in parts:
         nested = os.path.dirname(nested)

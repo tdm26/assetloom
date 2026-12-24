@@ -2458,9 +2458,13 @@ class MainWindow(QMainWindow):
                      "(%s). No product contains %s, so there is nothing to get.</span>"
                      % (len(author), "" if len(author) == 1 else "s", "s" if len(author) == 1 else "",
                         _h.escape(author[0]), "it" if len(author) == 1 else "them"))
+        renamed = missing.renamed_files(res.get("needs") or [])
+        if renamed:
+            note += ("<br><span style='color:#999'>This preset still uses an old folder name of its maker (%s). The item "
+                     "it is for is installed, so there is nothing to get.</span>" % _h.escape(renamed[0]))
         real = missing.real_groups(res.get("needs") or [])
         if not res.get("n") or not real:
-            n_ok = res.get("refs", 0) - len(studio) - len(author) - sum(
+            n_ok = res.get("refs", 0) - len(studio) - len(author) - len(renamed) - sum(
                 len(g["files"]) for g in missing.parked_groups(res.get("needs") or []))
             return (("<span style='color:#7c7'>Complete: all %d product files this item needs are installed.</span>"
                      % n_ok) if n_ok > 0 else
@@ -2478,9 +2482,9 @@ class MainWindow(QMainWindow):
                        ":</b></span><br>%s<br>%s<br><a style='color:#8ab4f8' href='assetloom:place'><b>Put them in place</b></a>"
                        " \u00b7 <a style='color:#8ab4f8' href='assetloom:showfile'>Show the file</a>"
                        % (len(found), res["n"], "is" if len(found) == 1 else "are",
-                          "under a slightly different name" if other else "in the wrong folder",
+                          "under a slightly different name or folder" if other else "in the wrong folder",
                           "<br>".join("&nbsp;&nbsp;" + _h.escape(p) for p in places[:3]),
-                          "DAZ Studio only takes the exact name. AssetLoom can add a copy with that name." if other else
+                          "DAZ Studio only takes the exact name and folder. AssetLoom can add a copy there." if other else
                           "DAZ Studio only looks in the data and Runtime folders at the top of the library."))
             # what is left to get
             real = [dict(g, files=[f for f in g["files"] if f not in found]) for g in real]
@@ -3912,7 +3916,11 @@ class MainWindow(QMainWindow):
         self.model.set_rows(rows)
         self._win_timer.start()
         if keep and keep in self.model.pos:
-            self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
+            self._keep_details = True        # the same item stays open: see show_details
+            try:
+                self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
+            finally:
+                self._keep_details = False
         step("details")
         self._update_crumbs(bool(text_all))
         self._update_status()
@@ -4132,6 +4140,13 @@ class MainWindow(QMainWindow):
     def show_details(self, ix):
         r = ix.data(Qt.UserRole) if ix and ix.isValid() else None
         prev = getattr(self, "current", None)
+        if getattr(self, "_keep_details", False) and r is not None and r.type != "product" and prev == r \
+                and getattr(self, "_details_of", None) == r.id:
+            # the list was filled again around the open item: its pictures and files are not read again
+            self.current = r
+            self._show_missing(r)
+            return
+        self._details_of = r.id if r is not None else None
         if (prev is not None and r is not None and prev.id != r.id and prev.type != "product"
                 and not getattr(self, "_trail_skip", False) and hasattr(self, "_trail")):
             if not self._trail or self._trail[-1] != prev.id:
@@ -4569,8 +4584,10 @@ class MainWindow(QMainWindow):
         if len(rows) != 1:
             return
         r = rows[0]
-        name, ok = QInputDialog.getText(self, "Rename asset", "New name (renames its files):", text=r.name)
-        if not ok or not name.strip() or name == r.name:
+        # the file's own name: the name shown can have the product in front
+        old = os.path.splitext(os.path.basename(r.primary_path))[0] if r.type in ("daz", "poser") else r.name
+        name, ok = QInputDialog.getText(self, "Rename asset", "New name (renames its files):", text=old)
+        if not ok or not name.strip() or name == old:
             return
         if r.type in ("daz", "poser") and QMessageBox.question(
                 self, APP_NAME, "Renaming DAZ/Poser files can break scenes that use them. "
@@ -4763,6 +4780,7 @@ class MainWindow(QMainWindow):
         self._watch_result(diffs)
         todo, self.pending_after_scan = self.pending_after_scan, []
         if changed:
+            self._details_of = None         # the open item's related items may have changed
             self._compat_after_scan()
             self.check_mirrors()
             self.model.invalidate()
