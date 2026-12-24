@@ -48,7 +48,8 @@ def products(index, hide_adult: bool = True) -> list[dict]:
             "json_extract(a.meta, '$.store'), json_extract(a.meta, '$.author'), "
             "json_extract(a.meta, '$.product_image'), a.preview, COALESCE(u.adult, a.adult, 0) "
             "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-            "WHERE p IS NOT NULL AND p != '' AND a.id NOT IN (SELECT asset_id FROM asset_copies) ORDER BY a.name"):
+            "WHERE p IS NOT NULL AND p != '' AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+            "AND COALESCE(u.hidden, 0) = 0 ORDER BY a.name"):
         d = out.setdefault(p, {"name": p, "items": 0, "adult": 0, "subs": {}, "figs": {}, "store": "",
                                "artist": "", "pictures": []})
         d["items"] += 1

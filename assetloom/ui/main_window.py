@@ -1318,7 +1318,10 @@ def group_products_fast(index, ids):
 def products_of_everything(index, ids):
     """The product cards of the whole library: the same until a scan changes something, so they are
     kept. Favorites and ratings can change any time and are looked up."""
-    rows = index._cached("cards", lambda: group_products_fast(index, ids))
+    import hashlib
+    hidden = sorted(index.marked_ids("hidden"))
+    key = "cards" if not hidden else "cards-" + hashlib.sha1(" ".join(hidden).encode()).hexdigest()[:16]
+    rows = index._cached(key, lambda: group_products_fast(index, ids))
     marks = {r[0]: (r[1], r[2]) for r in index.conn.execute(
         "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE favorite = 1 OR rating > 0")}
     for c in rows:
@@ -1780,6 +1783,7 @@ class MainWindow(QMainWindow):
         self.fix_worker: PictureFixWorker | None = None
         self._fix_name = ""
         self.online_win = None
+        self._online_view: dict = {}         # its search from the last run, until the page is opened
         self.filter = self._blank_filter()
         self.current: Row | None = None
         self.pending_after_scan = []
@@ -1928,6 +1932,7 @@ class MainWindow(QMainWindow):
         self.act_miss_auto.setToolTip("Checks the whole library in the background and keeps up with new items")
         self.act_miss_auto.toggled.connect(self._toggle_missing_auto)
         self._act(t, "What do I need to get? (missing products)...", self.show_wanted_products)
+        self._act(t, "Items I removed from my view", self.show_hidden_items)
         self._act(t, "Undo the last install...", self.undo_last_install)
         self._act(t, "Morph packs (park and restore)...", self.show_morph_packs)
         t.addSeparator()
@@ -2126,7 +2131,8 @@ class MainWindow(QMainWindow):
         self.adult_combo.setCurrentIndex(max(0, self.adult_combo.findData(self.settings.get("adult_filter"))))
         self.adult_combo.currentIndexChanged.connect(self._adult_changed)
         self.missing_combo = QComboBox()
-        for key, label in ((None, "Files: Any"), ("only", "Missing files"), ("complete", "Complete")):
+        for key, label in ((None, "Files: Any"), ("only", "Missing files"), ("complete", "Complete"),
+                           ("own", "Taken off by me")):
             self.missing_combo.addItem(label, key)
         self.missing_combo.setToolTip("DAZ items that need files which are not in any of your libraries\n"
                                       "(for example an add-on whose base product is not installed).\n"
@@ -2177,6 +2183,56 @@ class MainWindow(QMainWindow):
     def mark_adult_rows(self, rows, adult):
         self.index.set_adult([r.id for r in rows], adult)
         self.refresh()
+
+    # ---- items the user does not want to see, or not as missing
+    def _marks_menu(self, menu, rows):
+        """Take items out of every result, or only off the missing files; and back."""
+        ids = {r.id for r in rows}
+        n = "" if len(ids) == 1 else " (%s items)" % _n(len(ids))
+        if ids & self.index.marked_ids("hidden"):
+            menu.addAction("Bring back to my view" + n, lambda: self.hide_rows(rows, False))
+        else:
+            menu.addAction("Remove from my view" + n, lambda: self.hide_rows(rows, True))
+        if ids & self.index.marked_ids("miss_ok"):
+            menu.addAction("Put back on my missing files" + n, lambda: self.drop_missing(rows, False))
+        elif ids & self.model.missing_ids:
+            menu.addAction("Only take off my missing files" + n, lambda: self.drop_missing(rows, True))
+
+    def hide_rows(self, rows, hide: bool):
+        """Items that should not show up in any result. The files on the drive stay as they are."""
+        self._mark_ids([r.id for r in rows], "hidden", hide)
+
+    def drop_missing(self, rows, off: bool):
+        """The user's own word that nothing is missing: checks that come later leave it alone."""
+        self._mark_ids([r.id for r in rows], "miss_ok", off)
+
+    def _mark_ids(self, ids, mark: str, on: bool, undo: bool = True):
+        if not ids:
+            return
+        self.index.set_mark(ids, mark, on)
+        n = "%s item%s" % (_n(len(ids)), "" if len(ids) == 1 else "s")
+        text = {("hidden", True): "%s removed from your view. The files are still on your drive. Tools > Items I "
+                                  "removed from my view brings them back.",
+                ("hidden", False): "%s back in your view.",
+                ("miss_ok", True): "%s taken off your missing files. Files: Taken off by me lists them.",
+                ("miss_ok", False): "%s back on your missing files if something is still not found."}[mark, on] % n
+        applog.log("%s: %s %s" % (mark, "set for" if on else "taken from", n))
+        if mark == "hidden":
+            self.model.invalidate()
+            self._schedule_daz_index()       # the AssetLoom window inside DAZ Studio
+            self.reload_sidebar()
+        viewstate.refresh_in_place(self)
+        if self.current is not None and self.current.type != "product":
+            self._show_missing(self.current)
+        self._missing_status_done()
+        self.statusBar().showMessage(text, 12000)
+
+    def show_hidden_items(self):
+        if not self.index.marked_ids("hidden"):
+            QMessageBox.information(self, APP_NAME, "You have not removed any items from your view.\n\nTo remove one, "
+                                    "right-click it and choose Remove from my view. Its files stay on your drive.")
+            return
+        viewstate.show_added(self, viewstate.HIDDEN)
 
     def reset_filters(self):
         for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.fit_combo,
@@ -2371,7 +2427,7 @@ class MainWindow(QMainWindow):
     def show_page(self, i: int):
         if i == 1 and self.online_win is None:
             from .online_window import OnlineWindow
-            self.online_win = OnlineWindow(self.settings, self.online_page)
+            self.online_win = OnlineWindow(self.settings, self.online_page, self._online_view)
             self.online_win.setWindowFlags(Qt.Widget)
             self.online_win.downloaded.connect(self._online_downloaded)
             self.online_page.layout().addWidget(self.online_win)
@@ -2483,6 +2539,9 @@ class MainWindow(QMainWindow):
         if len(res["needs"]) > 6:
             out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
         out.append(note)
+        out.append("<br>Installed it and still listed here? <a style='color:#8ab4f8' href='assetloom:hide'>Remove from my "
+                   "view</a> \u00b7 <a style='color:#8ab4f8' href='assetloom:drop'>Keep it, but take it off my missing "
+                   "files</a>")
         return "".join(out)
 
     def _texture_note(self, groups) -> str:
@@ -2610,6 +2669,12 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         res = missing.stored(self.index, r.id)
+        if r.id in self.index.marked_ids("miss_ok"):
+            self._miss_result = res
+            self.d_miss.setText("<span style='color:#7c7'>You took this item off your missing files.</span> "
+                                "<a style='color:#8ab4f8' href='assetloom:putback'>Put it back</a>")
+            self.b_miss_copy.setEnabled(bool(res and res["n"]))
+            return
         if res is None:
             self.d_miss.setText(self._missing_html(None))
             self.b_miss_copy.setEnabled(False)
@@ -2640,10 +2705,10 @@ class MainWindow(QMainWindow):
 
     def _missing_batch(self, results):
         missing.store(self.index, results)
-        changed = False
+        changed, off = False, missing.off_ids(self.index)
         for aid, res, _m in results:
             had = aid in self.model.missing_ids
-            if res["missing"] and not had:
+            if res["missing"] and not had and aid not in off:
                 self.model.missing_ids.add(aid)
                 changed = True
             elif not res["missing"] and had:
@@ -2692,6 +2757,11 @@ class MainWindow(QMainWindow):
             r = self.current
             if r is not None and self.restore_parked_for([r], ask=False):
                 self._check_missing_current(force=True)
+        elif href in ("assetloom:hide", "assetloom:drop", "assetloom:putback"):
+            if self.current is not None and href == "assetloom:hide":
+                self.hide_rows([self.current], True)
+            elif self.current is not None:
+                self.drop_missing([self.current], href == "assetloom:drop")
         elif href == "assetloom:install":
             self.install_zips()
         elif href in ("assetloom:place", "assetloom:showfile"):
@@ -2971,6 +3041,11 @@ class MainWindow(QMainWindow):
                 dlg.accept()
                 self.show_gone(url.toEncoded().data().decode())
                 self.show_wanted_products()
+            elif url.toString().startswith(("assetloom:hide:", "assetloom:drop:")):
+                dlg.accept()
+                _scheme, what, i = url.toString().split(":")
+                self._mark_ids(want[int(i)]["ids"], "hidden" if what == "hide" else "miss_ok", True)
+                self.show_wanted_products()
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -2996,18 +3071,21 @@ class MainWindow(QMainWindow):
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
                         "Check for missing files to check more.</p>")
         text = []
-        for e in want:
+        for i, e in enumerate(want):
             page = missing.product_page(e)
             links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e))) if x[1]] if page \
                 else self._search_links(e)
             text.append("%s%s\t%d items\t%s" % (e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
-            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s%s</span><br>%s</p>" % (
+            rows.append("<p><b>%s</b>%s &nbsp; <span style='color:#999'>needed by %s item%s%s</span><br>%s"
+                        "<br><span style='color:#999'>Do not want %s?</span> <a href='assetloom:hide:%d'>Remove from my "
+                        "view</a> \u00b7 <a href='assetloom:drop:%d'>Only take off this list</a></p>" % (
                 _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
                 _n(e["items"]), "" if e["items"] == 1 else "s",
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
-                                                for label, u in links))))
+                                                for label, u in links)),
+                "this item" if e["items"] == 1 else "these items", i, i))
         tb.setHtml("".join(rows))
         v.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
@@ -3760,7 +3838,13 @@ class MainWindow(QMainWindow):
         self.settings["thumb_size"] = v
 
     def refresh(self):
-        with applog.timed(lambda: "refresh  " + self._view_note()):
+        self._steps = [("", time.perf_counter())]
+
+        def note():         # what took the time, for the log
+            t = self._steps
+            return "refresh  %s  (%s)" % (self._view_note(), ", ".join(
+                "%s %.1fs" % (b[0], b[1] - a[1]) for a, b in zip(t, t[1:]) if b[1] - a[1] >= 0.1))
+        with applog.timed(note):
             return self._refresh()
 
     def _view_note(self) -> str:
@@ -3807,6 +3891,8 @@ class MainWindow(QMainWindow):
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         rows = find(query)
+        step = lambda name: self._steps.append((name, time.perf_counter()))     # noqa: E731
+        step("search")
         self._corrected = ""
         if not rows and query.strip():
             fixed = self.index.corrected(query)
@@ -3818,16 +3904,20 @@ class MainWindow(QMainWindow):
             ids = getattr(rows, "ids", None)
             rows = products_of_everything(self.index, ids) if getattr(rows, "everything", False) else \
                 group_products_fast(self.index, ids) if ids is not None else group_products(rows)
+        step("group")
         keep = self.current.id if self.current else None
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
+        step("marks")
         self.model.set_rows(rows)
         self._win_timer.start()
         if keep and keep in self.model.pos:
             self.view.setCurrentIndex(self.model.index(self.model.pos[keep]))
+        step("details")
         self._update_crumbs(bool(text_all))
         self._update_status()
         self._update_empty(bool(text_all or text_folder))
+        step("rest")
 
     def _update_crumbs(self, global_search=False):
         link = '<a style="color:#ccc;text-decoration:none" href="%s">%s</a>'
@@ -3835,7 +3925,8 @@ class MainWindow(QMainWindow):
         if global_search:
             parts.append("Search results")
         elif viewstate.showing_added(self):
-            parts.append("<b>Just added</b> &nbsp; " + link.replace("#ccc", "#d9822b") % (
+            parts.append("<b>%s</b> &nbsp; " % ("Removed from my view" if self.filter["extra"] == viewstate.HIDDEN
+                                                else "Just added") + link.replace("#ccc", "#d9822b") % (
                 "back", "Back to your view"))
         else:
             sel = self.tree.selectedItems()
@@ -3898,6 +3989,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Tag all items...", self.bulk_tag)
             menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
             self._add_fix_menu(menu, self.picture_rows())
+            menu.addSeparator()
+            self._marks_menu(menu, self.selected_rows())
             menu.exec(self.view.viewport().mapToGlobal(pos))
             return
         rows = self.selected_rows()
@@ -3950,6 +4043,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Rename... (F2)", self.rename_selected)
         menu.addAction("Move to folder...", lambda: self.move_rows(rows, None))
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
+        menu.addSeparator()
+        self._marks_menu(menu, rows)
         menu.addSeparator()
         self._add_fix_menu(menu, rows)
         menu.addAction("Render thumbnail (Blender)", self.render_selected)
@@ -5214,6 +5309,8 @@ class MainWindow(QMainWindow):
             txt = ("Your library is empty.<br><br>%s &nbsp; \u00b7 &nbsp; %s &nbsp; \u00b7 &nbsp; %s" % (
                 link % ("add", "Add a folder"), link % ("daz", "Find DAZ libraries"),
                 link % ("online", "Browse online")))
+        elif not searching and self.filter.get("extra") == viewstate.HIDDEN:
+            txt = "Nothing is removed from your view any more.<br><br>%s" % (link % ("back", "Back to your view"))
         elif not searching and viewstate.showing_added(self) and self.scan_worker and self.scan_worker.isRunning():
             txt = "AssetLoom is reading the new files. They show up here in a moment."
         else:
@@ -5231,6 +5328,8 @@ class MainWindow(QMainWindow):
             self.detect_daz_libraries()
         elif href == "online":
             self.show_page(1)
+        elif href == "back":
+            viewstate.leave_added(self)
         else:
             self.search.clear()
             self.filter = self._blank_filter()

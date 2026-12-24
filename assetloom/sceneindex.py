@@ -52,7 +52,8 @@ def find_scenes(index, folders=()) -> dict[str, tuple]:
     out = {}
     for name, path, mtime, size, product in index.conn.execute(
             "SELECT name, primary_path, mtime, size, json_extract(meta, '$.product') FROM assets WHERE type='daz' AND subtype='Scene' "
-            "AND id NOT IN (SELECT asset_id FROM asset_copies)"):
+            "AND id NOT IN (SELECT asset_id FROM asset_copies)"
+            " AND id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1)"):
         out[os.path.normpath(path)] = (name, mtime or 0, size or 0, product or "")
     from .classify import read_duf_info
     for f in folders:
@@ -168,7 +169,7 @@ def never_used(index) -> list[dict]:
             "MAX(COALESCE(u.adult, a.adult, 0)) "
             "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
             "WHERE a.type = 'daz' AND p IS NOT NULL AND p != '' AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
-            "GROUP BY p"):
+            "AND COALESCE(u.hidden, 0) = 0 GROUP BY p"):
         if not touched and p not in used:
             out.append({"product": p, "items": n, "store": store or "", "category": cat or "", "added": added or 0,
                         "adult": bool(adult)})

@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -250,6 +251,8 @@ def test_panel_lists_categories_with_counts(lib, tmp_path, monkeypatch):
         name, primary_path, type = "Genesis 9", P["g9_duf"], "daz"
 
     class Ix:
+        conn = SimpleNamespace(execute=lambda *a: [])      # nothing was removed from the view
+
         def libraries(self):
             return [{"path": root, "kind": "daz", "mirror_of": None}]
     store.set_env("index_stamp", time.time())

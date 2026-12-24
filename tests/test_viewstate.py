@@ -16,7 +16,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 app = QApplication([])
 from PIL import Image
-from assetloom import config, services
+from assetloom import config, online, services
+for src in online.SOURCES.values():
+    src.search = lambda *a, **k: []
 from assetloom.db import Index
 from assetloom.ui import main_window as M
 first, lib = sys.argv[1] == "first", sys.argv[2]
@@ -71,6 +73,11 @@ if first:
     wait(0.2)
     w.view.verticalScrollBar().setValue(700)
     wait(0.2)
+    w.show_page(1)
+    w.online_win.source.setCurrentIndex(w.online_win.source.findData("ambientcg"))
+    w.online_win.type.setCurrentIndex(w.online_win.type.findData("hdri"))
+    w.online_win.query.setText("forest")
+    w.show_page(0)
     before = state()
     # a download is installed: new files, the same view
     new = os.path.join(lib, "Blue", "new.png")
@@ -105,7 +112,13 @@ if first:
     print(json.dumps(before))
 else:
     wait(0.8)
-    print(json.dumps(state()))
+    from assetloom.ui import viewstate
+    kept = viewstate.capture(w)["online"]   # still there when the page is not opened this time
+    now = state()
+    w.show_page(1)
+    assert w.online_win.state() == kept == {"source": "ambientcg", "type": "hdri", "query": "forest"}, kept
+    w.show_page(0)
+    print(json.dumps(now))
 w.close()
 '''
 
@@ -122,6 +135,20 @@ def test_the_view_is_back_after_a_restart(tmp_path, end):
         assert lines, r.stderr[-3000:]
         out.append(json.loads(lines[-1]))
     assert out[0] == out[1] and out[0]["place"] > 0 and out[0]["dir"] and out[0]["sort"] == "size"
+
+
+def test_coming_back_to_poliigon_does_not_open_the_browser(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from assetloom.ui import online_window
+    app = QApplication.instance() or QApplication([])
+    opened = []
+    monkeypatch.setattr(online_window.QDesktopServices, "openUrl", opened.append)
+    w = online_window.OnlineWindow(dict(config.DEFAULTS), None, {"source": "poliigon", "query": "brick"})
+    assert w.state() == {"source": "poliigon", "type": "material", "query": "brick"} and not opened
+    w.search()
+    assert len(opened) == 1
+    w.deleteLater()
+    app.processEvents()
 
 
 @pytest.fixture

@@ -244,6 +244,11 @@ class CompatPanel(QDialog):
     def _run(self, token, fn):
         self.pool.start(_Job(fn, self.sig, token))
 
+    def _removed_paths(self) -> set:
+        """Files of the items the user took out of their view."""
+        return {os.path.normcase(r[0]) for r in self.index.conn.execute(
+            "SELECT primary_path FROM assets WHERE id IN (SELECT asset_id FROM user_data WHERE hidden = 1)")}
+
     def _job_done(self, token, res):
         if isinstance(res, Exception):
             self.job_log.setText("Problem: %s" % res)
@@ -256,7 +261,9 @@ class CompatPanel(QDialog):
         elif token == "targets":
             self._set_target_items(res)
         elif token == "eval":
-            self.targets, self.selected_facts, msg, self.results = res
+            self.targets, self.selected_facts, msg, results = res
+            off = self._removed_paths()
+            self.results = [r for r in results if os.path.normcase(r["path"]) not in off]
             self._show_target_info(msg)
             self._fill_tree()
 
