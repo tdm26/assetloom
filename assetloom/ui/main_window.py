@@ -11,10 +11,10 @@ import sys
 import time
 import zipfile
 
-from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QObject, QRect,
+from PySide6.QtCore import (QAbstractListModel, QEvent, QMimeData, QModelIndex, QObject, QRect,
                             QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
-                           QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
+                           QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextDocument)
 from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QTextBrowser,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
@@ -1493,6 +1493,56 @@ class CardDelegate(QStyledItemDelegate):
         return QSize(s + 24, s + 52)
 
 
+def clean_copy(text: str) -> str:
+    """What was selected in a label, as it should be pasted: real line breaks and spaces, and no invisible
+    marks (long paths carry some, so that they can wrap)."""
+    for a, b in (("\u2029", "\n"), ("\u2028", "\n"), ("\u00a0", " "), ("\u200b", "")):
+        text = text.replace(a, b)
+    return "\n".join(line.strip() for line in text.split("\n")).strip("\n")
+
+
+class CopyLabel(QLabel):
+    """A label whose text can be selected with the mouse and copied. Links still open with a click."""
+
+    def __init__(self, text: str = "", **kw):
+        super().__init__(text, **kw)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
+
+    def event(self, e):
+        # Ctrl+C belongs to the window (it copies the item), unless text is selected here
+        if e.type() == QEvent.ShortcutOverride and e.matches(QKeySequence.Copy) and self.hasSelectedText():
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        if e.matches(QKeySequence.Copy) and self.hasSelectedText():
+            QApplication.clipboard().setText(clean_copy(self.selectedText()))
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def whole_text(self) -> str:
+        t = self.text()
+        rich = self.textFormat() == Qt.RichText or (self.textFormat() == Qt.AutoText and Qt.mightBeRichText(t))
+        if rich:
+            doc = QTextDocument()
+            doc.setHtml(t)
+            t = doc.toPlainText()
+        return clean_copy(t)
+
+    def menu(self) -> QMenu:
+        m = QMenu(self)
+        picked = clean_copy(self.selectedText())
+        a = m.addAction("Copy", lambda: QApplication.clipboard().setText(picked))
+        a.setEnabled(bool(picked))
+        m.addAction("Copy all of this text", lambda: QApplication.clipboard().setText(self.whole_text()))
+        return m
+
+    def contextMenuEvent(self, e):
+        self.menu().exec(e.globalPos())
+
+
 class InnerList(QListWidget):
     """A list inside the scrolling details panel. The wheel scrolls this list only while
     the mouse is on its scrollbar or the strip right beside it; over the rest of the list
@@ -2511,7 +2561,7 @@ class MainWindow(QMainWindow):
             real = [dict(g, files=[f for f in g["files"] if f not in found]) for g in real]
             res = dict(res, needs=[g for g in real if g["files"]])
         if res["needs"]:
-            note = self._texture_note(res["needs"]) + note
+            note = self._texture_note(res["needs"], res.get("refs") or 0) + note
             note += ("<br>Downloaded it already? <a style='color:#8ab4f8' href='assetloom:install'>Install a "
                      "download</a>")
             out.append("%s<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
@@ -2569,7 +2619,7 @@ class MainWindow(QMainWindow):
                    "files</a>")
         return "".join(out)
 
-    def _texture_note(self, groups) -> str:
+    def _texture_note(self, groups, refs: int = 0) -> str:
         """Why an item can be there without its textures, which is easy to mix up."""
         import html as _h
         out = ""
@@ -2580,7 +2630,16 @@ class MainWindow(QMainWindow):
             out += ("<br>You have the preset <b>%s</b> and its small preview. Not there is the file with the same name that "
                     "it uses: <b>%s</b>." % (_h.escape(os.path.basename(self.current.primary_path)),
                                              _h.escape(twin.rsplit("/", 1)[-1])))
-        if any(g.get("no_folder") for g in groups):
+        away = [g for g in groups if g.get("no_folder")]
+        gone = sum(len(g["files"]) for g in groups)
+        if away and refs > 2 * gone:         # nearly all is there: a file borrowed from another product
+            n = refs - gone
+            out += "<br>The other %s this item needs %s installed. %s from the texture folder <b>%s</b>, which you do not " \
+                   "have. It can belong to another product by the same maker." % (
+                       "file" if n == 1 else "%s files" % _n(n), "is" if n == 1 else "are",
+                       "The missing one comes" if gone == 1 else "The missing ones come",
+                       "</b>, <b>".join(sorted({_h.escape(g["product"] or g["files"][0].rsplit("/", 2)[-2]) for g in away})))
+        elif away:
             out += ("<br>The whole texture folder is missing. Many makers give the textures as a second download of the "
                     "same product (\"Textures\"). If the product is yours, look for that download first.")
         return out
@@ -3249,10 +3308,11 @@ class MainWindow(QMainWindow):
         w = QWidget()
         outer.setWidget(w)
         lay = QVBoxLayout(w)
-        self.d_name = QLabel(wordWrap=True)
+        self.d_name = CopyLabel(wordWrap=True)
+        self.d_name.setTextFormat(Qt.PlainText)
         self.d_name.setStyleSheet("font-size:16px;font-weight:600")
         lay.addWidget(self.d_name)
-        self.d_sub = QLabel()
+        self.d_sub = CopyLabel()
         self.d_sub.setStyleSheet("color:#999")
         lay.addWidget(self.d_sub)
         self.d_tabs = QTabWidget()
@@ -3316,10 +3376,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(hint)
         self.d_miss_head = self._heading("Missing files")
         lay.addWidget(self.d_miss_head)
-        self.d_miss = QLabel("")
+        self.d_miss = CopyLabel("")
         self.d_miss.setWordWrap(True)
         self.d_miss.setTextFormat(Qt.RichText)
-        self.d_miss.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.d_miss.linkActivated.connect(self._missing_link)
         lay.addWidget(self.d_miss)
         mrow = QHBoxLayout()
@@ -3395,8 +3454,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._heading("Properties"))
         form = QFormLayout()
         self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
-            QLabel(wordWrap=True) for _ in range(6))
-        self.d_product, self.d_figure = QLabel(wordWrap=True), QLabel(wordWrap=True)
+            CopyLabel(wordWrap=True) for _ in range(6))
+        self.d_product, self.d_figure = CopyLabel(wordWrap=True), CopyLabel(wordWrap=True)
         self.d_product.setTextFormat(Qt.RichText)
         self.d_figure.setTextFormat(Qt.PlainText)
         self.d_product.linkActivated.connect(self._product_link)
@@ -3418,7 +3477,7 @@ class MainWindow(QMainWindow):
         self.d_note = QLineEdit(placeholderText="a note to yourself, found by search")
         self.d_note.editingFinished.connect(self._save_note)
         form.addRow("Note", self.d_note)
-        self.d_scenes = QLabel(wordWrap=True)
+        self.d_scenes = CopyLabel(wordWrap=True)
         self.d_scenes.setTextFormat(Qt.RichText)
         self.d_scenes.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.d_scenes.setMinimumWidth(50)
@@ -3466,6 +3525,7 @@ class MainWindow(QMainWindow):
         m.addAction("Show in Explorer", lambda: bridge.reveal(path))
         m.addAction("Open", lambda: bridge.open_with_system(path))
         m.addAction("Copy path", lambda: QApplication.clipboard().setText(path))
+        m.addAction("Copy name", lambda: QApplication.clipboard().setText(it.text().split("\n")[0]))
         m.exec(self.d_files.viewport().mapToGlobal(pos))
 
     def _cycle_preview(self, step):
