@@ -150,6 +150,18 @@ first = look(shirts[0])
 msg = style_job()
 assert [o for o in rig.children if o.type == "MESH" and o != body] == shirts and "follows" not in msg, msg
 assert look(body) == skin and look(shirts[0]) != first
+
+# dropped on one of two characters: that one gets the shirt and its look
+other = dt.import_figure(P["figure_duf"], C)["rig"]
+bpy.data.objects.remove(shirts[0])
+C.view_layer.objects.active = rig
+drop = os.path.join(tmp, "01.alasset")
+json.dump({"version": 1, "options": {"bases": [shirt_path]},
+           "asset": {"name": "01", "type": "daz", "primary": style}}, open(drop, "w"))
+assert bpy.ops.assetloom.drop_asset("EXEC_DEFAULT", filepath=drop, target=dt.main_mesh(other).name) == {"FINISHED"}
+on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other)}
+assert on == {rig.name: 1, other.name: 2}, on
+
 C.view_layer.objects.active = None
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

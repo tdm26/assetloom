@@ -96,7 +96,7 @@ def send(row, host: str, options: dict | None = None, queue_dir: str | None = No
     return path
 
 
-def drag_file(row, resolution: str = "", drag_dir: str | None = None) -> str:
+def drag_file(row, resolution: str = "", drag_dir: str | None = None, options: dict | None = None) -> str:
     """Write a small .alasset file describing the asset, for drag and drop into Blender.
 
     The Blender add-on registers a file handler for .alasset: dropping one on the
@@ -106,7 +106,7 @@ def drag_file(row, resolution: str = "", drag_dir: str | None = None) -> str:
     import re
     ddir = drag_dir or os.path.join(config.HOME, "drag")
     os.makedirs(ddir, exist_ok=True)
-    job = make_job(row, "blender")
+    job = make_job(row, "blender", options)
     job["resolution"] = resolution
     safe = re.sub(r"[^\w\-. ]+", "_", row.name).strip() or row.id
     path = os.path.join(ddir, "%s.alasset" % safe[:80])
