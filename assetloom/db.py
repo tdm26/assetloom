@@ -679,11 +679,21 @@ class Index:
             args = [r, r, g, g, b, b] + args
             where.append("cdist < 40000")
             order = "cdist"
+        if q.like:
+            from . import looks
+            looks.ensure_tables(self)
+            key = looks.list_name(q.like)
+            where.append("a.id IN (SELECT asset_id FROM look_results WHERE name = ?)")
+            args.append(key)
+            order = "(SELECT pos FROM look_results k WHERE k.name = ? AND k.asset_id = a.id)"
+            sort = "like"
         if not q.color and sort != "product":
             order += ", a.id"        # equal names, sizes or times: always in the same order
         if where:
             sql.append("WHERE " + " AND ".join(where))
         sql.append("ORDER BY " + order + " LIMIT ?")
+        if q.like:
+            args.append(key)
         args.append(limit)
         if lazy and not q.color:
             sql[0] = "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id"

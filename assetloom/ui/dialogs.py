@@ -688,6 +688,7 @@ SEARCH_HELP = """
 <tr><td><b>in:Downloads</b></td><td>folder path contains</td></tr>
 <tr><td><b>coll:"Client X"</b></td><td>in a collection</td></tr>
 <tr><td><b>color:red</b> or color:#a05030</td><td>dominant colour</td></tr>
+<tr><td><b>like:"Red Dress"</b></td><td>what "Find items that look like this" (right-click an item) found</td></tr>
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
 <tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
 <tr><td><b>added:7d</b></td><td>new in the library in the last 7 days</td></tr>
