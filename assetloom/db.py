@@ -307,18 +307,50 @@ class Index:
         self.conn.commit()
         if cur.lastrowid and cur.rowcount:
             return cur.lastrowid
-        return self.conn.execute("SELECT id FROM libraries WHERE path=?", (path,)).fetchone()[0]
+        lib_id = self.conn.execute("SELECT id FROM libraries WHERE path=?", (path,)).fetchone()[0]
+        if lib_id in self.removing():           # changed their mind: the scan brings the items back
+            with self.conn:
+                self._set_removing(set(self.removing()) - {lib_id})
+        return lib_id
 
-    def remove_library(self, lib_id: int) -> None:
-        self.conn.execute("DELETE FROM assets_fts WHERE id IN "
-                          "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
-        self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
-        self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
-        self.conn.execute("DELETE FROM libraries WHERE id=?", (lib_id,))
-        # copies of the removed folder stand on their own again
-        for (mid,) in self.conn.execute("SELECT id FROM libraries WHERE mirror_of=?", (lib_id,)).fetchall():
-            self._set_mirror(mid, None)
-        self.conn.commit()
+    def removing(self) -> list[int]:
+        """Libraries that are on their way out: not listed any more, their items are still being taken out."""
+        return json.loads(self.get_state("removing", "[]"))
+
+    def _set_removing(self, ids) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO sync_state VALUES ('removing', ?)", (json.dumps(sorted(ids)),))
+
+    def start_removing(self, lib_id: int) -> None:
+        with self.conn:
+            self._set_removing({lib_id, *self.removing()})
+
+    def remove_library(self, lib_id: int, cancelled=None) -> bool:
+        """Take a library and its items out (no files are deleted). Takes 10 s for a big one: call
+        ``start_removing`` in the window and this in the background. If the app closes halfway, the
+        library stays in ``removing()``. False: stopped, or it was added again meanwhile."""
+        self.start_removing(lib_id)
+        ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE library_id=?", (lib_id,))]
+        words = self._word_rows([(i,) for i in ids])
+        for _first, part in self._short_writes([ids[i:i + 500] for i in range(0, len(ids), 500)]):
+            if (cancelled and cancelled()) or lib_id not in self.removing():
+                return False
+            self.conn.executemany("DELETE FROM assets_fts WHERE rowid=? AND id=?",
+                                  [(words[i], i) for i in part if i in words])
+            self.conn.executemany("DELETE FROM assets WHERE id=?", [(i,) for i in part])
+        with self.conn:
+            left = self.removing()
+            if lib_id not in left:
+                return False
+            self._set_removing(set(left) - {lib_id})
+            self.conn.execute("DELETE FROM assets_fts WHERE id IN "        # anything that came in meanwhile
+                              "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
+            self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
+            self.conn.execute("DELETE FROM asset_copies WHERE library_id=?", (lib_id,))
+            self.conn.execute("DELETE FROM libraries WHERE id=?", (lib_id,))
+            # copies of the removed folder stand on their own again
+            for (mid,) in self.conn.execute("SELECT id FROM libraries WHERE mirror_of=?", (lib_id,)).fetchall():
+                self._set_mirror(mid, None)
+        return True
 
     # ------------------------------------------------------------ same library in two places
     def _set_mirror(self, lib_id: int, main_id: int | None) -> None:
@@ -387,7 +419,9 @@ class Index:
                                  "(SELECT id FROM libraries WHERE mirror_of IS NOT NULL)").fetchone()[0]
 
     def libraries(self) -> list[sqlite3.Row]:
-        return list(self.conn.execute("SELECT * FROM libraries ORDER BY name COLLATE NOCASE"))
+        gone = self.removing()
+        return [r for r in self.conn.execute("SELECT * FROM libraries ORDER BY name COLLATE NOCASE")
+                if r["id"] not in gone]
 
     # ------------------------------------------------------------ assets
     def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False) -> int:
