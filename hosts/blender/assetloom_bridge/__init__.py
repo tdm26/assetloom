@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 3),
+    "version": (0, 10, 4),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -24,6 +24,7 @@ bl_info = {
 import json
 import os
 import sqlite3
+import time
 import traceback
 
 import bpy
@@ -162,6 +163,43 @@ def _apply_mod_job(job):
     return "%s: %s" % (label, r.get("message"))
 
 
+def tell_app(job_path, ok, message):
+    """One line for each thing AssetLoom sent (logs/blender.log): the app shows whether it arrived."""
+    try:
+        with open(job_path, "r", encoding="utf-8") as fh:
+            name = (json.load(fh).get("asset") or {}).get("name") or ""
+    except (OSError, ValueError, AttributeError):
+        name = ""
+    message = " ".join(str(message).split())
+    if name and name not in message:
+        message = "%s: %s" % (name, message)
+    log = os.path.join(home_dir(), "logs", "blender.log")
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        new = os.path.isfile(log) and os.path.getsize(log) > 1000000        # don't let it grow for ever
+        with open(log, "w" if new else "a", encoding="utf-8") as fh:
+            fh.write("%s  %s  %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), "OK" if ok else "FAILED", message))
+    except OSError:
+        pass
+
+
+_beat = [0.0]
+
+
+def sign_of_life():
+    """Tells the app every few seconds that Blender is open and takes what is sent."""
+    if time.time() - _beat[0] < 5:
+        return
+    _beat[0] = time.time()
+    path = os.path.join(home_dir(), "queue", "blender.listening")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(int(_beat[0])))
+    except OSError:
+        pass
+
+
 def process_queue():
     qdir = queue_dir()
     if not os.path.isdir(qdir):
@@ -173,10 +211,12 @@ def process_queue():
         path = os.path.join(qdir, name)
         try:
             _state["last"] = run_job(path)
+            tell_app(path, True, _state["last"])
             done += 1
         except Exception as exc:
             traceback.print_exc()
             _state["last"] = "Failed: %s" % exc
+            tell_app(path, False, str(exc))
             _move_failed(path)
             continue
         try:
@@ -243,6 +283,7 @@ def _timer():
     p = prefs()
     if p is not None and not p.listen:
         return 2.0
+    sign_of_life()
     try:
         process_queue()
     except Exception:
