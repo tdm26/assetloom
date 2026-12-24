@@ -184,6 +184,19 @@ w.refresh(); wait()
 assert reads == [] and w.d_files.count() == 1 and w.current is not None
 w.view.setCurrentIndex(w.model.index(0)); wait()
 assert reads == [w.current.id]
+# the items a product is needed for, and back to the view from before
+def look(dlg):
+    dlg.findChild(QTextBrowser).anchorClicked.emit(QUrl("assetloom:show:0"))
+QDialog.exec = look
+before, all_names = dict(w.filter), shown()
+w.show_wanted_products(); wait()
+want = M.missing.wanted_products(w.index)[0]
+assert {w.model.index(i).data(Qt.UserRole).id for i in range(w.model.rowCount())} == set(want["ids"])
+assert viewstate.showing_added(w) and want["name"] in w._picked_title
+again = []
+QDialog.exec = lambda dlg: again.append(dlg.windowTitle())
+w._crumb_clicked("wanted"); wait()
+assert again and w.filter == before and shown() == all_names
 # all items of one product at once, from "What do I need to get?"
 opened = []
 def run(dlg):

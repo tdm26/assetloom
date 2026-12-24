@@ -633,7 +633,7 @@ def readme_page(lead: dict) -> str:
     return ""
 
 
-def wanted_products(index, limit: int = 200) -> list[dict]:
+def wanted_products(index, limit: int | None = None) -> list[dict]:
     """What to get, most needed first: {'name', 'vendor', 'sku', 'store', 'why', 'items', 'ids'}.
     Files that are on the drive in the wrong folder are left out: they need no shopping. So are results from older rules (see
     outdated()): they sent people shopping for products they already have."""
