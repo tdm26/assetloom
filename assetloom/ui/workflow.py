@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, backup, blenderassets, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, backup, blenderassets, catalog, config, diskuse, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -673,7 +673,19 @@ class OwnedDialog(_Window):
 
 
 # ------------------------------------------------------------------ products never used
+class _SizeRow(QTreeWidgetItem):
+    """Sorts numbers as numbers."""
+
+    def __lt__(self, other):
+        col = self.treeWidget().sortColumn() if self.treeWidget() else 0
+        a, b = self.data(col, Qt.UserRole), other.data(col, Qt.UserRole)
+        if a is not None or b is not None:
+            return (-1 if a is None else a) < (-1 if b is None else b)
+        return self.text(col).lower() < other.text(col).lower()
+
+
 class NeverUsedDialog(_Window):
+    SIZE = 4
     def __init__(self, win):
         super().__init__(win, "Products I never use", 860, 620)
         lay = QVBoxLayout(self)
@@ -681,16 +693,21 @@ class NeverUsedDialog(_Window):
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Product", "Kind", "Store", "Items", "In the library since"])
+        self.tree.setHeaderLabels(["Product", "Kind", "Store", "Items", "On disk", "In the library since"])
         self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.setColumnWidth(1, 130)
-        self.tree.setColumnWidth(4, 150)
+        self.tree.setColumnWidth(5, 150)
+        self.tree.itemSelectionChanged.connect(self.show_space)
         self.tree.itemDoubleClicked.connect(lambda it, _c: win.search.setText(
             'product:"%s"' % it.text(0).replace('"', "")))
         lay.addWidget(self.tree, 1)
-        hint = QLabel("Double-click a product to look at it again. Nothing is removed from here.")
+        self.space = QLabel("")
+        lay.addWidget(self.space)
+        hint = QLabel("Double-click a product to look at it again. Nothing is removed from here. "
+                      "Files that other products use too are not counted in \"On disk\".")
+        hint.setWordWrap(True)
         hint.setStyleSheet("color:#999")
         lay.addWidget(hint)
         row = QHBoxLayout()
@@ -709,12 +726,20 @@ class NeverUsedDialog(_Window):
         row.addWidget(close)
         lay.addLayout(row)
         self.rows: list = []
+        self.items: dict = {}
+        self.sizes: dict = {}
+        self.sizing = False
         self.load()
 
     def load(self):
         if self.busy():
-            return
+            if not self.sizing:
+                return
+            self.task.stop = True                               # sizes of the old list
+            self.task = None
+            self.sizing = False
         self.info.setText("Reading your scenes...")
+        self.space.setText("")
         folders = self.win.scene_folders()
 
         def work(task):
@@ -725,7 +750,12 @@ class NeverUsedDialog(_Window):
                 return sceneindex.count(index), sceneindex.never_used(index)
             finally:
                 index.conn.close()
-        self.run(work, self._loaded, lambda i, n: self.info.setText("Reading your scenes: %d of %d" % (i, n)))
+
+        def done(res):
+            self._loaded(res)
+            if self.rows and not isinstance(res, Exception):
+                self.measure()
+        self.run(work, done, lambda i, n: self.info.setText("Reading your scenes: %d of %d" % (i, n)))
 
     def _loaded(self, res):
         if isinstance(res, Exception):
@@ -742,10 +772,71 @@ class NeverUsedDialog(_Window):
         if left_out:
             text += " %s left out by your adult content filter." % plural(left_out, "product")
         self.info.setText(text)
+        self.items = {}
+        for d in self.rows:
+            it = self.items[d["product"]] = _SizeRow([
+                d["product"], d["category"], d["store"], "{:,}".format(d["items"]), "",
+                time.strftime("%Y-%m-%d", time.localtime(d["added"])) if d["added"] else ""])
+            it.setData(3, Qt.UserRole, d["items"])
+            it.setTextAlignment(NeverUsedDialog.SIZE, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.clear()
-        self.tree.addTopLevelItems([QTreeWidgetItem([
-            d["product"], d["category"], d["store"], "{:,}".format(d["items"]),
-            time.strftime("%Y-%m-%d", time.localtime(d["added"])) if d["added"] else ""]) for d in self.rows])
+        self.tree.addTopLevelItems(list(self.items.values()))
+
+    def measure(self):
+        """Fill the "On disk" column. The list can be used meanwhile."""
+        rows, sizes = list(self.rows), {}
+        self.sizes, self.sizing = sizes, True
+        self.tree.setSortingEnabled(False)
+
+        def work(task):
+            index = Index(config.DB_PATH)
+            last = [0.0]
+
+            def on_size(i, n, product, size):
+                sizes[product] = size
+                if time.monotonic() - last[0] > 0.3:            # not a repaint for every product
+                    last[0] = time.monotonic()
+                    task.sig.progress.emit(i, n)
+            try:
+                diskuse.measure(index, rows, cancelled=lambda: task.stop, on_size=on_size)
+            finally:
+                index.conn.close()
+
+        def progress(i, n):
+            if self.sizes is sizes:
+                self._show_sizes()
+                self.show_space("Measuring disk space: %s of %s products" % ("{:,}".format(i), "{:,}".format(n)))
+
+        def done(res):
+            if self.sizes is not sizes:
+                return
+            self.sizing = False
+            self._show_sizes()
+            if isinstance(res, Exception):
+                self.space.setText("Could not measure the disk space: %s" % res)
+                return
+            self.tree.header().setSortIndicator(-1, Qt.AscendingOrder)      # keep the order until a header is clicked
+            self.tree.setSortingEnabled(True)
+            self.show_space()
+        self.run(work, done, progress)
+
+    def _show_sizes(self):
+        for product, size in list(self.sizes.items()):
+            it = self.items.get(product)
+            if it is not None and it.data(self.SIZE, Qt.UserRole) is None:
+                it.setData(self.SIZE, Qt.UserRole, size)
+                it.setText(self.SIZE, size_text(size))
+
+    def show_space(self, measuring: str = ""):
+        names = [it.text(0) for it in self.tree.selectedItems()]
+        if names and all(n in self.sizes for n in names):
+            self.space.setText("%s selected: about %s on disk." % (
+                plural(len(names), "product"), size_text(sum(self.sizes[n] for n in names))))
+        elif measuring:
+            self.space.setText(measuring)
+        elif self.sizes and not self.sizing:
+            self.space.setText("Together about %s on disk. Click \"On disk\" to sort by size." %
+                               size_text(sum(self.sizes.values())))
 
     def add_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Folder with your saved scenes")

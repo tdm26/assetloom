@@ -6,7 +6,7 @@ import time
 import pytest
 from PIL import Image
 
-from assetloom import backup, bases, catalog, config, sceneindex, zipinstall
+from assetloom import backup, bases, catalog, config, diskuse, sceneindex, zipinstall
 from assetloom.db import Index
 from assetloom.scanner import scan_root
 
@@ -109,6 +109,70 @@ def test_never_used_follows_the_adult_filter(lib, want, names):
     NeverUsedDialog._loaded(dlg, (5, sceneindex.never_used(idx)))
     assert {d["product"] for d in dlg.rows} == names
     assert ("1 product left out" in text[-1]) == (want in ("hide", "only"))
+
+
+def _fill(root, rel, n):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x" * n)
+
+
+def test_disk_space_of_products_never_used(lib, monkeypatch):
+    idx, root = lib
+    sceneindex.update(idx)
+    idx.touch(_row(idx, "Berta").id)
+    _fill(root, "data/V/Boots/Boots/Boots.dsf", 1000)
+    _fill(root, "data/V/Boots/Boots/Morphs/V/Base/tall.dsf", 200)
+    _fill(root, "data/V/Coat/Coat/Coat.dsf", 5000)                             # another product
+    _fill(root, "Runtime/Textures/V/Boots_Pack/b.jpg", 30)
+    _fill(root, "data/DAZ 3D/Genesis 9/Base/Genesis9.dsf", 90000)              # the figure belongs to everybody
+    _fill(root, "data/DAZ 3D/Genesis 9/Base/Morphs/V/Anna/body.dsf", 4)
+    rows = sceneindex.never_used(idx)
+    own = {p: idx.conn.execute("SELECT SUM(size) FROM assets WHERE json_extract(meta, '$.product')=?", (p,)).fetchone()[0]
+           for p in ("Anna", "Boots Pack")}
+    seen = []
+    out = diskuse.measure(idx, rows, on_size=lambda *a: seen.append(a))
+    assert out == {"Anna": own["Anna"] + 4, "Boots Pack": own["Boots Pack"] + 1230}
+    assert [s[:2] for s in seen] == [(1, 2), (2, 2)]
+    monkeypatch.setattr(diskuse, "folder_size", lambda *a: pytest.fail("measured twice"))
+    assert diskuse.measure(idx, rows) == out
+    assert diskuse.measure(idx, rows, cancelled=lambda: True) == {}
+
+
+def test_disk_space_leaves_out_shared_folders():
+    owners = sorted({"/data/v/a": {"A"}, "/data/v/a/x": {"A"}, "/data/v/b": {"A"}, "/data/v/b/y": {"B"},
+                     "/data/v/b c": {"A"}, "/data/v/c": {"A", "B"}}.items())
+    dirs = {d for d, who in owners if "A" in who}
+    assert diskuse._own("A", dirs, owners) == ["/data/v/a", "/data/v/b c"]
+
+
+def test_never_used_window_shows_and_sorts_disk_space(lib, monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QWidget
+    from assetloom.ui.workflow import NeverUsedDialog
+    app = QApplication.instance() or QApplication([])
+    idx, root = lib
+    _fill(root, "data/V/Boots/Boots/Boots.dsf", 3 << 20)
+    monkeypatch.setattr(config, "DB_PATH", idx.conn.execute("PRAGMA database_list").fetchone()[2])
+
+    class Win(QWidget):
+        settings, scene_folders = {}, staticmethod(lambda: [])
+    win = Win()
+    win.index = idx
+    dlg = NeverUsedDialog(win)
+    for _ in range(200):
+        if not dlg.busy() and dlg.sizes:
+            break
+        time.sleep(0.02)                   # lets the worker run; QTest.qWait would hold it up
+        app.processEvents()
+    assert [dlg.tree.topLevelItem(i).text(0) for i in range(3)] == [d["product"] for d in dlg.rows]
+    dlg.tree.sortItems(dlg.SIZE, Qt.DescendingOrder)
+    assert dlg.tree.topLevelItem(0).text(0) == "Boots Pack" and dlg.tree.topLevelItem(0).text(dlg.SIZE) == "3.0 MB"
+    assert "Together about 3.0 MB" in dlg.space.text()
+    dlg.tree.topLevelItem(0).setSelected(True)
+    assert dlg.space.text() == "1 product selected: about 3.0 MB on disk."
+    dlg.close()
 
 
 def test_ready_made_scene_does_not_use_its_own_product(lib):

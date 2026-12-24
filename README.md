@@ -8,6 +8,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 - Fixed: sending a pose, expression or shape preset to a character in Blender set all its other body and face sliders back to zero. The character keeps its shape now. **Update the Blender add-on (now 0.9.1)** with the Blender add-on button.
 - **Expressions have their own place.** DAZ gives a facial expression the same file type as a pose, so AssetLoom listed them under Poses. Pose files in an "Expressions" folder are now under Expression. Your library is updated the first time you open it, without a scan.
+- **See how much disk space unused products take.** *Products I never use* has an "On disk" column now: library files, meshes, morphs and textures together. Click it to put the biggest on top, or select products to see their total. Files that other products use too are not counted. Nothing is removed.
 
 ## New in 0.10.14
 
