@@ -277,8 +277,19 @@ def test_browser_list_names_the_item(tmp_path):
 def test_all_styles_of_an_item(lib):
     ix = lib[0] if isinstance(lib, tuple) else lib
     dress, panties = rows(ix, "Dress", "Panties")
-    assert bases.may_have_styles(ix, dress) and not bases.may_have_styles(ix, rows(ix, "Dress Red")[0])
+    assert bases.may_have_styles(ix, dress) and bases.may_have_styles(ix, rows(ix, "Dress Red")[0])
     assert sorted(stem(ix.get(i)) for i in bases.styles_of(ix, dress)) == ["Dress Blue", "Dress Red"]
     assert sorted(stem(ix.get(i)) for i in bases.styles_of(ix, panties)) == ["0.25", "Panties Red"]
     ix.set_mark([rows(ix, "Dress Red")[0].id], "hidden", True)
     assert [stem(ix.get(i)) for i in bases.styles_of(ix, dress)] == ["Dress Blue"]
+
+
+def test_from_a_style_to_its_item(lib):
+    ix = lib[0]
+    red, gold, silk = rows(ix, "Dress Red", "Gold", "Silk")
+    item, ids = bases.family_of(ix, red)
+    assert stem(item) == "Dress" and [stem(ix.get(i)) for i in ids] == ["Dress", "Dress Blue", "Dress Red"]
+    item, ids = bases.family_of(ix, gold)                # another maker's style, not in the dress's folder
+    assert stem(item) == "Dress" and sorted(stem(ix.get(i)) for i in ids) == ["Dress", "Dress Blue", "Dress Red", "Gold"]
+    item, ids = bases.family_of(ix, silk)                # its robe is not there
+    assert item is None and [stem(ix.get(i)) for i in ids] == ["Named", "Silk"]
