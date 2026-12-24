@@ -529,7 +529,7 @@ def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
               duf_reader: Callable[[str], dict] = C.read_duf_info,
-              listing=None, named: Iterable[str] = ()) -> list[Asset] | None:
+              listing=None, named: Iterable[str] = (), dsx_cache=None) -> list[Asset] | None:
     """All assets below root. With ``listing`` (see listing.py) only folders that changed since it
     was made, and those in ``named``, are opened; None when nothing changed at all."""
     root = os.path.abspath(root)
@@ -541,7 +541,7 @@ def scan_root(root: str, include_dsf: bool = False,
     # DAZ's own product files already say what most items are; opening 238,000 .duf
     # files on a slow or network drive takes an hour, so only open the unknown ones.
     from . import dazmeta as DM
-    products = DM.ProductIndex()
+    products = DM.ProductIndex(dsx_cache)
     root_of_dir: dict[str, str] = {}
     read_file = reader
 
