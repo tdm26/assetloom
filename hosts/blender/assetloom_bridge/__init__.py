@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 21),
+    "version": (0, 10, 22),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -33,6 +33,7 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
                        FloatVectorProperty, IntProperty, StringProperty)
 
 from . import core
+from . import dazdrape
 from . import daztransfer
 from . import lighten
 from .query import Query, fts_terms, parse as parse_query
@@ -912,6 +913,117 @@ class ASSETLOOM_OT_daz_sliders(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ASSETLOOM_OT_drape(bpy.types.Operator):
+    """Let the character's dForce clothing fall and fold in the pose it has now. For other clothing, click the piece
+    first. Esc stops it. Do it again after you change the pose"""
+    bl_idname = "assetloom.drape"
+    bl_label = "Drape Clothing"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode in {"OBJECT", "POSE"}
+
+    def _pieces(self, context):
+        rig = daztransfer.find_rig(context)
+        body = daztransfer.main_mesh(rig) if rig else None
+        if body is None:
+            self.report({"ERROR"}, "Select a DAZ character first")
+            return None
+        cloth, others = dazdrape.pieces(rig, body, context.active_object)
+        if not cloth:
+            self.report({"WARNING"}, "%s wears no dForce clothing. Click the piece you want to drape first" % rig.name)
+            return None
+        return rig, body, cloth, others
+
+    def _start(self, context):
+        found = self._pieces(context)
+        if found is None:
+            return False
+        self.count, self.work = len(found[2]), dazdrape.drape(context, *found)
+        return True
+
+    def _step(self):
+        """True while there is more to do."""
+        try:
+            self.far = next(self.work)
+            return True
+        except StopIteration as e:
+            self.done = e.value
+            return False
+
+    def _say(self):
+        names = ", ".join(o.name.removesuffix(" Mesh") for o in self.done)
+        if names:
+            self.report({"INFO"}, "Draped: %s. The shape key \"Draped\" turns it off" % names)
+        else:
+            self.report({"WARNING"}, "The clothing could not be draped in this pose")
+
+    def execute(self, context):
+        if not self._start(context):
+            return {"CANCELLED"}
+        while self._step():
+            pass
+        self._say()
+        return {"FINISHED"}
+
+    def invoke(self, context, event):
+        if bpy.app.background:
+            return self.execute(context)
+        try:
+            if not self._start(context) or not self._step():
+                return {"CANCELLED"}
+        except ValueError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        context.window_manager.progress_begin(0, 100)
+        self.timer = context.window_manager.event_timer_add(0.01, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            self.work.close()
+            self._end(context)
+            self.report({"INFO"}, "Stopped draping")
+            return {"FINISHED"}                     # so that Undo takes back a piece that was done already
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"} if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE"} else \
+                {"RUNNING_MODAL"}                   # look around, but change nothing meanwhile
+        try:
+            more = self._step()
+        except (ReferenceError, ValueError, RuntimeError) as e:
+            self._end(context)
+            self.report({"ERROR"}, "Draping stopped: %s" % e)
+            return {"FINISHED"}
+        if more:
+            context.window_manager.progress_update(int(self.far * 100))
+            context.workspace.status_text_set("Draping clothing: %d%%   (Esc stops)" % (self.far * 100))
+            return {"RUNNING_MODAL"}
+        self._end(context)
+        self._say()
+        return {"FINISHED"}
+
+    def _end(self, context):
+        context.window_manager.event_timer_remove(self.timer)
+        context.window_manager.progress_end()
+        context.workspace.status_text_set(None)
+
+
+class ASSETLOOM_OT_undrape(bpy.types.Operator):
+    """The clothing only follows the character's bones again"""
+    bl_idname = "assetloom.undrape"
+    bl_label = "Remove Draping"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        rig = daztransfer.find_rig(context)
+        if rig is None or not dazdrape.undo(rig):
+            self.report({"WARNING"}, "Nothing is draped here")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 # ------------------------------------------------------------------ UI
 PAGE_SIZE = 8
 
@@ -932,6 +1044,9 @@ class ASSETLOOM_PT_character(bpy.types.Panel):
         col.operator("assetloom.daz_sliders", text="Load Face Sliders").what = "FACE"
         col.operator("assetloom.daz_sliders", text="Load Joint Corrections").what = "JOINTS"
         col.label(text="Sliders show in the DAZ Runtime tab")
+        row = col.row(align=True)
+        row.operator("assetloom.drape", icon="MOD_CLOTH")
+        row.operator("assetloom.undrape", text="", icon="X")
 
 
 class ASSETLOOM_PT_browser(bpy.types.Panel):
@@ -1075,8 +1190,8 @@ class AssetLoomPreferences(bpy.types.AddonPreferences):
             self.layout.prop(self, p)
 
 
-CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop, ASSETLOOM_OT_apply,
-           ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
+CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drape, ASSETLOOM_OT_undrape, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop,
+           ASSETLOOM_OT_apply, ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
            ASSETLOOM_OT_open_queue, ASSETLOOM_OT_daz_sliders, ASSETLOOM_PT_browser,
            ASSETLOOM_PT_character) + lighten.CLASSES + (ASSETLOOM_PT_status,)
 

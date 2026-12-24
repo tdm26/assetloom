@@ -1,8 +1,13 @@
-# AssetLoom 0.10.92
+# AssetLoom 0.10.93
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.93
+
+- **Drape clothing in Blender.** dForce clothing now falls and folds in the pose your character has. Pose the character, then press *Drape Clothing* in the *DAZ Character* part of the AssetLoom panel in Blender. A skirt hangs over the knees instead of sticking out, and a sweater stays outside the top under it. It takes about 10 to 60 seconds for each piece, and Esc stops it.
+- The draping is a shape key called *Draped* on the clothing: turn it down for less, or press the X beside the button to remove it. Press *Drape Clothing* again after you change the pose. For clothing without dForce, click the piece first.
 
 ## New in 0.10.92
 

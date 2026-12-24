@@ -975,7 +975,13 @@ def _refit(context, rig, body, rigs, meshes):
                 v.co = v.co + type(v.co)(m)
         for v, co, m in zip(ob.data.vertices, base, move):
             v.co = co + type(co)(m)
+        kept = {g.name: {v.index: x.weight for v in ob.data.vertices for x in v.groups if x.group == g.index}
+                for g in ob.vertex_groups if g.name.startswith("dForce")}      # what may fall, for draping it
         ob.vertex_groups.clear()
+        for name, weights in kept.items():
+            group = ob.vertex_groups.new(name=name)
+            for v, w in weights.items():
+                group.add([v], w, "REPLACE")
         if hair & {ob.name, own.name if own else ""} and head[used].any():            # long hair on the shoulders must not follow the arms
             weight[:, ~head[used]] = 0
             top = next((i for i, b in enumerate(used) if bones[b].lower() == "head"), int(np.flatnonzero(head[used])[0]))
