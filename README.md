@@ -1,8 +1,12 @@
-# AssetLoom 0.10.89
+# AssetLoom 0.10.90
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.90
+
+- **Better fit for clothing of another figure in Blender.** The body no longer shows through where Genesis 9 is wider than the figure the clothing was made for, such as a man's shirt on a woman. Clothing that keeps its mesh in its own file is fitted now, too.
 
 ## New in 0.10.89
 

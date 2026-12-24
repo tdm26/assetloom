@@ -786,11 +786,11 @@ def _fit_to_shape(rig, body, meshes, solid=""):
     return True
 
 
-def _made_for(meshes):
+def _made_for(items):
     """(the figure the clothing was made for, as its own file says it: "Genesis8Female" and the like, or "";
-    the names of the meshes that are hair)"""
+    the names of the items that are hair). ``items``: its meshes and rigs"""
     found, hair = "", set()
-    for ob in meshes:
+    for ob in items:
         try:
             file = _library_file(_daz_file(ob))
             for node in (_read_duf(file).get("node_library") or ())[:1] if file else ():
@@ -801,6 +801,9 @@ def _made_for(meshes):
                     hair.add(ob.name)
         except (OSError, EOFError, ValueError, AttributeError, TypeError):
             pass
+    for ob in items:                                            # some files don't say it: then the folder does
+        m = re.findall(r"(?<=[/\\])Genesis(?: \d(?:\.1)?)?(?: (?:Fem|M)ale)?(?=[/\\])", ob.get(LOOK, ""), re.I)
+        found = found or (m[-1].title().replace(" ", "") if m else "")
     return re.sub(r"^Genesis8\.1", "Genesis8", found), hair       # the same body in both
 
 
@@ -887,6 +890,31 @@ def _smooth(values, edges, loose, rounds):
     return values
 
 
+def _keep_outside(tree, places, gap, edges, near):
+    """Moves cloth that ended up under the skin back out. ``gap``: how far each point was outside of the body before."""
+    import numpy as np
+    from mathutils import Vector
+    places, want = places.copy(), np.minimum(gap, near * 0.15)
+    for last in (False, False, True):
+        push = np.zeros_like(places)
+        for i in np.flatnonzero(gap > 0):
+            co = Vector(places[i])
+            at, normal, _tri, _far = tree.find_nearest(co)
+            lack = want[i] - (co - at).dot(normal)
+            if lack > 0:
+                push[i] = normal * lack
+        if not push.any():
+            break
+        if not last and len(edges):                          # the cloth around it comes along
+            size = np.linalg.norm(push, axis=1)
+            for _ in range(6):
+                spread = _smooth(push, edges, np.ones(len(push)), 1)
+                push = np.where((np.linalg.norm(spread, axis=1) > size)[:, None], spread, push)
+                size = np.linalg.norm(push, axis=1)
+        places += push
+    return places
+
+
 def _refit(context, rig, body, rigs, meshes):
     """Clothing of another figure (Genesis 8) on this character (Genesis 9), the way DAZ Studio does it: the figure has
     a shape in which its body is the other figure's. What a clothing vertex is nearest to there moves it to the
@@ -896,7 +924,7 @@ def _refit(context, rig, body, rigs, meshes):
     from mathutils.interpolate import poly_3d_calc
     keys = body.data.shape_keys
     now = [v.co.copy() for v in (keys.reference_key.data if keys else body.data.vertices)]
-    figure, hair = _made_for(meshes)
+    figure, hair = _made_for([*meshes, *rigs])
     was = _clone_shape(rig, len(now), figure)
     if was is None:
         return False
@@ -906,6 +934,7 @@ def _refit(context, rig, body, rigs, meshes):
         v = p.vertices
         tris += [(v[0], v[i], v[i + 1]) for i in range(1, len(v) - 1)]
     tree = BVHTree.FromPolygons(was, tris, all_triangles=True)
+    skin_tree = BVHTree.FromPolygons(now, tris, all_triangles=True)
     shift = np.array([b - a for a, b in zip(was, now)], dtype=np.float32)
     bones = [g.name for g in body.vertex_groups]
     skin = np.zeros((len(now), len(bones)), dtype=np.float32)
@@ -922,8 +951,10 @@ def _refit(context, rig, body, rigs, meshes):
         base = [v.co.copy() for v in (okeys.reference_key.data if okeys else ob.data.vertices)]
         posed = _turn_joints(ob, own, base, turned) if own and turned and base else base
         corner, part, far = np.zeros((len(base), 3), int), np.zeros((len(base), 3), np.float32), np.zeros(len(base))
+        gap = np.zeros(len(base))
         for i, co in enumerate(posed):
-            at, _normal, tri, far[i] = tree.find_nearest(co)
+            at, normal, tri, far[i] = tree.find_nearest(co)
+            gap[i] = (co - at).dot(normal)
             corner[i] = tris[tri]
             part[i] = poly_3d_calc([was[k] for k in tris[tri]], at)
         edges = np.array([e.vertices[:] for e in ob.data.edges], dtype=int).reshape(-1, 2)
@@ -934,6 +965,7 @@ def _refit(context, rig, body, rigs, meshes):
         loose = np.clip(far / near, 0.05, 1) * np.clip(((near + far) / np.maximum(long, 1e-6)) ** 2 / 30, 0, 1)
         move = _smooth((shift[corner] * part[:, :, None]).sum(1), edges, loose, 30)
         move += np.array([v[:] for v in posed], dtype=np.float32).reshape(-1, 3) - spots
+        move = _keep_outside(skin_tree, spots + move, gap, edges, near) - spots
         used = np.flatnonzero(skin[corner].any((0, 1)))
         weight = _smooth((skin[:, used][corner] * part[:, :, None]).sum(1), edges, loose, 20)
         for block in (okeys.key_blocks if okeys else ()):
@@ -942,7 +974,7 @@ def _refit(context, rig, body, rigs, meshes):
         for v, co, m in zip(ob.data.vertices, base, move):
             v.co = co + type(co)(m)
         ob.vertex_groups.clear()
-        if ob.name in hair and head[used].any():            # long hair on the shoulders must not follow the arms
+        if hair & {ob.name, own.name if own else ""} and head[used].any():            # long hair on the shoulders must not follow the arms
             weight[:, ~head[used]] = 0
             top = next((i for i, b in enumerate(used) if bones[b].lower() == "head"), int(np.flatnonzero(head[used])[0]))
             weight[weight.sum(1) < 0.01, top] = 1
