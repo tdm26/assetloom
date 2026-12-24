@@ -2,6 +2,7 @@
 background thumbnail renderer: PBR material builder, model import and
 placement, HDRI world setup."""
 
+import math
 import os
 
 import bpy
@@ -423,6 +424,46 @@ def set_world_hdri(asset, context, strength=1.0, dome=None, tint=None):
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
     world.name = asset["name"]
     return "World HDRI set to %s (rotate it with the Mapping node's Z rotation)" % asset["name"]
+
+
+SKY_LEVEL = 0.04            # Blender's sky has the real sun's brightness; this makes daylight look right at exposure 0
+
+
+def set_world_sky(name, context, sun, strength=1.0, tint=None):
+    """Blender's sun and sky. ``sun``: see dazlight.surroundings; ``tint``: a linear color on it."""
+    scene = context.scene
+    world = scene.world or bpy.data.worlds.new("World")
+    scene.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    sky = nt.nodes.new("ShaderNodeTexSky")
+    bg = nt.nodes.new("ShaderNodeBackground")
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    for i, n in enumerate((sky, bg, out)):
+        n.location = (-500 + i * 250, 0)
+    kinds = [k.identifier for k in sky.bl_rna.properties["sky_type"].enum_items]
+    sky.sky_type = next(k for k in ("MULTIPLE_SCATTERING", "NISHITA", kinds[0]) if k in kinds)
+    sky.sun_disc = True
+    sky.sun_elevation = math.radians(sun["height"])
+    sky.sun_rotation = math.radians(sun["turn"])
+    sky.sun_size = math.radians(min(max(sun["size"], 0.1), 90))
+    sky.sun_intensity = max(sun["power"], 0)
+    setattr(sky, "aerosol_density" if hasattr(sky, "aerosol_density") else "dust_density", min(1 + sun["haze"], 10))
+    bg.inputs["Strength"].default_value = strength * SKY_LEVEL
+    color = sky.outputs["Color"]
+    if tint is not None and any(abs(c - 1) > 1e-3 for c in tint):
+        mix = nt.nodes.new("ShaderNodeVectorMath")
+        mix.operation = "MULTIPLY"
+        mix.label = "Tint"
+        mix.location = (-250, -250)
+        mix.inputs[1].default_value = tint
+        nt.links.new(color, mix.inputs[0])
+        color = mix.outputs["Vector"]
+    nt.links.new(color, bg.inputs["Color"])
+    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    world.name = name
 
 
 def import_hdri(job, context):          # kept for render_thumbs.py

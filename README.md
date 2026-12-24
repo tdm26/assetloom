@@ -1,8 +1,12 @@
-# AssetLoom 0.10.86
+# AssetLoom 0.10.87
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.87
+
+- **DAZ Studio's sun and sky works in Blender.** Render settings with DAZ Studio's own sun and sky now light the scene in Blender with Blender's sky. The sun's height and direction come from the date, time and place in the preset. The brightness is Blender's own, so it can differ from DAZ Studio.
 
 ## New in 0.10.86
 

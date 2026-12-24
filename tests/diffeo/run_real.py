@@ -526,10 +526,13 @@ from mathutils import Euler  # noqa: E402
 theirs = Euler((0, 0, -radians(40))).to_matrix() @ Euler((radians(10), 0, 0)).to_matrix()      # as in its render.py
 assert all(abs(a - b) < 1e-4 for r, q in zip(ours, theirs) for a, b in zip(r, q)), (ours, theirs)
 assert nodes["MAPPING"].vector_type == "TEXTURE" and not C.scene.render.film_transparent
-for bad, says in ((render_settings("Gone", 0, SKY + "gone.exr"), "gone.exr"), (render_settings("Sun", 2, SKY + "sky.png"), "sun")):
-    try:
-        dt.send(bad, C)
-        raise SystemExit("no light, no word")
-    except dt.TransferError as e:
-        assert says in str(e), e
+try:
+    dt.send(render_settings("Gone", 0, SKY + "gone.exr"), C)
+    raise SystemExit("no light, no word")
+except dt.TransferError as e:
+    assert "gone.exr" in str(e), e
+assert "sun and sky" in dt.send(render_settings("Sun", 2, SKY + "sky.png"), C)
+nodes = {n.type: n for n in C.scene.world.node_tree.nodes}
+assert "TEX_ENVIRONMENT" not in nodes and 0.5 < nodes["TEX_SKY"].sun_elevation < 0.9, nodes["TEX_SKY"].sun_elevation
+assert nodes["BACKGROUND"].inputs["Color"].is_linked and nodes["BACKGROUND"].inputs["Strength"].default_value > 0
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
