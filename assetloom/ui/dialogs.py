@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QPlainTextEdit, QPushButton, QSlider, QSpinBox, QTabWidget,
                                QTextBrowser, QVBoxLayout, QWidget)
 
-from .. import config, create_models, create_textures, render
+from .. import config, create_models, create_textures, render, zipinstall
 
 
 def pil_to_pixmap(img: Image.Image) -> QPixmap:
@@ -85,6 +85,10 @@ class SettingsDialog(QDialog):
         f.addRow("Created assets folder", self.created)
         self.downloads = PathEdit(self.s["downloads_dir"])
         f.addRow("Online downloads folder", self.downloads)
+        self.install_from = PathEdit(zipinstall.downloads_folder(self.s))
+        self.install_from.setToolTip("Save your DAZ downloads here. File > Install DAZ downloads lists what is in it, "
+                                     "and AssetLoom tells you when something new arrives.")
+        f.addRow("Install downloads from", self.install_from)
         self.assign = QComboBox()
         for k, label in (("selected", "Selected objects"), ("new_plane", "New plane if nothing selected"),
                          ("none", "Don't assign")):
@@ -286,7 +290,7 @@ class SettingsDialog(QDialog):
             s["store_sites"] = [{"name": n, "url": w} for n, w in rows]
         s["scroll_rows"] = round(self.scroll_rows.value(), 2)
         s.update(user_name=self.user.text().strip() or "me", created_dir=self.created.text(),
-                 downloads_dir=self.downloads.text(), blender_material_assign=self.assign.currentData(),
+                 downloads_dir=self.downloads.text(), install_from=self.install_from.text(), blender_material_assign=self.assign.currentData(),
                  blender_exe=self.blender.text(), render_engine=self.engine.currentText(),
                  render_size=self.rsize.value(), sync_dir=self.sync.text(), team_dir=self.team.text(),
                  auto_sync=self.auto_sync.isChecked(), daz_target=self.dz_target.currentData(),

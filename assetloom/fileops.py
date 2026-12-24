@@ -7,6 +7,7 @@ move, because DAZ scenes reference support files in data/ by path.
 from __future__ import annotations
 
 import os
+import sys
 import re
 import shutil
 
@@ -166,3 +167,20 @@ def paste_folder(src: str, dest_parent: str, cut: bool = False) -> str:
     else:
         shutil.copytree(src, dest)
     return dest
+
+
+def can_recycle(path: str) -> str:
+    """'' when Windows would put this file in the Recycle Bin, else why not. Windows deletes a file for
+    good, without asking, on drives that have no bin and when the file is too big for it."""
+    if not sys.platform.startswith("win"):
+        return ""
+    import ctypes
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    try:
+        if not drive or ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") != 3:       # 3: a fixed drive
+            return "this drive has no Recycle Bin"
+        if os.path.getsize(path) > 0.04 * shutil.disk_usage(drive + "\\").total:       # the bin holds about 5%
+            return "it is too big for the Recycle Bin"
+    except OSError as exc:
+        return str(exc)
+    return ""

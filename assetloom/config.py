@@ -58,14 +58,45 @@ def ensure_dirs() -> None:
         os.makedirs(d, exist_ok=True)
 
 
+def _read(path: str) -> dict | None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def load() -> dict:
     s = dict(DEFAULTS)
-    try:
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
-            s.update(json.load(fh))
-    except (OSError, ValueError):
-        pass
+    got = _read(SETTINGS_PATH)
+    if got is None:                      # damaged or gone: the copy from before today's first change
+        if os.path.exists(SETTINGS_PATH):
+            try:
+                shutil.copyfile(SETTINGS_PATH, SETTINGS_PATH + ".damaged")
+            except OSError:
+                pass
+        got = _read(SETTINGS_PATH + ".bak")
+    s.update(got or {})
     return s
+
+
+def write_safely(path: str, text: str) -> None:
+    """All of the text or nothing: a crash or power cut in the middle leaves the old file."""
+    ensure_dirs()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    for wait in (0.05, 0.2, 0.5, None):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:          # a virus scanner or backup has it open for a moment
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def save(settings: dict) -> None:
@@ -75,11 +106,9 @@ def save(settings: dict) -> None:
         settings = {**load(), **settings}
     try:                                 # the settings as they were before today's first change
         bak = SETTINGS_PATH + ".bak"
-        if not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400:
+        if _read(SETTINGS_PATH) is not None and (
+                not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400):
             shutil.copyfile(SETTINGS_PATH, bak)
     except OSError:
         pass
-    tmp = SETTINGS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(settings, fh, indent=2)
-    os.replace(tmp, SETTINGS_PATH)
+    write_safely(SETTINGS_PATH, json.dumps(settings, indent=2))

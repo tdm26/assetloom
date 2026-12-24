@@ -11,9 +11,9 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
-                               QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, backup, blenderassets, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, applog, backup, blenderassets, catalog, config, gone, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -42,8 +42,10 @@ class _Window(QDialog):
         self.resize(w, h)
         self.task = None
 
-    def run(self, work, done, progress=None):
+    def run(self, work, done, progress=None, item=None):
         t = self.task = _Task(work)
+        if item:
+            t.sig.item.connect(item)
         if progress:
             t.sig.progress.connect(progress)
 
@@ -63,21 +65,32 @@ class InstallDialog(_Window):
     STATE = {zipinstall.NEW: ("Not installed", None), zipinstall.INSTALLED: ("Installed", GOOD),
              zipinstall.PARTLY: ("Partly installed", WARN), zipinstall.CHANGED: ("Another version is installed", WARN)}
 
-    def __init__(self, win, paths=(), roots=None):
+    def __init__(self, win, paths=(), roots=None, look=True):
         super().__init__(win, "Install downloads", 980, 620)
         self.roots = roots if roots is not None else win.install_libraries()
         self.wanted = win.missing_file_paths()
         self.packages: list = []
         self.installed: list = []            # records made while this window was open
+        self.fresh: set = set()              # what was installed just now stays in the list
         lay = QVBoxLayout(self)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs)
         page = QWidget()
         v = QVBoxLayout(page)
         top = QHBoxLayout()
-        self.b_downloads = QPushButton("Look in a folder...")
-        self.b_downloads.setToolTip("Lists every download in your Downloads folder and shows which are installed already")
-        self.b_downloads.clicked.connect(self.pick_folder)
+        self.where = QLabel()
+        self.where.setTextFormat(Qt.RichText)
+        self.where.linkActivated.connect(lambda _h: self.open_folder())
+        self.b_change = QPushButton("Change...")
+        self.b_change.setToolTip("Choose the folder you save your downloads to. AssetLoom remembers it.")
+        self.b_change.clicked.connect(self.pick_folder)
+        line = QHBoxLayout()
+        line.addWidget(self.where, 1)
+        line.addWidget(self.b_change)
+        v.addLayout(line)
+        self.b_downloads = QPushButton("Look again")
+        self.b_downloads.setToolTip("Lists every download in this folder and shows which are installed already")
+        self.b_downloads.clicked.connect(self.look)
         self.b_add = QPushButton("Add files...")
         self.b_add.clicked.connect(self.pick_files)
         top.addWidget(self.b_downloads)
@@ -86,6 +99,11 @@ class InstallDialog(_Window):
         self.hide_done.setChecked(True)
         self.hide_done.toggled.connect(self.fill)
         top.addWidget(self.hide_done)
+        self.b_clean = QPushButton("Clear out installed downloads")
+        self.b_clean.setToolTip("Moves the downloads that are completely in your library already to the Recycle Bin")
+        self.b_clean.clicked.connect(self.clean)
+        self.b_clean.hide()
+        top.addWidget(self.b_clean)
         top.addStretch(1)
         top.addWidget(QLabel("Install into"))
         self.root_combo = QComboBox()
@@ -99,28 +117,39 @@ class InstallDialog(_Window):
         self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        for i, w in ((1, 260), (2, 70), (3, 80), (4, 200)):
+        for i, w in ((1, 330), (2, 70), (3, 80), (4, 180)):
             self.tree.setColumnWidth(i, w)
         self.tree.itemChanged.connect(lambda *_a: self._count())
         v.addWidget(self.tree, 1)
         self.replace = QCheckBox("Replace files that are different from the ones in the download "
                                  "(the old files are kept, so Undo brings them back)")
         v.addWidget(self.replace)
-        self.info = QLabel("Drop .zip, .rar or .7z files here, or look in your Downloads folder. DAZ products go "
-                           "into the library; textures and models go into your AssetLoom downloads folder. The "
-                           "downloads stay where they are.")
+        self.tidy = QCheckBox("When a download is completely in the library, move it from the downloads folder to the "
+                              "Recycle Bin")
+        self.tidy.setToolTip("AssetLoom first checks every file it installed. A download that failed, or that is only "
+                             "partly installed, stays where it is.")
+        self.tidy.setChecked(bool(win.settings.get("remove_installed", True)))
+        self.tidy.toggled.connect(self._tidy_changed)
+        v.addWidget(self.tidy)
+        self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. DAZ products go "
+                           "into the library; textures and models go into your AssetLoom downloads folder.")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         self.bar = QProgressBar()
         self.bar.hide()
         v.addWidget(self.bar)
         row = QHBoxLayout()
+        self.b_show = QPushButton("Show what was added")
+        self.b_show.setToolTip("Closes this window and lists the new items")
+        self.b_show.clicked.connect(self.show_new)
+        self.b_show.hide()
+        row.addWidget(self.b_show)
         row.addStretch(1)
         self.b_stop = QPushButton("Stop")
         self.b_stop.clicked.connect(self.stop)
         self.b_stop.hide()
         self.b_go = QPushButton("Install")
-        self.b_go.clicked.connect(self.install)
+        self.b_go.clicked.connect(lambda: self.install())
         close = QPushButton("Close")
         close.clicked.connect(self.close)
         for b in (self.b_stop, self.b_go, close):
@@ -146,8 +175,11 @@ class InstallDialog(_Window):
         self.setAcceptDrops(True)
         self._fill_history()
         self._count()
+        self._show_folder()
         if paths:
             self.load(list(paths))
+        elif look:
+            self.look()
 
     # finding zips
     def dragEnterEvent(self, e):
@@ -163,8 +195,22 @@ class InstallDialog(_Window):
         if got:
             self.load(got)
 
+    def _tidy_changed(self, on):
+        self.win.settings["remove_installed"] = bool(on)
+        config.save(self.win.settings)
+
     def _start_dir(self):
-        return self.win.settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
+        return zipinstall.downloads_folder(self.win.settings)
+
+    def _show_folder(self):
+        d = self._start_dir()
+        self.where.setText("Downloads folder: <a style='color:#8ab4f8' href='open'>%s</a>%s" % (
+            html.escape(os.path.normpath(d)), "" if os.path.isdir(d) else " <b>(not found)</b>"))
+        self.where.setToolTip("Save your DAZ downloads here. Click to open the folder.")
+
+    def open_folder(self):
+        if os.path.isdir(self._start_dir()):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._start_dir()))
 
     def pick_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Folder with downloads", self._start_dir())
@@ -172,11 +218,30 @@ class InstallDialog(_Window):
             return
         self.win.settings["install_from"] = d
         config.save(self.win.settings)
+        for p in self.packages:
+            zipinstall.forget(p)
+        self.packages = []
+        self.fill()
+        self._show_folder()
+        self.look()
+
+    def look(self):
+        """List what is in the downloads folder now."""
+        if self.busy():
+            return
+        d = self._start_dir()
+        gone = [p for p in self.packages if not os.path.isfile(p.path)]
+        for p in gone:
+            zipinstall.forget(p)
+        self.packages = [p for p in self.packages if p not in gone]
         got = zipinstall.find_archives(d)
-        if got:
-            self.load(got, look=False)
-        else:
-            self.info.setText("No downloads in %s." % d)
+        self.load(got, look=False)
+        if not self.busy():
+            self.fill()
+            if not got:
+                self.info.setText("No downloads in this folder yet. Save .zip, .rar or .7z files there, or choose "
+                                  "another folder with Change." if os.path.isdir(d) else
+                                  "This folder was not found. Choose the folder you save downloads to with Change.")
 
     def load(self, paths, look=True):
         """Read the downloads in the background and list them with their status. ``look``: also unpack
@@ -191,14 +256,16 @@ class InstallDialog(_Window):
         other = self.win.settings.get("downloads_dir") or ""
 
         def work(task):
-            folders, out = zipinstall.Folders(), []
+            folders, out, before = zipinstall.Folders(), [], zipinstall.installed_files()
             for i, p in enumerate(paths):
                 if task.stop:
                     break
                 pkg = zipinstall.read_zip(p)
                 if pkg.kind == "packed" and look:
                     pkg = zipinstall.open_packed(p)
-                if pkg.kind in ("daz", "other"):
+                if pkg.kind == "packed" and zipinstall.was_installed(p, before):
+                    pkg.status = zipinstall.INSTALLED
+                elif pkg.kind in ("daz", "other"):
                     zipinstall.compare(pkg, roots if pkg.kind == "daz" else [other], folders)
                 out.append(pkg)
                 task.sig.progress.emit(i + 1, len(paths))
@@ -229,30 +296,47 @@ class InstallDialog(_Window):
         self.tree.blockSignals(True)
         self.tree.clear()
         for p in self.packages:
-            if p.kind != "bad" and p.status == zipinstall.INSTALLED and self.hide_done.isChecked():
+            if p.kind != "bad" and p.status == zipinstall.INSTALLED and self.hide_done.isChecked() \
+                    and p.path not in self.fresh:
                 continue
             text, color = (p.problem, BAD) if p.kind == "bad" else self.STATE[p.status]
-            if p.kind == "packed":
+            if p.kind == "packed" and p.status == zipinstall.INSTALLED:
+                text = "Installed with AssetLoom"
+            elif p.kind == "packed":
                 text = "%s: tick it to unpack and install" % os.path.splitext(p.path)[1][1:].upper()
-            fills = zipinstall.fills(p, self.wanted) if p.status != zipinstall.INSTALLED else 0
+            if p.broken and not p.failed:
+                text, color = text + ", but not all of it: " + "; ".join("%s: %s" % tuple(b) for b in p.broken), WARN
+            if p.failed:
+                text, color = "Failed: " + p.failed, BAD
+            fills = 0 if p.failed else zipinstall.fills(p, self.wanted) if p.status != zipinstall.INSTALLED else 0
             if fills:
                 text += ", has %s of your missing files" % "{:,}".format(fills)
-            if p.kind != "bad" and p.status == zipinstall.PARTLY:
+            if p.kind != "bad" and p.status == zipinstall.PARTLY and not p.failed:
                 text += " (%d of %d files)" % (p.have, len(p.entries))
             it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
                                   size_text(p.size) if p.entries else "", os.path.basename(p.path)])
             it.setData(0, Qt.UserRole, p)
             it.setToolTip(4, p.path)
             tip = text
-            if p.kind == "other":
+            if p.failed:
+                tip += "\nTick it and press Install to try again."
+            elif p.broken:
+                tip = text + "".join("\n%s: %s" % tuple(b) for b in p.broken)
+            elif p.kind == "other":
                 tip = "Not DAZ content: goes into your AssetLoom downloads folder"
                 it.setText(1, text + " (textures / models)")
             elif p.found_in:
                 tip += "\nin " + p.found_in
             it.setToolTip(1, tip)
+            if len(p.parts) > 1:
+                it.setToolTip(0, "%d products in it:\n%s" % (len(p.parts), "\n".join(p.parts)))
+            if p.removed:
+                text = "Installed, download moved to the Recycle Bin"
+                it.setText(1, text)
+                it.setToolTip(1, text)
             if color is not None:
                 it.setForeground(1, color)
-            if p.kind != "bad":
+            if p.kind != "bad" and not p.removed:
                 on = id(p) in ticked if id(p) in shown else (
                     p.status == zipinstall.NEW and p.kind != "packed" and len(self.packages) <= 10)
                 it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
@@ -268,6 +352,9 @@ class InstallDialog(_Window):
 
     def _count(self):
         n = len(self._ticked())
+        old = 0 if self.busy() else len(self._old_ones())
+        self.b_clean.setVisible(bool(old))
+        self.b_clean.setText("Clear out %s" % plural(old, "installed download"))
         self.b_go.setText("Install %s" % plural(n, "product") if n else "Install")
         self.b_go.setEnabled(bool(n) and not self.busy())
 
@@ -277,13 +364,13 @@ class InstallDialog(_Window):
         self.bar.setRange(0, 0)
         self.bar.show()
         self.b_stop.show()
-        for b in (self.b_go, self.b_add, self.b_downloads, self.b_undo, self.root_combo, self.replace):
+        for b in (self.b_go, self.b_clean, self.b_add, self.b_downloads, self.b_change, self.b_undo, self.root_combo, self.replace):
             b.setEnabled(False)
 
     def _idle(self):
         self.bar.hide()
         self.b_stop.hide()
-        for b in (self.b_add, self.b_downloads, self.b_undo, self.root_combo, self.replace):
+        for b in (self.b_clean, self.b_add, self.b_downloads, self.b_change, self.b_undo, self.root_combo, self.replace):
             b.setEnabled(True)
         self._count()
 
@@ -296,8 +383,26 @@ class InstallDialog(_Window):
             self.task.stop = True
             self.info.setText("Stopping...")
 
-    def install(self):
-        todo = self._ticked()
+    def _old_ones(self):
+        """Downloads in the downloads folder that were installed before."""
+        top = os.path.normcase(os.path.realpath(self._start_dir())).rstrip("\\/") + os.sep
+        return [p for p in self.packages if p.status == zipinstall.INSTALLED and p.kind in ("daz", "packed")
+                and not p.removed and not p.stays and os.path.normcase(os.path.realpath(p.path)).startswith(top)]
+
+    def clean(self):
+        old = self._old_ones()
+        names = "\n".join("\u2022 " + os.path.basename(p.path) for p in old[:12])
+        if len(old) > 12:
+            names += "\n\u2026 and %d more" % (len(old) - 12)
+        if old and QMessageBox.question(
+                self, APP_NAME, "Move %s to the Recycle Bin?\n\n%s\n\nEach one is compared with your library first. "
+                "One that is not completely in it stays." % (plural(len(old), "installed download"), names)
+                ) == QMessageBox.Yes:
+            self.install(old)
+
+    def install(self, again=None):
+        """Install what is ticked. ``again``: downloads that were installed before, to be checked and removed."""
+        todo = again or self._ticked()
         root = self.root_combo.currentData()
         if any(p.kind in ("daz", "packed") for p in todo) and not root:
             QMessageBox.information(self, APP_NAME, "No DAZ content library is known yet. Use File > Find DAZ "
@@ -306,32 +411,97 @@ class InstallDialog(_Window):
         if root:
             self.win.settings["install_library"] = root
             config.save(self.win.settings)
-        other, replace = self.win.settings["downloads_dir"], self.replace.isChecked()
-        total = sum(p.size for p in todo) or 1
+        other, replace = self.win.settings["downloads_dir"], self.replace.isChecked() and not again
+        self._rows_of = {id(it.data(0, Qt.UserRole)): it for it in self._rows()}
+
+        def weight(p):
+            try:
+                return os.path.getsize(p.path) or 1
+            except OSError:
+                return 1
+        tidy, folder = bool(again) or self.tidy.isChecked(), self._start_dir()
+        weights = [weight(p) for p in todo]
+        total = sum(weights)
 
         def work(task):
             done, failed, before = [], [], 0
-            for p in todo:
+            for i, p in enumerate(todo):
                 if task.stop:
                     break
+                p.failed, packed, last = "", p.kind == "packed", [-1]
+
+                def step(f, start=0.4 if packed else 0.0, before=before, i=i, p=p, last=last):
+                    pct = int(100 * f)
+                    if pct != last[0]:       # a signal for every megabyte would only slow it down
+                        last[0] = pct
+                        task.sig.item.emit((i, len(todo), p, "Installing: %d%%" % pct))
+                        task.sig.progress.emit(int(1000 * (before + (start + f * (1 - start)) * weights[i]) / total), 1000)
                 try:
-                    if p.kind == "packed":
+                    if packed:
+                        task.sig.item.emit((i, len(todo), p, "Unpacking..."))
                         vars(p).update(vars(zipinstall.open_packed(p.path)))
-                    rec = zipinstall.install(
-                        p, root if p.kind == "daz" else other, replace,
-                        progress=lambda f, b=before, s=p.size: task.sig.progress.emit(
-                            int(1000 * (b + f * s) / total), 1000),
-                        cancelled=lambda: task.stop)
+                        if task.stop:
+                            raise zipinstall.Cancelled("Cancelled")
+                    step(0.0)
+                    rec = zipinstall.install(p, root if p.kind == "daz" else other, replace, progress=step,
+                                             cancelled=lambda: task.stop)
                     done.append((p, rec))
+                    p.broken = rec["broken"]
+                    if tidy:
+                        task.sig.item.emit((i, len(todo), p, "Checking..."))
+                        zipinstall.forget(p)
+                        p.stays = zipinstall.all_there(rec, p.skipped) or zipinstall.remove_download(p.path, folder)
+                        p.removed = not p.stays
+                        applog.log("install: %s: %s" % (os.path.basename(p.path), "download stays, " + p.stays
+                                                        if p.stays else "download moved to the Recycle Bin"))
+                    if p.broken:
+                        applog.log("install: %s: %s" % (os.path.basename(p.path), zipinstall.all_there(rec)))
+                    task.sig.item.emit((i, len(todo), p, "Installed" if not p.broken else
+                                        "Installed, but not " + "; ".join("%s: %s" % tuple(b) for b in p.broken)))
                 except zipinstall.Cancelled:
+                    zipinstall.forget(p)
+                    if packed:
+                        vars(p).update(vars(zipinstall.read_zip(p.path)))
                     break
-                except (zipinstall.InstallError, OSError) as exc:
-                    failed.append((p, str(exc)))
-                before += p.size
+                except Exception as exc:     # the others are still installed
+                    why = zipinstall.reason(exc)
+                    applog.log("install failed: %s: %s" % (os.path.basename(p.path), why))
+                    zipinstall.forget(p)
+                    if packed:               # so it can be tried again
+                        vars(p).update(vars(zipinstall.read_zip(p.path)))
+                    p.failed = why
+                    failed.append((p, why))
+                    task.sig.item.emit((i, len(todo), p, "Failed: " + why))
+                before += weights[i]
+                task.sig.progress.emit(int(1000 * before / total), 1000)
                 zipinstall.forget(p)
             return done, failed, task.stop
         self._working("Installing %s..." % plural(len(todo), "product"))
-        self.run(work, self._installed, self._progress)
+        for p in todo:
+            self._mark(p, "Waiting")
+        self.run(work, self._installed, self._progress, item=self._step)
+
+    def _mark(self, p, text):
+        it = self._rows_of.get(id(p))
+        if it is None:
+            return
+        self.tree.blockSignals(True)
+        it.setText(0, p.name)
+        it.setText(1, text)
+        it.setToolTip(1, text)
+        it.setForeground(1, GOOD if text == "Installed" else BAD if text.startswith("Failed") else
+                         DIM if text == "Waiting" else WARN)
+        self.tree.blockSignals(False)
+
+    def _step(self, what):
+        """One download went a step further: say so on its line, and name it below."""
+        i, n, p, text = what
+        self._mark(p, text)
+        it = self._rows_of.get(id(p))
+        if it is not None and text.startswith(("Unpacking", "Installing: 0%")):
+            self.tree.scrollToItem(it)
+        if text.startswith(("Unpacking", "Installing")) and self.task and not self.task.stop:
+            self.info.setText("%d of %d: %s. %s" % (i + 1, n, p.name, text))
 
     def _installed(self, res):
         if isinstance(res, Exception):
@@ -342,25 +512,43 @@ class InstallDialog(_Window):
         kept = 0
         for p, rec in done:
             self.installed.append(rec)
+            self.fresh.add(p.path)
             kept += len(rec["kept"])
-            p.status = zipinstall.CHANGED if rec["kept"] else zipinstall.INSTALLED
+            p.status = zipinstall.PARTLY if rec["broken"] else zipinstall.CHANGED if rec["kept"] \
+                else zipinstall.INSTALLED
             p.have, p.found_in = len(p.entries), rec["root"]
-        for p, why in failed:
-            p.kind, p.problem = "bad", why
         self._idle()
         self.fill()
         self._fill_history()
         text = "Installed %s." % plural(len(done), "product")
+        gone = sum(1 for p, _rec in done if p.removed)
+        if gone:
+            text += " %s moved to the Recycle Bin." % ("The download was" if gone == 1 else "%d downloads were" % gone)
+        for p, rec in done:
+            for name, why in rec["broken"]:
+                text += "\n\u2022 %s: %s inside it could not be installed. %s" % (p.name, name, why)
+        stays = [p for p, rec in done if p.stays and not rec["broken"]]
+        if stays:
+            text += "\n" + "\n".join("\u2022 The download of %s stays: %s" % (p.name, p.stays) for p in stays[:4])
         if kept:
             text += (" %s kept because your version is different; tick Replace and install again to use the ones "
                      "from the download." % ("1 file was" if kept == 1 else "%d files were" % kept))
         if failed:
-            text += " %s could not be installed: see the list." % plural(len(failed), "product")
+            text += " %s could not be installed:\n" % plural(len(failed), "product") + "\n".join(
+                "\u2022 %s: %s" % (p.name, why) for p, why in failed[:6])
+            if len(failed) > 6:
+                text += "\n\u2026 and %d more, see the list" % (len(failed) - 6)
         if stopped:
-            text += " Stopped; the product that was being installed was taken out again."
+            text += "\nStopped; the product that was being installed was taken out again."
         self.info.setText(text)
-        if done:
-            self.win.after_install([rec for _p, rec in done])
+        new = [rec for _p, rec in done if rec["created"] or rec["replaced"]]
+        if new:
+            self.b_show.show()
+            self.win.after_install(new)
+
+    def show_new(self):
+        self.win.search.setText("added:1h")
+        self.accept()
 
     # history
     def _fill_history(self):
@@ -404,7 +592,7 @@ class InstallDialog(_Window):
             if os.path.normcase(p.path) == os.path.normcase(rec["zip"]):
                 p.status, p.have = zipinstall.NEW, 0
         self.fill()
-        self.win.after_install([rec], show=False)
+        self.win.after_install([rec])
 
     def closeEvent(self, e):
         if self.busy() and self.b_stop.isVisible() and self.tabs.currentIndex() == 0 and self.task:
@@ -670,6 +858,101 @@ class OwnedDialog(_Window):
         name = it.data(0, Qt.UserRole)
         if name:
             self.win.search.setText('product:"%s"' % name.replace('"', ""))
+
+
+# ------------------------------------------------------------------ a missing product that is no longer sold
+class GoneDialog(_Window):
+    """What to do about a missing product whose store page is gone."""
+
+    def __init__(self, win, lead):
+        super().__init__(win, "Not sold any more?", 760, 620)
+        self.lead, self.name = lead, missing.shop_name(lead["name"])
+        lay = QVBoxLayout(self)
+        self.sold_out = QCheckBox("This product is no longer sold (show this in my lists instead of the store page)")
+        self.sold_out.setChecked(gone.is_gone(win.settings, lead["name"]))
+        self.sold_out.toggled.connect(self._marked)
+        self.page = QTextBrowser()
+        self.page.setOpenLinks(False)
+        self.page.anchorClicked.connect(self._clicked)
+        lay.addWidget(self.page, 1)
+        lay.addWidget(self.sold_out)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.found: list = []
+        self.page.setHtml("<p>Looking at your downloads and your library...</p>")
+        folders = [zipinstall.downloads_folder(win.settings), os.path.join(os.path.expanduser("~"), "Downloads")]
+        folders += win.settings.get("dim_downloads") or [
+            r"C:\Users\Public\Documents\DAZ 3D\InstallManager\Downloads"]
+        stores = missing.stores(win.settings)
+
+        def work(_task):
+            index = Index(config.DB_PATH)
+            try:
+                chk = owned.Checker(index)
+                who = gone.maker(index, lead)
+            finally:
+                index.conn.close()
+            return (gone.downloads_like(lead, folders), who, gone.by_maker(stores, who),
+                    gone.similar(chk, lead["name"]), gone.similar_to_buy(chk, stores, lead["name"]))
+        self.run(work, self._show)
+
+    def _marked(self, on):
+        gone.mark(self.win.settings, self.lead["name"], on)
+        config.save(self.win.settings)
+
+    def _show(self, res):
+        if isinstance(res, Exception):
+            self.page.setHtml("<p>Could not look: %s</p>" % html.escape(str(res)))
+            return
+        self.found, who, shops, like, buy = res
+
+        def links(pairs):
+            return " \u00b7 ".join('<a href="%s">%s</a>' % (html.escape(u), html.escape(t)) for t, u in pairs)
+        out = ["<h3>%s%s</h3>" % (html.escape(self.name), " by " + html.escape(who) if who else "")]
+        if self.found:
+            out.append("<p><b>You may still have the download.</b><br>%s<br><a href='install'>Look at %s in Install "
+                       "downloads</a></p>" % ("<br>".join(html.escape(p) for p in self.found[:6]),
+                                              "it" if len(self.found) == 1 else "them"))
+        account = gone.from_account(self.lead)
+        out.append("<p><b>If you bought it</b>, you can usually still download it. ")
+        if account:
+            out.append("DAZ keeps products you own in your account after they leave the store, sometimes marked "
+                       "(Inactive). Sign in and look in %s, or in DAZ Install Manager under Ready to Download." %
+                       links(account))
+        else:
+            out.append("Sign in at %s and look in your purchases." % html.escape(self.lead["store"]))
+        if not self.lead.get("store"):
+            out.append(" Bought it somewhere else? Look in your order history there.")
+        out.append("</p>")
+        if shops:
+            out.append("<p><b>If you did not</b>, see if %s sells it somewhere else, or ask them. Makers often move "
+                       "their products to another shop.<br>%s</p>" % (html.escape(who), links(shops)))
+        out.append("<p><b>Use something else.</b> A material or add-on made for this product only works with this "
+                   "product, but these could stand in for the whole piece.</p>")
+        if like:
+            out.append("<p>In your library: %s</p>" % "".join("<br><a href='lib:%s'>%s</a> <span style='color:#999'>"
+                       "(%s)</span>" % (QUrl.toPercentEncoding(n).data().decode(), html.escape(n), plural(k, "item"))
+                                                              for n, _s, k in like))
+        else:
+            out.append("<p>Nothing similar was found in your library.</p>")
+        if buy:
+            out.append("<p>In the stores: %s</p>" % links(buy))
+        self.page.setHtml("".join(out))
+
+    def _clicked(self, url):
+        text = url.toString()
+        if text == "install":
+            self.win.install_zips(self.found)
+        elif text.startswith("lib:"):
+            name = QUrl.fromPercentEncoding(url.toEncoded().data()[4:])
+            self.win.search.setText('product:"%s"' % name.replace('"', ""))
+            self.accept()
+        else:
+            QDesktopServices.openUrl(url)
 
 
 # ------------------------------------------------------------------ products never used

@@ -35,7 +35,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, SearchH
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView
-from . import transfer
+from . import transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -1807,7 +1807,14 @@ class MainWindow(QMainWindow):
         self._ensure_special_libraries()
         self.check_mirrors()        # the same library added from two places: show items once
         self.reload_sidebar()
+        view = viewstate.load()             # as it was left, also after an update
+        viewstate.restore(self, view)
         self.refresh()
+        viewstate.go_back(self, view)
+        self._settings_saved = dict(self.settings)
+        self.view_timer = QTimer(self, interval=15000)
+        self.view_timer.timeout.connect(self._keep_view)
+        self.view_timer.start()
         special = {os.path.normcase(self.settings.get(k) or "") for k in ("created_dir", "downloads_dir")}
         if not [l for l in self.index.libraries() if os.path.normcase(l["path"]) not in special]:
             QTimer.singleShot(300, self.first_run)
@@ -1832,6 +1839,18 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(60000, self.look_in_downloads)
         if self.settings.get("check_updates", True) and self.settings.get("update_repo"):
             QTimer.singleShot(5000, lambda: self.check_updates(quiet=True))
+
+    def _keep_view(self):
+        """Settings and the view are saved while the app runs, not only when it is closed the normal way."""
+        self.settings["group_by"] = self.group_combo.currentData()
+        self.settings["sort"] = self.sort_combo.currentData()
+        if self.settings != self._settings_saved:
+            try:
+                config.save(self.settings)
+                self._settings_saved = json.loads(json.dumps(self.settings))
+            except OSError as exc:
+                applog.log("settings not saved: %s" % exc)
+        viewstate.save(self)
 
     @staticmethod
     def _blank_filter():
@@ -2157,7 +2176,7 @@ class MainWindow(QMainWindow):
 
     def _build_body(self):
         self.stack = QStackedWidget(self)
-        split = QSplitter()
+        split = self.split = QSplitter()
         self.tree = SideTree()
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
@@ -2425,6 +2444,7 @@ class MainWindow(QMainWindow):
                 page = missing.product_page({"name": look[0], "vendor": look[1]})
                 if page:
                     where = '<a style="color:#8ab4f8" href="%s"><b>Open the product page</b></a><br>' % page + where
+                where = self._gone_html({"name": look[0], "vendor": look[1]}, where[:-4] if where else "") + "<br>"
             title = "<b>%s</b>%s" % (_h.escape(look[0]), (" by " + _h.escape(look[1])) if look[1] else "") if look else ""
             if g.get("kind") == "file":
                 n = len(g["files"])
@@ -2461,7 +2481,8 @@ class MainWindow(QMainWindow):
             links = [a % (page, "<b>Open the product page</b>")] + ([a % (readme, "file list")] if readme else []) \
                 if page else [a % (_h.escape(u), _h.escape(label)) for label, u in self._search_links(lead)]
             out.append("%s<b>%s</b> <span style='color:#999'>(%s)</span><br>%s<br>" % (
-                "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why, " \u00b7 ".join(links)))
+                "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why,
+                self._gone_html(lead, " \u00b7 ".join(links))))
         files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
         if len(g["files"]) > 4:
             files += "<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)
@@ -2610,7 +2631,29 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("Copied the list of missing files", 4000)
 
+    def _gone_html(self, lead, links: str) -> str:
+        """The links for a missing product, with a way on for one that is not sold any more."""
+        import html as _h
+        from .. import gone
+        a = '<a style="color:#8ab4f8" href="%s">%s</a>'
+        if gone.is_gone(self.settings, lead["name"]):
+            return "<span style='color:#e0a040'>No longer sold.</span> " + a % (
+                _h.escape(gone.link(lead)), "<b>What you can do</b>")
+        return links + (" \u00b7 " if links else "") + a % (_h.escape(gone.link(lead)), "not sold any more?")
+
+    def show_gone(self, href: str):
+        from .. import gone
+        from .workflow import GoneDialog
+        lead = gone.read_link(href)
+        if lead["name"]:
+            GoneDialog(self, lead).exec()
+            if self.current is not None:
+                self._show_missing(self.current)
+
     def _missing_link(self, href: str):
+        if href.startswith("assetloom:gone?"):
+            self.show_gone(href)
+            return
         if href.startswith("assetloom:restore"):
             r = self.current
             if r is not None and self.restore_parked_for([r], ask=False):
@@ -2890,6 +2933,10 @@ class MainWindow(QMainWindow):
             if url.toString() == "assetloom:place":
                 dlg.accept()
                 self.put_in_place(found)
+            elif url.toString().startswith("assetloom:gone?"):
+                dlg.accept()
+                self.show_gone(url.toEncoded().data().decode())
+                self.show_wanted_products()
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -2925,7 +2972,8 @@ class MainWindow(QMainWindow):
                 _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
                 _n(e["items"]), "" if e["items"] == 1 else "s",
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
-                " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label)) for label, u in links)))
+                self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
+                                                for label, u in links))))
         tb.setHtml("".join(rows))
         v.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
@@ -4579,7 +4627,7 @@ class MainWindow(QMainWindow):
             self.check_mirrors()
             self.model.invalidate()
             self.reload_sidebar()
-            self.refresh()
+            viewstate.refresh_in_place(self)
         else:                           # same library as before: leave the window alone
             self.statusBar().showMessage("Library is up to date", 4000)
         for fn in todo:
@@ -5180,15 +5228,15 @@ class MainWindow(QMainWindow):
         from .workflow import InstallDialog
         done, copies = zipinstall.installs(), placing.last()
         if done and (not copies or done[0]["time"] > copies["at"]):
-            dlg = InstallDialog(self)
+            dlg = InstallDialog(self, look=False)
             dlg.tabs.setCurrentIndex(1)
             dlg.history.setCurrentItem(dlg.history.topLevelItem(0))
             dlg.exec()
         else:
             self.undo_placing()
 
-    def after_install(self, records, show=True):
-        """Read the libraries that got new files, then show what is new."""
+    def after_install(self, records):
+        """Read the libraries that got new files. What is on screen stays as it is."""
         libs = {}
         for rec in records:
             lib = self.index.library_for_path(rec["root"])
@@ -5198,11 +5246,8 @@ class MainWindow(QMainWindow):
             libs.setdefault(lib_id, set()).update(
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
 
-        def shown():
-            if show:
-                self.search.setText("added:1h")
-        for i, (lib_id, folders) in enumerate(libs.items()):
-            self.rescan(only=lib_id, then=shown if i == len(libs) - 1 else None, quick=folders)
+        for lib_id, folders in libs.items():
+            self.rescan(only=lib_id, quick=folders)
 
     def show_scene_use(self, paths=()):
         from .workflow import SceneDialog
@@ -5255,7 +5300,8 @@ class MainWindow(QMainWindow):
 
     # new zips in the Downloads folder
     def downloads_folder(self) -> str:
-        return self.settings.get("install_from") or os.path.join(os.path.expanduser("~"), "Downloads")
+        from .. import zipinstall
+        return zipinstall.downloads_folder(self.settings)
 
     def _toggle_downloads(self, on: bool):
         self.settings["watch_downloads"] = bool(on)
@@ -5672,11 +5718,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
-        self.settings["group_by"] = self.group_combo.currentData()
+        self._settings_saved = None
+        self._keep_view()
+        self.view_timer.stop()
         if self.watcher:
             self.watcher.stop()
-        self.settings["sort"] = self.sort_combo.currentData()
-        config.save(self.settings)
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None),
                   getattr(self, "place_worker", None), self.scene_worker,
                   self.downloads_worker] + list(getattr(self, "_miss_jobs", {}).values()):

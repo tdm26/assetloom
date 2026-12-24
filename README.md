@@ -1,8 +1,28 @@
-# AssetLoom 0.10.15
+# AssetLoom 0.10.18
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.18
+
+- **AssetLoom comes back the way you left it**, after closing it, a restart or an update: search, filters, sorting, the folder you were in and the ones you opened, the item you were looking at, the place in the list, and the window's size and layout. It is saved every few seconds, so even a crash loses next to nothing.
+- **Installing a download no longer changes what you are looking at.** There is no "added:1h" in the search box any more; *Show what was added* in the install window lists the new items when you want them. The list also stays in place when a scan finds something new.
+- Texture templates, guides and manuals packed with a product no longer keep its download in your folder.
+- **Settings can't get lost.** They are saved while the app runs, a damaged settings file is replaced by the last good copy, and a virus scanner that has the file open for a moment no longer stops saving.
+- Opening a window for the first time between an update and the restart no longer fails.
+
+## New in 0.10.17
+
+- **Downloads inside downloads.** A bundle with several product zips, zips packed in zips, and .rar or .7z inside them: AssetLoom looks up to five deep and installs every product it finds. When one inside is damaged, the others are still installed, its line names that one with the reason, and the download stays in your folder.
+- **"Not sold any more?"** next to a missing product. It looks for the download on your drive, links to your DAZ Product Library (products you own usually stay there), to other shops of the same maker, and to similar items in your library and in the stores. Tick that a product is no longer sold, and your lists show this in place of a dead store link.
+
+## New in 0.10.16
+
+- **One downloads folder.** *Install downloads* opens with the folder you save your downloads to and lists what is in it. Click its name to open it, or choose another with *Change* (also in Settings > General). New .rar and .7z downloads are announced too.
+- **Every download has its own line.** Waiting, unpacking, installing with a percentage, installed, or failed with the reason and what to do. One that failed does not stop the others and can be tried again.
+- **The folder tidies itself.** When every file of a download has been checked in your library, the download moves to the Recycle Bin. One that failed or is only partly installed stays. You can switch this off in the window. *Clear out* does the same for downloads you installed earlier.
+- A bundle is no longer listed under the name of one of its products, and .rar downloads no longer fill the log with errors.
 
 ## New in 0.10.15
 
@@ -669,6 +689,8 @@ assetloom/
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from
   placing.py         copies files from the wrong library folder to the right one
+  ui/viewstate.py    brings the window back the way it was left
+  gone.py            what to do about a missing product that is no longer sold
   zipinstall.py      installs downloads and takes them out again
   unpack.py          unpacks .rar and .7z with a program on the PC
   watcher.py         folder watching with debounced rescans

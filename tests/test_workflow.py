@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import zipfile
 
 import pytest
@@ -372,3 +373,241 @@ def test_7z_and_a_zip_that_holds_one(home):
     (home / "bad.rar").write_bytes(b"Rar! no")
     p = zipinstall.open_packed(str(home / "bad.rar"))
     assert p.kind == "bad" and p.problem and not p.temp
+
+
+def _bundle(home, name, files, damaged=False):
+    """A .7z download."""
+    d = home / ("src-" + name)
+    for f, text in files.items():
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text(text)
+    out = home / "dl" / (name + ".7z")
+    out.parent.mkdir(exist_ok=True)
+    subprocess.run(["7z", "a", str(out), "."], cwd=d, check=True, capture_output=True)
+    if damaged:
+        out.write_bytes(out.read_bytes()[:-20])
+    os.utime(out, (time.time() - 60,) * 2)
+    return str(out)
+
+
+def test_a_bundle_is_not_named_after_one_of_its_products(tmp_path):
+    dsx = '<ContentDBInstall><Products><Product VALUE="x"></Product></Products><ProductName VALUE="%s"/></ContentDBInstall>'
+    one = {"Runtime/Support/A.dsx": dsx % "Summer Shoes", "data/V/P/x.dsf": "x"}
+    assert zipinstall.read_zip(_zip(tmp_path / "Zoey Bundle.zip", one)).name == "Summer Shoes"
+    two = dict(one, **{"Runtime/Support/B.dsx": dsx % "Zoey"})
+    assert zipinstall.read_zip(_zip(tmp_path / "Zoey Bundle.zip", two)).name == "Zoey Bundle"
+
+
+def test_reasons_say_what_to_do():
+    assert "full" in zipinstall.reason(OSError(28, "No space left"))
+    assert "a.duf" in zipinstall.reason(PermissionError(13, "denied", "x/a.duf.assetloom-part"))
+    assert "Download it again" in zipinstall.reason(zipfile.BadZipFile("Bad CRC-32"))
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+def test_install_window_shows_each_download(home, monkeypatch):
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+    from assetloom.ui.workflow import InstallDialog
+    app = QApplication.instance() or QApplication([])
+    root = home / "lib"
+    root.mkdir(exist_ok=True)
+    _bundle(home, "Coat", {"data/V/Coat/a.dsf": "a", "People/Coat.duf": "c"})
+    _bundle(home, "Broken", {"data/V/Hat/a.dsf": "b" * 500}, damaged=True)
+    _zip(home / "dl" / "Shoes.zip", {"data/V/Shoes/a.dsf": "s"})
+
+    class Win(QWidget):
+        settings = {"install_from": str(home / "dl"), "downloads_dir": str(home / "other")}
+        shown = []
+
+        def install_libraries(self):
+            return [str(root)]
+
+        def missing_file_paths(self):
+            return set()
+
+        def after_install(self, records):
+            self.shown += records
+
+    def wait(dlg):
+        end = time.time() + 20
+        while dlg.busy() and time.time() < end:
+            loop = QEventLoop()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
+        assert not dlg.busy()
+    win = Win()
+    dlg = InstallDialog(win)                # lists the downloads folder by itself
+    wait(dlg)
+    rows = {it.data(0, 256).path.rsplit(os.sep, 1)[1]: it for it in dlg._rows()}
+    assert set(rows) == {"Coat.7z", "Broken.7z", "Shoes.zip"} and str(home / "dl") in dlg.where.text()
+    seen, bar, step, progress = [], [], dlg._step, dlg._progress
+    dlg._step = lambda w: (seen.append((w[2].path.rsplit(os.sep, 1)[1], w[3])), step(w))
+    dlg._progress = lambda i, n: (bar.append(i / n), progress(i, n))
+    for it in dlg._rows():
+        it.setCheckState(0, Qt.Checked)
+    gone = []
+    monkeypatch.setattr("assetloom.fileops.trash", lambda ps: [gone.append(os.path.basename(p)) or os.remove(p) for p in ps])
+    dlg.tidy.setChecked(False)
+    dlg.install()
+    assert all(it.text(1) == "Waiting" for it in dlg._rows())
+    wait(dlg)
+    app.processEvents()
+    assert ("Coat.7z", "Unpacking...") in seen and ("Coat.7z", "Installed") in seen and ("Shoes.zip", "Installed") in seen
+    assert bar == sorted(bar) and bar[-1] == 1.0
+    text = {it.data(0, 256).path.rsplit(os.sep, 1)[1]: it.text(1) for it in dlg._rows()}
+    assert text["Coat.7z"] == "Installed with AssetLoom" and text["Shoes.zip"] == "Installed" and text["Broken.7z"].startswith("Failed: ")
+    assert "1 product could not be installed" in dlg.info.text() and "Broken" in dlg.info.text()
+    assert len(win.shown) == 2 and (root / "data/V/Coat/a.dsf").exists()
+    bad = next(p for p in dlg.packages if p.failed)
+    assert bad.kind == "packed"             # it can be ticked and tried again
+    dlg.close()
+    # the next time the installed ones are known, also the ones that must be unpacked to look inside
+    new = InstallDialog(win)
+    wait(new)
+    assert {p.path.rsplit(os.sep, 1)[1]: p.status for p in new.packages} == {
+        "Coat.7z": zipinstall.INSTALLED, "Shoes.zip": zipinstall.INSTALLED, "Broken.7z": zipinstall.NEW}
+    assert gone == [] and not new.b_clean.isHidden() and "2 installed" in new.b_clean.text()
+    monkeypatch.setattr("assetloom.ui.workflow.QMessageBox.question", lambda *a: QMessageBox.Yes)
+    (root / "data/V/Shoes/a.dsf").write_text("mine")        # this one is not the same any more
+    new.clean()
+    wait(new)
+    assert gone == ["Coat.7z"] and (home / "dl" / "Shoes.zip").exists() and (home / "dl" / "Broken.7z").exists()
+    assert "yours were kept" in new.info.text() and len(zipinstall.installs()) == 2
+    new.close()
+    _zip(home / "dl" / "Ring.zip", {"data/V/Ring/a.dsf": "r", "Manifest.dsx": "x", "Read me.txt": "x"})
+    third = InstallDialog(win)
+    wait(third)
+    for it in third._rows():
+        it.setCheckState(0, Qt.Checked if it.data(0, 256).path.endswith("Ring.zip") else Qt.Unchecked)
+    third.tidy.setChecked(True)
+    third.install()
+    wait(third)
+    assert gone == ["Coat.7z", "Ring.zip"] and "moved to the Recycle Bin" in third.info.text()
+    third.close()
+    got = zipinstall.new_downloads(str(home / "dl"), [str(root)])
+    assert sorted(os.path.basename(p.path) for p in got) == ["Broken.7z"]
+
+
+def test_a_download_is_removed_only_when_all_of_it_arrived(home):
+    root, dl = home / "lib", home / "dl"
+    dl.mkdir()
+    gone = []
+    p = zipinstall.read_zip(_zip(dl / "a.zip", dict(DAZ, **{"Manifest.dsx": "x"})))
+    rec = zipinstall.install(p, str(root))
+    assert zipinstall.all_there(rec, p.skipped) == ""
+    assert "x.duf" in zipinstall.all_there(rec, ["Extra/x.duf"]) and zipinstall.all_there(rec, ["plugin.dll"])
+    assert zipinstall.all_there(dict(rec, kept=["a"])) and zipinstall.all_there(dict(rec, done=False))
+    f = root / rec["created"][0][0]
+    old = f.read_bytes()
+    f.write_bytes(bytes(len(old)))          # same size, other contents
+    assert f.name in zipinstall.all_there(rec)
+    f.unlink()
+    assert "not in the library" in zipinstall.all_there(rec)
+    other = _zip(home / "b.zip", DAZ)
+    assert "downloads folder" in zipinstall.remove_download(other, str(dl), gone.append)
+    assert zipinstall.remove_download(str(dl), str(dl), gone.append) and gone == []
+    assert zipinstall.remove_download(p.path, str(dl), lambda x: gone.append(x) or os.remove(x)) == "" and len(gone) == 1
+    from assetloom import fileops
+    assert fileops.can_recycle(other) == ""        # on Windows this asks for the drive's kind and size
+
+
+def _z(files):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return b.getvalue()
+
+
+def _p(n):
+    """A product zip the way the DAZ store packs it."""
+    return _z({"Manifest.dsx": "x", "Supplement.dsx": '<ProductSupplement><ProductName VALUE="%s"/></ProductSupplement>' % n,
+               "Content/data/V/%s/a.dsf" % n: n * 50, "Content/People/%s.duf" % n: n})
+
+
+def _7z(tmp, files, name="in.7z"):
+    d = tmp / ("s%d" % time.monotonic_ns())
+    d.mkdir()
+    for k, v in files.items():
+        (d / k).write_bytes(v if isinstance(v, bytes) else v.encode())
+    subprocess.run(["7z", "a", str(d) + name, "."], cwd=d, check=True, capture_output=True)
+    with open(str(d) + name, "rb") as fh:
+        return fh.read()
+
+
+def _people(root):
+    return sorted(f for f in os.listdir(root / "People")) if (root / "People").exists() else []
+
+
+def _all_of(home, name, data):
+    dl = home / "dl"
+    dl.mkdir(exist_ok=True)
+    (dl / name).write_bytes(data)
+    p = zipinstall.read_zip(str(dl / name))
+    if p.kind == "packed":
+        p = zipinstall.open_packed(p.path)
+    return p, home / "lib"
+
+
+def _damaged(n):
+    """A product zip that lists fine, with one file that has changed inside."""
+    b = bytearray(_p(n))
+    b[b.index((n * 50).encode()) + 3] ^= 1
+    return bytes(b)
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+@pytest.mark.parametrize("shape", ["three zips", "three zips in 7z", "three deep", "7z in zip", "all mixed"])
+def test_products_packed_inside_downloads(home, shape):
+    tmp, three = home, {"IM00066093-01_A.zip": _p("Aa"), "IM00066111-01_B.zip": _p("Bb"), "IM00066183-01_C.zip": _p("Cc"),
+                        "promo-main.jpg": "x"}
+    name, data = {
+        "three zips": lambda: ("Bundle.zip", _z(three)),
+        "three zips in 7z": lambda: ("Bundle.7z", _7z(tmp, three)),
+        "three deep": lambda: ("Bundle.zip", _z({"1.zip": _z({"2.zip": _z({"3.zip": _p("Aa")})}), "b.zip": _p("Bb"),
+                                                "c.zip": _z({"c.zip": _p("Cc")})})),
+        "7z in zip": lambda: ("Bundle.zip", _z({"a.7z": _7z(tmp, {"x.zip": _p("Aa")}), "b.zip": _p("Bb"), "c.zip": _p("Cc")})),
+        "all mixed": lambda: ("Bundle.7z", _7z(tmp, {"a.zip": _z({"k.7z": _7z(tmp, {"d.zip": _p("Aa")})}), "b.zip": _p("Bb"),
+                                                    "c.7z": _7z(tmp, {"c.zip": _p("Cc")})})),
+    }[shape]()
+    p, root = _all_of(home, name, data)
+    assert p.kind == "daz" and p.name == "Bundle" and sorted(p.parts) == ["Aa", "Bb", "Cc"] and not p.broken, p.problem
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf", "Bb.duf", "Cc.duf"] and zipinstall.all_there(rec, p.skipped) == ""
+    zipinstall.forget(p)
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+@pytest.mark.parametrize("how", ["cut off", "cut off in 7z", "changed inside", "cut off 7z in zip"])
+def test_one_damaged_product_in_a_bundle(home, how):
+    cut = {"Good.zip": _p("Aa"), "Bad Hat.zip": _p("Bb")[:-40]}
+    name, data, bad = {
+        "cut off": lambda: ("b.zip", _z(cut), "Bad Hat.zip"),
+        "cut off in 7z": lambda: ("b.7z", _7z(home, cut), "Bad Hat.zip"),
+        "changed inside": lambda: ("b.zip", _z({"Good.zip": _p("Aa"), "Bad Hat.zip": _damaged("Bb")}), "Bad Hat.zip"),
+        "cut off 7z in zip": lambda: ("b.zip", _z({"Good.zip": _p("Aa"), "Bad Hat.7z": _7z(home, {"q.zip": _p("Bb")})[:-9]}),
+                                      "Bad Hat.7z"),
+    }[how]()
+    p, root = _all_of(home, name, data)
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf"] and not (root / "data" / "V" / "Bb").exists()     # the good one is there, no half one
+    assert [b[0] for b in rec["broken"]] == [bad] and "damaged" in rec["broken"][0][1]
+    assert bad in zipinstall.all_there(rec, p.skipped)                                # so the download stays
+    assert not zipinstall.was_installed(p.path, zipinstall.installed_files())
+    zipinstall.forget(p)
+
+
+def test_a_zip_without_a_product_is_named(home):
+    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Skins.zip": _z({"t.png": "x"})}))
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf"] and "Skins.zip" in zipinstall.all_there(rec, p.skipped)
+
+
+def test_texture_templates_do_not_keep_a_download(home):
+    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Lully-Dress-TemplatesGuides_32 (2).zip": _z({"t.jpg": "x"}),
+                                         "Guide models.zip": _z({"t.obj": "x"})}))
+    rec = zipinstall.install(p, str(root))
+    assert "Guide models.zip" in zipinstall.all_there(rec, p.skipped)
+    p.skipped = [x for x in p.skipped if not x.startswith("Guide models")]
+    assert zipinstall.all_there(rec, p.skipped) == ""

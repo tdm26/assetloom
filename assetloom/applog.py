@@ -91,7 +91,15 @@ def install_excepthook() -> None:
     """Errors that would vanish (the app has no console under pythonw) go to the log."""
     old = sys.excepthook
 
+    seen: dict[str, int] = {}
+
     def hook(etype, value, tb):
-        log("ERROR " + "".join(traceback.format_exception(etype, value, tb)).rstrip())
+        text = "ERROR " + "".join(traceback.format_exception(etype, value, tb)).rstrip()
+        # the same error thousands of times would push everything else out of the log
+        n = seen[text] = seen.get(text, 0) + 1
+        if n <= 3:
+            log(text)
+        elif n in (10, 100, 1000, 10000):
+            log("%s\n  (%d times so far)" % (text.splitlines()[-1], n))
         old(etype, value, tb)
     sys.excepthook = hook
