@@ -87,21 +87,38 @@ def checksums(path: str) -> dict[str, int]:
     return {}
 
 
-def unpack(path: str, dest: str, damaged: list | None = None) -> str:
+def unpack(path: str, dest: str, damaged: list | None = None, stopped=None) -> str:
     """Unpack with an outside program. Returns an error text or ''. With a list for ``damaged``, a few files
-    that are broken inside the archive go there, and the rest counts as unpacked."""
+    that are broken inside the archive go there, and the rest counts as unpacked. ``stopped``: background work, which
+    leaves the PC to others and gives up when that says so."""
     first = ""
     for prog in unpackers():
-        err = _unpack_with(prog, path, dest, damaged)
+        err = _unpack_with(prog, path, dest, damaged, stopped)
         if not err:
             return ""
         first = first or err             # another program may know the format (newer .rar files)
-        if "password" in err:
+        if "password" in err or (stopped and stopped()):
             break
     return first or "To open this file, install 7-Zip (7-zip.org)."
 
 
-def _unpack_with(prog: str, path: str, dest: str, damaged: list | None = None) -> str:
+def _run_gently(cmd, stopped, **kw):
+    """Like subprocess.run for background work: below normal priority, ended when ``stopped``."""
+    if sys.platform.startswith("win"):
+        kw["creationflags"] = kw.get("creationflags", 0) | 0x4000
+    with tempfile.TemporaryFile() as said:
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT, **kw) as p:
+            end = time.time() + 3600
+            while p.poll() is None:
+                if stopped() or time.time() > end:
+                    p.kill()
+                    break
+                time.sleep(0.1)
+        said.seek(0)
+        return subprocess.CompletedProcess(cmd, p.returncode or (1 if stopped() else 0), said.read(), b"")
+
+
+def _unpack_with(prog: str, path: str, dest: str, damaged: list | None = None, stopped=None) -> str:
     exe = os.path.basename(prog).lower()
     if exe.startswith("7z"):
         cmd = [prog, "x", "-y", "-p-", "-bd", "-sccUTF-8", "-o" + dest, "--", path]
@@ -111,7 +128,8 @@ def _unpack_with(prog: str, path: str, dest: str, damaged: list | None = None) -
         cmd = [prog, "-xf", path, "-C", dest]
     kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}    # no console window
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600, **kw)
+        r = _run_gently(cmd, stopped, **kw) if stopped else subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600, **kw)
     except (OSError, subprocess.TimeoutExpired) as e:
         return "Could not unpack it: %s" % e
     if r.returncode:

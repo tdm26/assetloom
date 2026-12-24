@@ -6714,6 +6714,8 @@ class MainWindow(QMainWindow):
         from .tidy import in_use
         used = in_use(QApplication.applicationState() == Qt.ApplicationActive)
         self._idle_minutes = 0 if used else self._idle_minutes + 1
+        if used:
+            self.stop_saved_look()               # it goes on when nobody uses AssetLoom
         new = updates.version_on_disk()
         if not new:
             if self._idle_minutes >= self.RESTART_AFTER:
@@ -6745,8 +6747,9 @@ class MainWindow(QMainWindow):
         if not dirs or self.busy_with(left_open=True):
             return
         from .tools import _Task
+        from .workflow import wanted_names
         wanted = self.missing_file_paths()
-        self.saved_task = t = _Task(lambda task: saved.look(dirs, wanted, lambda: task.stop))
+        self.saved_task = t = _Task(lambda task: saved.look(dirs, wanted, lambda: task.stop, wanted_names))
         t.setAutoDelete(False)
         t.sig.done.connect(self._saved_looked)
         QThreadPool.globalInstance().start(t)
