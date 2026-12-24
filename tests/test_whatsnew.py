@@ -28,7 +28,8 @@ def test_only_what_the_user_has_not_seen(tmp_path):
 CODE = r'''
 import os, sys
 from PySide6.QtWidgets import QApplication
-from assetloom import __version__, config
+from assetloom import __version__, config, whatsnew
+every = [v for v, _t in whatsnew.versions(whatsnew.readme_path(sys.argv[2]))]
 config.ensure_dirs()
 app = QApplication([])
 from assetloom.ui import main_window as M
@@ -36,16 +37,16 @@ M.MainWindow.first_run = lambda s: None
 new = M.MainWindow()                    # a new user: no libraries yet, nothing to announce
 assert new.settings["news_seen"] == __version__ and not new.news_label.isVisibleTo(new)
 new.index.add_library(sys.argv[1])
-s = config.load(); s["news_seen"] = "0.10.61"; config.save(s)
+s = config.load(); s["news_seen"] = every[2]; config.save(s)
 w = M.MainWindow()
 assert w.news_label.isVisibleTo(w) and "New: " in w.news_label.text(), w.news_label.text()
 shown = []
 M.NewsDialog.show = lambda self: shown.append(self.text.toPlainText())
 w.show_news()
-assert "0.10.62" in shown[0] and "0.10.61" not in shown[0], shown[0][:300]
+assert every[0] in shown[0] and every[1] in shown[0] and every[2] not in shown[0].split(), shown[0][:300]
 assert not w.news_label.isVisibleTo(w) and config.load()["news_seen"] == __version__
 w.show_news()                           # from the menu, with nothing new: the last few versions
-assert "0.10.61" in shown[1]
+assert every[4] in shown[1].split() and every[5] not in shown[1].split()
 print("fine", flush=True)
 os._exit(0)
 '''
@@ -54,5 +55,5 @@ os._exit(0)
 def test_the_link_in_the_window(tmp_path):
     (tmp_path / "lib").mkdir()
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
-    r = subprocess.run([sys.executable, "-c", CODE, str(tmp_path / "lib")], env=env, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([sys.executable, "-c", CODE, str(tmp_path / "lib"), ROOT], env=env, capture_output=True, text=True, timeout=120)
     assert "fine" in r.stdout, r.stdout + r.stderr
