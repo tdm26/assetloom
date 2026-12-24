@@ -13,6 +13,7 @@ import re
 import time
 from urllib.parse import unquote
 
+from . import dazpages
 from .dazfile import read_text
 
 SCHEMA = """
@@ -444,12 +445,14 @@ def product_page(lead: dict) -> str:
     """The product's own page in the DAZ store, or '' when only a search can find it."""
     if (lead.get("store") or "").startswith("DAZ 3D") and re.fullmatch(r"\d{1,7}", lead.get("sku") or ""):
         return "https://www.daz3d.com/catalog/product/view/id/%d" % int(lead["sku"])
+    if (lead.get("vendor") or lead.get("store") or "").lower() in ("daz", "daz 3d", "daz originals"):
+        return dazpages.page(lead.get("name") or "")
     return ""
 
 
 def readme_page(lead: dict) -> str:
     """DAZ's own page about the product, with its file list."""
-    if product_page(lead):
+    if product_page(lead) and lead.get("sku"):
         return "https://docs.daz3d.com/public/read_me/index/%d/start" % int(lead["sku"])
     return ""
 
