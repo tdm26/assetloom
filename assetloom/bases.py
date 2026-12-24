@@ -339,6 +339,7 @@ class Finder:
     def _rank(self, row, want_figure: bool):
         prod = (row.meta or {}).get("product")
         fits = (row.meta or {}).get("fits_item")
+        own = (row.meta or {}).get("fits_path")          # its twin for this preset's figure (scanner.name_made_for)
         fig = (row.meta or {}).get("figure")
         folder = row.dir
         path = "/".join(re.split(r"[\\/]", row.primary_path)[-4:])
@@ -346,7 +347,7 @@ class Finder:
         def key(c):
             m = c.meta or {}
             sub = c.subtype
-            return (c.id not in self.selected, not (fits and m.get("item_id") == fits),
+            return (c.id not in self.selected, not (c.primary_path == own if own else fits and m.get("item_id") == fits),
                     want_figure and not self._has_body(c),
                     not (prod and m.get("product") == prod),
                     # a whole-scene file is the last choice; for skins the plain figure is the first
@@ -366,7 +367,11 @@ class Finder:
         fits = (row.meta or {}).get("fits_item")
         chosen = [self._rows[i] for i in self.selected if self._rows[i] is not None and self._rows[i].type == "daz"
                   and self._rows[i].subtype not in NOT_LOADERS and self.items(self._rows[i])]
-        made = self._loaders("json_extract(a.meta, '$.item_id') = ?", (fits,)) if fits else []
+        own = (row.meta or {}).get("fits_path")
+        made = self._loaders("a.library_id = ? AND a.dir = ? AND a.primary_path = ?",
+                             (row.library_id, os.path.dirname(own), own)) if own else []
+        if fits and not made:
+            made = self._loaders("json_extract(a.meta, '$.item_id') = ?", (fits,))
 
         def pool(*lists):
             return list({r.id: r for ls in lists for r in ls}.values())

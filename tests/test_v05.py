@@ -807,6 +807,51 @@ def test_made_for_name_is_the_item_and_the_same_on_every_scan():
     assert len(seen) == 1
 
 
+def test_made_for_means_the_item_for_the_same_figure():
+    """The product file of a Genesis 9 material often names the Genesis 8 item (Tracy Flat Sandals)."""
+    from assetloom.scanner import Asset, name_made_for
+    def mk(name, sub, figure, item=None, fits=None, product="Flat Sandals"):
+        return Asset(type="daz", subtype=sub, name=name, root="/l", dir="/l/p", primary="/l/p/%s.duf" % name, meta={
+            k: v for k, v in (("item_id", item), ("fits_item", fits), ("figure", figure), ("product", product)) if v})
+    rows = [mk("Sandals G8F", "Wardrobe", "Genesis 8 Female", "/S/Sandals"),
+            mk("Sandals for Genesis 9", "Wardrobe", "Genesis 9", "/S/Sandals 9"),
+            mk("Sandals G3", "Wardrobe", "Genesis 3 Female", product="Another"),
+            mk("Red G9", "Material Preset", "Genesis 9", fits="/S/Sandals"),
+            mk("Red G8.1", "Material Preset", "Genesis 8.1 Female", fits="/S/Sandals"),
+            mk("Red G3", "Material Preset", "Genesis 3 Female", fits="/S/Sandals"),
+            mk("Red", "Material Preset", None, fits="/S/Sandals")]
+    name_made_for(rows)
+    got = {a.name: (a.meta.get("fits_name"), a.meta.get("fits_path")) for a in rows if a.subtype != "Wardrobe"}
+    assert got == {"Red G9": ("Sandals for Genesis 9", "/l/p/Sandals for Genesis 9.duf"),
+                   "Red G8.1": ("Sandals G8F", None), "Red": ("Sandals G8F", None),
+                   "Red G3": ("Sandals G8F", None)}      # another product's sandals are not meant
+    rows[1].meta["figure"] = "Genesis 8 Male"            # that item is gone: the old answer comes back
+    name_made_for(rows)
+    assert rows[3].meta["fits_name"] == "Sandals G8F" and "fits_path" not in rows[3].meta
+
+
+def test_the_daz_browser_loads_the_item_for_the_same_figure(tmp_path):
+    from assetloom import services
+    from assetloom.db import Index
+    from assetloom.scanner import Asset
+    ix = Index(str(tmp_path / "l.sqlite"))
+    lib = ix.add_library(str(tmp_path), "L", "daz")
+    d = str(tmp_path)
+    def mk(name, sub, **meta):
+        return Asset(type="daz", subtype=sub, name=name, root=d, dir=d, primary=os.path.join(d, name + ".duf"), meta=meta)
+    ix.replace_library_assets(lib, [
+        mk("Sandals G8", "Wardrobe", item_id="/S/Sandals", figure="Genesis 8 Female"),
+        mk("Sandals G9", "Wardrobe", item_id="/S/Sandals 9", figure="Genesis 9"),
+        mk("Red G9", "Material Preset", fits_item="/S/Sandals", fits_name="Sandals G9",
+           fits_path=os.path.join(d, "Sandals G9.duf"), figure="Genesis 9"),
+        mk("Red G8", "Material Preset", fits_item="/S/Sandals", fits_name="Sandals G8", figure="Genesis 8 Female")])
+    data = json.load(open(services.export_daz_index(ix, str(tmp_path / "i.json"), str(tmp_path / "t"))))
+    got = {data["rows"][int(i)][0]: data["rows"][x["base"]][0] for i, x in data["extra"].items() if "base" in x}
+    assert got == {"Red G9": "Sandals G9", "Red G8": "Sandals G8"}
+    red = next(r for r in ix.search("red g9") if r.name == "Red G9")
+    assert [r.name for r in ix.made_for(red)][0] == "Sandals G9"
+
+
 def test_card_title_number_names():
     from assetloom.ui.main_window import card_title
     assert card_title("01", "Stylized Walking Poses") == "Stylized Walking Poses 01"
