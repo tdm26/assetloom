@@ -75,7 +75,7 @@ def test_blender_writes_what_the_app_reads(tmp_path):
 
 
 CODE = r'''
-import os, sys
+import os, sys, time
 from PySide6.QtWidgets import QApplication, QMessageBox
 from assetloom import bridge, config
 from assetloom.scanner import scan_root
@@ -100,6 +100,17 @@ said = []
 QMessageBox.information = lambda *a: said.append(a[2])
 w.sent_label.linkActivated.emit("blender")
 assert "Pic: no <room>" in said[0] and not w.sent_label.isVisibleTo(w)
+# picked in the add-on's panel: the app sends it, once
+ask = os.path.join(config.QUEUE_DIR, "ask")
+os.makedirs(ask)
+for aid, age in ((w.model.rows[0].id, 0), ("closed-long-ago", 900)):
+    with open(os.path.join(ask, aid + ".json"), "w") as fh:
+        fh.write('{"id": "%s"}' % aid)
+    os.utime(fh.name, (time.time() - age,) * 2)
+before = len(os.listdir(q))
+w._answer_blender()
+w._answer_blender()
+assert len(os.listdir(q)) == before + 1 and os.listdir(ask) == [], os.listdir(q)
 print("fine", flush=True)
 os._exit(0)
 '''

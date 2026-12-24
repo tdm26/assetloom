@@ -151,6 +151,22 @@ msg = style_job()
 assert [o for o in rig.children if o.type == "MESH" and o != body] == shirts and "follows" not in msg, msg
 assert look(body) == skin and look(shirts[0]) != first
 
+# picked in the add-on's own panel: the app is asked, and when it is closed the add-on does what it can
+import assetloom_bridge as panel  # noqa: E402
+panel.LIB.results = [{"id": "abc", "name": "01", "type": "daz", "primary": style}]
+question = os.path.join(home, "queue", "ask", "abc.json")
+first = look(shirts[0])
+assert bpy.ops.assetloom.apply_asset(asset_id="abc") == {"FINISHED"} and os.path.isfile(question)
+panel.unanswered()
+assert os.path.isfile(question) and look(shirts[0]) == first             # still waiting
+os.remove(question)
+panel.unanswered()
+assert not panel._asked and look(shirts[0]) == first                     # the app sends it
+bpy.ops.assetloom.apply_asset(asset_id="abc")
+panel.PATIENCE = 0
+panel.unanswered()
+assert not os.path.exists(question) and look(shirts[0]) != first and look(body) == skin
+
 # dropped on one of two characters: that one gets the shirt and its look
 other = dt.import_figure(P["figure_duf"], C)["rig"]
 bpy.data.objects.remove(shirts[0])

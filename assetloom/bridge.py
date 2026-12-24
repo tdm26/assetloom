@@ -117,6 +117,29 @@ def drag_file(row, resolution: str = "", drag_dir: str | None = None, options: d
     return path
 
 
+def asked(queue_dir: str | None = None) -> list[str]:
+    """Ids of the materials picked in Blender's AssetLoom panel. The add-on doesn't know which item
+    a material is made for, so the app sends them. Each is given once."""
+    folder = os.path.join(queue_dir or config.QUEUE_DIR, "ask")
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except OSError:
+        return []
+    for n in names:
+        path = os.path.join(folder, n)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                aid = json.load(fh).get("id")
+            old = time.time() - os.path.getmtime(path) > 60         # Blender was closed meanwhile
+            os.remove(path)                 # fails when the add-on took it back
+        except (OSError, ValueError, AttributeError):
+            continue
+        if aid and not old:
+            out.append(str(aid))
+    return out
+
+
 def pending(host: str, queue_dir: str | None = None) -> int:
     qdir = os.path.join(queue_dir or config.QUEUE_DIR, host)
     try:

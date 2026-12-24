@@ -1996,6 +1996,7 @@ class MainWindow(QMainWindow):
         self.search_timer = QTimer(self, singleShot=True, interval=180)
         self.search_timer.timeout.connect(self.refresh)
         self.queue_timer = QTimer(self, interval=2000)
+        self.queue_timer.timeout.connect(self._answer_blender)
         self.queue_timer.timeout.connect(self._look_for_arrivals)
         self.queue_timer.timeout.connect(self._update_status)
         self.queue_timer.start()
@@ -5142,6 +5143,12 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+
+    def _answer_blender(self):
+        """Materials picked in the add-on's panel: sent from here, with the item they are made for."""
+        rows = [r for r in map(self.index.get, bridge.asked()) if r is not None and r.type in BLENDER_TYPES]
+        if rows:
+            self.send_rows(rows, "blender")
 
     def _look_for_arrivals(self):
         """Every two seconds while something is on its way to DAZ Studio or Blender."""
