@@ -169,4 +169,22 @@ smile = [k for k in rig.keys() if "Smile" in k][0]
 plain = width(body)
 slide(smile, 1.0)
 assert width(body) > plain, "the slider moves nothing"
+
+# a character sent from AssetLoom gets its joint corrections by itself, unless that is switched off
+def fresh(**kw):
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o)
+    msg = bridge.apply_asset({"type": "daz", "primary": P["figure_duf"]}, C, **kw)
+    return msg, any("HeadBend" in k for k in set.union(*dt._morphs_on(dt.find_rig(C))))
+
+
+msg, joints = fresh()
+assert joints and "with joint corrections" in msg, msg
+bridge.prefs().joints = False
+msg, joints = fresh()
+assert not joints and "joint" not in msg, msg
+bridge.prefs().joints = True
+finger.FingerPrints.pop(finger.getFingerPrint(dt.main_mesh(dt.find_rig(C))))
+msg, joints = fresh()                             # a figure Diffeomorphic has no morph list for still arrives
+assert msg.startswith("Imported") and not joints, msg
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

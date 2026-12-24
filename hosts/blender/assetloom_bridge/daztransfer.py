@@ -186,7 +186,7 @@ def import_figure(path, context, fit=""):
         raise TransferError("Diffeomorphic imported nothing from %s" % os.path.basename(path))
     rigs = [o for o in new if o.type == "ARMATURE"]
     meshes = [o for o in new if o.type == "MESH"]
-    return {"rig": rigs[0] if rigs else None, "meshes": meshes, "fit": fit,
+    return {"rig": rigs[0] if rigs else None, "rigs": rigs, "meshes": meshes, "fit": fit,
             "message": "Imported %s (%d objects, fitting: %s)" % (os.path.basename(path), len(new), fit.lower())}
 
 
@@ -279,7 +279,20 @@ def duf_kind(path):
         return ""
 
 
-def send(path, context):
+def _import_with_joints(path, context, dirs):
+    """Import, and give each character its joint corrections (``dirs``: the DAZ libraries, None: don't).
+    Props and figures without such morphs are left as they are."""
+    r = import_figure(path, context)
+    n = 0
+    for rig in r["rigs"] if dirs is not None else ():
+        try:
+            n += add_sliders(context, rig, "JOINTS", dirs)
+        except TransferError as e:
+            print("AssetLoom: no joint corrections for %s: %s" % (rig.name, e))
+    return r["message"] + (", with joint corrections" if n else "")
+
+
+def send(path, context, dirs=None):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
     (the selected one, else the first); everything else is imported. Returns the message."""
     kind = duf_kind(path)
@@ -288,7 +301,7 @@ def send(path, context):
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
-        return import_figure(path, context)["message"]
+        return _import_with_joints(path, context, dirs)
     r = apply_mod({"kind": kind, "path": path}, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
         raise TransferError(r["message"])
