@@ -636,6 +636,8 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
                 (first,)).fetchone()
             cache[first] = (str(r[0]), r[1] or "") if r else ("", "")
         sku, store = cache[first]
+        if not sku and (store or meta.get("store", "")).startswith("DAZ 3D"):
+            sku = dazpages.sku(first)
         base = {"name": first, "sku": sku, "store": store or meta.get("store", ""), "why": "base"}
     # an add-on brings its own textures; geometry and UV sets come from the product it is made for
     order = (own, base) if group.get("kind") == "textures" else (base, own)
