@@ -2264,6 +2264,12 @@ class MainWindow(QMainWindow):
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
         self.tree.assets_dropped.connect(self._assets_dropped)
         split.addWidget(self.tree)
+        try:
+            n = thumbs.renew_exr(self.index, config.THUMB_DIR)
+            if n:
+                applog.log("EXR files can be read now: %d pictures are made again" % n)
+        except Exception as exc:         # a busy database: at the next start
+            applog.log("EXR pictures: %r" % exc)
         self.model = AssetModel(self)
         self.view = AssetView(self)
         self.view.setModel(self.model)

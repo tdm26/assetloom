@@ -15,7 +15,8 @@ if not exist .venv (
 fc /b requirements.txt .venv\installed-requirements.txt >nul 2>&1
 if errorlevel 1 (
     echo Installing AssetLoom requirements...
-    .venv\Scripts\python -m pip install -r requirements.txt || (pause & exit /b 1)
-    copy /y requirements.txt .venv\installed-requirements.txt >nul
+    .venv\Scripts\python -m pip install -r requirements.txt && copy /y requirements.txt .venv\installed-requirements.txt >nul
 )
+rem Offline during an update: start with what is there, and try again at the next start.
+if not exist .venv\installed-requirements.txt (pause & exit /b 1)
 start "" .venv\Scripts\pythonw -m assetloom %*

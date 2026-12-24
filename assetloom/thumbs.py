@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -98,6 +99,55 @@ def tonemap(rgb) -> Image.Image:
     return Image.fromarray((x * 255).astype(np.uint8), "RGB")
 
 
+_one_exr = threading.Lock()          # an 8K panorama takes a few hundred MB while it is read
+
+
+def read_exr(path: str, most: int = 1024) -> Image.Image | None:
+    """An EXR texture or panorama as a normal picture, at most about ``most`` pixels wide."""
+    import OpenEXR
+    with _one_exr, OpenEXR.File(path, separate_channels=True) as f:
+        chans = f.channels()
+        # layered files name them "beauty.R"; a height or roughness map can have one channel only
+        by_end = {}
+        for name in chans:
+            by_end.setdefault(name.rsplit(".", 1)[-1].upper(), name)
+        names = [by_end[c] for c in "RGB"] if all(c in by_end for c in "RGB") else \
+            [next((by_end[c] for c in "YRVXZ" if c in by_end), next(iter(chans)))] * 3
+        planes = []
+        for n in names:
+            a = chans[n].pixels
+            k = max(1, max(a.shape[:2]) // most)
+            planes.append(np.nan_to_num(a[::k, ::k].astype(np.float32), nan=0.0, posinf=65504.0, neginf=0.0))
+    rgb = np.stack(planes, -1)
+    if rgb.min() < 0:                # displacement goes below zero: show its whole range
+        lo, hi = np.percentile(rgb, (0.5, 99.5))
+        return Image.fromarray((np.clip((rgb - lo) / max(hi - lo, 1e-9), 0, 1) * 255).astype(np.uint8), "RGB")
+    return tonemap(rgb)
+
+
+def renew_exr(index, thumb_dir: str) -> int:
+    """Once: forget the stand-in pictures of EXR files, made while AssetLoom could not read them."""
+    mark = os.path.join(thumb_dir, "exr-read")
+    if os.path.exists(mark):
+        return 0
+    try:
+        import OpenEXR  # noqa: F401
+    except ImportError:
+        return 0
+    ids = [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type IN ('hdri', 'image', 'material') "
+                                            "AND exts LIKE '%.exr%' AND COALESCE(preview, '') = ''")]
+    for i in ids:
+        try:
+            os.remove(thumb_path(thumb_dir, i, 256))
+        except OSError:
+            pass
+    index.conn.executemany("DELETE FROM asset_colors WHERE asset_id = ?", [(i,) for i in ids])
+    index.conn.commit()
+    os.makedirs(thumb_dir, exist_ok=True)
+    open(mark, "w").close()
+    return len(ids)
+
+
 def _open_any(path: str) -> Image.Image | None:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".rsr":               # old Poser thumbnail
@@ -109,15 +159,7 @@ def _open_any(path: str) -> Image.Image | None:
         return tonemap(read_radiance_hdr(path))
     if ext == ".exr":
         try:
-            import OpenEXR  # optional
-            import Imath
-            f = OpenEXR.InputFile(path)
-            dw = f.header()["dataWindow"]
-            w, h = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1
-            pt = Imath.PixelType(Imath.PixelType.FLOAT)
-            chans = [np.frombuffer(f.channel(c, pt), dtype=np.float32).reshape(h, w)
-                     for c in "RGB"]
-            return tonemap(np.stack(chans, -1))
+            return read_exr(path)
         except Exception:
             return None
     try:
@@ -260,7 +302,7 @@ def is_tileable(path: str) -> bool | None:
     inside the image. On a seamless texture they are about the same size.
     """
     try:
-        with Image.open(path) as im:
+        with (read_exr(path) if path.lower().endswith(".exr") else Image.open(path)) as im:
             im.draft("L", (512, 512))
             g = np.asarray(im.convert("L").resize((256, 256), Image.BILINEAR), dtype=np.float32)
     except Exception:

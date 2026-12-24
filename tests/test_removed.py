@@ -70,6 +70,16 @@ def test_a_removed_item_is_in_no_result(tmp_path):
     assert all(v == every for v in everywhere(ix, lib).values())
 
 
+def test_deleted_items_do_not_count(tmp_path):
+    ix, lib, root, ids = make(tmp_path)
+    assert missing.counts(ix)[1] == 4
+    (next(root.rglob("Dress 1.duf"))).unlink()
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert missing.counts(ix)[1] == 3
+    ix.conn.execute("UPDATE missing_files SET rev = 0")
+    assert missing.outdated(ix) == 3
+
+
 def test_an_item_can_only_leave_the_missing_files(tmp_path):
     ix, lib, root, ids = make(tmp_path)
     one = ids["Dress 1"]
