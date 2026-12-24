@@ -14,6 +14,7 @@ from . import hostenv, render
 
 MODULE = "assetloom_bridge"
 MIN_BLENDER = (4, 2)
+RENEWS = (0, 10, 21)        # from this version on, the add-on starts a newer one by itself in an open Blender
 _FLAGS = 0x08000000 if sys.platform.startswith("win") else 0     # CREATE_NO_WINDOW
 
 
@@ -66,11 +67,11 @@ def outdated(source: str) -> tuple[str, str] | None:
 
 def refresh(source: str) -> str | None:
     """Bring the add-on that ``outdated`` finds to the version in ``source``: only its files change, not Blender's
-    preferences. "" when that was done, "open" when a Blender is running, None when there is nothing to do."""
+    preferences. "" when that was done, "open" when a Blender is running that has to be closed first, None when there is nothing to do."""
     old = outdated(source)
     if old is None:
         return None
-    if is_running():
+    if _numbers(old[1]) < RENEWS and is_running():
         return "open"
     folder = hostenv.find_addon(_config_dir(old[0]), MODULE)[0]
     names = sorted((n for n in os.listdir(source) if n.endswith((".py", ".toml"))),

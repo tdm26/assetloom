@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QDialogButtonBox, QTextBrowser,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
-                               QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle,
                                QStyledItemDelegate, QTabWidget, QToolBar, QToolButton,
                                QTableWidget, QTableWidgetItem, QHeaderView,
@@ -5920,7 +5920,7 @@ class MainWindow(QMainWindow):
         tip = "Install the AssetLoom add-on in Blender, or update it"
         if old:
             tip = "Blender %s has version %s of the AssetLoom add-on. " % old + (
-                "It is updated by itself once Blender is closed." if self.settings.get("addon_auto", True) else
+                "It is updated by itself in a moment, or once Blender is closed." if self.settings.get("addon_auto", True) else
                 "Click to update it.")
         self.b_addon.setToolTip(tip)
 
@@ -6598,6 +6598,7 @@ class MainWindow(QMainWindow):
 
     # a new version put in AssetLoom's folder while it runs
     RESTART_AFTER = 2       # minutes without use
+    LEFT_OPEN = 15          # minutes after which a window nobody uses no longer keeps the new version waiting
 
     def _with_restart_bar(self, page):
         self.restart_wanted, self._new_version, self._idle_minutes = "", "", 0
@@ -6648,19 +6649,34 @@ class MainWindow(QMainWindow):
             self.restart_text.setText("AssetLoom %s is ready. You are still using %s." % (new, __version__))
             self.restart_bar.show()
             applog.log("version %s is in the folder, waiting for a restart" % new)
-        if self.settings.get("restart_when_idle") and self._idle_minutes >= self.RESTART_AFTER and not self.busy_with():
+        if not self.settings.get("restart_when_idle"):
+            return
+        why = "it is being used" if self._idle_minutes < self.RESTART_AFTER else \
+            self.busy_with(left_open=self._idle_minutes >= self.LEFT_OPEN)
+        if not why:
+            for d in self.findChildren(QDialog):
+                d.close()                                  # each remembers its things when it is closed
+            why = self.busy_with()                         # one that didn't close has its reasons
+        if not why:
             self.restart_for_update()
+        elif why != getattr(self, "_restart_waits", ""):   # once for each reason
+            applog.log("restart waits: " + why)
+        self._restart_waits = why
 
-    def busy_with(self) -> str:
-        """What a restart would interrupt, or ''. Background checks don't count: they go on afterwards."""
+    def busy_with(self, left_open=False) -> str:
+        """What a restart would interrupt, or ''. Background checks don't count: they go on afterwards.
+        ``left_open``: neither do open windows that are not working on anything and don't ask something."""
+        from .tidy import _working
         for w, what in ((self.scan_worker, "a library scan"), (self.render_worker, "rendering pictures"),
                         (self.fix_worker, "fixing pictures"), (getattr(self, "place_worker", None), "copying files")):
             if w is not None and w.isRunning():
                 return what
         if bridge.pending("daz") or bridge.pending("blender"):
             return "a send to DAZ Studio or Blender"
-        if any(isinstance(x, QDialog) and x.isVisible() for x in QApplication.topLevelWidgets()):
-            return "an open window"
+        for x in QApplication.topLevelWidgets():
+            if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
+                    t.document().isModified() for t in x.findChildren(QPlainTextEdit))):      # something is typed in
+                return "an open window (%s)" % (x.windowTitle() or type(x).__name__)
         return ""
 
     def restart_for_update(self):
