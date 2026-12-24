@@ -19,7 +19,7 @@ import re
 import zlib
 import xml.etree.ElementTree as ET
 
-from .classify import is_expression
+from .classify import daz_category, is_expression, read_duf_info
 
 FIGURE_PATTERNS = [   # most specific first
     (r"genesis\s*9", "Genesis 9"),
@@ -160,6 +160,17 @@ def category_from_content_type(ct: str) -> tuple[str, str]:
             detail = cat + ("/" + rest[0] if rest else "")
             return cat, detail
     return "", ""
+
+
+def _really_a_preset(path: str) -> str:
+    """Makers file their "!Info" labels as "Support", and by mistake some real materials and props too.
+    A label has next to nothing in it."""
+    try:
+        if path.lower().endswith(".duf") and os.path.getsize(path) > 3000:
+            return daz_category(path, read_duf_info(path).get("type"))
+    except OSError:
+        pass
+    return "Support"
 
 
 def smart_category(values: list[str]) -> str:
@@ -411,6 +422,8 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
             if hit.get("content_type"):
                 a.meta["content_type"] = hit["content_type"]
                 cat, detail = category_from_content_type(hit["content_type"])
+                if cat == "Support":
+                    cat, detail = _really_a_preset(a.primary), ""
                 if cat:
                     a.subtype = cat
                     a.meta["category"] = detail

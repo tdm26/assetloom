@@ -293,3 +293,60 @@ def test_from_a_style_to_its_item(lib):
     assert stem(item) == "Dress" and sorted(stem(ix.get(i)) for i in ids) == ["Dress", "Dress Blue", "Dress Red", "Gold"]
     item, ids = bases.family_of(ix, silk)                # its robe is not there
     assert item is None and [stem(ix.get(i)) for i in ids] == ["Named", "Silk"]
+
+
+def _more(root, ix, files):
+    """Adds files to the library and reads it again."""
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data))
+    ix.replace_library_assets(ix.libraries()[0]["id"], scan_root(str(root)))
+    bases.store_loads(ix, [(i, bases.read_loader(p), os.path.getmtime(p)) for i, p in bases.unread(ix)])
+
+
+def _base(ix, name):
+    groups, _plain = bases.plan(ix, rows(ix, name))
+    return [(g.status, [os.path.basename(b.primary_path) for b in g.bases]) for g in groups]
+
+
+def test_colours_whose_surfaces_the_hair_lists_under_another_name(lib):
+    ix, _res, root = lib
+    hair = "People/Genesis 9/Hair/F/Bun Hair"
+    _more(root, ix, {
+        hair + "/Bun Hair.duf": _loader("Bun", "Bun_1", ["Base", "Hairline"], "F", "Bun Hair"),
+        hair + "/Dye/Root Brown.duf": {**_mat("FE Base", FULL), "scene": {
+            "materials": [{"groups": ["FE Base"]}, {"groups": ["FE Hairline"]}]}},
+        hair + "/Dye/Root Odd.duf": {**_mat("Fine", FULL), "scene": {
+            "materials": [{"groups": ["Fine"]}, {"groups": ["Outer"]}]}}})
+    assert _base(ix, "Root Brown") == [("ready", ["Bun Hair.duf"])]
+    assert _base(ix, "Root Odd") == [("ready", ["Bun Hair.duf"])]           # the only hair there
+
+
+def test_makeup_goes_on_the_plain_figure(lib):
+    ix, _res, root = lib
+    body = {"asset_info": {"type": "character"}, "scene": {
+        "nodes": [{"id": "Genesis9", "url": "/data/Daz%203D/Genesis%209/Base/Genesis9.dsf#Genesis9", "geometries": [{"id": "geo"}]}],
+        "materials": [{"geometry": "#geo", "groups": [s]} for s in ("Head", "Body", "Legs", "Arms")]}}
+    band = "People/Genesis 9/Accessories/S/Bandage"
+    _more(root, ix, {
+        "People/Genesis 9/Genesis 9.duf": body,
+        "People/Genesis 9/Materials/M/Glow/Lips Pink.duf": _mat("Head", FULL),
+        "People/Genesis 9/Materials/M/Glow/Wall Pink.duf": _mat("Wall", FULL),
+        "People/Genesis 9/Clothing/M/Not Here/Pants Pink.duf": _mat("Legs", FULL),
+        band + "/Bandage.duf": _loader("Bandage", "Bandage_1", ["Legs", "Tape"], "S", "Bandage"),
+        band + "/Second.duf": _loader("Second", "Second_1", ["Other"], "S", "Bandage"),
+        band + "/Mats/Bloody.duf": _mat("Legs", FULL)})
+    assert _base(ix, "Lips Pink") == [("ready", ["Genesis 9.duf"])]
+    assert _base(ix, "Wall Pink") == [("unknown", [])]
+    assert _base(ix, "Pants Pink") == [("unknown", [])]         # one surface of clothing that is not installed
+    assert _base(ix, "Bloody") == [("ready", ["Bandage.duf"])]
+
+
+def test_a_material_filed_as_support(tmp_path):
+    from assetloom.dazmeta import _really_a_preset
+    real, label = tmp_path / "Red.duf", tmp_path / "!Info.duf"
+    real.write_text(json.dumps({"asset_info": {"type": "preset_material"}, "x": "y" * 4000}))
+    label.write_text(json.dumps({"asset_info": {"type": "preset_material"}}))
+    assert _really_a_preset(str(real)) == "Material Preset" and _really_a_preset(str(label)) == "Support"
+    assert _really_a_preset(str(tmp_path / "gone.duf")) == "Support"
