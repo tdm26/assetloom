@@ -3372,8 +3372,10 @@ class MainWindow(QMainWindow):
                         "Check for missing files to check more.</p>")
         head = len(rows)             # what comes before the products
         text = []
+        roots = self.missing_roots()
         for i, e in enumerate(want):
             page = missing.product_page(e)
+            there = missing.partly_there(e["dirs"], roots) if e["why"] == "folder" else 0
             links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e)),
                                  # these pages were found by name: keep a way to look further
                                  self._search_links(dict(e, name=e.get("full") or e["name"]))[-1]
@@ -3389,6 +3391,8 @@ class MainWindow(QMainWindow):
                 i, _n(e["items"]), "" if e["items"] == 1 else "s",
                 ", called %s in its files" % _h.escape(e["name"]) if e.get("full") else
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
+                ("Its folders are there, with %s other file%s. If you have the product, install it again.<br>" % (
+                    _n(there), "" if there == 1 else "s") if there else "") +
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
                                                 for label, u in links)),
                 "this item" if e["items"] == 1 else "these items", i, i))
