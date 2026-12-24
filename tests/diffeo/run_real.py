@@ -120,6 +120,21 @@ nameless[dt.LOOK] = '[["E:\\\\Lib\\\\People\\\\Genesis 8.1 Male\\\\Clothing\\\\S
 assert dt._made_for([nameless]) == ("Genesis8Male", set())
 bpy.data.objects.remove(nameless)
 bpy.data.objects.remove(old)
+# shoes modelled for a bent foot are straightened, and the foot pose beside them bends foot and shoe together
+shoe = minigen._shirt(root, "Mini Heels", bent=35)
+msg = dt.send(shoe, C)
+heels = bpy.data.objects["Mini Heels Mesh"]
+flat = [(body.data.vertices[i].co * 1.1 - v.co) for i, v in enumerate(heels.data.vertices)]
+assert max(abs(d.x) + abs(d.y) for d in flat) < 0.05, flat                  # around the leg again, 10% wider
+assert "Shoes with heels need their foot pose" in msg, msg
+bpy.data.objects.remove(heels)
+minigen.write_json(root, "/People/AssetLoom Test/Clothing/Mini Heels Foot Pose.duf", {
+    "file_version": "0.6.0.0", "asset_info": {"id": "/Foot.duf", "type": "preset_pose"},
+    "scene": {"animations": [{"url": "name://@selection/l_foot:?rotation/x/value", "keys": [[0, 35]]}]}})
+msg = dt.send(shoe, C)
+assert "The feet are in its foot pose, Mini Heels Foot Pose." in msg, msg
+rig.pose.bones["l_foot"].matrix_basis.identity()
+bpy.data.objects.remove(bpy.data.objects["Mini Heels Mesh"])
 
 
 def look(ob):

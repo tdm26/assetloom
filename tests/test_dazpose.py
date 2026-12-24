@@ -38,3 +38,20 @@ def test_sliders_of_another_figure():
     assert dp.other_figure(smile, "Genesis81-female") == dp.other_figure(smile, "") == ""
     assert "made for Genesis 3" in dp.other_figure("Z Smile G3F.duf", "Genesis8-male")
     assert dp.other_figure("Looks for G8F and G9.duf", "Genesis9") == dp.other_figure("Smile.duf", "Genesis9") == ""
+
+
+def test_turned_bones():
+    assert dp.turned_bones(["name://@selection/lShin:?rotation/x/value", "name://@selection/lHand:?translation/x/value",
+                            "lFoot:/data/DAZ%203D/Genesis%208/Female/Genesis8Female.dsf#lFoot?rotation/x/value",
+                            "Smile:/data/x/Smile.dsf#Smile?value/value", None]) == {"lShin", "lFoot"}
+
+
+@pytest.mark.parametrize("item, names, pose", [
+    ("Bardot !Outfit.duf", ["Bardot !FootPose.duf", "Bardot !FootPose Reset.duf"], "Bardot !FootPose.duf"),
+    ("KuJ Shoes 01.duf", ["KuJ Shoes 01 Poses.duf", "KuJ Shoes 02 Poses.duf"], "KuJ Shoes 01 Poses.duf"),
+    ("KuJ Shoes 01.duf", ["KuJ Shoes 01 Feet Pose! (2).duf", "KuJ Shoes 01 Feet Pose!.duf"], "KuJ Shoes 01 Feet Pose!.duf"),
+    ("Boots.duf", ["Red Foot Pose.duf", "Blue Foot Pose.duf"], ""),           # not clear which
+    ("Boots.duf", ["Sitting.duf", "Boots Flat Feet.duf"], ""),
+])
+def test_foot_pose(item, names, pose):
+    assert dp.foot_pose(item, names) == pose

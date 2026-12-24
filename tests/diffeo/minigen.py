@@ -16,6 +16,8 @@ BONES = [  # id, parent, centre, end
     ("head", "spine1", (0, 150, 0), (0, 180, 0)),
     ("l_thigh", "pelvis", (6, 80, 0), (6, 40, 0)),
     ("r_thigh", "pelvis", (-6, 80, 0), (-6, 40, 0)),
+    ("l_foot", "l_thigh", (0, 30, 0), (0, 5, 10)),
+    ("l_toes", "l_foot", (0, 5, 10), (0, 5, 20)),
 ]
 
 
@@ -183,19 +185,31 @@ def build(root):
     return P
 
 
-def _shirt(root, name="Mini Shirt", prefix="", base=""):
+def bend(p, angle):
+    """A point turned about x at the foot's joint."""
+    a = math.radians(angle)
+    y, z = p[1] - 30, p[2]
+    return [p[0], 30 + y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
+
+
+def _shirt(root, name="Mini Shirt", prefix="", base="", bent=0):
     """A conforming shirt around rings 9 to 14, with an extra bone of its own. ``prefix`` renames
-    its bones: then it is made for another figure, ``base`` ("/Old/Female")."""
+    its bones: then it is made for another figure, ``base`` ("/Old/Female"). ``bent``: a shoe around rings 0 to 3
+    instead, modelled for a foot that is turned that many degrees already."""
     url = "/data/AssetLoom Test/%s/%s.dsf" % (name, name)
-    u, first, last = enc(url), 9, 14
+    u, (first, last) = enc(url), (0, 3) if bent else (9, 14)
     V = [[v[0] * 1.1, v[1], v[2] * 1.1] for v in verts()[first * SIDES:(last + 1) * SIDES]]
     F = [[0, 0] + [i - first * SIDES for i in f[2:]] for f in faces()[first * SIDES:last * SIDES]]
     bones = [(prefix + b, (prefix + p) if p else None, c, e) for b, p, c, e in BONES[:4]] + \
         [("shirt_tag", prefix + "spine1", (0, 140, -13), (0, 145, -13))]
+    if bent:
+        V = [bend(v, bent) for v in V]
+        bones = [(b, p, bend(c, bent), bend(e, bent)) if b in ("l_foot", "l_toes") else (b, p, c, e)
+                 for b, p, c, e in BONES]
     n = len(V)
     weights = {}
     for i, v in enumerate(V):
-        weights.setdefault(prefix + bone_of(v[1]), []).append([i, 1.0])
+        weights.setdefault("l_foot" if bent else prefix + bone_of(v[1]), []).append([i, 1.0])
     write_json(root, url, {
         "file_version": "0.6.0.0", "asset_info": {"id": u, "type": "figure"},
         "geometry_library": [{
@@ -210,8 +224,8 @@ def _shirt(root, name="Mini Shirt", prefix="", base=""):
                           "center_point": _ch((0, 0, 0)), "end_point": _ch((0, 180, 0)), "orientation": _ch((0, 0, 0)),
                           "presentation": {"type": "Follower/Wardrobe", "preferred_base": base}}] +
         [{"id": b, "name": b, "type": "bone", "label": b, "parent": "#" + enc(p or name), "rotation_order": "YZX",
-          "center_point": _ch(c), "end_point": _ch(e), "orientation": _ch((0, 0, 0)), "rotation": _ch((0, 0, 0)),
-          "translation": _ch((0, 0, 0)), "scale": _ch((1, 1, 1))} for b, p, c, e in bones],
+          "center_point": _ch(c), "end_point": _ch(e), "orientation": _ch((bent if b in ("l_foot", "l_toes") else 0, 0, 0)),
+          "rotation": _ch((0, 0, 0)), "translation": _ch((0, 0, 0)), "scale": _ch((1, 1, 1))} for b, p, c, e in bones],
         "modifier_library": [{"id": "SkinBinding", "name": "SkinBinding", "parent": "#" + enc(name),
                               "skin": {"node": "#" + enc(name), "geometry": "#Shirt-1", "vertex_count": n,
                                        "joints": [{"id": b, "node": "#" + b,

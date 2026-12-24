@@ -2,6 +2,34 @@
 import re
 
 
+def turned_bones(urls):
+    """The bones a pose turns, from the addresses in its file. A hierarchical pose names the figure's file:
+    "lFoot:/data/DAZ%203D/Genesis%208/Female/Genesis8Female.dsf#lFoot?rotation/x/value"."""
+    found = (re.match(r"(?:name://@selection/)?([^:/?#]+):[^?]*\?rotation/", u or "") for u in urls)
+    return {m.group(1) for m in found if m}
+
+
+FEET = re.compile(r"foot|feet|heel|(?:shoe|boot|sandal|pump|sneaker).*pose", re.I)
+NO_POSE = re.compile(r"reset|remove|hide|zero|\boff\b|flat|barefoot", re.I)
+
+
+def foot_pose(item, names):
+    """Of the files ``names`` that come with the shoes ``item``, the one that puts the feet in them; "" when there is
+    none or it isn't clear which."""
+    def words(name):
+        name = re.sub(r"\s*\(\d+\)$", "", re.split(r"[\\/]", name)[-1].rsplit(".", 1)[0])
+        return set(re.findall(r"[a-z]{3,}|\d+", name.lower())) - {"pose", "poses", "foot", "feet", "heel", "heels", "the", "for"}
+    fit = {}
+    for name in sorted(names, key=lambda n: (len(n), n)):
+        last = re.split(r"[\\/]", name)[-1]
+        if FEET.search(last) and not NO_POSE.search(last):
+            fit.setdefault(frozenset(words(name)), name)                   # "Feet Pose (2)" is a copy of "Feet Pose"
+    ranked = sorted(fit.items(), key=lambda f: len(f[0] & words(item)), reverse=True)
+    if len(ranked) > 1 and len(ranked[0][0] & words(item)) == len(ranked[1][0] & words(item)):
+        return ""
+    return ranked[0][1] if ranked else ""
+
+
 def pose_source(bones, path=""):
     """The DAZ figure a pose is made for, as Diffeomorphic calls it, from the names of its bones; "" when they
     don't say. Genesis 3 and 8 have the same names but hold their arms differently: the path tells them apart."""

@@ -1,8 +1,14 @@
-# AssetLoom 0.10.90
+# AssetLoom 0.10.91
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.91
+
+- **Shoes with heels sit on the feet in Blender.** Put them on a character and the feet go into the foot pose that comes with the shoes. This also works for Genesis 8 heels on a Genesis 9 character. If the feet are posed already, they stay as they are.
+- Heels that are modelled for a bent foot no longer bend twice when the foot pose is applied.
+- More Genesis 8 poses work on Genesis 9 in Blender: "hierarchical" poses did nothing before.
 
 ## New in 0.10.90
 
