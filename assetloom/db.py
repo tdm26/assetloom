@@ -46,6 +46,7 @@ CREATE INDEX IF NOT EXISTS ix_m_category ON assets(type, subtype, json_extract(m
 CREATE INDEX IF NOT EXISTS ix_m_fits_item ON assets(json_extract(meta, '$.fits_item'));
 CREATE INDEX IF NOT EXISTS ix_m_item_id ON assets(json_extract(meta, '$.item_id'));
 CREATE INDEX IF NOT EXISTS ix_assets_mtime ON assets(mtime);
+CREATE INDEX IF NOT EXISTS ix_assets_added ON assets(added, id);
 CREATE TABLE IF NOT EXISTS user_data (       -- survives rescans
     asset_id TEXT PRIMARY KEY,
     favorite INTEGER DEFAULT 0,
@@ -642,7 +643,7 @@ class Index:
             where.append("a.id IN (SELECT asset_id FROM asset_copies)")
         elif q.copies is False or (hide_copies and q.copies is None):
             where.append("a.id NOT IN (SELECT asset_id FROM asset_copies)")
-        order = {"name": NAME_ORDER, "newest": "a.mtime DESC", "added": "a.added DESC, a.name COLLATE NOCASE",
+        order = {"name": NAME_ORDER, "newest": "a.mtime DESC", "added": "a.added DESC, " + NAME_ORDER,
                  "random": "(a.rowid * %d + %d) %% 1000003" % self.shuffle,
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
@@ -698,9 +699,12 @@ class Index:
         sorting 250,000 names again for each filter takes seconds. None: sort it the usual way
         (no such list yet, or a scan is changing the library)."""
         base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
-        if limit < 1000000 or sort not in (base, "recent", "rating"):
+        if limit < 1000000 or sort not in (base, "recent", "rating", "added"):
             return None
         full = self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
+        if full is None and sort == "added" and not self._stamp_now:
+            # putting everything in order by date and name takes far longer than by name alone
+            full = self.search(lazy=True, hide_copies=self.hide_copies).ids
         if full is None:
             return None
         if where:
@@ -713,6 +717,11 @@ class Index:
                 return None
         else:
             out = full
+        if sort == "added":                  # few different dates: a whole library arrives at once
+            when = {i: t or 0 for i, t in self.conn.execute(
+                "SELECT a.id, a.added FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id" +
+                (" WHERE " + " AND ".join(where) if where else ""), args)}
+            return sorted(out, key=lambda i: -when.get(i, 0))
         if sort != base:                     # the few items that were used or rated go first
             rank = {"recent": "last_used", "rating": "rating"}[sort]
             marks = dict(self.conn.execute(
@@ -861,6 +870,7 @@ class Index:
                     self.daz_groups(k)
                 self.smart_paths()
                 self.extensions()
+                self.vocabulary()
                 for lib in self.libraries():
                     self.dir_counts(lib["id"])
         finally:

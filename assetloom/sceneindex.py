@@ -155,18 +155,21 @@ def used_products(index) -> set[str]:
 
 def never_used(index) -> list[dict]:
     """Products that are in no scene and of which nothing was ever sent from AssetLoom, favorited,
-    rated or put in a collection. Longest in the library first."""
+    rated or put in a collection. Longest in the library first. "adult" is set where any item is adult
+    (the app's guess, overruled by the user's own marks)."""
     ensure_tables(index)
     used = used_products(index)
     out = []
-    for p, n, store, cat, added, touched in index.conn.execute(
+    for p, n, store, cat, added, touched, adult in index.conn.execute(
             "SELECT json_extract(a.meta, '$.product') AS p, COUNT(*), MAX(json_extract(a.meta, '$.store')), "
             "MAX(a.subtype), MIN(a.added), "
             "MAX(COALESCE(u.last_used, 0) > 0 OR COALESCE(u.favorite, 0) > 0 OR COALESCE(u.rating, 0) > 0 "
-            "OR a.id IN (SELECT asset_id FROM collection_items)) "
+            "OR a.id IN (SELECT asset_id FROM collection_items)), "
+            "MAX(COALESCE(u.adult, a.adult, 0)) "
             "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
             "WHERE a.type = 'daz' AND p IS NOT NULL AND p != '' AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
             "GROUP BY p"):
         if not touched and p not in used:
-            out.append({"product": p, "items": n, "store": store or "", "category": cat or "", "added": added or 0})
+            out.append({"product": p, "items": n, "store": store or "", "category": cat or "", "added": added or 0,
+                        "adult": bool(adult)})
     return sorted(out, key=lambda d: (d["added"], d["product"].lower()))

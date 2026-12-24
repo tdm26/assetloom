@@ -29,7 +29,7 @@ def fill(ix, root):
 
 
 @pytest.mark.parametrize("hide", [True, False])
-@pytest.mark.parametrize("sort", ["name", "newest", "size", "type", "recent", "rating", "product"])
+@pytest.mark.parametrize("sort", ["name", "newest", "size", "type", "recent", "rating", "product", "added"])
 def test_known_order_gives_the_same_list(tmp_path, lib, sort, hide, monkeypatch):
     ix = fill(Index(str(tmp_path / "db.sqlite")), lib)
     ix.hide_copies = hide
@@ -39,6 +39,7 @@ def test_known_order_gives_the_same_list(tmp_path, lib, sort, hide, monkeypatch)
         ix.conn.execute("UPDATE user_data SET last_used=?, rating=? WHERE asset_id=?", (100 + n, n % 3, i))
     ix.conn.executemany("INSERT INTO missing_files (asset_id, n, refs, needs, mtime, checked) VALUES (?,?,1,'[]',1,1)",
                         [(i, n % 2) for n, i in enumerate(ids)])
+    ix.conn.executemany("UPDATE assets SET added=? WHERE id=?", [(None if n == 3 else 100 + n % 3, i) for n, i in enumerate(ids)])
     calls = [{}, {"missing": "complete"}, {"missing": "only"}, {"text": "item"}, {"text": "blue"}, {"text": "copies:yes"},
              {"dir_prefix": str(lib / "Props")}]
 
