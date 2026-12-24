@@ -192,6 +192,33 @@ def test_the_whole_main_folder_is_searched(tmp_path):
     assert found() == {}                         # two of that name: nobody knows which
 
 
+def test_a_texture_folder_that_its_maker_renamed(tmp_path):
+    from assetloom import missing, placing
+    tex = tmp_path / "Runtime" / "Textures" / "After Choices"
+    for d in ("AC Upside Down Tears for G8F_G9", "AC Lactation", "AC Happy Tears"):
+        (tex / d).mkdir(parents=True)
+        (tex / d / "diffuse.png").write_bytes(b"x")
+    f = tmp_path / "People" / "Genesis 9" / "After Choices" / "AC Upside Down Tears" / "Materials" / "01_RedEye.duf"
+    f.parent.mkdir(parents=True)
+    want = "Runtime/Textures/After Choices/AC Tears/diffuse.png"
+    f.write_text(json.dumps({"image_library": [{"map": [{"url": "/" + want.replace(" ", "%20")}]}]}))
+
+    def found():
+        got = missing.check_file(str(f), missing.Resolver([str(tmp_path)]))
+        assert got["missing"] == [want]
+        return got["needs"][0].get("found") or {}
+    here = tex / "AC Upside Down Tears for G8F_G9" / "diffuse.png"
+    assert found() == {want: str(here)}
+    assert placing.library_of(want, str(here), [str(tmp_path)]) == (str(tmp_path), str(tmp_path))
+    assert placing.plan(found(), [str(tmp_path)]) == [(str(here), str(tmp_path / want))]
+    (tex / "AC Upside Down Tears HD").mkdir()
+    (tex / "AC Upside Down Tears HD" / "diffuse.png").write_bytes(b"y")
+    assert found() == {}                         # two folders fit: nobody knows which
+    here.unlink()
+    (tex / "AC Upside Down Tears HD" / "diffuse.png").unlink()
+    assert found() == {}                         # "AC Happy Tears" is another product
+
+
 def test_empty_label_files_are_no_items(tmp_path):
     _lynna(tmp_path)
     assert [a.primary.rsplit("Lynna", 1)[-1] for a in scan_root(str(tmp_path))] == ["-Hair.duf"]
