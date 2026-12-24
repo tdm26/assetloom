@@ -185,11 +185,13 @@ class ScanWorker(QThread):
         # Python looks through all objects for unused ones each time many are made. A scan makes
         # millions that are all in use: that took a third of its time, and stopped the window meanwhile.
         import gc
+        on = gc.isenabled()              # off in the app (see tidy.py): it must stay off then
         gc.disable()
         try:
             self._scan()
         finally:
-            gc.enable()
+            if on:
+                gc.enable()
 
     def _scan(self):
         idx = Index(config.DB_PATH)   # own connection for this thread
