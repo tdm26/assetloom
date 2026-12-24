@@ -34,6 +34,37 @@ def _bad_files(text: str) -> list[str] | None:
     return names if names and len(names) == len(errors) and "password" not in text.lower() else None
 
 
+def listing(path: str) -> list[tuple[str, int]] | None:
+    """(name, size) of the files in a .rar or .7z, without unpacking it. None when no program here can tell."""
+    kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}
+    for prog in unpackers():
+        exe = os.path.basename(prog).lower()
+        if exe.startswith("7z"):
+            cmd, name, folder = [prog, "l", "-slt", "-ba", "-p-", "-sccUTF-8", "--", path], "Path = ", "Folder = +"
+        elif exe.startswith("unrar"):
+            cmd, name, folder = [prog, "lt", "-p-", "--", path], "Name: ", "Type: Directory"
+        else:
+            continue
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **kw)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode:
+            continue
+        out: list = []                       # [name, size, is a folder]
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            line = line.strip()
+            if line.startswith(name):
+                out.append([line[len(name):], -1, False])
+            elif out and line.startswith(("Size = ", "Size: ")):
+                size = line.split(" ")[-1]
+                out[-1][1] = int(size) if size.isdigit() else -1
+            elif out and (line == folder or line.startswith("Attributes = D")):
+                out[-1][2] = True
+        return [(n.replace("\\", "/"), size) for n, size, is_dir in out if not is_dir]
+    return None
+
+
 def unpack(path: str, dest: str, damaged: list | None = None) -> str:
     """Unpack with an outside program. Returns an error text or ''. With a list for ``damaged``, a few files
     that are broken inside the archive go there, and the rest counts as unpacked."""

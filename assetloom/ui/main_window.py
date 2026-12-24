@@ -749,8 +749,8 @@ class SceneWorker(QThread):
 
 
 class DownloadsWorker(QThread):
-    """Looks for downloaded zips that are not installed yet."""
-    found = Signal(list)
+    """Looks for downloads that are not installed yet, and how many of the missing files they hold."""
+    found = Signal(list, int)
 
     def __init__(self, folder, roots, since, other):
         super().__init__()
@@ -763,11 +763,19 @@ class DownloadsWorker(QThread):
         from .. import zipinstall
         try:
             got = zipinstall.new_downloads(*self.args, cancelled=lambda: self._stop)
+            fills = 0
+            if any(p.entries for p in got):
+                index = Index(config.DB_PATH)
+                try:
+                    want = missing.missing_paths(index)
+                finally:
+                    index.conn.close()
+                fills = len({e.rel.lower() for p in got if zipinstall.fills(p, want) for e in p.entries} & want)
         except Exception as exc:
             applog.log("downloads: %s" % exc)
             return
         if not self._stop:
-            self.found.emit([p.path for p in got])
+            self.found.emit([p.path for p in got], fills)
 
 
 class PictureFixWorker(QThread):
@@ -1972,6 +1980,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(40000, self._auto_backup)
         self.scene_worker = self.downloads_worker = self.looks_worker = None
         self._new_zips: list[str] = []
+        self._zips_fill = 0                 # how many of the missing files are in them
         QTimer.singleShot(120000, self.read_scenes)
         self.downloads_timer = QTimer(self, interval=30 * 60 * 1000)
         self.downloads_timer.timeout.connect(self.look_in_downloads)
@@ -5860,14 +5869,17 @@ class MainWindow(QMainWindow):
         w.found.connect(self._zips_found)
         w.start()
 
-    def _zips_found(self, paths):
+    def _zips_found(self, paths, fills=0):
         self._new_zips = paths if self.settings.get("watch_downloads", True) else []
+        self._zips_fill = fills
         self._show_new_zips()
 
     def _show_new_zips(self):
         n = len(self._new_zips)
         self.zip_label.setText('<a style="color:#f0a050" href="zips">%s new download%s to install</a>' % (
-            _n(n), "" if n == 1 else "s") if n else "")
+            _n(n), "" if n == 1 else "s") + (
+                " (%s missing file%s)" % (_n(self._zips_fill), "" if self._zips_fill == 1 else "s")
+                if self._zips_fill else "") if n else "")
         self.zip_label.setToolTip("\n".join(os.path.basename(p) for p in self._new_zips[:15]))
 
     def _zip_link(self, _href):

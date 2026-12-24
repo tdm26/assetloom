@@ -273,8 +273,8 @@ class InstallDialog(_Window):
                     pkg = zipinstall.open_packed(p)
                 if pkg.kind == "packed" and zipinstall.was_installed(p, before):
                     pkg.status = zipinstall.INSTALLED
-                elif pkg.kind in ("daz", "other"):
-                    zipinstall.compare(pkg, roots if pkg.kind == "daz" else [other], folders)
+                elif zipinstall.peek(pkg).entries and pkg.kind != "bad":
+                    zipinstall.compare(pkg, [other] if pkg.kind == "other" else roots, folders)
                 out.append(pkg)
                 task.sig.progress.emit(i + 1, len(paths))
             return out
@@ -308,7 +308,9 @@ class InstallDialog(_Window):
                     and p.path not in self.fresh:
                 continue
             text, color = (p.problem, BAD) if p.kind == "bad" else self.STATE[p.status]
-            if p.kind == "packed" and p.status == zipinstall.INSTALLED:
+            if p.kind == "packed" and p.entries:
+                pass                         # its list of files says as much as that of a zip
+            elif p.kind == "packed" and p.status == zipinstall.INSTALLED:
                 text = "Installed with AssetLoom"
             elif p.kind == "packed":
                 text = "%s: tick it to unpack and install" % os.path.splitext(p.path)[1][1:].upper()
@@ -349,7 +351,7 @@ class InstallDialog(_Window):
                 it.setForeground(1, color)
             if p.kind != "bad" and not p.removed:
                 on = id(p) in ticked if id(p) in shown else (
-                    p.status == zipinstall.NEW and p.kind != "packed" and len(self.packages) <= 10)
+                    p.status == zipinstall.NEW and (p.kind != "packed" or p.entries) and len(self.packages) <= 10)
                 it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
             self.tree.addTopLevelItem(it)
         self.tree.blockSignals(False)
