@@ -187,4 +187,46 @@ bridge.prefs().joints = True
 finger.FingerPrints.pop(finger.getFingerPrint(dt.main_mesh(dt.find_rig(C))))
 msg, joints = fresh()                             # a figure Diffeomorphic has no morph list for still arrives
 assert msg.startswith("Imported") and not joints, msg
+
+# a bought character: one dial that turns a parked head shape and the size, and a part that a script adds
+def daz(rel, **doc):
+    p = os.path.join(*rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    json.dump(doc, open(p, "w", encoding="utf-8"))
+    return p
+
+
+head_url, full_url = "/data/AssetLoom Test/MiniGen/Morphs/M/HeadOf.dsf", "/data/AssetLoom Test/MiniGen/Morphs/M/Full.dsf"
+full = json.load(open(P["morph"], encoding="utf-8"))
+m = full["modifier_library"][0]
+m.update(id="Full-0xab", name="Full")
+del m["morph"]
+ops = [{"op": "push", "url": "MiniGen:#Full-0xab?value"}, {"op": "push", "val": -0.2}, {"op": "mult"}]
+m["formulas"] = [{"output": "MiniGen:%s#head_Wide?value" % minigen.enc(head_url), "operations": ops[:1]},
+                 {"output": "MiniGen:%s#MiniGen?scale/general" % minigen.enc(minigen.ROOT_URL), "operations": ops}]
+daz((root, *full_url.split("/")[1:]), **full)
+daz((vault, *head_url.split("/")[1:]), **json.load(open(P["morph"], encoding="utf-8")))
+doc = json.load(open(P["figure_duf"], encoding="utf-8"))
+doc["scene"]["modifiers"].append({"id": "Full", "url": minigen.enc(full_url) + "#Full-0xab", "parent": "#MiniGen",
+                                  "channel": {"id": "value", "type": "float", "current_value": 1}})
+doc["scene"]["extra"] = [{"type": "scene_post_load_script", "settings": {"PostLoadAddons": {"type": "settings", "value": {
+    "Follower/Shirt": {"type": "settings", "value": {"AssetFile": os.path.relpath(shirt_path, root).replace(os.sep, "/")}},
+    "Follower/Eyes": {"type": "settings", "value": {"AssetFile": "data/nowhere/Eyes.duf"}}}}}}]
+maddie = daz((root, "People", "Mini Maddie.duf"), **doc)
+
+
+def look_of(path):
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o)
+    msg = bridge.apply_asset({"type": "daz", "primary": path}, C)
+    r = dt.find_rig(C)
+    b = dt.main_mesh(r)
+    return msg, r, b, max(v.co.x for v in b.data.vertices if v.co.z > 1.5)
+
+
+_m, _r, _b, plain_head = look_of(P["figure_duf"])
+msg, rig, body, her_head = look_of(maddie)
+assert abs(her_head / plain_head - 1.3) < 0.01, (plain_head, her_head)
+assert all(abs(x - 0.8) < 1e-4 for x in rig.scale), tuple(rig.scale)
+assert "without eyes" in msg and len([o for o in rig.children if o.type == "MESH"]) == 2, msg
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

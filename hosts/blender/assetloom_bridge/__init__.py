@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 9, 0),
+    "version": (0, 10, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -95,7 +95,7 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         path = asset.get("primary") or (asset.get("files") or [""])[0]
         p = prefs()
         try:
-            return daztransfer.send(path, context, LIB.daz_roots() if p is None or p.joints else None)
+            return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints)
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)

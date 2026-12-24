@@ -9,8 +9,11 @@ Diffeomorphic operators always return FINISHED, even when they fail; the error i
 scene (new shape keys, moved vertices, rotated bones, image textures) before it reports
 success.
 """
+import contextlib
 import os
+import re
 import sys
+import traceback
 
 import bpy
 
@@ -95,7 +98,6 @@ def _run(op_name, selection=None, **kw):
 def _error_line(text):
     """The useful line of a Python traceback that Blender wraps into a RuntimeError
     ('AttributeError: ...'), not its trailing 'Location: ...' line."""
-    import re
     lines = [ln.strip() for ln in (text or "").strip().splitlines() if ln.strip()]
     for ln in reversed(lines):
         m = re.match(r"^(?:Error: )?(?:Python: )?([A-Za-z_.]*(?:Error|Exception|Warning)): (.+)$", ln)
@@ -279,20 +281,205 @@ def duf_kind(path):
         return ""
 
 
-def _import_with_joints(path, context, dirs):
-    """Import, and give each character its joint corrections (``dirs``: the DAZ libraries, None: don't).
-    Props and figures without such morphs are left as they are."""
-    r = import_figure(path, context)
-    n = 0
-    for rig in r["rigs"] if dirs is not None else ():
+def _library_file(url):
+    """The file a DAZ path ("data/Daz 3D/...") names in one of the content folders, or ""."""
+    from urllib.parse import unquote
+    parts = [p for p in unquote(url or "").replace("\\", "/").split("/") if p]
+    for folder in diffeo().get_global_setting("contentDirs") or [] if parts else ():
+        path = os.path.join(folder, *parts)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def script_parts(path):
+    """Eyes, mouth, lashes, tears and brows of a Genesis 9 character. They are not in its file: a
+    script adds them once DAZ Studio has loaded it, from a list in the file. [(where it goes, figure
+    file, [material presets])]"""
+    out = []
+    try:
+        for extra in (_read_duf(path).get("scene") or {}).get("extra") or ():
+            parts = ((extra.get("settings") or {}).get("PostLoadAddons") or {}).get("value") or {}
+            for where, part in parts.items():
+                part = part.get("value") or {}
+                looks = [(p.get("value") or {}).get("PresetFile") or ""
+                         for p in ((part.get("Presets") or {}).get("value") or {}).values()]
+                if part.get("AssetFile"):
+                    out.append((where, part["AssetFile"], [p for p in looks if p]))
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return []
+    return out
+
+
+def add_script_parts(path, context, rig):
+    """Put the parts of script_parts() on the character. Returns (how many are on, [names of those that aren't])."""
+    done, failed = 0, []
+    for where, url, looks in script_parts(path):
+        name, file = where.split("/")[-1], _library_file(url)
+        if not file:
+            failed.append(name)
+            continue
+        before = set(bpy.data.objects)
+        try:
+            import_figure(file, context)
+            new = [o for o in bpy.data.objects if o not in before]
+            for ob in new:
+                if ob.type == "MESH":
+                    shape_part(rig, main_mesh(rig), ob)
+            worn = wear(context, rig, new, fit=False)
+            if not worn["worn"]:
+                raise TransferError(worn["message"])
+        except (TransferError, RuntimeError, ReferenceError) as e:
+            print("AssetLoom: %s of %s: %s" % (name, rig.name, e))
+            failed.append(name)
+            continue
+        done += 1
+        for look in filter(None, map(_library_file, looks)):
+            for mesh in [bpy.data.objects[n] for n in worn["meshes"] if n in bpy.data.objects]:
+                _activate(context, mesh)
+                _apply_material({"path": look}, context, rig, mesh)
+    _activate(context, rig)
+    return done, failed
+
+
+def _url(ob):
+    """The DAZ path of the file an imported object comes from."""
+    from urllib.parse import unquote
+    return unquote(sys.modules[diffeo().__name__ + ".utils"].dazRna(ob).DazUrl).split("#")[0]
+
+
+def _read_url(url):
+    file = _library_file(url)
+    return _read_duf(file) if file else None
+
+
+def _shift(ob, move):
+    """Move the vertices of a mesh and of all its shape keys. ``move``: a vector for each."""
+    for block in ob.data.shape_keys.key_blocks if ob.data.shape_keys else ():
+        for v, m in zip(block.data, move):
+            v.co += m
+    for v, m in zip(ob.data.vertices, move):
+        v.co += m
+    ob.data.update()
+
+
+def shape_part(rig, body, ob):
+    """Shape the eyes, brows, clothes... that came with a character like its body. ``rig`` holds the
+    dials shape_character found. Returns False when the part has a shape already."""
+    from . import dazshape
+    utils, count = sys.modules[diffeo().__name__ + ".utils"], len(ob.data.vertices)
+    plain = _original_shape(ob, count)
+    if plain and max((v.co - o).length for v, o in zip(ob.data.vertices, plain)) > 1e-5:
+        return False
+    moves = dazshape.part_shape(_url(ob), _url(rig), _dials.get(rig.name, {}), _read_url, count)
+    if moves:
+        _shift(ob, [utils.d2b(moves.get(i, (0, 0, 0))) for i in range(count)])
+    else:
+        _fit_to_shape(rig, body, [ob], _solid(_url(ob)))
+    return True
+
+
+_dials = {}              # rig name -> the dials of the character that is being imported
+
+
+def shape_character(path, context, r):
+    """Give an imported character the shape its file asks for, see dazshape.py. ``r``: what
+    import_figure returned. Its size comes last, see set_size. Returns a note for the message, or ""."""
+    from . import dazshape
+    rig = r["rig"]
+    _dials.clear()
+    body = main_mesh(rig)
+    if body is None or r["fit"] == "DBZFILE":    # DAZ Studio wrote the finished shape down
+        return ""
+    utils = sys.modules[diffeo().__name__ + ".utils"]
+    count = len(body.data.vertices)
+    plain = _original_shape(rig, count)
+    if plain is None:                            # merged or another resolution: leave it alone
+        return ""
+    try:
+        s = dazshape.character_shape(_read_duf(path), _url(rig), _read_url, count)
+    except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError) as e:
+        print("AssetLoom: the shape of %s: %r" % (rig.name, e))
+        return ""
+    _dials[rig.name] = s["dials"]
+    r["size"] = s["scale"], utils.d2b(s["place"])
+    for _file, name in s["dials"]:               # they are in the mesh now: no driver may add them again
+        for key in (name, re.sub(r"-0x[0-9a-f]+$", "", name)):
+            if isinstance(rig.get(key), (int, float)):
+                rig[key] = type(rig[key])(0)
+    if s["moves"]:
+        keys = body.data.shape_keys
+        now = keys.reference_key.data if keys else body.data.vertices
+        move = [plain[i] + utils.d2b(s["moves"].get(i, (0, 0, 0))) - now[i].co for i in range(count)]
+        if max(m.length for m in move) > 1e-6:
+            _shift(body, move)
+        for ob in r["meshes"]:                   # its eyes, brows, clothes in the same file
+            if ob != body and ob.parent is not None:
+                shape_part(rig, body, ob)
+    if s["bones"]:
+        _activate(context, rig)
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            for b in rig.data.edit_bones:
+                b.use_connect = False
+            for b in rig.data.edit_bones:
+                d = s["bones"].get(b.name.replace("(drv)", ""))
+                if d:
+                    d = utils.d2b(d)
+                    b.head += d
+                    b.tail += d
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+    lost = sorted({f.rsplit("/", 1)[-1][:-4] for f in s["missing"]})
+    return ", without the shape %s (its file is not in your libraries)" % ", ".join(lost[:3]) if lost else ""
+
+
+def set_size(context, r):
+    """The size and place a character's dials ask for. Diffeomorphic puts drivers on both."""
+    rig, (scale, place) = r["rig"], r.get("size") or (1.0, None)
+    if abs(scale - 1) < 1e-4 and not (place and place.length > 1e-7):
+        return
+    rig.update_tag()
+    _refresh_drivers(rig, rig.data)
+    context.view_layer.update()
+    for i in range(3):
+        rig.driver_remove("scale", i)
+        rig.driver_remove("location", i)
+    rig.scale *= scale
+    rig.location += place
+    context.view_layer.update()
+
+
+def _import_complete(path, context, dirs, joints):
+    """Import a figure with all that DAZ Studio adds to it: the parts a script loads, and the joint
+    corrections of each character when ``joints``. ``dirs``: the DAZ libraries; a character whose
+    shape is in a parked morph pack gets it too. Props and figures without all that stay as they are."""
+    n, note, done, failed = 0, "", 0, []
+    shape = ""
+    with parked_too(dirs):
+        r = import_figure(path, context)
+        if r["rig"] is not None:
+            try:
+                shape = shape_character(path, context, r)
+            except Exception:                    # an odd morph file must not cost the whole import
+                traceback.print_exc()
+                shape = ", but its own shape could not be worked out"
+            done, failed = add_script_parts(path, context, r["rig"])
+    if r["rig"] is not None:
+        note = " with its eyes, mouth and other parts" if done else ""
+        if failed:
+            note += ", without %s (not found, or refused by Diffeomorphic)" % ", ".join(failed).lower()
+    for rig in r["rigs"] if joints else ():
         try:
             n += add_sliders(context, rig, "JOINTS", dirs)
         except TransferError as e:
             print("AssetLoom: no joint corrections for %s: %s" % (rig.name, e))
-    return r["message"] + (", with joint corrections" if n else "")
+    if r["rig"] is not None:
+        set_size(context, r)
+    return r["message"] + note + shape + (", with joint corrections" if n else "")
 
 
-def send(path, context, dirs=None):
+def send(path, context, dirs=(), joints=False):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
     (the selected one, else the first); everything else is imported. Returns the message."""
     kind = duf_kind(path)
@@ -301,7 +488,7 @@ def send(path, context, dirs=None):
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
-        return _import_with_joints(path, context, dirs)
+        return _import_complete(path, context, dirs, joints)
     r = apply_mod({"kind": kind, "path": path}, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
         raise TransferError(r["message"])
@@ -359,14 +546,14 @@ def _body_keys(mesh):
     return [k.name for k in keys.key_blocks if k != keys.reference_key] if keys else []
 
 
-def _original_shape(rig, count):
-    """The figure's own vertices, before any morph, from its file in the DAZ library; None when the
+def _original_shape(ob, count):
+    """The own vertices of a figure or a piece of clothing, before any morph, from its file in the DAZ library; None when the
     file isn't found or the mesh was changed since (geografts merged, another resolution)."""
     from urllib.parse import unquote
     mod = diffeo()
     try:
         utils = sys.modules[mod.__name__ + ".utils"]
-        url = unquote(utils.dazRna(rig).DazUrl).split("#")[0].lstrip("/")
+        url = unquote(utils.dazRna(ob).DazUrl).split("#")[0].lstrip("/")
         for folder in mod.get_global_setting("contentDirs") or []:
             path = os.path.join(folder, *url.split("/"))
             if url and os.path.isfile(path):
@@ -380,7 +567,29 @@ def _original_shape(rig, count):
     return None
 
 
-def _fit_to_shape(rig, body, meshes):
+def _solid(name):
+    """How a part of a character keeps its form, from its name or file; see _move_solid."""
+    name = name.lower().rsplit("/", 1)[-1]
+    return "sides" if re.search(r"eyes?(\.dsf)?$", name) else "whole" if re.search(r"mouth(\.dsf)?$", name) else ""
+
+
+def _move_solid(base, move, how):
+    """Eyes and teeth keep their form: instead of each vertex for itself, the whole mesh ("whole") or
+    its left and right half ("sides") is shifted and scaled the way its vertices go on average."""
+    from mathutils import Vector
+    for part in ([i for i, v in enumerate(base) if v.x >= 0], [i for i, v in enumerate(base) if v.x < 0]) \
+            if how == "sides" else (range(len(base)),):
+        if not part:
+            continue
+        old = sum((base[i] for i in part), Vector()) / len(part)
+        new = sum((base[i] + move[i] for i in part), Vector()) / len(part)
+        size = sum((base[i] - old).length for i in part) or 1.0
+        grow = sum((base[i] + move[i] - new).length for i in part) / size
+        for i in part:
+            move[i] = new + (base[i] - old) * grow - base[i]
+
+
+def _fit_to_shape(rig, body, meshes, solid=""):
     """A character from DAZ Studio often has its body shape in the mesh itself, without a slider,
     and clothing arrives in the size of the figure's original shape. Moves each clothing vertex the
     way the skin nearest to it differs from the original. Returns True when it changed the
@@ -411,6 +620,8 @@ def _fit_to_shape(rig, body, meshes):
                 continue
             a, b, c = tris[tri]
             move.append(barycentric_transform(at, was[a], was[b], was[c], now[a], now[b], now[c]) - at)
+        if solid:
+            _move_solid(base, move, solid)
         for block in (okeys.key_blocks if okeys else ()):
             for v, m in zip(block.data, move):
                 v.co += m
@@ -420,10 +631,11 @@ def _fit_to_shape(rig, body, meshes):
     return True
 
 
-def wear(context, rig, new):
+def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
-    Nothing else in the scene is changed. ``new``: the imported objects.
+    Nothing else in the scene is changed. ``new``: the imported objects. ``fit``: False when
+    they have the character's shape already.
     Returns {"worn", "message", "meshes", "keys"}."""
     body = main_mesh(rig)
     rigs = [o for o in new if o.type == "ARMATURE"]
@@ -456,7 +668,7 @@ def wear(context, rig, new):
         context.view_layer.update()
         shapes, fitted = _body_keys(body), None
         if body is not None:
-            fitted = _fit_to_shape(rig, body, meshes)
+            fitted = _fit_to_shape(rig, body, meshes) if fit else False
         if shapes:
             _activate(context, body)
             for o in meshes:
@@ -572,30 +784,40 @@ def parked_roots(library):
     return [os.path.dirname(d) for d in sorted(glob.glob(os.path.join(glob.escape(vault), "*", "Library_*", "data")))]
 
 
+@contextlib.contextmanager
+def parked_too(dirs):
+    """Diffeomorphic finds files in ``dirs`` (the DAZ libraries) and in their parked morph packs."""
+    mod = ensure_diffeo()
+    set_content_dirs(dirs)
+    usual = list(mod.get_global_setting("contentDirs") or [])
+    set_content_dirs([p for d in dirs for p in parked_roots(d)])
+    try:
+        yield
+    finally:
+        mod.set_global_setting("contentDirs", usual)
+
+
 def add_sliders(context, rig, what, dirs=()):
     """Load the face sliders or the joint corrections of a character. ``dirs``: the DAZ libraries.
     Parked morphs are read where they are. Returns how many morphs arrived."""
     mesh = main_mesh(rig)
     if mesh is None:
         raise TransferError("%s has no body mesh." % rig.name)
-    mod = ensure_diffeo()
-    set_content_dirs(dirs)
-    usual = list(mod.get_global_setting("contentDirs") or [])
-    set_content_dirs([p for d in dirs for p in parked_roots(d)])
+    ensure_diffeo()
 
     def look_again():                        # Diffeomorphic remembers the morph files it found before
         try:
             sys.modules[diffeo().__name__ + ".morphing"].MP.setupMorphPaths(True)
         except (AttributeError, KeyError):
             pass
-    look_again()
     was, active = _morphs_on(rig), context.view_layer.objects.active
     picked = [o for o in context.view_layer.objects if o.select_get()]
     _activate(context, rig)
     try:
-        _run("import_standard_morphs", ignoreHdMorphs=True, **{k: True for k in SLIDERS[what]})
+        with parked_too(dirs):
+            look_again()
+            _run("import_standard_morphs", ignoreHdMorphs=True, **{k: True for k in SLIDERS[what]})
     finally:
-        mod.set_global_setting("contentDirs", usual)
         look_again()
         for o in context.view_layer.objects:
             o.select_set(o in picked)
@@ -636,14 +858,12 @@ def _apply_pose(mod, context, rig, mesh):
 
 def _surface(name):
     """A surface name without the "-1" DAZ or the ".001" Blender adds to it, in small letters."""
-    import re
     from urllib.parse import unquote
     return re.sub(r"(-\d+|\.\d+)+$", "", unquote(name or "")).lower()
 
 
 def preset_surfaces(path):
     """The surfaces a material preset changes; empty when the file doesn't say."""
-    import re
     out = set()
     try:
         scene = _read_duf(path).get("scene") or {}
