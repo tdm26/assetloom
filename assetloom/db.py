@@ -1106,6 +1106,9 @@ class Index:
                     self.dir_counts(lib["id"])
         finally:
             self.hide_copies = keep
+        if rest is not False:               # the first look at these orders after a scan takes seconds
+            for order in ("newest", "size", "type", "product"):
+                self.search(lazy=True, sort=order, hide_copies=keep)
 
     def counts(self) -> dict[str, int]:
         return dict(self._less_hidden(list(self._cached("counts", lambda: self._counts()).items()), "type"))
