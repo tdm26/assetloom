@@ -93,6 +93,10 @@ rig.pose.bones["spine1"].rotation_euler.x += 0.5
 C.view_layer.update()
 assert dt._moved(before, dt._mesh_positions(shirt, C)) > 0
 bones = len(rig.data.bones)
+slide("body_Big", 1.0)
+r = dt.apply_mod({"kind": "pose", "path": P["pose"]}, C, rig, None)
+assert r["ok"] and rig["body_Big"] == 1.0, (r, rig["body_Big"])   # a pose leaves the body's shape alone
+slide("body_Big", 0.0)
 msg = dt.send(minigen._shirt(root, "Other Shirt", "g8_"), C)       # made for another figure
 assert "made for another figure" in msg and len(rig.data.bones) == bones, msg
 assert "Other Shirt" in bpy.data.objects and bpy.data.objects["Other Shirt"].parent is None

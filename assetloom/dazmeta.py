@@ -19,6 +19,8 @@ import re
 import zlib
 import xml.etree.ElementTree as ET
 
+from .classify import is_expression
+
 FIGURE_PATTERNS = [   # most specific first
     (r"genesis\s*9", "Genesis 9"),
     (r"genesis\s*8\s*female\s*8[\._]1", "Genesis 8.1 Female"),
@@ -389,6 +391,8 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
                 a.meta["figure"] = f
         if a.subtype == "Wardrobe" and re.search(r"[\\/]hair[\\/]", rel_path, re.I):
             a.subtype = "Hair"
+        if a.subtype == "Pose" and is_expression(rel_path):
+            a.subtype = "Expression"
         g = gender_of(a.meta.get("figure"), rel_path)
         if g:
             a.meta["gender"] = g
