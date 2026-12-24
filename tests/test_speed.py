@@ -129,3 +129,23 @@ def test_own_daz_scripts_do_not_start_a_rescan(tmp_path):
     assert not w._pending
     write("Scripts", "AssetLoom Fan", "x.duf")      # only our own folder is left out
     assert 3 in w._pending
+
+
+def test_a_scan_that_finds_nothing_keeps_the_saved_counts(tmp_path):
+    root = tmp_path / "lib"
+    (root / "Props").mkdir(parents=True)
+    (root / "Props" / "Chair.duf").write_text('{"asset_info":{"type":"prop"}}')
+    idx = Index(str(tmp_path / "db.sqlite"))
+    lib = idx.add_library(str(root))
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    idx.warm_counts()
+    before = idx._stamp()
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    assert idx.last_diff == 0 and idx._stamp() == before
+    (root / "Props" / "Table.duf").write_text('{"asset_info":{"type":"prop"}}')
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    assert idx._stamp() != before and idx.counts()["daz"] == 2
+    before = idx._stamp()                                  # same number of items, one is different
+    os.rename(root / "Props" / "Table.duf", root / "Props" / "Bench.duf")
+    idx.replace_library_assets(lib, scan_root(str(root)))
+    assert idx._stamp() != before

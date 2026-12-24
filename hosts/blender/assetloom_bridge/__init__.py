@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 8, 0),
+    "version": (0, 9, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -93,8 +93,9 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         return core.set_world_hdri(asset, context)
     if kind == "daz" or str(asset.get("primary", "")).lower().endswith(".duf"):
         path = asset.get("primary") or (asset.get("files") or [""])[0]
+        p = prefs()
         try:
-            return daztransfer.send(path, context)
+            return daztransfer.send(path, context, LIB.daz_roots() if p is None or p.joints else None)
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)
@@ -561,7 +562,7 @@ class ASSETLOOM_OT_open_queue(bpy.types.Operator):
 
 
 class ASSETLOOM_OT_daz_sliders(bpy.types.Operator):
-    """Load DAZ's own morphs for the selected character. Can take a minute"""
+    """Load DAZ's own morphs for the selected character"""
     bl_idname = "assetloom.daz_sliders"
     bl_label = "Load DAZ Sliders"
     bl_options = {"REGISTER", "UNDO"}
@@ -571,8 +572,8 @@ class ASSETLOOM_OT_daz_sliders(bpy.types.Operator):
     @classmethod
     def description(cls, context, properties):
         return ("Load the sliders for expressions, mouth shapes and eyes" if properties.what == "FACE" else
-                "Load the corrections that keep elbows, knees and shoulders in shape when posed") + \
-            ". Can take a minute"
+                "Load the corrections that keep elbows, knees and shoulders in shape when posed. Characters "
+                "sent from AssetLoom have them already")
 
     def execute(self, context):
         rig = daztransfer.find_rig(context)
@@ -740,8 +741,11 @@ class AssetLoomPreferences(bpy.types.AddonPreferences):
     mapping: EnumProperty(name="Default mapping", items=MAPPING_ITEMS, default="UV")
     displacement: EnumProperty(name="Default displacement", items=DISP_ITEMS, default="NORMAL")
 
+    joints: BoolProperty(name="Load joint corrections with DAZ characters", default=True,
+                         description="Elbows, knees and shoulders keep their shape in poses")
+
     def draw(self, context):
-        for p in ("listen", "interval", "home_dir", "mapping", "displacement"):
+        for p in ("listen", "interval", "home_dir", "mapping", "displacement", "joints"):
             self.layout.prop(self, p)
 
 

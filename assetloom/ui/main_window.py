@@ -234,8 +234,7 @@ class ScanWorker(QThread):
             if not self._stop:
                 self.progress.emit("Updating counts...")
                 self.mirrors_found = bool(idx.detect_mirrors())
-                if self.mirrors_found or any(self.diffs.values()):
-                    idx.warm_counts()
+                idx.warm_counts()           # only works out what is not up to date
         except Exception as exc:
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
