@@ -54,6 +54,38 @@ def scene_dials(doc, figure):
     return out
 
 
+def preset_dials(doc):
+    """{id: value} of the dials a pose, expression or shape preset turns; the ones it sets to zero are left out."""
+    out = {}
+    for a in (doc.get("scene") or {}).get("animations") or ():
+        _file, name, prop = split_url(re.sub(r"^name://@selection[^#:]*|:(?=\?)", "", a.get("url") or ""))
+        values = [k[1] for k in a.get("keys") or () if len(k) > 1 and _number(k[1])]
+        if name and prop == "value/value" and any(values):
+            out[name] = max(values, key=abs)
+    return out
+
+
+def needs(paths, read_file, find):
+    """The morph files ``paths`` and the ones their dials turn, theirs first. ``read_file``: a path's
+    content or None; ``find``: the path of a file in the library or ""."""
+    out, seen = [], set()
+
+    def add(path):
+        if path.lower() in seen:
+            return
+        seen.add(path.lower())
+        for m in (read_file(path) or {}).get("modifier_library") or ():
+            for f in m.get("formulas") or ():
+                file, _name, prop = split_url(f.get("output"))
+                other = find(file) if file and prop == "value" else ""
+                if other:
+                    add(other)
+        out.append(path)
+    for p in paths:
+        add(p)
+    return out
+
+
 def add_morph(moves, modifier, value, count):
     """Add what a morph does at ``value`` to {vertex: [x, y, z]}. Morphs for another mesh are passed over."""
     morph = (modifier or {}).get("morph") or {}

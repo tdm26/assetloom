@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 
 import bpy
@@ -21,6 +22,22 @@ import bpy
 
 class TransferError(RuntimeError):
     pass
+
+
+def _beside(name):
+    """Another file of this add-on. assetloom_verify.py and render_thumbs.py load this one by itself."""
+    if __package__:
+        import importlib
+        return importlib.import_module("." + name, __package__)
+    known = sys.modules.get("assetloom_" + name)
+    if known is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "assetloom_" + name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+        known = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(known)
+        sys.modules["assetloom_" + name] = known
+    return known
 
 
 # ------------------------------------------------------------------ Diffeomorphic module
@@ -255,6 +272,7 @@ def _images_ok(meshes):
 
 
 # ------------------------------------------------------------------ Send to Blender
+_SETTINGS = ("preset_render_settings", "preset_simulation_settings")      # nothing Blender could use
 _KINDS = {"wearable": "wearable", "preset_wearables": "wearable", "preset_wearable": "wearable",
           "preset_pose": "pose", "preset_hierarchical_pose": "pose", "preset_animation": "animation",
           "preset_material": "material", "preset_hierarchical_material": "material", "preset_shape": "shape",
@@ -279,10 +297,17 @@ def duf_kind(path):
         if kind == "figure":                 # clothing is often saved as a figure that is worn
             nodes = (doc.get("scene") or {}).get("nodes") or []
             return "wearable" if nodes and nodes[0].get("conform_target") else ""
+        if kind == "preset_properties":          # it can set anything
+            urls = [a.get("url") or "" for a in (doc.get("scene") or {}).get("animations") or ()]
+            if any("#materials" in u for u in urls):
+                return "material"
+            if any(re.search(r"/[^/#:]+:\?rotation/", u) for u in urls):
+                return "pose"
+            return "shape" if any(u.endswith(":?value/value") for u in urls) else ""
         if kind in ("preset_pose", "preset_hierarchical_pose"):
             keys = [a.get("keys") or () for a in (doc.get("scene") or {}).get("animations") or ()]
             return "animation" if any(len(k) > 1 for k in keys) else "pose"
-        return _KINDS.get(kind, "")
+        return "settings" if kind in _SETTINGS else _KINDS.get(kind, "")
     except (OSError, EOFError, ValueError, AttributeError, TypeError):
         return ""
 
@@ -372,7 +397,7 @@ def _shift(ob, move):
 def shape_part(rig, body, ob):
     """Shape the eyes, brows, clothes... that came with a character like its body. ``rig`` holds the
     dials shape_character found. Returns False when the part has a shape already."""
-    from . import dazshape
+    dazshape = _beside("dazshape")
     utils, count = sys.modules[diffeo().__name__ + ".utils"], len(ob.data.vertices)
     plain = _original_shape(ob, count)
     if plain and max((v.co - o).length for v, o in zip(ob.data.vertices, plain)) > 1e-5:
@@ -391,7 +416,7 @@ _dials = {}              # rig name -> the dials of the character that is being 
 def shape_character(path, context, r):
     """Give an imported character the shape its file asks for, see dazshape.py. ``r``: what
     import_figure returned. Its size comes last, see set_size. Returns a note for the message, or ""."""
-    from . import dazshape
+    dazshape = _beside("dazshape")
     rig = r["rig"]
     _dials.clear()
     body = main_mesh(rig)
@@ -537,6 +562,8 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
     (the selected one, else the first); everything else is imported. ``bases``, ``person``, ``others``: see
     _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
     kind = duf_kind(path)
+    if kind == "settings":
+        raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
     if kind == "shader":
         ob = on or context.object
         if ob is None or ob.type != "MESH":
@@ -555,7 +582,11 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
         return _import_complete(path, context, dirs, joints)
-    r = apply_mod({"kind": kind, "path": path}, context, rig=rig)
+    mod = {"kind": kind, "path": path, "dirs": list(dirs)}
+    if kind == "shape":                         # often for clothing or hair: a longer skirt, a shorter fringe
+        mod["meshes"] = _in_scene([*bases, *others], context, rig) or \
+            [o for o in [context.object] if o and o.type == "MESH" and o.parent == rig]
+    r = apply_mod(mod, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
         raise TransferError(r["message"])
     return r["message"]                       # imported but not put on: the message says why
@@ -769,18 +800,21 @@ def _apply_morphs(mod, context, rig, mesh, value):
     path = mod["path"]
     if path.lower().endswith(".duf"):
         # shape / character preset: Diffeomorphic loads the preset's morph values as a pose
+        only = [o for o in mod.get("meshes") or () if o != mesh]
+        dials = bring_dials(path, context, rig, only, mod.get("dirs") or ())
+        all_of = [mesh] * bool(mesh) + (only or [o for o in rig.children if o.type == "MESH" and o != mesh])
         _activate(context, rig)
-        before = _mesh_positions(mesh, context) if mesh else []
+        before = [_mesh_positions(o, context) for o in all_of]
         try:
             _run("import_pose", files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path),
                  useClearMorphs=False)
         except TransferError as e:
             return {"ok": False, "message": "Diffeomorphic couldn't load the preset: %s" % e}
-        moved = _moved(before, _mesh_positions(mesh, context)) if mesh else 0
+        moved = sum(_moved(b, _mesh_positions(o, context)) for b, o in zip(before, all_of))
         ok = moved > 0
-        return {"ok": ok, "message": ("Applied; %d vertices changed." % moved) if ok else
-                "Loaded, but nothing changed: the morphs it dials are not imported in Blender yet "
-                "(import them with the character, or apply them one by one).", "detail": {"moved": moved}}
+        return {"ok": ok, "message": _with_dials("Applied; %d vertices changed." % moved, dials) if ok else
+                "Loaded, but nothing changed: the morphs it sets are not in your DAZ library, or it is for something "
+                "that isn't in the scene.", "detail": {"moved": moved}}
     _activate(context, mesh or rig)
     props_before = _rig_props(rig)
     keys_before = set(mesh.data.shape_keys.key_blocks.keys()) if mesh and mesh.data.shape_keys else set()
@@ -894,8 +928,87 @@ def add_sliders(context, rig, what, dirs=()):
     return max(len(now - before) for now, before in zip(_morphs_on(rig), was))    # a morph can be both
 
 
+_found = {}
+
+
+def _morph_files(mesh):
+    """{name in small letters: file} of the morphs of a mesh's item, in the content folders."""
+    home = _figure_file(mesh).lstrip("/").rsplit("/", 1)[0]
+    if not home:
+        return {}
+    roots = tuple(diffeo().get_global_setting("contentDirs") or ())
+    when, out = _found.get((home, roots), (0, {}))
+    if time.time() - when < 300:                # a figure can have 20,000: not again for each expression
+        return out
+    out = {}
+    for root in roots:
+        for folder, _subs, files in os.walk(os.path.join(root, *_url(mesh).lstrip("/").split("/")[:-1], "Morphs")):
+            for f in files:
+                if f.lower().endswith(".dsf"):
+                    out.setdefault(f[:-4].lower(), os.path.join(folder, f))
+    _found[(home, roots)] = time.time(), out
+    return out
+
+
+def bring_dials(path, context, rig, first=(), dirs=()):
+    """A pose, an expression or a shape turns dials. The ones the character doesn't have yet are
+    loaded from the library, with the dials those turn. ``first``: the meshes the preset is made for.
+    Returns how many files were loaded."""
+    dazshape = _beside("dazshape")
+    try:
+        dials = dazshape.preset_dials(_read_duf(path))
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return 0
+    body = main_mesh(rig)
+    others = [o for o in rig.children if o.type == "MESH"]
+    meshes = list(dict.fromkeys([*first, *([body] if body else []), *others]))
+
+    def missing():
+        have = {k.lower() for k in rig.keys()}
+        for o in meshes:
+            have |= {k.lower() for k in _body_keys(o)}
+        return [d for d in dials if d.lower() not in have]
+    want, count = missing(), 0
+    if not want:
+        return 0
+    active = context.view_layer.objects.active
+
+    def read(file):
+        try:
+            return _read_duf(file)
+        except (OSError, EOFError, ValueError):
+            return None
+    with parked_too(dirs) if dirs else contextlib.nullcontext():
+        for ob in meshes:
+            if not want:
+                break
+            known = _morph_files(ob)
+            files = [known[d.lower()] for d in want if d.lower() in known]
+            if not files:
+                continue
+            files = [f for f in dazshape.needs(files, read, _library_file)
+                     if os.path.splitext(os.path.basename(f))[0].lower() not in {k.lower() for k in rig.keys()}]
+            _activate(context, ob)
+            try:
+                _run("import_custom_morphs", selection=files, treatHD="CREATE")
+                count += len(files)
+            except TransferError as e:
+                print("AssetLoom: dials for %s: %s" % (os.path.basename(path), e))
+            want = missing()
+    if count:
+        _refresh_drivers(rig, rig.data, *[o.data.shape_keys for o in meshes if o.data.shape_keys])
+        context.view_layer.update()
+    context.view_layer.objects.active = active
+    return count
+
+
+def _with_dials(message, count):
+    return message + (" %d morph%s it needs came along." % (count, "" if count == 1 else "s") if count else "")
+
+
 def _apply_pose(mod, context, rig, mesh):
     path = mod["path"]
+    dials = bring_dials(path, context, rig, dirs=mod.get("dirs") or ())
     _activate(context, rig)
     before = _bone_state(rig)
     vbefore = _mesh_positions(mesh, context) if mesh else []
@@ -920,8 +1033,9 @@ def _apply_pose(mod, context, rig, mesh):
         fr = rig.animation_data.action.frame_range
         frames = " over frames %d-%d" % (fr[0], fr[1])
     ok = bool(bones) or moved > 0
-    return {"ok": ok, "message": ("Posed %d bones%s." % (len(bones), frames)) if bones else
-            ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved."),
+    return {"ok": ok, "message": _with_dials(
+            ("Posed %d bones%s." % (len(bones), frames)) if bones else
+            ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved."), dials),
             "detail": {"bones": bones[:50], "moved": moved}}
 
 
@@ -1001,15 +1115,7 @@ def _keep_other_surfaces(mesh, old, made):
 
 
 def _dazlook():
-    try:
-        from . import dazlook
-    except ImportError:                     # this file was loaded by itself (assetloom_verify.py)
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "assetloom_dazlook", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dazlook.py"))
-        dazlook = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(dazlook)
-    return dazlook
+    return _beside("dazlook")
 
 
 LOOK = "AssetLoomLook"          # on a mesh: the files its look comes from, see dazlook.py
