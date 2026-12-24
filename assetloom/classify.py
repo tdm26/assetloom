@@ -224,7 +224,19 @@ DAZ_FOLDER_WORDS = [("materials", "Material Preset"), ("shapes", "Shape Preset")
                     ("expressions", "Expression"), ("poses", "Pose")]
 
 
+def is_expression(path: str) -> bool:
+    """True for a pose file kept in an "Expressions" folder: DAZ gives faces the type of a pose.
+    The deepest folder that says either word decides ("Poses/Expressions", "Expressions/Poses")."""
+    for folder in reversed(os.path.dirname(path.replace("\\", "/")).lower().split("/")):
+        face = "expression" in folder
+        if face or re.search(r"(?<![a-z])poses?(?![a-z])", folder):
+            return face and not re.search(r"(?<![a-z])poses?(?![a-z])", folder)
+    return False
+
+
 def daz_category(path: str, duf_type: str | None) -> str:
+    if duf_type == "preset_pose" and is_expression(path):
+        return "Expression"
     if duf_type and duf_type in DAZ_TYPE_MAP:
         return DAZ_TYPE_MAP[duf_type]
     low = path.replace("\\", "/").lower()
