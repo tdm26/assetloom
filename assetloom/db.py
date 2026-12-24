@@ -1235,21 +1235,22 @@ class Index:
                     out.append(self._row(r))
             if len(out) >= limit:
                 return out
+        if not stem:
+            return out
         seen = {x.id for x in out}
-        for r in self.conn.execute(
-                "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
-                "ON u.asset_id=a.id WHERE a.id != ? AND COALESCE(u.hidden, 0) = 0 AND (a.name LIKE ? OR a.dir = ?) "
-                "ORDER BY (a.dir = ?) DESC, a.name LIMIT ?",
-                (row.id, stem + "%", row.dir, row.dir, limit * 4)):
-            rr = self._row(r)
-            if rr.id in seen:
-                continue
-            if rr.dir == row.dir and not rr.name.lower().startswith(stem.lower()):
-                # same folder, different name: only related in small folders
-                continue
-            out.append(rr)
-            if len(out) >= limit:
-                break
+        # the same first word, this folder first. Two questions that each have an index: asked as one, every item
+        # of the library was read (seconds, for each click on an item of a small product)
+        begins = "a.name >= ? COLLATE NOCASE AND a.name < ? COLLATE NOCASE"
+        span = (stem, stem + "\U0010ffff")
+        for where, args in (("a.library_id IN (SELECT id FROM libraries) AND a.dir = ? AND +" + begins, (row.dir,) + span),
+                            (begins, span)):
+            for r in self.conn.execute(
+                    "SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u ON u.asset_id=a.id "
+                    "WHERE %s AND a.id != ? AND COALESCE(u.hidden, 0) = 0 ORDER BY a.name COLLATE NOCASE LIMIT ?" % where,
+                    args + (row.id, limit * 4)):
+                if r["id"] not in seen and len(out) < limit:
+                    seen.add(r["id"])
+                    out.append(self._row(r))
         return out
 
     def has_color(self, asset_id: str) -> bool:

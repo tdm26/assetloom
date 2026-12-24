@@ -59,6 +59,12 @@ def test_res_search_tiling_related(tmp_path):
     assert counts[os.path.join(root, "Decals")] == 2
     g = idx.search("graffiti")[0]
     assert [r.name for r in idx.related(g)] == []        # unrelated neighbours stay out
+    asked = []
+    idx.conn.set_trace_callback(asked.append)
+    idx.related(g)
+    idx.conn.set_trace_callback(None)
+    for q in asked:                                      # never the whole table: 4 s with 284,000 items
+        assert not [p[3] for p in idx.conn.execute("EXPLAIN QUERY PLAN " + q) if p[3].startswith("SCAN a")], q
 
 
 def test_tileable_heuristic(tmp_path):

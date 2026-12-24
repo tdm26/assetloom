@@ -153,6 +153,29 @@ w._missing_batch([(w.current.id, {"missing": ["/data/V/Gone/gone.dsf"], "refs": 
 assert w.current.id not in w.model.missing_ids
 w._missing_link("assetloom:putback"); wait()
 assert w.current.id in w.model.missing_ids
+# results that arrive during a scan wait for it, and so do those that meet a locked database
+class Busy:
+    on = True
+    def isRunning(self): return Busy.on
+one = w.current.id
+good = [(one, {"missing": [], "refs": 1, "needs": []}, 1)]
+bad = [(one, {"missing": ["/data/V/Gone/gone.dsf"], "refs": 1, "needs": M.missing.stored(ix, one)["needs"]}, 1)]
+w.scan_worker = Busy()
+w._missing_batch(good); wait()
+assert M.missing.stored(ix, one)["n"] == 1 and one in w.model.missing_ids
+Busy.on = False
+wait(1.3)
+assert M.missing.stored(ix, one)["n"] == 0 and one not in w.model.missing_ids
+import sqlite3
+other = sqlite3.connect(config.DB_PATH)
+other.execute("BEGIN IMMEDIATE")
+w.index.conn.execute("PRAGMA busy_timeout=50")
+w._missing_batch(bad)
+assert M.missing.stored(ix, one)["n"] == 0
+other.rollback()
+wait(1.3)
+assert M.missing.stored(ix, one)["n"] == 1 and one in w.model.missing_ids
+w.scan_worker = None
 # filling the list again does not read the open item's files again, another item does
 reads = []
 fill = M.MainWindow._fill_files
