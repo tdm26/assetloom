@@ -96,3 +96,16 @@ def test_the_rest_is_made_ready_after_the_scan(tmp_path, monkeypatch):
     mw.AnalyzeWorker(True).run()
     keys = {r[0] for r in ix.conn.execute("SELECT key FROM count_cache")}
     assert {"cards|1", "counts|0", "words|1"} <= keys
+
+
+def test_the_sort_orders_are_ready_after_a_scan(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "Chair.obj").write_text("v 0 0 0\n")
+    ix = Index(str(tmp_path / "x.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(lib)), scan_root(str(lib)))
+    orders = ("name", "newest", "size", "type", "product")
+    ix.warm_counts(rest=False)
+    assert [ix._known("ids|%s|%d" % (o, bool(ix.hide_copies))) is not None for o in orders] == [True] + [False] * 4
+    ix.warm_counts(rest=True)
+    assert all(ix._known("ids|%s|%d" % (o, bool(ix.hide_copies))) for o in orders)
