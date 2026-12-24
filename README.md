@@ -1,8 +1,14 @@
-# AssetLoom 0.10.21
+# AssetLoom 0.10.22
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.22
+
+- **Missing files explains itself better.** When you have a preset but not the texture of the same name it uses, AssetLoom says so. When a whole texture folder is missing, it points out that many makers give the textures as a second download of the same product.
+- Wolfie's "Touchable" textures are named after their product ("Touchable Lynna", not "WindField") and link to its page.
+- **A file whose name differs only in spaces, hyphens or underscores is found.** DAZ Studio only takes the exact name, so AssetLoom offers to add a copy with that name.
 
 ## New in 0.10.21
 

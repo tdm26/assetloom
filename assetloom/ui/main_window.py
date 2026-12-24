@@ -2415,17 +2415,22 @@ class MainWindow(QMainWindow):
         out = []
         if found:
             roots = self.daz_library_roots()
-            places = sorted({w[1] for f, p in found.items() for w in [placing.library_of(f, p, roots)] if w})
-            out.append("<span style='color:#e0a040'><b>%d of the %d missing files %s on your drive, in the wrong "
-                       "folder:</b></span><br>%s<br>DAZ Studio only looks in the data and Runtime folders at the top "
-                       "of the library.<br><a style='color:#8ab4f8' href='assetloom:place'><b>Put them in place</b></a>"
+            at = {f: w for f, p in found.items() for w in [placing.library_of(f, p, roots)] if w}
+            other = sorted(found[f] for f, w in at.items() if w[0] == w[1])      # there, with "_" for "-"
+            places = other or sorted({w[1] for w in at.values()})
+            out.append("<span style='color:#e0a040'><b>%d of the %d missing files %s on your drive, %s"
+                       ":</b></span><br>%s<br>%s<br><a style='color:#8ab4f8' href='assetloom:place'><b>Put them in place</b></a>"
                        " \u00b7 <a style='color:#8ab4f8' href='assetloom:showfile'>Show the file</a>"
                        % (len(found), res["n"], "is" if len(found) == 1 else "are",
-                          "<br>".join("&nbsp;&nbsp;" + _h.escape(p) for p in places[:3])))
+                          "under a slightly different name" if other else "in the wrong folder",
+                          "<br>".join("&nbsp;&nbsp;" + _h.escape(p) for p in places[:3]),
+                          "DAZ Studio only takes the exact name. AssetLoom can add a copy with that name." if other else
+                          "DAZ Studio only looks in the data and Runtime folders at the top of the library."))
             # what is left to get
             real = [dict(g, files=[f for f in g["files"] if f not in found]) for g in real]
             res = dict(res, needs=[g for g in real if g["files"]])
         if res["needs"]:
+            note = self._texture_note(res["needs"]) + note
             note += ("<br>Downloaded it already? <a style='color:#8ab4f8' href='assetloom:install'>Install a "
                      "download</a>")
             out.append("%s<span style='color:#f08060'><b>%d of %d files this item needs are not installed.</b></span>"
@@ -2479,6 +2484,22 @@ class MainWindow(QMainWindow):
             out.append("<br>\u2026 and %d more products" % (len(res["needs"]) - 6))
         out.append(note)
         return "".join(out)
+
+    def _texture_note(self, groups) -> str:
+        """Why an item can be there without its textures, which is easy to mix up."""
+        import html as _h
+        out = ""
+        own = os.path.splitext(os.path.basename(self.current.primary_path))[0] if self.current is not None else ""
+        twin = next((f for g in groups for f in g["files"]
+                     if own and missing.loose_name(os.path.splitext(f.rsplit("/", 1)[-1])[0]) == missing.loose_name(own)), "")
+        if twin:
+            out += ("<br>You have the preset <b>%s</b> and its small preview. Not there is the file with the same name that "
+                    "it uses: <b>%s</b>." % (_h.escape(os.path.basename(self.current.primary_path)),
+                                             _h.escape(twin.rsplit("/", 1)[-1])))
+        if any(g.get("no_folder") for g in groups):
+            out += ("<br>The whole texture folder is missing. Many makers give the textures as a second download of the "
+                    "same product (\"Textures\"). If the product is yours, look for that download first.")
+        return out
 
     def _leads_html(self, g, leads) -> str:
         """A group of missing files whose product is known from the item's own product data."""
@@ -2966,7 +2987,7 @@ class MainWindow(QMainWindow):
                             if self.missing_worker_busy() else "<a href='assetloom:check'>Check now</a>"))
         if found:
             rows.append("<p><b>You already have %s of the missing files.</b> They are in the "
-                        "wrong folder of your library, and %s item%s need%s them. <a href='assetloom:place'>Put them "
+                        "wrong folder of your library or have a slightly different name, and %s item%s need%s them. <a href='assetloom:place'>Put them "
                         "all in place</a></p>" % (_n(len(found)), _n(n_placed), "" if n_placed == 1 else "s",
                                                   "s" if n_placed == 1 else ""))
         if want:
