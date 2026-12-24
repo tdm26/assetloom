@@ -510,3 +510,95 @@ def test_a_download_is_removed_only_when_all_of_it_arrived(home):
     assert zipinstall.remove_download(p.path, str(dl), lambda x: gone.append(x) or os.remove(x)) == "" and len(gone) == 1
     from assetloom import fileops
     assert fileops.can_recycle(other) == ""        # on Windows this asks for the drive's kind and size
+
+
+def _z(files):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return b.getvalue()
+
+
+def _p(n):
+    """A product zip the way the DAZ store packs it."""
+    return _z({"Manifest.dsx": "x", "Supplement.dsx": '<ProductSupplement><ProductName VALUE="%s"/></ProductSupplement>' % n,
+               "Content/data/V/%s/a.dsf" % n: n * 50, "Content/People/%s.duf" % n: n})
+
+
+def _7z(tmp, files, name="in.7z"):
+    d = tmp / ("s%d" % time.monotonic_ns())
+    d.mkdir()
+    for k, v in files.items():
+        (d / k).write_bytes(v if isinstance(v, bytes) else v.encode())
+    subprocess.run(["7z", "a", str(d) + name, "."], cwd=d, check=True, capture_output=True)
+    with open(str(d) + name, "rb") as fh:
+        return fh.read()
+
+
+def _people(root):
+    return sorted(f for f in os.listdir(root / "People")) if (root / "People").exists() else []
+
+
+def _all_of(home, name, data):
+    dl = home / "dl"
+    dl.mkdir(exist_ok=True)
+    (dl / name).write_bytes(data)
+    p = zipinstall.read_zip(str(dl / name))
+    if p.kind == "packed":
+        p = zipinstall.open_packed(p.path)
+    return p, home / "lib"
+
+
+def _damaged(n):
+    """A product zip that lists fine, with one file that has changed inside."""
+    b = bytearray(_p(n))
+    b[b.index((n * 50).encode()) + 3] ^= 1
+    return bytes(b)
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+@pytest.mark.parametrize("shape", ["three zips", "three zips in 7z", "three deep", "7z in zip", "all mixed"])
+def test_products_packed_inside_downloads(home, shape):
+    tmp, three = home, {"IM00066093-01_A.zip": _p("Aa"), "IM00066111-01_B.zip": _p("Bb"), "IM00066183-01_C.zip": _p("Cc"),
+                        "promo-main.jpg": "x"}
+    name, data = {
+        "three zips": lambda: ("Bundle.zip", _z(three)),
+        "three zips in 7z": lambda: ("Bundle.7z", _7z(tmp, three)),
+        "three deep": lambda: ("Bundle.zip", _z({"1.zip": _z({"2.zip": _z({"3.zip": _p("Aa")})}), "b.zip": _p("Bb"),
+                                                "c.zip": _z({"c.zip": _p("Cc")})})),
+        "7z in zip": lambda: ("Bundle.zip", _z({"a.7z": _7z(tmp, {"x.zip": _p("Aa")}), "b.zip": _p("Bb"), "c.zip": _p("Cc")})),
+        "all mixed": lambda: ("Bundle.7z", _7z(tmp, {"a.zip": _z({"k.7z": _7z(tmp, {"d.zip": _p("Aa")})}), "b.zip": _p("Bb"),
+                                                    "c.7z": _7z(tmp, {"c.zip": _p("Cc")})})),
+    }[shape]()
+    p, root = _all_of(home, name, data)
+    assert p.kind == "daz" and p.name == "Bundle" and sorted(p.parts) == ["Aa", "Bb", "Cc"] and not p.broken, p.problem
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf", "Bb.duf", "Cc.duf"] and zipinstall.all_there(rec, p.skipped) == ""
+    zipinstall.forget(p)
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+@pytest.mark.parametrize("how", ["cut off", "cut off in 7z", "changed inside", "cut off 7z in zip"])
+def test_one_damaged_product_in_a_bundle(home, how):
+    cut = {"Good.zip": _p("Aa"), "Bad Hat.zip": _p("Bb")[:-40]}
+    name, data, bad = {
+        "cut off": lambda: ("b.zip", _z(cut), "Bad Hat.zip"),
+        "cut off in 7z": lambda: ("b.7z", _7z(home, cut), "Bad Hat.zip"),
+        "changed inside": lambda: ("b.zip", _z({"Good.zip": _p("Aa"), "Bad Hat.zip": _damaged("Bb")}), "Bad Hat.zip"),
+        "cut off 7z in zip": lambda: ("b.zip", _z({"Good.zip": _p("Aa"), "Bad Hat.7z": _7z(home, {"q.zip": _p("Bb")})[:-9]}),
+                                      "Bad Hat.7z"),
+    }[how]()
+    p, root = _all_of(home, name, data)
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf"] and not (root / "data" / "V" / "Bb").exists()     # the good one is there, no half one
+    assert [b[0] for b in rec["broken"]] == [bad] and "damaged" in rec["broken"][0][1]
+    assert bad in zipinstall.all_there(rec, p.skipped)                                # so the download stays
+    assert not zipinstall.was_installed(p.path, zipinstall.installed_files())
+    zipinstall.forget(p)
+
+
+def test_a_zip_without_a_product_is_named(home):
+    p, root = _all_of(home, "b.zip", _z({"Good.zip": _p("Aa"), "Templates.zip": _z({"t.psd": "x"})}))
+    rec = zipinstall.install(p, str(root))
+    assert _people(root) == ["Aa.duf"] and "Templates.zip" in zipinstall.all_there(rec, p.skipped)

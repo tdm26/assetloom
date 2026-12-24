@@ -11,9 +11,9 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
-                               QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, applog, backup, blenderassets, catalog, config, missing, owned, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, applog, backup, blenderassets, catalog, config, gone, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -299,6 +299,8 @@ class InstallDialog(_Window):
                 text = "Installed with AssetLoom"
             elif p.kind == "packed":
                 text = "%s: tick it to unpack and install" % os.path.splitext(p.path)[1][1:].upper()
+            if p.broken and not p.failed:
+                text, color = text + ", but not all of it: " + "; ".join("%s: %s" % tuple(b) for b in p.broken), WARN
             if p.failed:
                 text, color = "Failed: " + p.failed, BAD
             fills = 0 if p.failed else zipinstall.fills(p, self.wanted) if p.status != zipinstall.INSTALLED else 0
@@ -313,12 +315,16 @@ class InstallDialog(_Window):
             tip = text
             if p.failed:
                 tip += "\nTick it and press Install to try again."
+            elif p.broken:
+                tip = text + "".join("\n%s: %s" % tuple(b) for b in p.broken)
             elif p.kind == "other":
                 tip = "Not DAZ content: goes into your AssetLoom downloads folder"
                 it.setText(1, text + " (textures / models)")
             elif p.found_in:
                 tip += "\nin " + p.found_in
             it.setToolTip(1, tip)
+            if len(p.parts) > 1:
+                it.setToolTip(0, "%d products in it:\n%s" % (len(p.parts), "\n".join(p.parts)))
             if p.removed:
                 text = "Installed, download moved to the Recycle Bin"
                 it.setText(1, text)
@@ -435,6 +441,7 @@ class InstallDialog(_Window):
                     rec = zipinstall.install(p, root if p.kind == "daz" else other, replace, progress=step,
                                              cancelled=lambda: task.stop)
                     done.append((p, rec))
+                    p.broken = rec["broken"]
                     if tidy:
                         task.sig.item.emit((i, len(todo), p, "Checking..."))
                         zipinstall.forget(p)
@@ -442,7 +449,10 @@ class InstallDialog(_Window):
                         p.removed = not p.stays
                         applog.log("install: %s: %s" % (os.path.basename(p.path), "download stays, " + p.stays
                                                         if p.stays else "download moved to the Recycle Bin"))
-                    task.sig.item.emit((i, len(todo), p, "Installed"))
+                    if p.broken:
+                        applog.log("install: %s: %s" % (os.path.basename(p.path), zipinstall.all_there(rec)))
+                    task.sig.item.emit((i, len(todo), p, "Installed" if not p.broken else
+                                        "Installed, but not " + "; ".join("%s: %s" % tuple(b) for b in p.broken)))
                 except zipinstall.Cancelled:
                     zipinstall.forget(p)
                     if packed:
@@ -499,7 +509,8 @@ class InstallDialog(_Window):
             self.installed.append(rec)
             self.fresh.add(p.path)
             kept += len(rec["kept"])
-            p.status = zipinstall.CHANGED if rec["kept"] else zipinstall.INSTALLED
+            p.status = zipinstall.PARTLY if rec["broken"] else zipinstall.CHANGED if rec["kept"] \
+                else zipinstall.INSTALLED
             p.have, p.found_in = len(p.entries), rec["root"]
         self._idle()
         self.fill()
@@ -508,7 +519,10 @@ class InstallDialog(_Window):
         gone = sum(1 for p, _rec in done if p.removed)
         if gone:
             text += " %s moved to the Recycle Bin." % ("The download was" if gone == 1 else "%d downloads were" % gone)
-        stays = [p for p, _rec in done if p.stays]
+        for p, rec in done:
+            for name, why in rec["broken"]:
+                text += "\n\u2022 %s: %s inside it could not be installed. %s" % (p.name, name, why)
+        stays = [p for p, rec in done if p.stays and not rec["broken"]]
         if stays:
             text += "\n" + "\n".join("\u2022 The download of %s stays: %s" % (p.name, p.stays) for p in stays[:4])
         if kept:
@@ -834,6 +848,101 @@ class OwnedDialog(_Window):
         name = it.data(0, Qt.UserRole)
         if name:
             self.win.search.setText('product:"%s"' % name.replace('"', ""))
+
+
+# ------------------------------------------------------------------ a missing product that is no longer sold
+class GoneDialog(_Window):
+    """What to do about a missing product whose store page is gone."""
+
+    def __init__(self, win, lead):
+        super().__init__(win, "Not sold any more?", 760, 620)
+        self.lead, self.name = lead, missing.shop_name(lead["name"])
+        lay = QVBoxLayout(self)
+        self.sold_out = QCheckBox("This product is no longer sold (show this in my lists instead of the store page)")
+        self.sold_out.setChecked(gone.is_gone(win.settings, lead["name"]))
+        self.sold_out.toggled.connect(self._marked)
+        self.page = QTextBrowser()
+        self.page.setOpenLinks(False)
+        self.page.anchorClicked.connect(self._clicked)
+        lay.addWidget(self.page, 1)
+        lay.addWidget(self.sold_out)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.found: list = []
+        self.page.setHtml("<p>Looking at your downloads and your library...</p>")
+        folders = [zipinstall.downloads_folder(win.settings), os.path.join(os.path.expanduser("~"), "Downloads")]
+        folders += win.settings.get("dim_downloads") or [
+            r"C:\Users\Public\Documents\DAZ 3D\InstallManager\Downloads"]
+        stores = missing.stores(win.settings)
+
+        def work(_task):
+            index = Index(config.DB_PATH)
+            try:
+                chk = owned.Checker(index)
+                who = gone.maker(index, lead)
+            finally:
+                index.conn.close()
+            return (gone.downloads_like(lead, folders), who, gone.by_maker(stores, who),
+                    gone.similar(chk, lead["name"]), gone.similar_to_buy(chk, stores, lead["name"]))
+        self.run(work, self._show)
+
+    def _marked(self, on):
+        gone.mark(self.win.settings, self.lead["name"], on)
+        config.save(self.win.settings)
+
+    def _show(self, res):
+        if isinstance(res, Exception):
+            self.page.setHtml("<p>Could not look: %s</p>" % html.escape(str(res)))
+            return
+        self.found, who, shops, like, buy = res
+
+        def links(pairs):
+            return " \u00b7 ".join('<a href="%s">%s</a>' % (html.escape(u), html.escape(t)) for t, u in pairs)
+        out = ["<h3>%s%s</h3>" % (html.escape(self.name), " by " + html.escape(who) if who else "")]
+        if self.found:
+            out.append("<p><b>You may still have the download.</b><br>%s<br><a href='install'>Look at %s in Install "
+                       "downloads</a></p>" % ("<br>".join(html.escape(p) for p in self.found[:6]),
+                                              "it" if len(self.found) == 1 else "them"))
+        account = gone.from_account(self.lead)
+        out.append("<p><b>If you bought it</b>, you can usually still download it. ")
+        if account:
+            out.append("DAZ keeps products you own in your account after they leave the store, sometimes marked "
+                       "(Inactive). Sign in and look in %s, or in DAZ Install Manager under Ready to Download." %
+                       links(account))
+        else:
+            out.append("Sign in at %s and look in your purchases." % html.escape(self.lead["store"]))
+        if not self.lead.get("store"):
+            out.append(" Bought it somewhere else? Look in your order history there.")
+        out.append("</p>")
+        if shops:
+            out.append("<p><b>If you did not</b>, see if %s sells it somewhere else, or ask them. Makers often move "
+                       "their products to another shop.<br>%s</p>" % (html.escape(who), links(shops)))
+        out.append("<p><b>Use something else.</b> A material or add-on made for this product only works with this "
+                   "product, but these could stand in for the whole piece.</p>")
+        if like:
+            out.append("<p>In your library: %s</p>" % "".join("<br><a href='lib:%s'>%s</a> <span style='color:#999'>"
+                       "(%s)</span>" % (QUrl.toPercentEncoding(n).data().decode(), html.escape(n), plural(k, "item"))
+                                                              for n, _s, k in like))
+        else:
+            out.append("<p>Nothing similar was found in your library.</p>")
+        if buy:
+            out.append("<p>In the stores: %s</p>" % links(buy))
+        self.page.setHtml("".join(out))
+
+    def _clicked(self, url):
+        text = url.toString()
+        if text == "install":
+            self.win.install_zips(self.found)
+        elif text.startswith("lib:"):
+            name = QUrl.fromPercentEncoding(url.toEncoded().data()[4:])
+            self.win.search.setText('product:"%s"' % name.replace('"', ""))
+            self.accept()
+        else:
+            QDesktopServices.openUrl(url)
 
 
 # ------------------------------------------------------------------ products never used

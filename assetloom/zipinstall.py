@@ -46,7 +46,7 @@ class Entry:
     rel: str            # path inside the library
     size: int
     crc: int
-    inner: str = ""     # the zip inside the zip it is in
+    inner: str = ""     # the zip inside the zip it is in; one in that again after a line break
 
 
 @dataclass
@@ -59,6 +59,9 @@ class Package:
     problem: str = ""
     entries: list = field(default_factory=list)
     skipped: list = field(default_factory=list)      # read-me files, promo pictures
+    broken: list = field(default_factory=list)       # (archive inside it, why it can't be installed)
+    packed_in: bool = False               # holds a .rar or .7z, so it must be unpacked first
+    parts: list = field(default_factory=list)        # names of the products packed inside it
     status: str = NEW
     found_in: str = ""                    # the library it is already in
     have: int = 0
@@ -78,14 +81,13 @@ class InstallError(Exception):
 
 def reason(exc: BaseException) -> str:
     """Why something could not be installed, in words that say what to do."""
-    import errno
     if isinstance(exc, InstallError):
         return str(exc)
     if isinstance(exc, (zipfile.BadZipFile, zlib.error, EOFError)):
         return "The download is damaged or not complete. Download it again. (%s)" % exc
     if isinstance(exc, OSError):
         where = os.path.basename(str(exc.filename or "").replace(".assetloom-part", ""))
-        if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112):
+        if _full(exc):
             return "The drive is full. Make room and try again."
         if isinstance(exc, PermissionError):
             return "Windows did not allow writing %s. Close DAZ Studio or whatever has it open, and try again." % (
@@ -199,8 +201,36 @@ def _sort_files(infos, inner: str, pkg: Package) -> bool:
     return bool(pkg.entries)
 
 
-def _repack(folder: str, out: str, depth: int = 0) -> None:
-    """The files of a folder as one plain zip; archives in it become zips inside that zip."""
+DEPTH = 5              # how many archives deep products are looked for
+_PACKED = (".rar", ".7z")
+
+
+def _shown(inner: str) -> str:
+    """'Bundle.zip > Coat.rar' for a person."""
+    return " > ".join(re.sub(r"(?i)(\.(rar|7z))\.zip$", r"\1", os.path.basename(n.replace("\\", "/")))
+                      for n in inner.split("\n"))
+
+
+def _holds_packed(z: zipfile.ZipFile, depth: int = 1) -> bool:
+    """Is there a .rar or .7z in this zip, or in a zip inside it?"""
+    names = [n for n in z.namelist() if not n.endswith("/") and not _JUNK.search(n)]
+    if any(n.lower().endswith(_PACKED) for n in names):
+        return True
+    if depth < DEPTH:
+        for n in names:
+            if n.lower().endswith(".zip"):
+                try:
+                    with _open_inner(z, n) as sub:
+                        if _holds_packed(sub, depth + 1):
+                            return True
+                except (OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError):
+                    continue
+    return False
+
+
+def _repack(folder: str, out: str, broken: dict, depth: int = 1, where: str = "") -> None:
+    """The files of a folder as one plain zip; archives in it become zips inside that zip. What can't be
+    unpacked goes to ``broken``: {place: why}, and does not stop the rest."""
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         for base, dirs, files in os.walk(folder):
             dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
@@ -208,24 +238,44 @@ def _repack(folder: str, out: str, depth: int = 0) -> None:
                 p = os.path.join(base, f)
                 if os.path.islink(p):
                     continue
-                rel = os.path.relpath(p, folder)
-                if f.lower().endswith((".rar", ".7z")) and depth < 2:
+                rel, low = os.path.relpath(p, folder), f.lower()
+                chain = where + rel.replace("\\", "/")
+                todo, plain = low.endswith(_PACKED), None
+                if low.endswith(".zip"):
+                    try:
+                        with zipfile.ZipFile(p) as plain:
+                            todo = _holds_packed(plain, depth)
+                    except (OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError):
+                        pass                 # read_zip tells what is wrong with it
+                if todo and depth < DEPTH:
                     sub, packed = p + "-files", p + "-files.zip"
                     os.makedirs(sub)
-                    err = unpack.unpack(p, sub)
+                    err = ""
+                    if plain is not None:
+                        try:
+                            with zipfile.ZipFile(p) as plain:
+                                plain.extractall(sub)
+                        except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as exc:
+                            err = reason(exc)
+                    else:
+                        err = unpack.unpack(p, sub)
                     if err:
-                        raise InstallError(err)
-                    _repack(sub, packed, depth + 1)
-                    z.write(packed, rel + ".zip")
+                        broken[chain] = err
+                    else:
+                        name = rel if plain is not None else rel + ".zip"
+                        _repack(sub, packed, broken, depth + 1, where + name.replace("\\", "/") + "\n")
+                        z.write(packed, name)
+                        os.remove(packed)
                     shutil.rmtree(sub, ignore_errors=True)
-                    os.remove(packed)
+                elif todo:
+                    broken[chain] = "It is packed more than %d archives deep" % DEPTH
                 else:
                     z.write(p, rel)
                 os.remove(p)                 # so it is on the drive only once
 
 
 def open_packed(path: str) -> Package:
-    """Unpack a .rar or .7z (or a zip that only holds one) to a temporary folder and read that.
+    """Unpack a .rar or .7z (or a zip that holds one) to a temporary folder and read that.
     Call ``forget`` when it is installed or not wanted."""
     temp = ""
     try:
@@ -239,16 +289,18 @@ def open_packed(path: str) -> Package:
             err = unpack.unpack(path, files)
             if err:
                 raise InstallError(err)
-        source = os.path.join(temp, "content.zip")
-        _repack(files, source)
+        source, broken = os.path.join(temp, "content.zip"), {}
+        _repack(files, source, broken)
         shutil.rmtree(files, ignore_errors=True)
         pkg = read_zip(source, name=pretty_name(path))
         pkg.path, pkg.source, pkg.temp = path, source, temp
-        if pkg.kind == "packed":
+        pkg.broken += [(_shown(k), why) for k, why in broken.items()]
+        if pkg.kind == "bad" and broken:
+            pkg.problem = "; ".join("%s: %s" % b for b in pkg.broken)
+        elif pkg.kind == "packed":
             pkg.kind, pkg.problem = "bad", "No DAZ content, models or textures in it"
     except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error) as exc:
-        pkg = Package(path, pretty_name(path), kind="bad", temp=temp,
-                      problem=str(exc) if isinstance(exc, InstallError) else "Could not unpack it (%s)" % exc)
+        pkg = Package(path, pretty_name(path), kind="bad", temp=temp, problem=reason(exc))
     if pkg.kind == "bad":
         forget(pkg)
     return pkg
@@ -276,6 +328,45 @@ def _open_inner(z: zipfile.ZipFile, name: str):
     return zipfile.ZipFile(tmp)
 
 
+def _open_chain(z: zipfile.ZipFile, inner: str) -> zipfile.ZipFile:
+    for name in inner.split("\n"):
+        z = _open_inner(z, name)
+    return z
+
+
+def _look_inside(z: zipfile.ZipFile, name: str, pkg: Package, installed: bool, chain: str = "", depth: int = 1) -> bool:
+    """Add the content of a zip in the download, and of the zips in that. ``installed``: the zip lies among the
+    library files, so it goes into the library as it is and need not hold a product. False when nothing was found."""
+    chain += name
+    try:
+        with _open_inner(z, name) as sub:
+            infos = [s for s in sub.infolist() if not s.is_dir() and not _JUNK.search(s.filename)]
+            if any(s.flag_bits & 1 for s in infos):
+                raise InstallError("It is protected with a password")
+            before = len(pkg.skipped)
+            found = _sort_files(infos, chain, pkg)
+            if found:
+                pkg.parts.append(_dsx_name(sub, [s.filename for s in infos]) or pretty_name(_shown(name)))
+            mine = {e.arc for e in pkg.entries if e.inner == chain}
+            for s in infos:
+                if s.filename.lower().endswith(_PACKED) and s.filename not in mine and not installed:
+                    pkg.packed_in = True
+                elif s.filename.lower().endswith(".zip"):
+                    if depth < DEPTH:
+                        found = _look_inside(sub, s.filename, pkg, s.filename in mine, chain + "\n", depth + 1) or found
+                    elif s.filename not in mine:
+                        pkg.broken.append((_shown(chain + "\n" + s.filename), "It is packed too deep"))
+            if not found:                    # pictures, templates, a manual: named, so it is not lost unseen
+                del pkg.skipped[before:]
+                if not installed:
+                    pkg.skipped.append(name)
+            return found
+    except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as exc:
+        if not installed:
+            pkg.broken.append((_shown(chain), reason(exc)))
+        return False
+
+
 def read_zip(path: str, name: str = "") -> Package:
     """What a downloaded file holds and where its files go. Never raises: a file that can't be
     used comes back with kind 'bad' and the reason in ``problem``."""
@@ -296,25 +387,17 @@ def read_zip(path: str, name: str = "") -> Package:
                 raise InstallError("It is a Blender add-on: install it in Blender's Preferences")
             found = _sort_files(infos, "", pkg)
             pkg.name = _dsx_name(z, [i.filename for i in infos]) or pkg.name
-            inner = [i for i in infos if i.filename.lower().endswith(".zip")]
-            outer = found
-            for i in inner:                  # the product's other parts, or all of it
-                try:
-                    with _open_inner(z, i.filename) as sub:
-                        subs = [s for s in sub.infolist() if not s.is_dir() and not _JUNK.search(s.filename)]
-                        if any(s.flag_bits & 1 for s in subs):
-                            raise InstallError("It is protected with a password")
-                        if _sort_files(subs, i.filename, pkg):
-                            found = True
-                            if len(inner) == 1 and not outer:
-                                pkg.name = _dsx_name(sub, [s.filename for s in subs]) or pkg.name
-                except (InstallError, zipfile.BadZipFile):
-                    if not outer:
-                        raise
-                    pkg.skipped.append(i.filename)
-            if not found and exts & {".rar", ".7z"}:
-                pkg.kind, pkg.skipped = "packed", []
-                return pkg
+            top = {e.arc for e in pkg.entries}
+            for i in infos:                  # the product's other parts, or all of it
+                if i.filename.lower().endswith(".zip"):
+                    found = _look_inside(z, i.filename, pkg, i.filename in top) or found
+            if not top and len(pkg.parts) == 1 and not pkg.broken \
+                    and pkg.parts[0] != pretty_name(_shown(pkg.entries[0].inner.split("\n")[-1])):
+                pkg.name = pkg.parts[0]      # the only product in it, by its own product file
+            if pkg.packed_in or any(i.filename.lower().endswith(_PACKED) and i.filename not in top for i in infos):
+                return Package(path, pkg.name, "packed")
+            if not found and pkg.broken:
+                raise InstallError("; ".join("%s: %s" % b for b in pkg.broken))
             if not found and exts & _SCRIPTS and not exts & OTHER_EXT - set(classify.IMAGE_EXTS):
                 found = True                 # loose scripts, with their icons
                 folder = "Scripts/" + (re.sub(r'[<>:"/\\|?*]', "_", pkg.name).strip(". ") or "Download")
@@ -481,6 +564,14 @@ def _save(rec: dict) -> None:
     os.replace(tmp, os.path.join(d, "install.json"))
 
 
+_ROWS = ("created", "replaced", "same", "kept", "folders")
+
+
+def _full(exc: BaseException) -> bool:
+    import errno
+    return isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112))
+
+
 def install(pkg: Package, root: str, replace: bool = False, progress=None, cancelled=None) -> dict:
     """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
     swapped (the old one is stored with the record). When anything goes wrong, or it is
@@ -497,7 +588,8 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     while os.path.exists(os.path.join(records_dir(), rid)):
         rid, n = "%s-%d" % (base, n), n + 1
     rec = {"id": rid, "name": pkg.name, "zip": pkg.path, "root": root, "time": time.time(), "kind": pkg.kind,
-           "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False}
+           "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False,
+           "broken": [list(b) for b in pkg.broken]}
     _save(rec)
     store = os.path.join(records_dir(), rid, "replaced")
     folders, total, did = Folders(), pkg.size or 1, 0
@@ -506,9 +598,12 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     part = ""
     try:
         outer = zipfile.ZipFile(pkg.source or pkg.path)
+        parts = len({e.inner for e in pkg.entries})
         for inner in dict.fromkeys(e.inner for e in pkg.entries):
-            z = _open_inner(outer, inner) if inner else outer
+            marks, z = {k: len(rec[k]) for k in _ROWS}, None
+            at = did
             try:
+                z = _open_chain(outer, inner) if inner else outer
                 for e in (x for x in pkg.entries if x.inner == inner):
                     if cancelled and cancelled():
                         raise Cancelled("Cancelled")
@@ -555,9 +650,24 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
                         rec["created"].append([rel, e.size, e.crc])
                     os.replace(part, dest)
                     part = ""
+            except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error,
+                    EOFError) as exc:
+                # one damaged product in a bundle: take that one back, and go on with the others
+                if isinstance(exc, Cancelled) or not inner or parts < 2 or _full(exc):
+                    raise
+                if part:
+                    _quiet_remove(part)
+                    part = ""
+                _take_back(dict(rec, **{k: rec[k][marks[k]:] for k in _ROWS}), delete=_quiet_remove, protected=set())
+                for k in _ROWS:
+                    del rec[k][marks[k]:]
+                rec["broken"].append([_shown(inner), reason(exc)])
+                did = at + sum(e.size for e in pkg.entries if e.inner == inner)
             finally:
-                if inner:
+                if inner and z is not None:
                     z.close()
+        if rec["broken"] and not any(rec[k] for k in _ROWS):
+            raise InstallError("; ".join("%s: %s" % tuple(b) for b in rec["broken"]))
         rec["done"] = True
         if not rec["created"] and not rec["replaced"] and was_installed(pkg.path, installed_files()):
             # nothing new: the earlier install stays the one to undo
@@ -641,6 +751,8 @@ def all_there(rec: dict, skipped=(), deep: bool = True) -> str:
     ``deep`` reads the files that were written once more and compares their contents."""
     if not rec.get("done"):
         return "the install was not finished"
+    if rec.get("broken"):
+        return "; ".join("%s in it could not be installed: %s" % tuple(b) for b in rec["broken"])
     if rec.get("kept"):
         return "%d of its files are different from yours, and yours were kept" % len(rec["kept"])
     # read-me files, pictures and the .dsx list of a DAZ zip do not go into the library
@@ -683,7 +795,7 @@ def installed_files() -> dict[str, float]:
     """{download: when it was installed} for everything installed with AssetLoom and not undone."""
     out: dict[str, float] = {}
     for rec in installs():
-        if rec.get("done"):
+        if rec.get("done") and not rec.get("broken"):
             key = os.path.normcase(os.path.normpath(rec.get("zip") or ""))
             out[key] = max(out.get(key, 0), rec.get("time") or 0)
     return out

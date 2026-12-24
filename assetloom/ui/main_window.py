@@ -2425,6 +2425,7 @@ class MainWindow(QMainWindow):
                 page = missing.product_page({"name": look[0], "vendor": look[1]})
                 if page:
                     where = '<a style="color:#8ab4f8" href="%s"><b>Open the product page</b></a><br>' % page + where
+                where = self._gone_html({"name": look[0], "vendor": look[1]}, where[:-4] if where else "") + "<br>"
             title = "<b>%s</b>%s" % (_h.escape(look[0]), (" by " + _h.escape(look[1])) if look[1] else "") if look else ""
             if g.get("kind") == "file":
                 n = len(g["files"])
@@ -2461,7 +2462,8 @@ class MainWindow(QMainWindow):
             links = [a % (page, "<b>Open the product page</b>")] + ([a % (readme, "file list")] if readme else []) \
                 if page else [a % (_h.escape(u), _h.escape(label)) for label, u in self._search_links(lead)]
             out.append("%s<b>%s</b> <span style='color:#999'>(%s)</span><br>%s<br>" % (
-                "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why, " \u00b7 ".join(links)))
+                "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why,
+                self._gone_html(lead, " \u00b7 ".join(links))))
         files = "<br>".join("&nbsp;&nbsp;" + _h.escape(f) for f in g["files"][:4])
         if len(g["files"]) > 4:
             files += "<br>&nbsp;&nbsp;\u2026 and %d more" % (len(g["files"]) - 4)
@@ -2610,7 +2612,29 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("Copied the list of missing files", 4000)
 
+    def _gone_html(self, lead, links: str) -> str:
+        """The links for a missing product, with a way on for one that is not sold any more."""
+        import html as _h
+        from .. import gone
+        a = '<a style="color:#8ab4f8" href="%s">%s</a>'
+        if gone.is_gone(self.settings, lead["name"]):
+            return "<span style='color:#e0a040'>No longer sold.</span> " + a % (
+                _h.escape(gone.link(lead)), "<b>What you can do</b>")
+        return links + (" \u00b7 " if links else "") + a % (_h.escape(gone.link(lead)), "not sold any more?")
+
+    def show_gone(self, href: str):
+        from .. import gone
+        from .workflow import GoneDialog
+        lead = gone.read_link(href)
+        if lead["name"]:
+            GoneDialog(self, lead).exec()
+            if self.current is not None:
+                self._show_missing(self.current)
+
     def _missing_link(self, href: str):
+        if href.startswith("assetloom:gone?"):
+            self.show_gone(href)
+            return
         if href.startswith("assetloom:restore"):
             r = self.current
             if r is not None and self.restore_parked_for([r], ask=False):
@@ -2890,6 +2914,10 @@ class MainWindow(QMainWindow):
             if url.toString() == "assetloom:place":
                 dlg.accept()
                 self.put_in_place(found)
+            elif url.toString().startswith("assetloom:gone?"):
+                dlg.accept()
+                self.show_gone(url.toEncoded().data().decode())
+                self.show_wanted_products()
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -2925,7 +2953,8 @@ class MainWindow(QMainWindow):
                 _h.escape(e["name"] or "(unknown product)"), (" by " + _h.escape(e["vendor"])) if e["vendor"] else "",
                 _n(e["items"]), "" if e["items"] == 1 else "s",
                 {"own": ", installed but not complete", "folder": ", name taken from the folder"}.get(e["why"], ""),
-                " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label)) for label, u in links)))
+                self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
+                                                for label, u in links))))
         tb.setHtml("".join(rows))
         v.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
