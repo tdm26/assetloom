@@ -122,8 +122,9 @@ class InstallDialog(_Window):
             self.tree.setColumnWidth(i, w)
         self.tree.itemChanged.connect(lambda *_a: self._count())
         v.addWidget(self.tree, 1)
-        self.replace = QCheckBox("Replace files that are different from the ones in the download "
-                                 "(the old files are kept, so Undo brings them back)")
+        self.replace = QCheckBox("Also copy over files that another product put there or shares")
+        self.replace.setToolTip("Files of the same asset are always copied over, and so are broken ones.\n"
+                                "The old files are kept, so Undo brings them back.")
         v.addWidget(self.replace)
         self.tidy = QCheckBox("When a download is completely in the library, move it from the downloads folder to the "
                               "Recycle Bin")
@@ -420,7 +421,9 @@ class InstallDialog(_Window):
         if root:
             self.win.settings["install_library"] = root
             config.save(self.win.settings)
-        other, replace = self.win.settings["downloads_dir"], self.replace.isChecked() and not again
+        other = self.win.settings["downloads_dir"]
+        # clearing out only compares, installing copies over what belongs to the same asset
+        replace = False if again else True if self.replace.isChecked() else "own"
         self._rows_of = {id(it.data(0, Qt.UserRole)): it for it in self._rows()}
 
         def weight(p):
@@ -533,6 +536,10 @@ class InstallDialog(_Window):
         text = "%s installed%s." % (plural(len(done), "download"), ", %d not" % len(failed) if failed else "")
         if binned:
             text += " %s moved to the Recycle Bin." % ("One was" if binned == 1 else "%d were" % binned)
+        over = sum(len(rec["replaced"]) for _p, rec in done)
+        if over:
+            text += " %s copied over an older one; Undo brings %s back." % (
+                "1 file was" if over == 1 else "%s files were" % "{:,}".format(over), "it" if over == 1 else "them")
         if stopped:
             text += " Stopped; the product that was being installed was taken out again."
         self.info.setText(text)
@@ -564,12 +571,15 @@ class InstallDialog(_Window):
                 again += rec["damaged_in"] or [os.path.basename(p.path)]
             kept = zipinstall.really_kept(rec)
             if kept:
-                lines.append("%s different from yours, so yours %s kept: %s.<br>It works as it is. To take what is in "
-                             "the download instead, tick <i>Replace</i> above and install it again." % (
+                lines.append("%s different from yours, and yours %s kept: %s.<br>" % (
                                  "1 file is" if len(kept) == 1 else "%d files are" % len(kept),
                                  "was" if len(kept) == 1 else "were",
                                  e(", ".join(k.rsplit("/", 1)[-1] for k in kept[:4])) + (
-                                     " and %d more" % (len(kept) - 4) if len(kept) > 4 else "")))
+                                     " and %d more" % (len(kept) - 4) if len(kept) > 4 else "")) + (
+                    "Another product put %s there or shares the folder. It works as it is. To take what is in the "
+                    "download instead, tick <i>Also copy over</i> above and install it again." % (
+                        "it" if len(kept) == 1 else "them") if rec.get("asked") else
+                    "Install it again to take what is in the download."))
             if p.stays and not lines:
                 lines.append("Installed. The download stays in the folder: %s." % e(p.stays))
         numbers = {m for t in again for m in re.findall(r"\bIM(\d{8})-", t)}

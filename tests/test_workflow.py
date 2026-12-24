@@ -681,3 +681,76 @@ def test_shared_icons_do_not_count_as_different(home):
     assert rec["kept"] == ["People/G8/lully.png"] and zipinstall.all_there(rec, p.skipped) == ""
     assert (root / "People/G8/lully.png").read_text() == "mine"
     assert zipinstall.compare(p, [str(root)]).status == zipinstall.INSTALLED
+
+
+def _own_case(home, extra=()):
+    """A product that is in the library with other contents, next to what ``extra`` puts there."""
+    root = home / "lib"
+    files = {"data/V/Coat/coat.dsf": "new", "Runtime/Textures/V/Coat/a.jpg": b"\xff\xd8new",
+             "Runtime/Textures/V/Misc/shared.jpg": b"\xff\xd8new", "People/G9/Coat/coat.duf": "new"}
+    for rel in files:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"\xff\xd8old" if rel.endswith(".jpg") else b"old")
+    for rel in extra:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"\xff\xd8other")
+    return root, zipinstall.read_zip(_zip(home / "Coat.zip", files))
+
+
+def test_files_of_the_same_asset_are_copied_over(home):
+    root, p = _own_case(home, ["Runtime/Textures/V/Misc/x1.jpg", "Runtime/Textures/V/Misc/x2.jpg", "data/V/Hat/h.dsf"])
+    before = _tree_bytes(root)
+    rec = zipinstall.install(p, str(root), "own")
+    assert rec["kept"] == ["Runtime/Textures/V/Misc/shared.jpg"]            # a folder other products use too
+    assert sorted(r[0] for r in rec["replaced"]) == ["People/G9/Coat/coat.duf", "Runtime/Textures/V/Coat/a.jpg",
+                                                     "data/V/Coat/coat.dsf"]
+    assert (root / "data/V/Coat/coat.dsf").read_text() == "new" and "shared.jpg" in zipinstall.all_there(rec)
+    zipinstall.undo(rec, delete=os.remove)
+    assert _tree_bytes(root) == before
+    # with nothing of others around, all of it is copied over and the download can go
+    for n in ("x1", "x2"):
+        os.remove(root / ("Runtime/Textures/V/Misc/%s.jpg" % n))
+    rec = zipinstall.install(p, str(root), "own")
+    assert rec["kept"] == [] and len(rec["replaced"]) == 4 and zipinstall.all_there(rec, p.skipped) == ""
+
+
+def test_a_file_another_download_installed_is_kept(home):
+    root = str(home / "lib")
+    zipinstall.install(zipinstall.read_zip(_zip(home / "Hat.zip", {"data/V/Set/s.dsf": "hat"})), root)
+    p = zipinstall.read_zip(_zip(home / "Coat.zip", {"data/V/Set/s.dsf": "coat", "data/V/Set/c.dsf": "c"}))
+    rec = zipinstall.install(p, root, "own")
+    assert rec["kept"] == ["data/V/Set/s.dsf"]
+    # the same product again, downloaded twice, may
+    again = zipinstall.read_zip(_zip(home / "Hat (1).zip", {"data/V/Set/s.dsf": "hat 2"}))
+    os.remove(home / "lib/data/V/Set/c.dsf")
+    assert [r[0] for r in zipinstall.install(again, root, "own")["replaced"]] == ["data/V/Set/s.dsf"]
+
+
+def test_a_good_file_is_never_swapped_for_a_broken_one(home):
+    root = home / "lib"
+    (root / "Runtime/Textures/V/Coat").mkdir(parents=True)
+    for n in "abc":
+        (root / ("Runtime/Textures/V/Coat/%s.jpg" % n)).write_bytes(b"\xff\xd8good")
+    (root / "Runtime/Textures/V/Coat/d.jpg").write_bytes(b"")               # yours is the broken one
+    (root / "Runtime/Textures/V/Coat/other.jpg").write_bytes(b"\xff\xd8x")
+    p = zipinstall.read_zip(_zip(home / "Coat.zip", {
+        "Runtime/Textures/V/Coat/a.jpg": b"", "Runtime/Textures/V/Coat/b.jpg": b"\0" * 20,
+        "Runtime/Textures/V/Coat/c.jpg": b"\xff\xd8new", "Runtime/Textures/V/Coat/d.jpg": b"\xff\xd8new"}))
+    rec = zipinstall.install(p, str(root), "own")
+    got = {n: (root / ("Runtime/Textures/V/Coat/%s.jpg" % n)).read_bytes() for n in "abcd"}
+    assert got == {"a": b"\xff\xd8good", "b": b"\xff\xd8good", "c": b"\xff\xd8new", "d": b"\xff\xd8new"}
+    assert sorted(rec["damaged"]) == ["Runtime/Textures/V/Coat/a.jpg", "Runtime/Textures/V/Coat/b.jpg"]
+    assert not [f for f in os.listdir(root / "Runtime/Textures/V/Coat") if f.endswith("part")]
+
+
+def test_two_products_in_one_download_that_share_a_file(home):
+    p, _ = _all_of(home, "b.zip", _z({"one.zip": _z({"data/V/S/s.dsf": "1", "data/V/A/a.dsf": "a"}),
+                                      "two.zip": _z({"data/V/S/s.dsf": "2", "data/V/B/b.dsf": "b"})}))
+    for _again in range(2):
+        rec = zipinstall.install(p, str(home / "lib"), "own")
+        assert rec["replaced"] == [] and rec["kept"] == [] and zipinstall.all_there(rec, p.skipped) == ""
+        assert (home / "lib/data/V/S/s.dsf").read_text() == "2"
+
+
+def _tree_bytes(root):
+    return {os.path.join(d, f): open(os.path.join(d, f), "rb").read() for d, _s, fs in os.walk(root) for f in fs}
