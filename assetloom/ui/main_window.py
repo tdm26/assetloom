@@ -2922,8 +2922,9 @@ class MainWindow(QMainWindow):
             ([("all stores", missing.search_all_url(st, lead["name"], lead.get("vendor", "")))] if st else [])
 
     # ---- files in the wrong folder
-    def put_in_place(self, found: dict) -> bool:
-        """Copy files that are in the wrong library folder to where DAZ Studio looks. False when that did not start."""
+    def put_in_place(self, found: dict, items: int = 0) -> bool:
+        """Copy files that are in the wrong library folder to where DAZ Studio looks. False when that did not start.
+        ``items``: how many items need these files."""
         w = getattr(self, "place_worker", None)
         if w is not None and w.isRunning():
             self.statusBar().showMessage("Files are being put in place already", 4000)
@@ -2940,9 +2941,10 @@ class MainWindow(QMainWindow):
             return False
         ex = "\n".join("%s\n   to  %s" % x for x in pairs[:3])
         if QMessageBox.question(
-                self, APP_NAME, "Copy %s file%s (%.1f MB) to the folder where DAZ Studio looks?\n\n%s%s\n\n"
+                self, APP_NAME, "Copy %s file%s (%.1f MB) to the folder where DAZ Studio looks?%s\n\n%s%s\n\n"
                 "Nothing is moved, replaced or deleted. Tools > Undo the last install takes it back."
-                % (_n(len(pairs)), "" if len(pairs) == 1 else "s", size / 1e6, ex,
+                % (_n(len(pairs)), "" if len(pairs) == 1 else "s", size / 1e6,
+                   " %s items of this product need them." % _n(items) if items > 1 else "", ex,
                    "\n..." if len(pairs) > 3 else "")) != QMessageBox.Yes:
             return False
         self.place_worker = w = PlaceWorker(pairs)
@@ -3125,7 +3127,8 @@ class MainWindow(QMainWindow):
         elif href in ("assetloom:place", "assetloom:showfile"):
             found = {f: p for g in (self._miss_result or {}).get("needs", []) for f, p in (g.get("found") or {}).items()}
             if found and href == "assetloom:place":
-                self.put_in_place(found)
+                items, found = missing.same_product(self.index, found)
+                self.put_in_place(found, items)
             elif found:
                 bridge.reveal(next(iter(found.values())))
         else:
