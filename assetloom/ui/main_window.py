@@ -2768,6 +2768,10 @@ class MainWindow(QMainWindow):
         if self.missing_combo.currentData():
             self.refresh()
 
+    def missing_worker_busy(self) -> bool:
+        w = getattr(self, "missing_worker", None)
+        return w is not None and w.isRunning()
+
     def stop_missing_check(self):
         w = getattr(self, "missing_worker", None)
         if w is not None and w.isRunning():
@@ -2776,6 +2780,7 @@ class MainWindow(QMainWindow):
     def show_wanted_products(self):
         import html as _h
         done, bad = missing.counts(self.index)
+        old = missing.outdated(self.index)
         want = missing.wanted_products(self.index)
         n_placed, found = missing.misplaced_files(self.index)
         dlg = QDialog(self)
@@ -2789,11 +2794,20 @@ class MainWindow(QMainWindow):
             if url.toString() == "assetloom:place":
                 dlg.accept()
                 self.put_in_place(found)
+            elif url.toString() == "assetloom:check":
+                dlg.accept()
+                self.start_missing_check(True)
             else:
                 QDesktopServices.openUrl(url)
         tb.anchorClicked.connect(clicked)
         rows = ["<p>%s items checked, %s need files that are not where DAZ Studio looks. Nothing is downloaded "
-                "by AssetLoom.</p>" % (_n(done), _n(bad))]
+                "by AssetLoom.</p>" % (_n(done - old), _n(bad - old))]
+        if old:
+            rows.append("<p><b>%s more item%s must be checked again</b>, because AssetLoom now recognises more false "
+                        "alarms. %s not in this list yet. %s</p>" % (
+                            _n(old), "" if old == 1 else "s", "It is" if old == 1 else "They are",
+                            "The check is running, so look again in a few minutes."
+                            if self.missing_worker_busy() else "<a href='assetloom:check'>Check now</a>"))
         if found:
             rows.append("<p><b>You already have %s of the missing files.</b> They are in the "
                         "wrong folder of your library, and %s item%s need%s them. <a href='assetloom:place'>Put them "
@@ -2801,7 +2815,7 @@ class MainWindow(QMainWindow):
                                                   "s" if n_placed == 1 else ""))
         if want:
             rows.append("<h3>Products to get, most needed first</h3>")
-        elif not found:
+        elif not found and not old:
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
                         "Check for missing files to check more.</p>")
         text = []
