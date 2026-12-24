@@ -100,6 +100,21 @@ slide("body_Big", 0.0)
 msg = dt.send(minigen._shirt(root, "Other Shirt", "g8_"), C)       # made for another figure
 assert "made for another figure" in msg and len(rig.data.bones) == bones, msg
 assert "Other Shirt" in bpy.data.objects and bpy.data.objects["Other Shirt"].parent is None
+# unless the figure has the shape of that other one, as Genesis 9 has: then it is fitted
+minigen.clone(root)
+msg = dt.send(minigen._shirt(root, "Old Shirt", "g8_", "/Old/Female"), C)
+assert "was fitted to this one" in msg and "heels" not in msg and len(rig.data.bones) == bones, msg
+old = bpy.data.objects["Old Shirt Mesh"]
+assert old.parent == rig and "Old Shirt" not in bpy.data.objects
+assert {g.name for g in old.vertex_groups} <= set(rig.data.bones.keys())
+wide = [max(v.co.x for v in o.data.vertices) for o in (body, old)]     # 12 cm, and 13.2 made for a body of 14.4
+assert abs(wide[1] / wide[0] - (13.2 - 2.4) / 12) < 0.03, wide
+before = dt._mesh_positions(old, C)
+rig.pose.bones["spine1"].rotation_euler.x += 0.3
+C.view_layer.update()
+assert dt._moved(before, dt._mesh_positions(old, C)) > 0
+rig.pose.bones["spine1"].rotation_euler.x -= 0.3
+bpy.data.objects.remove(old)
 
 
 def look(ob):

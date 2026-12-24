@@ -173,12 +173,17 @@ def find_rig(context, name=""):
     return rigs[0] if rigs else None
 
 
-def _figure_file(ob):
-    """The .dsf in the DAZ library an imported object comes from, or ""."""
+def _daz_file(ob):
+    """The .dsf in the DAZ library an imported object comes from, as the library writes it, or ""."""
     try:
-        return sys.modules[diffeo().__name__ + ".utils"].dazRna(ob).DazUrl.split("#")[0].lower()
+        return sys.modules[diffeo().__name__ + ".utils"].dazRna(ob).DazUrl.split("#")[0]
     except (AttributeError, KeyError):
         return ""
+
+
+def _figure_file(ob):
+    """The same in lower case, to compare."""
+    return _daz_file(ob).lower()
 
 
 def main_mesh(rig):
@@ -674,6 +679,7 @@ def apply_mod(mod, context, rig=None, value=None):
         except (TransferError, RuntimeError, ReferenceError) as e:
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
                     "detail": detail}
+        _activate(context, rig)                  # also when it isn't worn: the next item is for the character
         detail.update(worn)
         detail["objects"] = worn["meshes"] or detail["objects"]
         return {"ok": worn["worn"], "message": worn["message"], "detail": detail}
@@ -780,6 +786,187 @@ def _fit_to_shape(rig, body, meshes, solid=""):
     return True
 
 
+def _made_for(meshes):
+    """(the figure the clothing was made for, as its own file says it: "Genesis8Female" and the like, or "";
+    the names of the meshes that are hair)"""
+    found, hair = "", set()
+    for ob in meshes:
+        try:
+            file = _library_file(_daz_file(ob))
+            for node in (_read_duf(file).get("node_library") or ())[:1] if file else ():
+                about = node.get("presentation") or {}
+                base = about.get("preferred_base") or ""                     # /Genesis 8/Female
+                found = found or base.replace("/", "").replace(" ", "")
+                if "/hair" in (about.get("type") or "").lower():
+                    hair.add(ob.name)
+        except (OSError, EOFError, ValueError, AttributeError, TypeError):
+            pass
+    return re.sub(r"^Genesis8\.1", "Genesis8", found), hair       # the same body in both
+
+
+def _clone_shape(rig, count, figure):
+    """The character's mesh in the shape of another figure, from the "clone" morphs DAZ Studio fits other figures'
+    clothing with. None when the library has none."""
+    import glob
+    was = _original_shape(rig, count)
+    home = os.path.dirname(_library_file(_daz_file(rig)))
+    if was is None or not home or not figure:
+        return None
+    utils = sys.modules[diffeo().__name__ + ".utils"]
+    for file in sorted(glob.glob(os.path.join(glob.escape(home), "Morphs", "*", "Clones", "Clone%s.dsf" % figure))):
+        try:
+            for m in _read_duf(file).get("modifier_library") or ():
+                moves = ((m.get("morph") or {}).get("deltas") or {}).get("values") or ()
+                if moves and (m["morph"].get("vertex_count") or count) == count:
+                    for i, *d in moves:
+                        was[i] = was[i] + utils.d2b(d)
+                    return was
+        except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError, IndexError):
+            continue
+    return None
+
+
+def _clone_pose(rig, figure):
+    """{bone of the other figure: matrix}: how DAZ Studio turns its joints before it fits its clothing (Genesis 8
+    stands with its legs further apart than Genesis 9)."""
+    from mathutils import Euler, Matrix, Vector
+    from math import radians
+    utils = sys.modules[diffeo().__name__ + ".utils"]
+    axes = [utils.d2b(v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
+    to_blender = Matrix(axes).transposed().to_4x4()
+    file = os.path.join(os.path.dirname(_library_file(_daz_file(rig))), "Tools", "Clones", "Clone%s.dsj" % figure)
+    turned = {}
+    try:
+        for n in _read_duf(file).get("nodes") or ():        # parents come first
+            way = Euler([radians(x) for x in n["orientation"]]).to_matrix().to_4x4()
+            turn = way @ Euler([radians(x) for x in n["rotation"]]).to_matrix().to_4x4() @ way.inverted()
+            center = Matrix.Translation(Vector(n["center_point"]))
+            turned[n["id"]] = turned.get(n.get("parent"), Matrix()) @ \
+                Matrix.Translation(Vector(n["translation"])) @ center @ turn @ center.inverted()
+    except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+    back = to_blender.inverted()
+    return {b: to_blender @ m @ back for b, m in turned.items()}
+
+
+def _turn_joints(ob, own, base, turned):
+    """The points ``base`` of a piece of clothing with its bones turned; its own extra bones follow their parent."""
+    import numpy as np
+    points = np.array([[*v, 1] for v in base])
+    total, moved = np.zeros(len(base)), np.zeros((len(base), 3))
+    ways = []
+    for g in ob.vertex_groups:
+        bone = own.data.bones.get(g.name)
+        if bone is None:                                    # a selection, not a bone
+            ways.append(None)
+            continue
+        while bone is not None and bone.name not in turned:
+            bone = bone.parent
+        ways.append(points @ np.array(turned[bone.name]).T[:, :3] if bone is not None else points[:, :3])
+    for v in ob.data.vertices:
+        for g in (g for g in v.groups if ways[g.group] is not None):
+            total[v.index] += g.weight
+            moved[v.index] += g.weight * ways[g.group][v.index]
+    held = total > 1e-6
+    moved[held] /= total[held][:, None]
+    moved[~held] = points[~held][:, :3]
+    return [type(base[0])(m) for m in moved]
+
+
+def _smooth(values, edges, loose, rounds):
+    """Evens out ``values`` (one row for each vertex) along the edges, the more the looser the cloth hangs there."""
+    import numpy as np
+    if not len(edges):
+        return values
+    count = np.bincount(edges.ravel(), minlength=len(values))[:, None]
+    loose = np.where(count > 0, loose[:, None], 0).astype(values.dtype)
+    for _ in range(rounds):
+        total = np.stack([np.bincount(edges[:, 0], c[edges[:, 1]], len(values)) +
+                          np.bincount(edges[:, 1], c[edges[:, 0]], len(values)) for c in values.T], axis=1)
+        values = values + loose * (total / np.maximum(count, 1) - values)
+    return values
+
+
+def _refit(context, rig, body, rigs, meshes):
+    """Clothing of another figure (Genesis 8) on this character (Genesis 9), the way DAZ Studio does it: the figure has
+    a shape in which its body is the other figure's. What a clothing vertex is nearest to there moves it to the
+    character's own shape and gives it its bones. Returns False when the figure has no such shape."""
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+    from mathutils.interpolate import poly_3d_calc
+    keys = body.data.shape_keys
+    now = [v.co.copy() for v in (keys.reference_key.data if keys else body.data.vertices)]
+    figure, hair = _made_for(meshes)
+    was = _clone_shape(rig, len(now), figure)
+    if was is None:
+        return False
+    turned = _clone_pose(rig, figure)
+    tris = []
+    for p in body.data.polygons:
+        v = p.vertices
+        tris += [(v[0], v[i], v[i + 1]) for i in range(1, len(v) - 1)]
+    tree = BVHTree.FromPolygons(was, tris, all_triangles=True)
+    shift = np.array([b - a for a, b in zip(was, now)], dtype=np.float32)
+    bones = [g.name for g in body.vertex_groups]
+    skin = np.zeros((len(now), len(bones)), dtype=np.float32)
+    for v in body.data.vertices:
+        for g in v.groups:
+            skin[v.index, g.group] = g.weight if bones[g.group] in rig.data.bones else 0
+    head = np.array([b.lower().startswith(("head", "neck")) for b in bones])
+    near = 0.02 * max(v.length for v in was)                 # about 3 cm: further away the cloth hangs loose
+    for ob in meshes:
+        own = next((r for r in rigs if ob in r.children_recursive), None)
+        ob.data.transform((own.matrix_world.inverted() if own else rig.matrix_world.inverted()) @ ob.matrix_world,
+                          shape_keys=True)
+        okeys = ob.data.shape_keys
+        base = [v.co.copy() for v in (okeys.reference_key.data if okeys else ob.data.vertices)]
+        posed = _turn_joints(ob, own, base, turned) if own and turned and base else base
+        corner, part, far = np.zeros((len(base), 3), int), np.zeros((len(base), 3), np.float32), np.zeros(len(base))
+        for i, co in enumerate(posed):
+            at, _normal, tri, far[i] = tree.find_nearest(co)
+            corner[i] = tris[tri]
+            part[i] = poly_3d_calc([was[k] for k in tris[tri]], at)
+        edges = np.array([e.vertices[:] for e in ob.data.edges], dtype=int).reshape(-1, 2)
+        spots = np.array([v[:] for v in base], dtype=np.float32).reshape(-1, 3)
+        steps = np.linalg.norm(spots[edges[:, 0]] - spots[edges[:, 1]], axis=1)
+        long = np.bincount(edges.ravel(), np.repeat(steps, 2), len(base)) / np.maximum(np.bincount(edges.ravel(), minlength=len(base)), 1)
+        # evens out over a few centimeters, not over a number of edges: a belt can have very long ones
+        loose = np.clip(far / near, 0.05, 1) * np.clip(((near + far) / np.maximum(long, 1e-6)) ** 2 / 30, 0, 1)
+        move = _smooth((shift[corner] * part[:, :, None]).sum(1), edges, loose, 30)
+        move += np.array([v[:] for v in posed], dtype=np.float32).reshape(-1, 3) - spots
+        used = np.flatnonzero(skin[corner].any((0, 1)))
+        weight = _smooth((skin[:, used][corner] * part[:, :, None]).sum(1), edges, loose, 20)
+        for block in (okeys.key_blocks if okeys else ()):
+            for v, m in zip(block.data, move):
+                v.co = v.co + type(v.co)(m)
+        for v, co, m in zip(ob.data.vertices, base, move):
+            v.co = co + type(co)(m)
+        ob.vertex_groups.clear()
+        if ob.name in hair and head[used].any():            # long hair on the shoulders must not follow the arms
+            weight[:, ~head[used]] = 0
+            top = next((i for i, b in enumerate(used) if bones[b].lower() == "head"), int(np.flatnonzero(head[used])[0]))
+            weight[weight.sum(1) < 0.01, top] = 1
+        weight[weight < 0.01] = 0
+        weight /= np.maximum(weight.sum(1), 1e-6)[:, None]
+        for b in np.flatnonzero(weight.any(0)):
+            group = ob.vertex_groups.new(name=bones[used[b]])
+            for i in np.flatnonzero(weight[:, b]):
+                group.add([int(i)], float(weight[i, b]), "REPLACE")
+        ob.parent, ob.parent_type = rig, "OBJECT"
+        ob.matrix_parent_inverse.identity()
+        ob.matrix_basis.identity()
+        mods = [m for m in ob.modifiers if m.type == "ARMATURE"]
+        for m in mods or [ob.modifiers.new("Armature", "ARMATURE")]:
+            m.object = rig
+        if not mods:
+            ob.modifiers.move(len(ob.modifiers) - 1, 0)
+        ob.data.update()
+    for r in rigs:
+        bpy.data.objects.remove(r)
+    context.view_layer.update()
+    return True
+
+
 def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -790,12 +977,15 @@ def wear(context, rig, new, fit=True):
     rigs = [o for o in new if o.type == "ARMATURE"]
     meshes = [o for o in new if o.type == "MESH"]
     names = [o.name for o in meshes]
-    have = set(rig.data.bones.keys())
+    have, refitted = set(rig.data.bones.keys()), False
     for r in rigs:
         own = set(r.data.bones.keys())
         same = len(own & have)
         # made for another figure (Genesis 8 clothing, Genesis 9 character): only a few names agree
         if own and same < 20 and same * 2 < len(own):
+            refitted = body is not None and _refit(context, rig, body, rigs, meshes)
+            if refitted:
+                break
             return {"worn": False, "meshes": names, "keys": 0, "message":
                     "Imported, but not put on %s: it is made for another figure (%d of its %d bones match). Fit it "
                     "to this figure in DAZ Studio and send the scene." % (rig.name, same, len(own))}
@@ -804,11 +994,11 @@ def wear(context, rig, new, fit=True):
                 "message": "Imported, but it has no bones, so it can't follow %s. Parent it to a bone by hand." % rig.name}
     # Merging works on every visible rig below the character: keep ones that were there out of it
     others = [o for o in rig.children_recursive if o.type == "ARMATURE" and o not in new and not o.hide_get()]
-    rig_names, keys, note = [o.name for o in rigs], 0, ""
+    rig_names, keys, note = [] if refitted else [o.name for o in rigs], 0, ""
     for o in others:
         o.hide_set(True)
     try:
-        for r in rigs:
+        for r in rigs if not refitted else ():
             if r.parent is None or r.parent not in new:
                 r.parent = rig
                 r.parent_type = "OBJECT"
@@ -817,7 +1007,7 @@ def wear(context, rig, new, fit=True):
         context.view_layer.update()
         shapes, fitted = _body_keys(body), None
         if body is not None:
-            fitted = _fit_to_shape(rig, body, meshes) if fit else False
+            fitted = _fit_to_shape(rig, body, meshes) if fit and not refitted else False
         if shapes:
             _activate(context, body)
             for o in meshes:
@@ -828,7 +1018,8 @@ def wear(context, rig, new, fit=True):
                 note = " Its shape doesn't follow the character's morphs: %s" % e
             keys = max([len(_body_keys(o)) for o in meshes] or [0])
         _activate(context, rig)
-        _run("merge_rigs")
+        if not refitted:
+            _run("merge_rigs")
         left = [n for n in rig_names if n in bpy.data.objects]      # merged rigs are gone
     finally:
         for o in others:
@@ -840,7 +1031,13 @@ def wear(context, rig, new, fit=True):
     context.view_layer.update()
     msg = "%s is on %s and follows its poses" % (names[0] if len(names) == 1 else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
-    if fitted:
+    if refitted:
+        low = min((v.co.z for o in meshes for v in o.data.vertices), default=0)
+        sole = min(v.co.z for v in body.data.vertices)
+        heels = low < sole - 0.01 * body.dimensions.z
+        note = " It is made for another figure and was fitted to this one.%s" % (
+            " Shoes with heels need their foot pose." if heels else "") + note
+    elif fitted:
         note = " It was fitted to the character's own body shape." + note
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
