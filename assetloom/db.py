@@ -1335,6 +1335,10 @@ class Index:
         for it, or (for such a preset) the item it was made for plus its siblings."""
         m = row.meta or {}
         ids: list[str] = []
+        if m.get("fits_path"):      # the item for this preset's own figure comes first
+            ids += [r[0] for r in self.conn.execute(
+                "SELECT id FROM assets WHERE library_id = ? AND dir = ? AND primary_path = ?",
+                (row.library_id, os.path.dirname(m["fits_path"]), m["fits_path"]))]
         for key, other in (("item_id", "fits_item"), ("fits_item", "item_id"), ("fits_item", "fits_item")):
             v = m.get(key)
             if v:

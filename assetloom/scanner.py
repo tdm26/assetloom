@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 9
+SCAN_REV = 10
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -519,24 +519,61 @@ def _is_daz_dir(d: str) -> bool:
     return bool(parts & ({"runtime", "data", "scripts"} | DAZ_ROOT_MARKERS))
 
 
+_FIGURE_WORDS = re.compile(r"\b(?:for\s+)?(?:genesis\s*\d(?:\.\d)?|gf?\d(?:\.\d)?)(?:\s*(?:fe)?males?\b|[fm]\b|\b)", re.I)
+
+
+def _figure_key(meta: dict) -> tuple[str, str]:
+    """('8', 'f') for "Genesis 8.1 Female": what fits 8 fits 8.1. ('', '') when no figure is known."""
+    m = re.match(r"genesis\s*(\d*)\S*\s*(f|m)?", str(meta.get("figure") or ""), re.I)
+    return (m.group(1) or "1", (m.group(2) or "").lower()) if m else ("", "")
+
+
+def _same_figure(a: tuple, b: tuple) -> bool:
+    return a[0] == b[0] and (a[1] == b[1] or not a[1] or not b[1])
+
+
+def _plain_name(name: str) -> str:
+    """The same for "Flat Sandals G8F" and "Flat Sandals for Genesis 9"."""
+    return re.sub(r"[\W_]+", "", _FIGURE_WORDS.sub(" ", name.replace("_", " "))).lower()
+
+
 def name_made_for(out: list) -> None:
     """Give each preset the name of the item it was made for (``fits_name``).
 
     Several files can carry the same item id (the item and presets saved with it).
     The item itself is the one that is not a preset; ties go to the shortest name,
-    so the answer is the same on every scan whatever order the folders came in."""
+    so the answer is the same on every scan whatever order the folders came in.
+
+    Makers sell one product for several figures and often write the Genesis 8 item in the product
+    file of the Genesis 9 materials too. Then the item of the same name for the preset's own figure
+    is meant; ``fits_path`` says where it is."""
+    from .bases import NOT_LOADERS
     item_names: dict[str, tuple] = {}
+    twins: dict[tuple, list] = {}
     for a in out:
         iid = a.meta.get("item_id")
         if iid:
             rank = (str(a.meta.get("content_type", "")).lower().startswith("preset"),
                     len(a.name), a.name.lower(), a.primary.lower())
             if iid not in item_names or rank < item_names[iid][0]:
-                item_names[iid] = (rank, a.name, a.primary)
+                item_names[iid] = (rank, a)
+        if a.type == "daz" and a.meta.get("product") and a.subtype not in NOT_LOADERS and _figure_key(a.meta)[0]:
+            twins.setdefault((a.meta["product"], _plain_name(a.name)), []).append(a)
     for a in out:
+        a.meta.pop("fits_path", None)
         fits = a.meta.get("fits_item")
-        if fits in item_names and item_names[fits][2] != a.primary:
-            a.meta["fits_name"] = item_names[fits][1]
+        if fits not in item_names:
+            continue
+        item = item_names[fits][1]
+        mine, its = _figure_key(a.meta), _figure_key(item.meta)
+        if mine[0] and its[0] and not _same_figure(mine, its):
+            own = [t for t in twins.get((a.meta.get("product"), _plain_name(item.name)), ())
+                   if t is not a and t.subtype == item.subtype and _same_figure(mine, _figure_key(t.meta))]
+            if own:
+                item = min(own, key=lambda t: (len(t.name), t.name.lower(), t.primary.lower()))
+                a.meta["fits_path"] = item.primary
+        if item is not a and item.primary != a.primary:
+            a.meta["fits_name"] = item.name
 
 
 def _name_after_owner(out: list, root: str) -> None:

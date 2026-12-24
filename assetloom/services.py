@@ -120,7 +120,7 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
     from . import bases
     bases.ensure_tables(index)
     rows, extra = [], {}
-    wants, made = {}, {}        # preset row -> item it is for; item -> its row
+    wants, made = {}, {}        # preset row -> (path, id) of the item it is for; path or id -> its row
     from types import SimpleNamespace
     from .db import WORKS_WITH_SQL
     # only the columns the Browser needs: 250,000 full rows take 20 s, this takes 3
@@ -132,11 +132,12 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
            "CASE WHEN a.type IN ('daz','poser') THEN NULL ELSE json_extract(a.meta, '$.res_maps') END, "
            "COALESCE(json_extract(a.meta, '$.fits_name'), json_extract(a.meta, '$.fits_item')), "
            "u.favorite, u.rating, u.tags, json_extract(a.meta, '$.item_id'), "
-           "json_extract(a.meta, '$.fits_item') FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
+           "json_extract(a.meta, '$.fits_item'), json_extract(a.meta, '$.fits_path') "
+           "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
            "WHERE %s AND a.id NOT IN (SELECT asset_id FROM asset_copies) AND COALESCE(u.hidden, 0) = 0 "
            "ORDER BY a.name COLLATE NOCASE" % WORKS_WITH_SQL["daz"])
     for (aid, lib_id, typ, sub, name, adir, primary, preview, files, maps, fig, cat, prod, resm,
-         fits, fav, rating, tags, item_id, fits_item) in index.conn.execute(sql):
+         fits, fav, rating, tags, item_id, fits_item, fits_path) in index.conn.execute(sql):
         if typ not in types:
             continue
         r = SimpleNamespace(
@@ -181,16 +182,18 @@ def export_daz_index(index, path: str | None = None, thumb_dir: str | None = Non
         if fits:        # the one item a preset was made for: the Browser applies it there
             extra[str(len(rows))] = {"made_for": fits.rstrip("/").rsplit("/", 1)[-1]}
             if fits_item and typ == "daz" and sub in bases.VARIATIONS:
-                wants[len(rows)] = fits_item
-        elif item_id and typ == "daz" and sub not in bases.NOT_LOADERS and item_id not in made:
-            made[item_id] = (len(rows), aid)
+                wants[len(rows)] = (fits_path, fits_item)
+        if typ == "daz" and sub not in bases.NOT_LOADERS:
+            made[r.primary_path] = (len(rows), aid)
+            if item_id and not fits:
+                made.setdefault(item_id, (len(rows), aid))
         rows.append(row)
 
     # the Browser loads the item a preset was made for together with it
     named = set()
-    for i, item_id in wants.items():
-        if item_id in made:
-            at, base_id = made[item_id]
+    for i, (own, item_id) in wants.items():
+        if own in made or item_id in made:
+            at, base_id = made[own if own in made else item_id]
             extra[str(i)]["base"] = at
             if at not in named:
                 named.add(at)
