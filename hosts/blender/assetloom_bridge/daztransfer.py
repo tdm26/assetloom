@@ -536,6 +536,62 @@ def _apply_morphs(mod, context, rig, mesh, value):
             "detail": detail}
 
 
+# DAZ's own morphs that Diffeomorphic can load in one go, by what they are for. A figure takes
+# the ones made for its generation; the others are passed over.
+SLIDERS = {"FACE": ("useHead", "useUnits", "useVisemes", "useExpressions", "useFacs", "useFacsexpr"),
+           "JOINTS": ("useJcms", "useFlexions", "useMasculine", "useFeminine")}
+
+
+def _morphs_on(rig):
+    """(names of the character's sliders, names of its shape keys)"""
+    keys = set()
+    for ob in rig.children_recursive:
+        if ob.type == "MESH" and ob.data.shape_keys:
+            keys |= set(ob.data.shape_keys.key_blocks.keys())
+    return _rig_props(rig), keys
+
+
+def parked_roots(library):
+    """Morph packs that were parked for a faster DAZ Studio (assetloom/morphpacks.py) keep the
+    library's layout in a vault folder beside it: <vault>/<Figure>/Library_001/data/..."""
+    import glob
+    vault = os.path.join(os.path.dirname(os.path.normpath(library)), "SmartMorphLoader_Disabled")
+    return [os.path.dirname(d) for d in sorted(glob.glob(os.path.join(glob.escape(vault), "*", "Library_*", "data")))]
+
+
+def add_sliders(context, rig, what, dirs=()):
+    """Load the face sliders or the joint corrections of a character. ``dirs``: the DAZ libraries.
+    Parked morphs are read where they are. Returns how many morphs arrived."""
+    mesh = main_mesh(rig)
+    if mesh is None:
+        raise TransferError("%s has no body mesh." % rig.name)
+    mod = ensure_diffeo()
+    set_content_dirs(dirs)
+    usual = list(mod.get_global_setting("contentDirs") or [])
+    set_content_dirs([p for d in dirs for p in parked_roots(d)])
+
+    def look_again():                        # Diffeomorphic remembers the morph files it found before
+        try:
+            sys.modules[diffeo().__name__ + ".morphing"].MP.setupMorphPaths(True)
+        except (AttributeError, KeyError):
+            pass
+    look_again()
+    was, active = _morphs_on(rig), context.view_layer.objects.active
+    picked = [o for o in context.view_layer.objects if o.select_get()]
+    _activate(context, rig)
+    try:
+        _run("import_standard_morphs", ignoreHdMorphs=True, **{k: True for k in SLIDERS[what]})
+    finally:
+        mod.set_global_setting("contentDirs", usual)
+        look_again()
+        for o in context.view_layer.objects:
+            o.select_set(o in picked)
+        context.view_layer.objects.active = active
+    _refresh_drivers(rig, rig.data, *[o.data.shape_keys for o in rig.children_recursive
+                                      if o.type == "MESH" and o.data.shape_keys])
+    return max(len(now - before) for now, before in zip(_morphs_on(rig), was))    # a morph can be both
+
+
 def _apply_pose(mod, context, rig, mesh):
     path = mod["path"]
     _activate(context, rig)

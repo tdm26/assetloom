@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 6, 0),
+    "version": (0, 8, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -32,6 +32,7 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
 
 from . import core
 from . import daztransfer
+from . import lighten
 from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
                    _material_has_images)
 
@@ -279,6 +280,16 @@ class Library:
         except Exception as exc:
             self.libs, self.error = [], str(exc)
         return self.libs
+
+    def daz_roots(self):
+        """The library folders that hold DAZ content."""
+        try:
+            c = self._conn()
+            paths = [r["path"] for r in c.execute("SELECT path FROM libraries")]
+            c.close()
+        except (OSError, sqlite3.Error):
+            return []
+        return [p for p in paths if os.path.isdir(os.path.join(p, "data"))]
 
     def search(self, text, kind, lib, favorites):
         self.error = ""
@@ -549,8 +560,62 @@ class ASSETLOOM_OT_open_queue(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ASSETLOOM_OT_daz_sliders(bpy.types.Operator):
+    """Load DAZ's own morphs for the selected character. Can take a minute"""
+    bl_idname = "assetloom.daz_sliders"
+    bl_label = "Load DAZ Sliders"
+    bl_options = {"REGISTER", "UNDO"}
+    what: EnumProperty(items=[("FACE", "Face Sliders", "Expressions, mouth shapes and eyes"),
+                              ("JOINTS", "Joint Corrections", "Elbows, knees and shoulders keep their shape in poses")])
+
+    @classmethod
+    def description(cls, context, properties):
+        return ("Load the sliders for expressions, mouth shapes and eyes" if properties.what == "FACE" else
+                "Load the corrections that keep elbows, knees and shoulders in shape when posed") + \
+            ". Can take a minute"
+
+    def execute(self, context):
+        rig = daztransfer.find_rig(context)
+        name = "face sliders" if self.what == "FACE" else "joint corrections"
+        if rig is None or rig.type != "ARMATURE":
+            self.report({"ERROR"}, "Select a DAZ character first")
+            return {"CANCELLED"}
+        context.window_manager.progress_begin(0, 1)
+        try:
+            n = daztransfer.add_sliders(context, rig, self.what, LIB.daz_roots())
+        except daztransfer.TransferError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        finally:
+            context.window_manager.progress_end()
+        if not n:
+            self.report({"WARNING"}, "No new %s for %s: it has them already, or DAZ's morph files for this "
+                                     "figure are not in your libraries" % (name, rig.name))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "%s: %d %s loaded" % (rig.name, n, name))
+        return {"FINISHED"}
+
+
 # ------------------------------------------------------------------ UI
 PAGE_SIZE = 8
+
+
+class ASSETLOOM_PT_character(bpy.types.Panel):
+    bl_label = "DAZ Character"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AssetLoom"
+
+    @classmethod
+    def poll(cls, context):
+        return hasattr(bpy.types, "DAZ_OT_import_standard_morphs") and daztransfer.find_rig(context) is not None
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text=daztransfer.find_rig(context).name, icon="ARMATURE_DATA")
+        col.operator("assetloom.daz_sliders", text="Load Face Sliders").what = "FACE"
+        col.operator("assetloom.daz_sliders", text="Load Joint Corrections").what = "JOINTS"
+        col.label(text="Sliders show in the DAZ Runtime tab")
 
 
 class ASSETLOOM_PT_browser(bpy.types.Panel):
@@ -682,7 +747,8 @@ class AssetLoomPreferences(bpy.types.AddonPreferences):
 
 CLASSES = (AssetLoomPreferences, ASSETLOOM_OT_drop, ASSETLOOM_FH_drop, ASSETLOOM_OT_apply,
            ASSETLOOM_OT_refresh, ASSETLOOM_OT_page, ASSETLOOM_OT_process,
-           ASSETLOOM_OT_open_queue, ASSETLOOM_PT_browser, ASSETLOOM_PT_status)
+           ASSETLOOM_OT_open_queue, ASSETLOOM_OT_daz_sliders, ASSETLOOM_PT_browser,
+           ASSETLOOM_PT_character) + lighten.CLASSES + (ASSETLOOM_PT_status,)
 
 
 def _first_refresh():
