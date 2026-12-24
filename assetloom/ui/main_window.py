@@ -2623,6 +2623,13 @@ class MainWindow(QMainWindow):
         self.done_label.linkActivated.connect(self._show_completed)
         self.done_label.hide()
         self.statusBar().addPermanentWidget(self.done_label)
+        self.fix_label = QLabel("")
+        self.fix_label.setStyleSheet("padding:0 8px")
+        self.fix_label.setToolTip("The files they miss are on your drive, in a folder where DAZ Studio does not look.\n"
+                                  "Click to copy them to the right folder. AssetLoom asks first.")
+        self.fix_label.linkActivated.connect(self._fix_clicked)
+        self.fix_label.hide()
+        self.statusBar().addPermanentWidget(self.fix_label)
         self.sent_label = QLabel(textFormat=Qt.RichText, visible=False)      # what became of a "Send to ..."
         self.sent_label.linkActivated.connect(self._show_arrivals)
         self.statusBar().addPermanentWidget(self.sent_label)
@@ -2915,12 +2922,12 @@ class MainWindow(QMainWindow):
             ([("all stores", missing.search_all_url(st, lead["name"], lead.get("vendor", "")))] if st else [])
 
     # ---- files in the wrong folder
-    def put_in_place(self, found: dict):
-        """Copy files that are in the wrong library folder to where DAZ Studio looks."""
+    def put_in_place(self, found: dict) -> bool:
+        """Copy files that are in the wrong library folder to where DAZ Studio looks. False when that did not start."""
         w = getattr(self, "place_worker", None)
         if w is not None and w.isRunning():
             self.statusBar().showMessage("Files are being put in place already", 4000)
-            return
+            return False
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             pairs = placing.plan(found, self.daz_library_roots())
@@ -2930,20 +2937,21 @@ class MainWindow(QMainWindow):
         if not pairs:
             QMessageBox.information(self, APP_NAME, "These files are in place already, or no longer where they were. "
                                                     "Use Check again.")
-            return
+            return False
         ex = "\n".join("%s\n   to  %s" % x for x in pairs[:3])
         if QMessageBox.question(
                 self, APP_NAME, "Copy %s file%s (%.1f MB) to the folder where DAZ Studio looks?\n\n%s%s\n\n"
                 "Nothing is moved, replaced or deleted. Tools > Undo the last install takes it back."
                 % (_n(len(pairs)), "" if len(pairs) == 1 else "s", size / 1e6, ex,
                    "\n..." if len(pairs) > 3 else "")) != QMessageBox.Yes:
-            return
+            return False
         self.place_worker = w = PlaceWorker(pairs)
         w.progress.connect(lambda i, n: self.statusBar().showMessage(
             "Putting files in place: %s of %s" % (_n(i), _n(n))))
         w.finished.connect(self._placed)
         applog.log("placing: copying %d files" % len(pairs))
         w.start()
+        return True
 
     def _placed(self):
         n, errors = self.place_worker.result
@@ -3290,6 +3298,7 @@ class MainWindow(QMainWindow):
             "looked again at %d flagged items" % len(w.todo), len(self.model.missing_ids)))
         self._missing_status_done()
         self._report_completed()
+        self._report_fixable()
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
         if not w.arrived:
             self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
@@ -3320,6 +3329,22 @@ class MainWindow(QMainWindow):
         if self.missing_combo.currentData():         # they don't belong in this list any more
             self.refresh()
         self._reopen_wanted()
+
+    def _report_fixable(self):
+        """Say when items only miss files that are on the drive in the wrong folder. Once turned down, only when
+        there are more of them than then."""
+        n, _files = missing.fixable(self.index)
+        self.fix_label.setVisible(n > self.settings.get("fixable_seen", 0))
+        self.fix_label.setText('<a style="color:#e0a040" href="fix">%s item%s can be fixed without a download</a>' % (
+            _n(n), "" if n == 1 else "s"))
+        if n < self.settings.get("fixable_seen", 0):
+            self.settings["fixable_seen"] = n
+
+    def _fix_clicked(self, _href=""):
+        n, files = missing.fixable(self.index)
+        self.fix_label.hide()
+        self.settings["fixable_seen"] = 0 if n and self.put_in_place(files) else n
+        config.save(self.settings)
 
     def _show_completed(self, _href=""):
         self.done_label.hide()
