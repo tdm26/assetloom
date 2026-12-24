@@ -487,6 +487,7 @@ def _import_complete(path, context, dirs, joints):
     shape is in a parked morph pack gets it too. Props and figures without all that stay as they are."""
     n, note, done, failed = 0, "", 0, []
     shape = ""
+    had = {o.name for o in bpy.data.objects if o.type == "CAMERA"}
     with parked_too(dirs):
         r = import_figure(path, context)
         if r["rig"] is not None:
@@ -507,7 +508,21 @@ def _import_complete(path, context, dirs, joints):
             print("AssetLoom: no joint corrections for %s: %s" % (rig.name, e))
     if r["rig"] is not None:
         set_size(context, r)
-    return r["message"] + note + shape + (", with joint corrections" if n else "")
+    return r["message"] + note + shape + (", with joint corrections" if n else "") + _look_through(path, context, had)
+
+
+def _look_through(path, context, had):
+    """A camera sent from DAZ becomes the scene's camera; one that comes with a set only when there is none."""
+    scene = context.scene
+    new = [o for o in scene.objects if o.type == "CAMERA" and o.name not in had]
+    try:
+        alone = (_read_duf(path).get("asset_info") or {}).get("type", "").lower() == "preset_camera"
+    except (OSError, EOFError, ValueError, AttributeError):
+        alone = False
+    if not new or (scene.camera is not None and not alone):
+        return ""
+    scene.camera = new[0]
+    return ". %s is the scene's camera now: press 0 on the number pad to look through it" % new[0].name
 
 
 def _data_file(url):
@@ -813,8 +828,8 @@ def _apply_morphs(mod, context, rig, mesh, value):
         moved = sum(_moved(b, _mesh_positions(o, context)) for b, o in zip(before, all_of))
         ok = moved > 0
         return {"ok": ok, "message": _with_dials("Applied; %d vertices changed." % moved, dials) if ok else
-                "Loaded, but nothing changed: the morphs it sets are not in your DAZ library, or it is for something "
-                "that isn't in the scene.", "detail": {"moved": moved}}
+                "Loaded, but nothing changed." + (_other_figure(path, rig) or " The morphs it sets are not in your DAZ "
+                "library, or it is for something that isn't in the scene."), "detail": {"moved": moved}}
     _activate(context, mesh or rig)
     props_before = _rig_props(rig)
     keys_before = set(mesh.data.shape_keys.key_blocks.keys()) if mesh and mesh.data.shape_keys else set()
@@ -1011,6 +1026,10 @@ def _daz_props(ob):
     return mod.dazRna(ob) if hasattr(mod, "dazRna") else ob
 
 
+def _other_figure(path, rig):
+    return _beside("dazpose").other_figure(path, getattr(_daz_props(rig), "DazMesh", ""))
+
+
 def pose_conversion(path, rig):
     """Options for import_pose when a pose is made for another figure than the character in the scene.
     Diffeomorphic finds that out by itself for the whole body only: a hand, an arm or a leg stays still."""
@@ -1067,7 +1086,7 @@ def _apply_pose(mod, context, rig, mesh):
     ok = bool(bones) or moved > 0
     return {"ok": ok, "message": _with_dials(
             ("Posed %d bones%s.%s" % (len(bones), frames, _turned(turned))) if bones else
-            ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved."), dials),
+            ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved." + _other_figure(path, rig)), dials),
             "detail": {"bones": bones[:50], "moved": moved}}
 
 
