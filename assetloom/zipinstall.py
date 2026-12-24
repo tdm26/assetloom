@@ -1082,13 +1082,18 @@ def keep_copy(path: str, folder: str, progress=lambda f: None, cancelled=lambda:
         return "it could not be copied to %s (%s)" % (folder, why)
 
 
+def in_folder(path: str, folder: str) -> bool:
+    here, top = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return here.startswith(top.rstrip("\\/") + os.sep)
+
+
 def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
     """Move an installed download out of the downloads folder, to the Recycle Bin. Returns '' or why
     it stays. A file from anywhere else is never touched.
     ``copy``: called with the path first; it stays when that says why there is no copy of it."""
     from . import fileops
-    here, top = os.path.realpath(path), os.path.realpath(folder)
-    if not os.path.normcase(here).startswith(os.path.normcase(top.rstrip("\\/")) + os.sep):
+    here = os.path.realpath(path)
+    if not in_folder(path, folder):
         return "it is not in your downloads folder"
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
-from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, saved, sceneindex, sceneuse, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -74,7 +74,8 @@ class InstallDialog(_Window):
     STATE = {zipinstall.NEW: ("Not installed", None), zipinstall.INSTALLED: ("Installed", GOOD),
              zipinstall.PARTLY: ("Partly installed", WARN), zipinstall.CHANGED: ("Another version is installed", WARN)}
 
-    def __init__(self, win, paths=(), roots=None, look=True):
+    def __init__(self, win, paths=(), roots=None, look=True, ready=False):
+        """``ready``: the paths were chosen already, so they are ticked and not unpacked to look at them."""
         super().__init__(win, "Install downloads", 1100, 680)
         self.roots = roots if roots is not None else win.install_libraries()
         self.wanted = win.missing_file_paths()
@@ -206,8 +207,9 @@ class InstallDialog(_Window):
         self._fill_history()
         self._count()
         self._show_folder()
+        self._ready = {os.path.normcase(p) for p in paths} if ready else set()
         if paths:
-            self.load(list(paths))
+            self.load(list(paths), look=not ready)
         elif look:
             self.look()
 
@@ -397,7 +399,7 @@ class InstallDialog(_Window):
             if color is not None:
                 it.setForeground(1, color)
             if p.kind != "bad" and not p.removed:
-                on = id(p) in ticked if id(p) in shown else (
+                on = id(p) in ticked if id(p) in shown else os.path.normcase(p.path) in self._ready or (
                     p.status == zipinstall.NEW and (p.kind != "packed" or p.entries) and len(self.packages) <= 10)
                 it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
             self.tree.addTopLevelItem(it)
@@ -511,7 +513,7 @@ class InstallDialog(_Window):
                                              cancelled=lambda: task.stop)
                     done.append((p, rec))
                     p.broken = rec["broken"]
-                    if tidy:
+                    if tidy and zipinstall.in_folder(p.path, folder):     # one from the server stays there
                         task.sig.item.emit((i, len(todo), p, "Checking..."))
                         zipinstall.forget(p)
 
@@ -980,6 +982,159 @@ class OwnedDialog(_Window):
         name = it.data(0, Qt.UserRole)
         if name:
             self.win.search.setText('product:"%s"' % name.replace('"', ""))
+
+
+# ------------------------------------------------------------------ missing files in downloads the user keeps
+def _wanted_names() -> list[str]:
+    index = Index(config.DB_PATH)
+    try:
+        return [e.get("full") or e["name"] for e in missing.wanted_products(index) if e["name"]]
+    finally:
+        index.conn.close()
+
+
+class SavedDialog(_Window):
+    def __init__(self, win):
+        super().__init__(win, "Look in my saved downloads", 980, 640)
+        lay = QVBoxLayout(self)
+        lab = QLabel("AssetLoom looks through the zip, rar and 7z files you keep, for example on your server, and lists "
+                     "the ones that have files your library is missing. It only reads them.")
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        row = QHBoxLayout()
+        self.where = QLabel()
+        self.where.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.where.setWordWrap(True)
+        row.addWidget(self.where, 1)
+        self.b_add = QPushButton("Add folder...")
+        self.b_add.clicked.connect(self.add_folder)
+        self.b_change = QPushButton("Choose another...")
+        self.b_change.clicked.connect(lambda: self.add_folder(True))
+        self.b_again = QPushButton("Look again")
+        self.b_again.clicked.connect(self.look)
+        for b in (self.b_add, self.b_change, self.b_again):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Download", "What it has", "Size", "Folder"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for i, w in ((1, 260), (2, 80), (3, 220)):
+            self.tree.setColumnWidth(i, w)
+        self.tree.itemChanged.connect(lambda *_a: self._count())
+        lay.addWidget(self.tree, 1)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        lay.addWidget(self.bar)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.b_go = QPushButton("Install")
+        self.b_go.clicked.connect(self.install)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for b in (self.b_go, close):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self._show_folders()
+        self.look()
+
+    def _show_folders(self):
+        dirs = saved.folders(self.win.settings)
+        self.where.setText("Looking in: " + ", ".join(dirs) if dirs else "Choose the folder you keep your downloads in.")
+
+    def add_folder(self, instead=False):
+        dirs = saved.folders(self.win.settings)
+        d = QFileDialog.getExistingDirectory(self, "Folder with saved downloads", dirs[0] if dirs else "")
+        if not d:
+            return
+        d = os.path.normpath(d)
+        self.win.settings["saved_dirs"] = [d] if instead else list(dict.fromkeys([*dirs, d]))
+        config.save(self.win.settings)
+        self._show_folders()
+        self.look()
+
+    def look(self):
+        """Read what is new in the folders, then list what helps."""
+        dirs = saved.folders(self.win.settings)
+        self._count()
+        if self.busy() or not dirs:
+            return
+        self._list(dirs)
+
+    def _list(self, dirs, scan=True):
+        wanted = self.win.missing_file_paths()
+
+        def work(task):
+            conn = saved.open_db()
+            try:
+                got = saved.scan(conn, dirs, lambda i, n: task.sig.progress.emit(i, n), lambda: task.stop) if scan else {}
+                return got, saved.with_files(conn, wanted), saved.with_names(conn, _wanted_names()), len(wanted)
+            finally:
+                conn.close()
+        self.info.setText("Looking through your downloads. The first time can take a while; you can close this window, "
+                          "and it goes on from there the next time.")
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        for b in (self.b_add, self.b_change, self.b_again, self.b_go):
+            b.setEnabled(False)
+        self.run(work, self._done, self._progress)
+
+    def _progress(self, i, n):
+        self.bar.setRange(0, n)
+        self.bar.setValue(i)
+        self.info.setText("Looking through your downloads: %s of %s new ones read." % (
+            "{:,}".format(i), "{:,}".format(n)))
+
+    def _done(self, res):
+        self.bar.hide()
+        for b in (self.b_add, self.b_change, self.b_again):
+            b.setEnabled(True)
+        if isinstance(res, Exception):
+            self.info.setText("Could not look through them: %s" % res)
+            return
+        got, found, maybe, n = res
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        sure = {p for p, _n, _s in found}
+        rows = [(p, "Has %s" % plural(k, "missing file"), s, True) for p, k, s in found] + [
+            (p, "May hold %s (packed inside)" % name, s, False) for p, name, s in maybe if p not in sure]
+        for p, text, size, on in rows:
+            it = QTreeWidgetItem([os.path.basename(p), text, size_text(size), os.path.dirname(p)])
+            it.setData(0, Qt.UserRole, p)
+            it.setToolTip(0, p)
+            it.setToolTip(1, text)
+            it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+            self.tree.addTopLevelItem(it)
+        self.tree.blockSignals(False)
+        have = sum(k for _p, k, _s in found)
+        text = "%s %s %s of your %s missing files." % (
+            plural(len(found), "download"), "has" if len(found) == 1 else "have", "{:,}".format(have), "{:,}".format(n)) \
+            if found else "None of your %s missing files are in the downloads read so far." % "{:,}".format(n)
+        if got.get("away"):
+            text += " This folder can't be reached now: %s." % ", ".join(got["away"])
+        self.info.setText(text)
+        self._count()
+
+    def _ticked(self):
+        rows = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        return [it.data(0, Qt.UserRole) for it in rows if it.checkState(0) == Qt.Checked]
+
+    def _count(self):
+        n = len(self._ticked())
+        self.b_go.setText("Install %s..." % plural(n, "download") if n else "Install")
+        self.b_go.setEnabled(bool(n) and not self.busy())
+
+    def install(self):
+        self.win.install_zips(self._ticked(), ready=True)
+        self._list(saved.folders(self.win.settings), scan=False)
+
+    def closeEvent(self, e):
+        if self.task:
+            self.task.stop = True
+        super().closeEvent(e)
 
 
 # ------------------------------------------------------------------ a missing product that is no longer sold
