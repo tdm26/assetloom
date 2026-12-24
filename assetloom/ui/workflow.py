@@ -7,12 +7,13 @@ import os
 import re
 import time
 
-from PySide6.QtCore import Qt, QThreadPool, QUrl
+from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, sceneindex, sceneuse, zipinstall
 from ..db import Index
@@ -33,6 +34,9 @@ def plural(n: int, one: str, many: str = "") -> str:
     return "%s %s" % ("{:,}".format(n), one if n == 1 else (many or one + "s"))
 
 
+_RUNNING: dict = {}          # background jobs of the windows here
+
+
 class _Window(QDialog):
     """A dialog with at most one background job; closing it stops the job."""
 
@@ -44,16 +48,20 @@ class _Window(QDialog):
         self.task = None
 
     def run(self, work, done, progress=None, item=None):
-        t = self.task = _Task(work)
+        # ``finished`` must not name the task: the two would keep each other, and this window, alive for good
+        mark, t = object(), _Task(work)
+        self.task = _RUNNING[mark] = t
         if item:
             t.sig.item.connect(item)
         if progress:
             t.sig.progress.connect(progress)
 
         def finished(res):
-            if self.task is t:
+            if self.task is _RUNNING.get(mark):
                 self.task = None
-            done(res)
+            QTimer.singleShot(2000, lambda: _RUNNING.pop(mark, None))     # its thread is done with it by then
+            if isValid(self):
+                done(res)
         t.sig.done.connect(finished)
         QThreadPool.globalInstance().start(t)
 

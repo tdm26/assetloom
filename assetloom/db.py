@@ -946,6 +946,9 @@ class Index:
     def warm_counts(self) -> None:
         """Work out everything the sidebar shows, for both settings of "hide copies".
         Called by the scan in its own thread so the window never waits for it."""
+        with self.conn:      # these hold all that the two orders need; without them every row is read from the drive
+            self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_newest ON assets(mtime DESC, id)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_bysize ON assets(size DESC, id)")
         keep = self.hide_copies
         try:
             for hide in (not keep, keep):

@@ -1002,7 +1002,7 @@ class AssetModel(QAbstractListModel):
             return card_subtitle(r)
         return None
 
-    ICON_CACHE = 3000
+    ICON_CACHE = 1500        # about 400 MB; a picture that is needed again is read from the thumbnail folder
 
     def picture(self, r) -> QIcon:
         """An item's picture for a list next to the grid. Without one yet: the blank one, and signals.done

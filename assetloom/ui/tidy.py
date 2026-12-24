@@ -8,7 +8,8 @@ import gc
 import sys
 import time
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QThread, QTimer
+from PySide6.QtWidgets import QApplication, QDialog
 
 from .. import applog
 
@@ -41,12 +42,27 @@ def in_use(active: bool, away: float = 60) -> bool:
     return active and (quiet is None or quiet < away)
 
 
+def _working(dlg) -> bool:
+    busy = getattr(dlg, "busy", None)
+    return bool(callable(busy) and busy()) or any(
+        v.isRunning() if isinstance(v, QThread) else getattr(v, "running", False) is True for v in vars(dlg).values())
+
+
+def closed_windows(win) -> list:
+    """The windows opened from ``win`` that were closed and will not be shown again. Qt keeps them, with all they
+    list, for as long as ``win`` lives. One that ``win`` holds on to (an attribute) is opened again later."""
+    held = [v for v in vars(win).values() if isinstance(v, QDialog)]
+    return [d for d in win.findChildren(QDialog, options=Qt.FindDirectChildrenOnly)
+            if not d.isVisible() and not any(d is h for h in held) and not _working(d)]
+
+
 class Tidy(QObject):
     """Create it in the main thread and keep it for as long as the app runs. ``idle``: nobody uses the
     window. ``busy``: a scan runs; it makes millions of objects that are all in use, so a round waits."""
 
-    def __init__(self, parent=None, idle=lambda: True, busy=lambda: False):
+    def __init__(self, parent=None, idle=lambda: True, busy=lambda: False, window=None):
         super().__init__(parent)
+        self.window, self._closed = window, []
         self.idle, self.busy = idle, busy
         self.last = time.monotonic()
         gc.disable()
@@ -55,7 +71,20 @@ class Tidy(QObject):
         self.timer.timeout.connect(self.look)
         self.timer.start()
 
+    def drop_closed(self) -> int:
+        """Remove the windows that were closed at the last look too. Not while a window waits for an answer: the
+        code that opened it may still need another one."""
+        if self.window is None or QApplication.activeModalWidget() or QApplication.activePopupWidget():
+            return 0
+        now = closed_windows(self.window)
+        gone = [d for d in now if any(d is c for c in self._closed)]
+        self._closed = [d for d in now if not any(d is g for g in gone)]
+        for d in gone:
+            d.deleteLater()
+        return len(gone)
+
     def look(self) -> None:
+        self.drop_closed()
         if gc.isenabled():               # a library switched it on again
             gc.disable()
         waited = time.monotonic() - self.last

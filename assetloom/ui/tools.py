@@ -27,13 +27,14 @@ class _Task(QRunnable):
         super().__init__()
         self.fn = fn
         self.sig = _Sig()
-        self.stop = False
+        self.stop, self.running = False, True
 
     def run(self):
         try:
             res = self.fn(self)
         except Exception as exc:   # reported in the dialog
             res = exc
+        self.running = False
         try:
             self.sig.done.emit(res)
         except RuntimeError:       # dialog closed
