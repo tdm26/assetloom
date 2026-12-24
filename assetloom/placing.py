@@ -30,6 +30,9 @@ def library_of(rel: str, now_at: str, roots) -> tuple[str, str] | None:
         for i in range(1, len(parts) - 1):
             if tail == os.path.normcase(os.path.join(r, *parts[i:])):
                 return r, r
+        at = os.path.relpath(tail, os.path.normcase(r)).replace("\\", "/").lower() if tail.startswith(os.path.normcase(r)) else ""
+        if at.startswith("runtime/textures/") and rel.lower().startswith("runtime/textures/"):
+            return r, r                      # in the right place, but its folder has another name
     nested = os.path.normpath(now_at)
     same = True
     for part in reversed(parts):

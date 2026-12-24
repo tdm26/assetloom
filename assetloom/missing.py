@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 6
+RULES_REV = 7
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -71,6 +71,10 @@ def loose_name(name: str) -> str:
     """A file or folder name without its spaces, hyphens and underscores. Between two digits something
     stays, or "1-1" would be "11"."""
     return re.sub(r"[\s_\-]+", "", re.sub(r"(?<=\d)[\s_\-]+(?=\d)", "~", name.lower()))
+
+
+def _words(name: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)}
 
 
 _DEEPER = re.compile(r"(?i)^.+?/((?:runtime/textures|data)/.+)$")
@@ -175,6 +179,31 @@ class Resolver:
             else:
                 return cur
         return ""
+
+    def renamed(self, rel: str, item: str) -> str:
+        """The texture's full path when its maker gave the texture folder a longer name later and forgot the item:
+        "AC Upside Down Tears/Materials/x.duf" asks for "After Choices/AC Tears/diffuse.png", and the product has
+        "After Choices/AC Upside Down Tears for G8F_G9/diffuse.png". Many products have a "diffuse.png", so the
+        three folder names must belong together, and only one folder may fit. Else ''."""
+        parts = rel.split("/")
+        if len(parts) < 5 or [p.lower() for p in parts[:2]] != ["runtime", "textures"]:
+            return ""
+        old = _words(parts[3])
+        if not old or self.exists("/".join(parts[:4])):
+            return ""
+        own = [w for w in map(_words, re.split(r"[\\/]", os.path.dirname(item))) if w and old <= w]
+        if not own:
+            return ""
+        fits = []
+        for root in self.roots:
+            maker = self.locate(root, "/".join(parts[:3]))
+            for name in ((self._listing(maker) or {}).values() if maker else ()):
+                new = _words(name)
+                if old < new and any(w <= new or new <= w for w in own):
+                    got = self.locate(os.path.join(maker, name), "/".join(parts[4:]))
+                    if got:
+                        fits.append(got)
+        return fits[0] if len(fits) == 1 else ""
 
     def _loose(self, d: str, names: dict) -> dict:
         got = self._loose_dirs.get(d)
@@ -406,7 +435,8 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     groups = needs(missing) + list(held.values())
     for g in groups:
         if g["kind"] != PARKED:
-            found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.around(f, path) or resolver.similar(f)] if p}
+            found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.around(f, path) or resolver.similar(f)
+                                                   or resolver.renamed(f, path)] if p}
             if found:
                 g["found"] = found
             elif g["kind"] == "textures" and not any(resolver.folder_exists(f) for f in g["files"]):
