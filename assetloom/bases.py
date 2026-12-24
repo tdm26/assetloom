@@ -486,6 +486,63 @@ def _generation(row) -> str:
     return (m.group(1) or "1") if m else ""
 
 
+# ------------------------------------------------------------------ the other way: an item's styles
+STYLES = ("Material Preset", "Shader Preset", "Layered Image", "Shape Preset", "Properties Preset")
+
+
+def _tree(row) -> tuple[str, list]:
+    """SQL for the folder of an item and everything below it. '' for a shelf such as "Clothing"."""
+    d = row.dir.rstrip("\\/")
+    if not d or os.path.basename(d).lower() in _SHELVES:
+        return "", []
+    sep = "\\" if "\\" in d else "/"
+    # one range, so that the (library, folder) index is used; "Dress 2" next to "Dress" is not below it
+    return ("a.library_id = ? AND a.dir >= ? AND a.dir < ? AND substr(a.dir || ?, ?, 1) = ? AND a.id NOT IN (SELECT "
+            "asset_id FROM asset_copies) AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1)",
+            [row.library_id, d, d + chr(ord(sep) + 1), sep, len(d) + 1, sep])
+
+
+def _styles_below(index, row, limit: int, order="ORDER BY a.dir, a.name COLLATE NOCASE") -> list[str]:
+    where, args = _tree(row)
+    return [r[0] for r in index.conn.execute(
+        "SELECT a.id FROM assets a WHERE %s AND a.type = 'daz' AND a.subtype IN (%s) "
+        "%s LIMIT ?" % (where, ",".join("?" * len(STYLES)), order),
+        args + list(STYLES) + [limit])] if where else []
+
+
+def may_have_styles(index, row) -> bool:
+    """Quick: is there anything styles_of() could find?"""
+    if row.type != "daz" or row.subtype in NOT_LOADERS:
+        return False
+    return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5))
+
+
+def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
+    """Ids of the materials and other presets for an item: the ones made for it by DAZ's product data, and those in
+    its folder and the folders below. When other items share that folder, each preset is read to see whose it is."""
+    out = {r.id: 1 for r in index.made_for(row, limit) if r.subtype in STYLES}
+    ids = [i for i in _styles_below(index, row, limit) if i not in out]
+    finder = Finder(index, None, [row])
+    where, args = _tree(row)
+    others = [r for r in finder._loaders(where, args) if r.id != row.id] if ids else []
+    mine = finder._keys(row)
+    parts = {s for i in finder.items(row) for s in i["surfaces"]}
+    theirs = {s for r in others for i in finder.items(r) for s in i["surfaces"]}
+    for i in ids:
+        if stop():
+            break
+        if others:
+            r = index.get(i)
+            need = read_need(r.primary_path) if r is not None else None
+            keys = need and ({"d:" + d for d in need.dirs} or {"n:" + node_key(x) for x in need.names})
+            if keys and not keys & mine:
+                continue                         # for another item, or for the figure
+            if not keys and need and need.surfaces and not need.surfaces & parts and need.surfaces & theirs:
+                continue                         # it only names surfaces, and this item has none of them
+        out[i] = 1
+    return list(out)
+
+
 def is_variation(row) -> bool:
     return row.type == "daz" and row.subtype in VARIATIONS
 

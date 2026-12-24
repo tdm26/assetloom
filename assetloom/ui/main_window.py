@@ -3645,6 +3645,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.d_files)
         self.d_rel_head = self._heading("Related assets")
         lay.addWidget(self.d_rel_head)
+        self.d_styles = QLabel("")
+        self.d_styles.linkActivated.connect(lambda _href: self.show_styles())
+        lay.addWidget(self.d_styles)
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4343,6 +4346,8 @@ class MainWindow(QMainWindow):
                 self.index.remove_from_collection(cid, ids), self.reload_sidebar(), self.refresh()))
         menu.addSeparator()
         fm = menu.addMenu("Find")
+        if len(rows) == 1 and bases.may_have_styles(self.index, r):
+            fm.addAction("All styles for this item", lambda: self.show_styles(r))
         if len(rows) == 1:
             fm.addAction("Items that look like this", lambda: self.find_look_alikes(r))
         if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
@@ -4531,6 +4536,7 @@ class MainWindow(QMainWindow):
         self.b_light.setVisible(bool(has and r.type == "hdri"))
         self.d_files.clear()
         self.d_related.clear()
+        self.d_styles.hide()
         self.d_res_row.setVisible(False)
         if not has:
             self.d_preview.setText("Select an item in the grid\nto see more detailed information")
@@ -4625,6 +4631,7 @@ class MainWindow(QMainWindow):
         self.d_rel_head.setText(("Made for this item and related (%d)" if made else
                                  "Related assets (%d)") % len(rel))
         self.d_rel_head.setVisible(bool(rel))
+        self._styles_link(r)
         self.d_related.setVisible(bool(rel))
         for rr in rel:
             it = QListWidgetItem("%s\n%s%s" % (rr.name, card_subtitle(rr),
@@ -4655,6 +4662,43 @@ class MainWindow(QMainWindow):
         self._show_preview_image()
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
+
+    def _styles_link(self, r, busy=False):
+        ok = r is not None and bases.may_have_styles(self.index, r)
+        self.d_styles.setVisible(ok)
+        if ok:
+            self.d_styles.setText("Looking for its styles\u2026" if busy else
+                                  "<a style='color:#d9822b' href='styles'>Show all styles for this item</a>")
+
+    def show_styles(self, r=None):
+        """All materials and other presets for an item, in the big list. Other items can share its folder, so
+        presets may have to be read: that is done in the background."""
+        from .tools import _Task
+        r = r or self.current
+        if r is None or getattr(getattr(self, "_styles_task", None), "running", False):
+            return
+
+        def work(task):
+            index = Index(config.DB_PATH)
+            try:
+                return bases.styles_of(index, r, stop=lambda: task.stop)
+            finally:
+                index.conn.close()
+
+        def done(ids):
+            if self.current is not None:
+                self._styles_link(self.current)
+            if isinstance(ids, Exception):
+                applog.log("styles: %r" % ids)
+                self.statusBar().showMessage("Could not read the styles: %s" % ids, 6000)
+            elif not ids:
+                self.statusBar().showMessage("No styles found for %s" % r.name, 6000)
+            elif self.current is not None and self.current.id == r.id:      # else: went on to something else
+                viewstate.show_picked(self, ids, "Styles for " + r.name)
+        self._styles_task = _Task(work)
+        self._styles_task.sig.done.connect(done)
+        self._styles_link(r, busy=True)
+        QThreadPool.globalInstance().start(self._styles_task)
 
     def _related_picture(self, asset_id: str, path: str):
         if not path or path == "-":
@@ -5713,6 +5757,7 @@ class MainWindow(QMainWindow):
         self._show_preview_image()
         self.d_rel_head.setVisible(False)
         self.d_related.setVisible(False)
+        self.d_styles.hide()
         self.d_files_head.setText("Items (%d)" % m["count"])
         for i in m["item_ids"][:200]:
             x = self.index.get(i)
@@ -6165,6 +6210,8 @@ class MainWindow(QMainWindow):
         self.rescan(lib_id, quick=self.watcher.take_folders(lib_id) if self.watcher else None)
 
     # a new version put in AssetLoom's folder while it runs
+    RESTART_AFTER = 2       # minutes without use
+
     def _with_restart_bar(self, page):
         self.restart_wanted, self._new_version, self._idle_minutes = "", "", 0
         self.restart_bar = QFrame()
@@ -6214,7 +6261,7 @@ class MainWindow(QMainWindow):
             self.restart_text.setText("AssetLoom %s is ready. You are still using %s." % (new, __version__))
             self.restart_bar.show()
             applog.log("version %s is in the folder, waiting for a restart" % new)
-        if self.settings.get("restart_when_idle") and self._idle_minutes >= 5 and not self.busy_with():
+        if self.settings.get("restart_when_idle") and self._idle_minutes >= self.RESTART_AFTER and not self.busy_with():
             self.restart_for_update()
 
     def busy_with(self) -> str:

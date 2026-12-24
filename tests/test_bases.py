@@ -272,3 +272,13 @@ def test_browser_list_names_the_item(tmp_path):
     d = json.load(open(services.export_daz_index(ix, str(tmp_path / "i.json"), str(tmp_path / "t"))))
     got = [(d["rows"][int(i)], d["rows"][x["base"]], x["made_for"]) for i, x in d["extra"].items() if "base" in x]
     assert got and all(base[0].endswith(made) for _row, base, made in got)
+
+
+def test_all_styles_of_an_item(lib):
+    ix = lib[0] if isinstance(lib, tuple) else lib
+    dress, panties = rows(ix, "Dress", "Panties")
+    assert bases.may_have_styles(ix, dress) and not bases.may_have_styles(ix, rows(ix, "Dress Red")[0])
+    assert sorted(stem(ix.get(i)) for i in bases.styles_of(ix, dress)) == ["Dress Blue", "Dress Red"]
+    assert sorted(stem(ix.get(i)) for i in bases.styles_of(ix, panties)) == ["0.25", "Panties Red"]
+    ix.set_mark([rows(ix, "Dress Red")[0].id], "hidden", True)
+    assert [stem(ix.get(i)) for i in bases.styles_of(ix, dress)] == ["Dress Blue"]
