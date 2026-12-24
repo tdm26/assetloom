@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdi
                                QSplitter, QVBoxLayout, QWidget)
 
 from .. import online
+from .media import fitted
 
 
 class _Sig(QObject):
@@ -230,7 +231,7 @@ class OnlineWindow(QDialog):
         if it is not None and path:
             it.setIcon(QIcon(QPixmap(path)))
             if self.current is not None and key == self.current.source + ":" + self.current.id:
-                self.big.setPixmap(QPixmap(path).scaled(280, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.big.setPixmap(fitted(QPixmap(path), QSize(280, 280), self.devicePixelRatioF(), grow=True))
 
     def _select(self, cur, _prev):
         a = cur.data(Qt.UserRole) if cur else None
@@ -252,7 +253,7 @@ class OnlineWindow(QDialog):
         self.dl_d.setEnabled(not self.busy and a.type in ("model", "material"))
         p = online.thumb_cache_path(a) + ".png"
         if os.path.exists(p):
-            self.big.setPixmap(QPixmap(p).scaled(280, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.big.setPixmap(fitted(QPixmap(p), QSize(280, 280), self.devicePixelRatioF(), grow=True))
         else:
             self.big.clear()
 

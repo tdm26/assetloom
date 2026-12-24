@@ -2683,7 +2683,7 @@ class MainWindow(QMainWindow):
                 every = '<a style="color:#8ab4f8" href="%s">all stores</a>' % _h.escape(
                     missing.search_all_url(st, look[0], look[1]))
                 where = "Look for it: %s \u00b7 %s<br>" % (links, every) if st else ""
-                page = missing.product_page({"name": look[0], "vendor": look[1]})
+                page = missing.product_page({"name": missing.lookup(g)[0], "vendor": look[1]})
                 if page:
                     where = '<a style="color:#8ab4f8" href="%s"><b>Open the product page</b></a><br>' % page + where
                 where = self._gone_html({"name": look[0], "vendor": look[1]}, where[:-4] if where else "") + "<br>"
@@ -3080,8 +3080,21 @@ class MainWindow(QMainWindow):
         if not self.model.missing_ids:
             return
         self._miss_before = getattr(self, "_miss_before", set()) | self.model.missing_ids
+        self._quick_is_enough = False
+        if self.settings.pop("missing_looked", None):    # also when the app closes before the look is done
+            config.save(self.settings)
         self._look_again = True
         self._look_when_free()
+
+    def _look_after_start(self):
+        """The look at every start. Reading thousands of items again takes minutes, so when the quick look finds
+        nothing new, that is done once a day and after an update with better rules."""
+        seen = self.settings.get("missing_looked") or {}
+        fresh = seen.get("rules") == missing.RULES_REV and 0 <= time.time() - (seen.get("at") or 0) < 86400
+        self._recheck_flagged()
+        if fresh:
+            self.settings["missing_looked"] = seen
+            self._quick_is_enough = True
 
     def _look_when_free(self):
         if not getattr(self, "_look_again", False) or getattr(self, "_look_timer", False):
@@ -3126,8 +3139,16 @@ class MainWindow(QMainWindow):
             "looked again at %d flagged items" % len(w.todo), len(self.model.missing_ids)))
         self._missing_status_done()
         self._report_completed()
-        if w.arrived and not self._look_again and not self.missing_worker_busy():
-            self._start_look(quick=False)
+        enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
+        if not w.arrived:
+            self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
+            config.save(self.settings)
+        elif not self._look_again and not self.missing_worker_busy():
+            if enough and not w.todo:
+                config.save(self.settings)
+            else:
+                self.settings.pop("missing_looked", None)
+                self._start_look(quick=False)
 
     def _report_completed(self):
         """Say which items have everything they need since the last time."""
@@ -3353,7 +3374,10 @@ class MainWindow(QMainWindow):
         text = []
         for i, e in enumerate(want):
             page = missing.product_page(e)
-            links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e))) if x[1]] if page \
+            links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e)),
+                                 # these pages were found by name: keep a way to look further
+                                 self._search_links(dict(e, name=e.get("full") or e["name"]))[-1]
+                                 if e["vendor"] and missing.stores(self.settings) else ("", "")) if x[1]] if page \
                 else self._search_links(dict(e, name=e.get("full") or e["name"]))
             text.append("%s%s\t%d items\t%s" % (e.get("full") or e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
@@ -3546,7 +3570,7 @@ class MainWindow(QMainWindow):
         self._miss_result = None
         self._miss_jobs: dict[str, MissingWorker] = {}
         self._miss_fresh: dict[str, float] = {}
-        QTimer.singleShot(15000, self._recheck_flagged)   # results from an older version
+        QTimer.singleShot(15000, self._look_after_start)   # results from an older version
         self.miss_status = QLabel("")
         self.miss_status.setStyleSheet("color:#999; padding:0 8px")
         self.miss_status.setToolTip("Background check for DAZ items whose files are not installed. "

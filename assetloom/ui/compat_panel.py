@@ -13,7 +13,7 @@ import html
 import os
 import time
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialog, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
 
 from .. import compat, compat_jobs, config, hostenv
 from ..compat_store import CompatStore
+from .media import fitted
 
 STATUS_STYLE = {
     "compatible": ("\u2714 Fully compatible", "#6fcf7f"),
@@ -575,7 +576,7 @@ class CompatPanel(QDialog):
                     pm = QPixmap(cand)
                     break
         if pm is not None and not pm.isNull():
-            self.preview.setPixmap(pm.scaled(self.preview.width(), 216, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.preview.setPixmap(fitted(pm, QSize(self.preview.width(), 216), self.devicePixelRatioF(), grow=True))
         else:
             self.preview.setText("No picture")
 
