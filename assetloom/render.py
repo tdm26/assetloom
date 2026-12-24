@@ -4,10 +4,12 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 from . import config
 
@@ -58,14 +60,64 @@ def find_blenders(configured: str = "") -> list[str]:
     return [c for c in dict.fromkeys(cands) if os.path.isfile(c)]
 
 
+def blend_version(path: str) -> tuple[int, int] | None:
+    """The Blender version that saved a .blend file, None when it can't be read."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+        if head[:2] == b"\x1f\x8b":
+            head = zlib.decompressobj(31).decompress(head, 32)
+    except (OSError, zlib.error):
+        return None
+    # A compressed file (zstd, Blender 3 and later) still has these first letters as they are.
+    # "BLENDER-v405" up to 4.x, "BLENDER17-01v0500" from 5.0
+    m = re.search(rb"BLENDER(?:[-_][vV](\d)(\d\d)|\d\d-\d\dv(\d\d)(\d\d))", head[:64])
+    if not m:
+        return None
+    return int(m[1] or m[3]), int(m[2] or m[4])
+
+
+def _version(exe: str) -> tuple[int, ...]:
+    from .hostenv import blender_version_of
+    return tuple(int(x) for x in re.findall(r"\d+", blender_version_of(exe))[:2])
+
+
+def blender_for(path: str, blender: str) -> str:
+    """The Blender to open a file with. An older Blender can't open a .blend from a newer one, or
+    loses parts of it: then the oldest installed one that is new enough, or else the newest."""
+    if not path.lower().endswith(".blend"):
+        return blender
+    made = blend_version(path)
+    if not made or _version(blender) >= made:
+        return blender
+    others = sorted((_version(e), e) for e in find_blenders(blender))
+    return next((e for v, e in others if v >= made), others[-1][1] if others else blender)
+
+
+def newer_blender(blender: str) -> tuple[str, str]:
+    """(blender.exe, version) of the newest Blender on this PC when it is newer than the given one."""
+    v, exe = max(((_version(e), e) for e in find_blenders(blender)), default=((), ""))
+    return (exe, "%d.%d" % v) if len(v) == 2 and v > _version(blender) else ("", "")
+
+
 def script_path(resource_dir: str) -> str:
     return os.path.join(resource_dir, "hosts", "blender", "render_thumbs.py")
 
 
 def render(rows, blender: str, resource_dir: str, size: int = 384, engine: str = "auto",
            on_line=None, cancelled=None, shape: str = "sphere") -> dict[str, bool]:
-    """Render thumbnails for rows (models, materials, HDRIs) in one Blender run."""
+    """Render thumbnails for rows (models, materials, HDRIs), in one run of each Blender needed."""
     from .bridge import make_job
+    groups: dict[str, list] = {}
+    for r in rows:
+        groups.setdefault(blender_for(r.primary_path or "", blender), []).append(r)
+    if len(groups) > 1:
+        done: dict[str, bool] = {}
+        for exe, some in groups.items():
+            if not (cancelled and cancelled()):
+                done.update(render(some, exe, resource_dir, size, engine, on_line, cancelled, shape))
+        return done
+    blender = next(iter(groups), blender)
     jobs = []
     for r in rows:
         if r.type not in ("model", "material", "hdri"):
@@ -116,7 +168,7 @@ def convert_to_glb(row, blender: str, resource_dir: str, timeout: int = 180) -> 
     script = os.path.join(resource_dir, "hosts", "blender", "convert_glb.py")
     flags = 0x08000000 if sys.platform.startswith("win") else 0
     try:
-        subprocess.run([blender, "-b", "--factory-startup", "--python", script, "--", src, out],
+        subprocess.run([blender_for(src, blender), "-b", "--factory-startup", "--python", script, "--", src, out],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
                        creationflags=flags)
     except (OSError, subprocess.TimeoutExpired):

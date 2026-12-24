@@ -384,7 +384,7 @@ class MissingTexturesDialog(QDialog):
             for i, b in enumerate(blends):
                 rep = tempfile.mktemp(suffix=".json")
                 flags = 0x08000000 if sys.platform.startswith("win") else 0
-                subprocess.run([exe, "-b", b, "--factory-startup", "--python", script, "--", rep] + dirs,
+                subprocess.run([render.blender_for(b, exe), "-b", b, "--factory-startup", "--python", script, "--", rep] + dirs,
                                capture_output=True, timeout=600, creationflags=flags)
                 try:
                     with open(rep, encoding="utf-8") as fh:

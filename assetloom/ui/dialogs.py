@@ -111,6 +111,11 @@ class SettingsDialog(QDialog):
         f.addRow("Blender executable", self.blender)
         f.addRow("", QLabel("Used for rendered thumbnails and for previewing FBX/.blend/USD in 3D."
                             + ("" if found else "\nBlender wasn't found automatically.")))
+        newer, version = render.newer_blender(self.blender.text())
+        self.newer_blender = QPushButton("Use Blender %s, the newest on this PC" % version)
+        self.newer_blender.setVisible(bool(newer))
+        self.newer_blender.clicked.connect(lambda: (self.blender.edit.setText(newer), self.newer_blender.hide()))
+        f.addRow("", self.newer_blender)
         self.engine = QComboBox()
         self.engine.addItems(["auto", "eevee", "cycles"])
         self.engine.setCurrentText(self.s.get("render_engine", "auto"))
