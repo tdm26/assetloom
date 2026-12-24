@@ -437,4 +437,19 @@ msg, rig, body, her_head = look_of(maddie)
 assert abs(her_head / plain_head - 1.3) < 0.01, (plain_head, her_head)
 assert all(abs(x - 0.8) < 1e-4 for x in rig.scale), tuple(rig.scale)
 assert "without eyes" in msg and len([o for o in rig.children if o.type == "MESH"]) == 2, msg
+
+# a leg pose for Genesis 8 on a Genesis 9 character (the test figure has some of its bones)
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+rig = dt.import_figure(P["figure_duf"], C)["rig"]
+leg = minigen.write_json(root, "/People/AssetLoom Test/Leg G8F.duf", {
+    "file_version": "0.6.0.0", "asset_info": {"id": "/Leg.duf", "type": "preset_pose"},
+    "scene": {"animations": [{"url": "name://@selection/%s:?rotation/%s/value" % (b, a), "keys": [[0, v]]}
+                             for b, turn in (("lThighBend", (-40, 0, 0)), ("lThighTwist", (0, 0, 0)))
+                             for a, v in zip("xyz", turn)]}})
+assert dt.pose_conversion(leg, rig) == {}         # not a Genesis figure: left alone
+dt._daz_props(rig).DazMesh, dt._daz_props(rig).DazRig = "Genesis9", "genesis9"
+posed = dt._apply_pose({"path": leg, "kind": "pose"}, C, rig, None)
+assert posed["ok"] and "l_thigh" in posed["detail"]["bones"], posed
+assert "made for Genesis 8 Female" in posed["message"], posed
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

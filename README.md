@@ -1,8 +1,13 @@
-# AssetLoom 0.10.80
+# AssetLoom 0.10.81
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.81
+
+- **Poses for another figure work in Blender, also for one hand, arm or leg.** A Genesis 8 pose for the whole body already fitted a Genesis 9 character, but a hand, arm or leg pose did nothing. Now both work, in both directions between Genesis 9 and Genesis 8. Genesis 3 poses, made for arms held straight out, get much closer to the right arm position too.
+- The Blender part needs **Update Blender add-on** once.
 
 ## New in 0.10.80
 
