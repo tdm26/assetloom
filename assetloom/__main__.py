@@ -1,12 +1,35 @@
 import sys
-
-from PySide6.QtWidgets import QApplication
+import threading
 
 from assetloom import APP_NAME
-from assetloom.ui.main_window import MainWindow
+
+
+def read_ahead(db_path: str) -> None:
+    """Read what the sidebar asks the database first, while the window's code still loads.
+    On a drive that was not read since the PC started, that alone takes seconds. Only fills
+    the system's file cache: the window asks again itself."""
+    import os
+    import pathlib
+    import sqlite3
+    if not os.path.isfile(db_path):
+        return
+    try:
+        con = sqlite3.connect(pathlib.Path(db_path).absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            con.execute("SELECT COUNT(*) FROM assets").fetchone()
+            for _row in con.execute("SELECT value FROM count_cache WHERE LENGTH(value) < 4000000"):
+                pass
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
 
 
 def main() -> int:
+    from assetloom import config
+    threading.Thread(target=read_ahead, args=(config.DB_PATH,), daemon=True).start()
+    from PySide6.QtWidgets import QApplication
+    from assetloom.ui.main_window import MainWindow
     from assetloom.ui.viewer import configure_default_format
     configure_default_format()   # OpenGL 3.3 core for the 3D viewer
     from assetloom import applog, __version__

@@ -12,6 +12,8 @@ import threading
 import time
 from typing import Callable
 
+# AssetLoom's own data, and its DAZ scripts, which every new version writes again
+OWN_FILES = ("/.assetloom", "/scripts/assetloom/")
 IGNORE_EXT = (".tmp", ".part", ".crdownload", ".download", ".bak", ".blend1")
 
 
@@ -88,7 +90,8 @@ class LibraryWatcher:
                 p = getattr(ev, "dest_path", "") or ev.src_path
                 if isinstance(p, bytes):
                     p = p.decode(errors="ignore")
-                if p.lower().endswith(IGNORE_EXT) or "/.assetloom" in p.replace("\\", "/"):
+                low = p.lower().replace("\\", "/")
+                if low.endswith(IGNORE_EXT) or any(own in low + "/" for own in OWN_FILES):
                     return
                 if ev.event_type == "modified":
                     # Windows also reports "modified" when a file is only READ (its last-access

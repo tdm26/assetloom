@@ -100,3 +100,32 @@ def test_sidebar_folders_are_filled_when_opened(tmp_path, lib, monkeypatch):
     assert it.childIndicatorPolicy() != widgets.QTreeWidgetItem.ShowIndicator
     assert w._find_node(("dir", deep + "x")) is None
     app.processEvents()
+
+
+def test_read_ahead_leaves_the_library_alone(tmp_path):
+    from assetloom.__main__ import read_ahead
+    from assetloom.db import Index
+    p = str(tmp_path / "library.sqlite")
+    read_ahead(p)                                   # first start: nothing there, nothing made
+    assert not os.path.exists(p)
+    Index(p).counts()
+    read_ahead(p)
+    open(str(tmp_path / "broken.sqlite"), "wb").write(b"not a database" * 100)
+    read_ahead(str(tmp_path / "broken.sqlite"))     # the window reports that, not this
+
+
+def test_own_daz_scripts_do_not_start_a_rescan(tmp_path):
+    from types import SimpleNamespace as NS
+    from assetloom import watcher as W
+    w = W.LibraryWatcher(lambda i: None)
+    h = w._handler(3)
+
+    def write(*parts):
+        f = tmp_path.joinpath(*parts)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+        h.on_any_event(NS(event_type="modified", src_path=str(f), dest_path="", is_directory=False))
+    write("Scripts", "AssetLoom", "AssetLoom Browser.dsa")
+    assert not w._pending
+    write("Scripts", "AssetLoom Fan", "x.duf")      # only our own folder is left out
+    assert 3 in w._pending

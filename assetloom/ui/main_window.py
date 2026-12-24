@@ -3484,16 +3484,18 @@ class MainWindow(QMainWindow):
         totals: dict[str, int] = {}
         for d in sorted(dirs, key=lambda x: x.lower()):
             # plain string work: os.path.relpath on 90,000 folders takes seconds
-            if not os.path.normcase(d).startswith(root_key) or len(d) <= len(root_n) \
+            low = os.path.normcase(d)
+            if not low.startswith(root_key) or len(d) <= len(root_n) \
                     or d[len(root_n)] not in "\\/":
                 continue
             n = counts.get(d, 0)
             cur, parent = root_n, root_key
-            for p in d[len(root_n):].replace("\\", "/").split("/"):
+            for p, k in zip(d[len(root_n):].replace("\\", "/").split("/"),
+                            low[len(root_n):].replace("\\", "/").split("/")):
                 if not p:
                     continue
                 cur = cur + os.sep + p
-                key = os.path.normcase(cur)
+                key = parent + os.sep + k
                 if key not in kids:
                     kids[key] = []
                     kids[parent].append((p, cur, key))
