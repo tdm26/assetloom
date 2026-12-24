@@ -2222,7 +2222,7 @@ class MainWindow(QMainWindow):
         QVBoxLayout(self.online_page).setContentsMargins(0, 0, 0, 0)
         self.stack.addWidget(self.online_page)
         self.stack.addWidget(self._build_create_page())   # 2 Create
-        self.setCentralWidget(self.stack)
+        self.setCentralWidget(self._with_restart_bar(self.stack))
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
         dl.triggered.connect(self.delete_selected)
@@ -5538,6 +5538,79 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Files changed, updating library...", 3000)
         self._watch_scans.add(lib_id)
         self.rescan(lib_id, quick=self.watcher.take_folders(lib_id) if self.watcher else None)
+
+    # a new version put in AssetLoom's folder while it runs
+    def _with_restart_bar(self, page):
+        self.restart_wanted, self._new_version, self._idle_minutes = "", "", 0
+        self.restart_bar = QFrame()
+        self.restart_bar.setStyleSheet("QFrame{background:#2d4a63} QLabel{color:#fff}")
+        row = QHBoxLayout(self.restart_bar)
+        row.setContentsMargins(12, 6, 12, 6)
+        self.restart_text = QLabel("")
+        row.addWidget(self.restart_text, 1)
+        self.restart_auto = QCheckBox("Do this by itself when I'm not using AssetLoom")
+        self.restart_auto.setStyleSheet("color:#fff")
+        self.restart_auto.setChecked(bool(self.settings.get("restart_when_idle")))
+        self.restart_auto.toggled.connect(self._toggle_restart_auto)
+        row.addWidget(self.restart_auto)
+        self.b_restart = QPushButton("Restart now")
+        self.b_restart.clicked.connect(lambda: self.restart_for_update())
+        row.addWidget(self.b_restart)
+        later = QPushButton("Later")
+        later.clicked.connect(self.restart_bar.hide)
+        row.addWidget(later)
+        self.restart_bar.hide()
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.restart_bar)
+        lay.addWidget(page, 1)
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setInterval(60000)
+        self._restart_timer.timeout.connect(self._look_for_new_version)
+        self._restart_timer.start()
+        return box
+
+    def _toggle_restart_auto(self, on: bool):
+        self.settings["restart_when_idle"] = bool(on)
+        config.save(self.settings)
+
+    def _look_for_new_version(self):
+        from .. import updates
+        used = QApplication.applicationState() == Qt.ApplicationActive
+        self._idle_minutes = 0 if used else self._idle_minutes + 1
+        new = updates.version_on_disk()
+        if not new:
+            return
+        if new != self._new_version:          # shown once for each version, "Later" hides it
+            self._new_version = new
+            self.restart_text.setText("AssetLoom %s is ready. You are still using %s." % (new, __version__))
+            self.restart_bar.show()
+            applog.log("version %s is in the folder, waiting for a restart" % new)
+        if self.settings.get("restart_when_idle") and self._idle_minutes >= 5 and not self.busy_with():
+            self.restart_for_update()
+
+    def busy_with(self) -> str:
+        """What a restart would interrupt, or ''. Background checks don't count: they go on afterwards."""
+        for w, what in ((self.scan_worker, "a library scan"), (self.render_worker, "rendering pictures"),
+                        (self.fix_worker, "fixing pictures"), (getattr(self, "place_worker", None), "copying files")):
+            if w is not None and w.isRunning():
+                return what
+        if bridge.pending("daz") or bridge.pending("blender"):
+            return "a send to DAZ Studio or Blender"
+        if any(isinstance(x, QDialog) and x.isVisible() for x in QApplication.topLevelWidgets()):
+            return "an open window"
+        return ""
+
+    def restart_for_update(self):
+        what = self.busy_with()
+        if what and QMessageBox.question(
+                self, APP_NAME, "AssetLoom is still busy with %s. Restart anyway?" % what) != QMessageBox.Yes:
+            return
+        self.restart_wanted = "minimized" if self.isMinimized() else "yes"
+        self.close()
+        QApplication.quit()
 
     # updates
     def check_updates(self, quiet=True):

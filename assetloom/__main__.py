@@ -30,6 +30,10 @@ def main() -> int:
         w.show()
     code = app.exec()
     applog.running_mark(False)
+    if w.restart_wanted:
+        from assetloom import updates
+        applog.log("restarting for a new version")
+        updates.start_again(minimized=w.restart_wanted == "minimized")
     return code
 
 
