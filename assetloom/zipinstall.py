@@ -16,6 +16,7 @@ import time
 import zipfile
 import zlib
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 from . import classify, config, unpack
 
@@ -331,6 +332,23 @@ def open_packed(path: str) -> Package:
     return pkg
 
 
+def peek(pkg: Package) -> Package:
+    """Fill in what a .rar or .7z holds from its list of files, so that it can be compared with the library
+    before it is unpacked. Products packed inside it stay unknown: ``entries`` is empty then."""
+    if pkg.kind != "packed" or pkg.path.lower().endswith(".zip"):
+        return pkg
+    files = [f for f in unpack.listing(pkg.path) or [] if not _JUNK.search(f[0])]
+    if not files or any(n.lower().endswith(ARCHIVES) or size < 0 for n, size in files):
+        return pkg
+    seen = Package(pkg.path)
+    try:
+        _sort_files([SimpleNamespace(filename=n, file_size=size, CRC=0) for n, size in files], "", seen)
+    except InstallError:
+        return pkg
+    pkg.entries = list({e.rel.lower(): e for e in seen.entries}.values())
+    return pkg
+
+
 def forget(pkg: Package) -> None:
     """Remove what was unpacked for this download."""
     if pkg.temp:
@@ -342,7 +360,7 @@ def forget(pkg: Package) -> None:
 
 def fills(pkg: Package, wanted: set) -> int:
     """How many of the missing files (library paths, lower case) this download holds."""
-    return len({e.rel.lower() for e in pkg.entries} & wanted) if pkg.kind == "daz" else 0
+    return len({e.rel.lower() for e in pkg.entries} & wanted) if pkg.kind in ("daz", "packed") else 0
 
 
 def _open_inner(z: zipfile.ZipFile, name: str):
@@ -557,9 +575,11 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
         if max(st.st_mtime, st.st_ctime) <= since or time.time() - st.st_mtime < 20:
             continue
         pkg = read_zip(p)
-        if pkg.kind == "packed":             # what is in it is only known once it is unpacked
+        if pkg.kind == "packed":
             if not was_installed(p, done):
-                out.append(pkg)
+                peek(pkg)                    # nothing in it: only known once it is unpacked
+                if not pkg.entries or compare(pkg, roots, folders).status != INSTALLED:
+                    out.append(pkg)
         elif pkg.kind == "daz" and compare(pkg, roots, folders).status == NEW:
             out.append(pkg)
         elif pkg.kind == "other" and other and compare(pkg, [other], folders).status == NEW \

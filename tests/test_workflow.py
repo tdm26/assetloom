@@ -761,3 +761,28 @@ def test_two_products_in_one_download_that_share_a_file(home):
 
 def _tree_bytes(root):
     return {os.path.join(d, f): open(os.path.join(d, f), "rb").read() for d, _s, fs in os.walk(root) for f in fs}
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7-Zip")
+def test_a_7z_tells_what_is_in_it_without_unpacking(home):
+    root = home / "lib"
+    files = {"Coat pack/data/V/Coat/a.dsf": "a", "Coat pack/Runtime/Textures/V/Größe 1.jpg": "pic", "Promo.jpg": "p"}
+    p = zipinstall.peek(zipinstall.read_zip(_bundle(home, "Coat", files)))
+    assert p.kind == "packed" and not p.temp
+    assert sorted(e.rel for e in p.entries) == ["Runtime/Textures/V/Größe 1.jpg", "data/V/Coat/a.dsf"]
+    assert zipinstall.fills(p, {"runtime/textures/v/größe 1.jpg", "data/x"}) == 1
+    dl, roots = str(home / "dl"), [str(root)]
+    assert len(zipinstall.new_downloads(dl, roots)) == 1
+    for e in p.entries:                     # copied in by hand: there is nothing left to install
+        (root / e.rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / e.rel).write_text("a" if e.rel.endswith("dsf") else "pic")
+    assert zipinstall.new_downloads(dl, roots) == []
+    # products packed inside it, and files that are no DAZ content, are only known after unpacking
+    _zip(home / "in.zip", {"data/V/P/x.dsf": "x"})
+    (home / "src-Set").mkdir()
+    shutil.copy(home / "in.zip", home / "src-Set" / "in.zip")
+    assert zipinstall.peek(zipinstall.read_zip(_bundle(home, "Set", {"data/V/Q/x.dsf": "x"}))).entries == []
+    assert zipinstall.peek(zipinstall.read_zip(_bundle(home, "Pics", {"a/b.jpg": "x"}))).entries == []
+    bad = home / "dl" / "bad.rar"
+    bad.write_bytes(b"no archive")
+    assert zipinstall.peek(zipinstall.read_zip(str(bad))).entries == []
