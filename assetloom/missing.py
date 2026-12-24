@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 7
+RULES_REV = 8
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -194,7 +194,7 @@ class Resolver:
         own = [w for w in map(_words, re.split(r"[\\/]", os.path.dirname(item))) if w and old <= w]
         if not own:
             return ""
-        fits = []
+        fits: dict[str, str] = {}            # by folder name: a library can be known by two paths
         for root in self.roots:
             maker = self.locate(root, "/".join(parts[:3]))
             for name in ((self._listing(maker) or {}).values() if maker else ()):
@@ -202,8 +202,8 @@ class Resolver:
                 if old < new and any(w <= new or new <= w for w in own):
                     got = self.locate(os.path.join(maker, name), "/".join(parts[4:]))
                     if got:
-                        fits.append(got)
-        return fits[0] if len(fits) == 1 else ""
+                        fits.setdefault(name.lower(), got)
+        return next(iter(fits.values())) if len(fits) == 1 else ""
 
     def _loose(self, d: str, names: dict) -> dict:
         got = self._loose_dirs.get(d)
