@@ -1,6 +1,6 @@
 import pytest
 import gzip, json, os
-from assetloom import missing
+from assetloom import missing, placing
 from assetloom.db import Index
 from assetloom.scanner import scan_root
 
@@ -165,6 +165,8 @@ def test_only_known_names_are_searched_as_a_phrase():
     ("Runtime/Textures/Deva3D/Genesis9/TDT-Marie/Nails/R.jpg", "Deva3D", "TDT-Marie"),
     ("Runtime/Textures/AF/Club Wear/a.jpg", "AF", "Club Wear"),
     ("Runtime/Textures/AF/Hair/a.jpg", "AF", "Hair"),
+    ("Runtime/Textures/Wolfie/WindField/Lynna/T-Lynna/004-T-Lynna-Hair.jpg", "Wolfie", "Touchable Lynna"),
+    ("Runtime/Textures/Wolfie/FlashyG9/a.jpg", "Wolfie", "FlashyG9"),
     ("Runtime/Textures/x3d/Genesis 8 Male Real Gens/d.jpg", "x3d", "Genesis 8 Male Real Gens"),
     ("R_Characters/Runtime/Textures/URQ/ToonT Texture/ToonT_Face.png", "URQ", "ToonT Texture"),
     ("data/Daz 3D/Genesis 9/Genesis 9 Mouth/Morphs/P3Design/Rowan/Teeth.dsf", "P3Design", "Rowan"),
@@ -190,8 +192,30 @@ def test_the_figure_is_no_guess_for_a_stray_file(tmp_path):
     ("Victoria8_1", "DAZ", "victoria-8-1"), ("Kiko8_1", "DAZ", "kiko-81"), ("MeiLin8", "DAZ", "mei-lin-8"),
     ("victoria8", "daz", "victoria-8"), ("Girl8", "DAZ", "the-girl-8"), ("Michael9", "Daz", "michael-9-hd"),
     ("Leona 9", "DAZ 3D", "leona-9"), ("Genesis 8 Female Body Morphs", "DAZ 3D", "genesis-8-female-body-morphs"),
-    ("Jada8_1", "DAZ", ""), ("Teeth", "DAZ", ""), ("Victoria 8", "SomeoneElse", "")])
+    ("Touchable Lynna", "Wolfie", "touchable-lynna"), ("Jada8_1", "DAZ", ""), ("Teeth", "DAZ", ""), ("Victoria 8", "SomeoneElse", "")])
 def test_daz_characters_link_to_their_page(name, vendor, slug):
     lead = {"name": name, "vendor": vendor, "sku": "", "store": ""}
     assert missing.product_page(lead) == ("https://www.daz3d.com/" + slug if slug else "")
     assert missing.readme_page(lead) == ""
+
+
+def test_a_name_with_other_separators_is_found_but_not_taken_for_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(placing.config, "HOME", str(tmp_path / "home"))
+    root = tmp_path / "lib"
+    f = root / "People/Hair/004-T-Lynna-Hair.duf"
+    f.parent.mkdir(parents=True)
+    a, b, c = ("Runtime/Textures/V/T-Lynna/%s.jpg" % n for n in ("004-T-Lynna-Hair", "1-1", "005-T-Lynna"))
+    f.write_text(json.dumps({"x": ["/" + a, "/" + b, "/" + c, "/Runtime/Textures/Gone/Set/x.jpg"]}))
+    f.with_suffix(".png").write_bytes(b"preview")               # the preset and its preview are not the texture
+    there = root / "Runtime/Textures/V/T_Lynna"
+    there.mkdir(parents=True)
+    (there / "004 T_Lynna Hair.jpg").write_bytes(b"tex")
+    (there / "11.jpg").write_bytes(b"another one")
+    (there / "005-T-Lynna.png").write_bytes(b"another kind")
+    res = missing.check_file(str(f), missing.Resolver([str(root)]))
+    assert len(res["missing"]) == 4                             # DAZ Studio takes only the exact name
+    found = {k: v for g in res["needs"] for k, v in g.get("found", {}).items()}
+    assert found == {a: str(there / "004 T_Lynna Hair.jpg")}
+    assert [g["product"] for g in res["needs"] if g.get("no_folder")] == ["Set"]
+    placing.place([x for x in placing.plan(found, [str(root)]) if x[1].endswith("004-T-Lynna-Hair.jpg")])
+    assert (root / a).read_bytes() == b"tex" and a not in missing.check_file(str(f), missing.Resolver([str(root)]))["missing"]

@@ -54,16 +54,28 @@ _FIG_RE = [(re.compile(p, re.I), name) for p, name in FIGURE_PATTERNS]
 _GLUED = re.compile(r"(?<=[a-z0-9])G(9|8\.1|8|3|2)([FM])?(?![A-Za-z0-9])")
 
 
-def figure_from_text(text: str) -> str | None:
-    t = (text or "").replace("\\", "/")
-    for rx, name in _FIG_RE:
+def _figure_rank(t: str, below: int = len(_FIG_RE) + 1) -> tuple[int, str | None]:
+    """(how sure, figure): the place of the first pattern that fits, of those before ``below``."""
+    for i, (rx, name) in enumerate(_FIG_RE[:below]):
         if rx.search(t):
-            return name
-    m = _GLUED.search(t)
+            return i, name
+    m = _GLUED.search(t) if below > len(_FIG_RE) else None
     if m:
         gen, sex = m.group(1), {"F": " Female", "M": " Male", None: ""}[m.group(2)]
-        return "Genesis 9" if gen == "9" else "Genesis %s%s" % (gen, sex)
-    return None
+        return len(_FIG_RE), "Genesis 9" if gen == "9" else "Genesis %s%s" % (gen, sex)
+    return len(_FIG_RE) + 1, None
+
+
+_folder_rank = functools.lru_cache(maxsize=65536)(_figure_rank)
+
+
+def figure_from_text(text: str) -> str | None:
+    """The figure a text or a path names. The folder is looked at once for all the files in it."""
+    folder, slash, name = (text or "").replace("\\", "/").rpartition("/")
+    if not slash:
+        return _figure_rank(name)[1]
+    rank, figure = _folder_rank(folder + "/")
+    return _figure_rank(name, rank)[1] or figure
 
 
 _FIGURE_BASE = re.compile(r"^(genesis(\s*\d(\.\d)?)?|victoria\s*\d|michael\s*\d|dawn(\s*\d)?|"
@@ -350,13 +362,17 @@ def daz_root_of(path: str, scan_root: str) -> str:
 def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> ProductIndex:
     """Add product / store / sku / artists / figure to DAZ assets in place."""
     products = products or ProductIndex()
+    roots: dict[str, tuple] = {}             # folder -> (its library, what the product files there say)
     for a in assets:
         if a.type != "daz":
             continue
-        root = daz_root_of(a.primary, scan_root)
-        table = products.load_root(root)
-        rel = os.path.relpath(a.primary, root).replace("\\", "/").lower()
-        hit = table.get(rel)
+        got = roots.get(a.dir)
+        if got is None:
+            root = daz_root_of(a.primary, scan_root)
+            got = roots[a.dir] = root, products.load_root(root)
+        root, table = got
+        rel_path = a.primary[len(root):].lstrip("\\/") if a.primary.startswith(root) else os.path.relpath(a.primary, root)
+        hit = table.get(rel_path.replace("\\", "/").lower())
         if hit:
             for k in ("product", "sku", "store"):
                 if hit.get(k):
@@ -382,7 +398,6 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
             a.meta["sku"] = cp[1]
             a.meta["store"] = "DAZ 3D (Connect)"
             a.meta["product"] = "Daz Connect product %s" % cp[1]
-        rel_path = os.path.relpath(a.primary, root)
         if not a.meta.get("figure"):
             f = figure_from_text(rel_path)
             if f:
@@ -501,7 +516,7 @@ def infer_folder_products(assets, scan_root: str) -> int:
     children: dict[str, set[str]] = {}
     where: dict[str, tuple[str, list[str]]] = {}     # folder -> (library, folder names below it)
     for a in daz:                            # what follows depends on the folder only: once for each
-        d = os.path.dirname(a.primary)
+        d = a.dir
         if d in where:
             continue
         root = daz_root_of(a.primary, scan_root)
@@ -517,11 +532,11 @@ def infer_folder_products(assets, scan_root: str) -> int:
     owner: dict[str, dict] = {}
     for a in daz:
         if a.meta.get("product") and not a.meta.get("product_guess"):
-            owner.setdefault(os.path.normcase(os.path.dirname(a.primary)), a.meta)
+            owner.setdefault(os.path.normcase(a.dir), a.meta)
     guesses: dict[str, tuple[str, str, str] | None] = {}
     n = 0
     for a in todo:
-        d = os.path.dirname(a.primary)
+        d = a.dir
         root, parts = where[d]
         if not parts:
             continue

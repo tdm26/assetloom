@@ -4,6 +4,7 @@ Everything here is pure Python with no Qt dependency so it can be unit tested.
 """
 from __future__ import annotations
 
+import functools
 import gzip
 import json
 import os
@@ -224,19 +225,31 @@ DAZ_FOLDER_WORDS = [("materials", "Material Preset"), ("shapes", "Shape Preset")
                     ("expressions", "Expression"), ("poses", "Pose")]
 
 
+@functools.lru_cache(maxsize=65536)
+def _folder_category(folder: str) -> tuple[int, str]:
+    """(place in DAZ_FOLDER_HINTS, category) that a folder's name and place say, for all files in it."""
+    last = folder.rpartition("/")[2]
+    for i, (hint, cat) in enumerate(DAZ_FOLDER_HINTS):
+        # at the start of a word only: the vendor "Starlight13" is not a light
+        if "/" + hint in folder or re.search(r"(?<![a-z])" + re.escape(hint), last):
+            return i, cat
+    for word, cat in DAZ_FOLDER_WORDS:
+        if word in folder:
+            return len(DAZ_FOLDER_HINTS), cat
+    return len(DAZ_FOLDER_HINTS), ""
+
+
 def daz_category(path: str, duf_type: str | None) -> str:
     if duf_type and duf_type in DAZ_TYPE_MAP:
         return DAZ_TYPE_MAP[duf_type]
-    low = path.replace("\\", "/").lower()
-    for hint, cat in DAZ_FOLDER_HINTS:
-        # at the start of a word only: the vendor "Starlight13" is not a light
-        if "/" + hint in low or re.search(r"(?<![a-z])" + re.escape(hint),
-                                          os.path.basename(os.path.dirname(low))):
-            return cat
-    folders = os.path.dirname(low)
-    for word, cat in DAZ_FOLDER_WORDS:
-        if word in folders:
-            return cat
+    folder, slash, name = path.replace("\\", "/").lower().rpartition("/")
+    first, cat = _folder_category(folder)
+    if slash:
+        for hint, named in DAZ_FOLDER_HINTS[:first]:
+            if name.startswith(hint):
+                return named
+    if cat:
+        return cat
     if duf_type and duf_type.startswith("preset_"):
         return duf_type[7:].replace("_", " ").title() + " Preset"
     return "DAZ Asset"

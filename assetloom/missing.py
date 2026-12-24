@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 3
+RULES_REV = 4
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -66,6 +66,12 @@ def references(path: str) -> list[str]:
     return out
 
 
+def loose_name(name: str) -> str:
+    """A file or folder name without its spaces, hyphens and underscores. Between two digits something
+    stays, or "1-1" would be "11"."""
+    return re.sub(r"[\s_\-]+", "", re.sub(r"(?<=\d)[\s_\-]+(?=\d)", "~", name.lower()))
+
+
 class Resolver:
     """Answers 'is this file in any content library?' for many items, without asking the
     drive twice about the same file or folder. Upper and lower case do not matter."""
@@ -75,6 +81,7 @@ class Resolver:
         self._hit: dict[str, bool] = {}
         self._dirs: dict[str, dict[str, str] | None] = {}
         self._nested = None
+        self._loose_dirs: dict[str, dict[str, str]] = {}
 
     def misplaced(self, rel: str) -> str:
         """The file's full path when it is on the drive in the wrong place: in a data or Runtime
@@ -85,6 +92,32 @@ class Resolver:
             if self._in_root(n, rel):
                 return os.path.join(n, *rel.split("/"))
         return ""
+
+    def similar(self, rel: str) -> str:
+        """The file's full path when it is there under a name that differs only in spaces, hyphens and
+        underscores ("004 T Lynna.jpg" for "004-T-Lynna.jpg"), else ''. DAZ Studio takes only the exact
+        name, so such a file is still missing, but there is nothing to buy."""
+        for root in self.roots:
+            cur = root
+            for part in rel.split("/"):
+                names = self._listing(cur)
+                real = names and (names.get(part.lower()) or self._loose(cur, names).get(loose_name(part)))
+                if not real:
+                    break
+                cur = os.path.join(cur, real)
+            else:
+                return cur
+        return ""
+
+    def _loose(self, d: str, names: dict) -> dict:
+        got = self._loose_dirs.get(d)
+        if got is None:
+            got = self._loose_dirs[d] = {loose_name(n): n for n in names.values()}
+        return got
+
+    def folder_exists(self, rel: str) -> bool:
+        """Is the folder this file belongs in there at all?"""
+        return self.exists(rel.rpartition("/")[0])
 
     def _listing(self, d: str):
         got = self._dirs.get(d)
@@ -217,6 +250,8 @@ def needs(missing: list[str]) -> list[dict]:
             while len(folders) > 1 and _SHELF.fullmatch(folders[0]):
                 folders = folders[1:]
             product = folders[0] if folders else ""
+            if low[2] == "wolfie":           # Wolfie/<hair's maker>/<hair>/T-Lynna: "Touchable Lynna"
+                product = next(("Touchable " + p[2:] for p in reversed(parts[3:-1]) if re.match(r"t-\w", p, re.I)), product)
         key = (vendor.lower(), product.lower(), kind)
         g = groups.setdefault(key, {"vendor": vendor, "product": product, "kind": kind, "files": []})
         g["files"].append(rel)
@@ -248,9 +283,11 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     groups = needs(missing) + list(held.values())
     for g in groups:
         if g["kind"] != PARKED:
-            found = {f: p for f in g["files"] for p in [resolver.misplaced(f)] if p}
+            found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.similar(f)] if p}
             if found:
                 g["found"] = found
+            elif g["kind"] == "textures" and not any(resolver.folder_exists(f) for f in g["files"]):
+                g["no_folder"] = True
     if author:
         groups.append({"vendor": "", "product": "", "kind": AUTHOR, "files": author})
     if studio:
@@ -445,7 +482,7 @@ def product_page(lead: dict) -> str:
     """The product's own page in the DAZ store, or '' when only a search can find it."""
     if (lead.get("store") or "").startswith("DAZ 3D") and re.fullmatch(r"\d{1,7}", lead.get("sku") or ""):
         return "https://www.daz3d.com/catalog/product/view/id/%d" % int(lead["sku"])
-    if (lead.get("vendor") or lead.get("store") or "").lower() in ("daz", "daz 3d", "daz originals"):
+    if (lead.get("vendor") or lead.get("store") or "").lower() in ("daz", "daz 3d", "daz originals", "wolfie"):
         return dazpages.page(lead.get("name") or "")
     return ""
 

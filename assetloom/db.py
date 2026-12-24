@@ -248,6 +248,8 @@ class Index:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN note TEXT DEFAULT ''")
         if "adult" not in cols:
             self.conn.execute("ALTER TABLE user_data ADD COLUMN adult INTEGER")
+        # asked for each time the list is filled: without this, every item of the library is read for it
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_adult ON assets(id) WHERE adult = 1")
         self.conn.commit()
 
     def checkpoint(self) -> None:
@@ -364,6 +366,7 @@ class Index:
         rows, fts, changed = [], [], []
         seen = set()
         copies = []
+        kinds: dict[tuple, str] = {}             # few different lists of formats: written out once each
         for a in assets:
             aid = a.id
             if aid in seen:
@@ -371,8 +374,11 @@ class Index:
             seen.add(aid)
             if a.meta.get("copy_of"):
                 copies.append(aid)
+            formats = kinds.get(tuple(a.formats))
+            if formats is None:
+                formats = kinds[tuple(a.formats)] = json.dumps(a.formats)
             body = (a.type, a.subtype, a.name, a.dir, a.primary,
-                    json.dumps(a.files), json.dumps(a.maps), json.dumps(a.formats),
+                    json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}", formats,
                     " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
             prev = old.get(aid)
             if prev is not None and prev[:-1] == body:
@@ -464,14 +470,14 @@ class Index:
 
     def adult_ids(self) -> set:
         """Ids of all adult items (the app's guess, overruled by the user's own marks)."""
-        return {r[0] for r in self.conn.execute(
-            "SELECT a.id FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-            "WHERE COALESCE(u.adult, a.adult, 0) = 1")}
+        ids = {r[0] for r in self.conn.execute("SELECT id FROM assets WHERE adult = 1")}
+        for i, own in self.conn.execute("SELECT u.asset_id, u.adult FROM user_data u JOIN assets a ON a.id = u.asset_id "
+                                        "WHERE u.adult IS NOT NULL").fetchall():
+            (ids.add if own == 1 else ids.discard)(i)
+        return ids
 
     def adult_count(self) -> int:
-        return self.conn.execute(
-            "SELECT COUNT(*) FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-            "WHERE COALESCE(u.adult, a.adult, 0) = 1").fetchone()[0]
+        return len(self.adult_ids())
 
     def _parsed(self, r: sqlite3.Row):
         """JSON columns, decoded once per asset version (refreshes re-use them)."""

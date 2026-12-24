@@ -24,7 +24,49 @@ def _tuples(x):
     return tuple(_tuples(v) for v in x) if isinstance(x, list) else x
 
 
+ADDED = "added:1h"
+
+
+def showing_added(win) -> bool:
+    return win.filter.get("extra") == ADDED and not win.search.text().strip()
+
+
+def show_added(win) -> None:
+    """The newest items, whatever is filtered or searched now. That view is kept: "Back" brings it
+    back, and it is also the one a restart brings back."""
+    if not showing_added(win):
+        win._before_added = capture(win)
+    quiet = [win.search, win.folder_search, win.tree] + [getattr(win, n) for n in COMBOS]
+    for w in quiet:
+        w.blockSignals(True)
+    try:
+        win.search.clear()
+        win.folder_search.clear()
+        win.tree.clearSelection()
+        for n in COMBOS:
+            if n not in ("group_combo", "sort_combo"):
+                getattr(win, n).setCurrentIndex(max(0, getattr(win, n).findData(None)))
+    finally:
+        for w in quiet:
+            w.blockSignals(False)
+    win.filter = dict(win._blank_filter(), extra=ADDED)
+    win.show_page(0)
+    win.refresh()
+    win.view.verticalScrollBar().setValue(0)
+
+
+def leave_added(win) -> None:
+    state = {k: v for k, v in (getattr(win, "_before_added", None) or {}).items() if k not in ("geometry", "split")}
+    win.filter = win._blank_filter()
+    restore(win, state)
+    win.refresh()
+    go_back(win, state)
+
+
 def capture(win) -> dict:
+    before = getattr(win, "_before_added", None)
+    if before and showing_added(win):
+        return before
     sel = win.tree.selectedItems()
     return {
         "search": win.search.text(), "folder_search": win.folder_search.text(),

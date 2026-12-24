@@ -19,14 +19,15 @@ def journal_path() -> str:
 
 
 def library_of(rel: str, now_at: str, roots) -> tuple[str, str] | None:
-    """(library, the folder in it that wrongly holds the file) for one misplaced file."""
+    """(library, the folder in it that wrongly holds the file) for one misplaced file. Both are the same for a
+    file that only has another name (missing.Resolver.similar)."""
     parts = rel.split("/")
     nested = os.path.normpath(now_at)
     for _ in parts:
         nested = os.path.dirname(nested)
     n = os.path.normcase(nested)
     for r in sorted(roots, key=len, reverse=True):
-        if n.startswith(os.path.normcase(os.path.normpath(r)).rstrip("\\/") + os.sep):
+        if (n.rstrip("\\/") + os.sep).startswith(os.path.normcase(os.path.normpath(r)).rstrip("\\/") + os.sep):
             return os.path.normpath(r), nested
     return None
 

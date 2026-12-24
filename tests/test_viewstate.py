@@ -78,6 +78,26 @@ if first:
     w.after_install([{"root": lib, "kind": "other", "created": [["Blue/new.png", 1, 1]], "replaced": []}])
     scanned()
     assert state() == before, (before, state())
+    # what was added is shown whatever is filtered, and there is a way back
+    from assetloom.ui import viewstate
+    w.missing_combo.setCurrentIndex(w.missing_combo.findData("only"))
+    wait(0.2)
+    assert w.model.rowCount() == 0
+    viewstate.show_added(w)
+    wait(0.5)
+    assert w.model.rowCount() == 241 and w.search.text() == "" and "Just added" in w.crumbs.text(), state()
+    w._crumb_clicked("back")
+    wait(0.5)
+    assert w.model.rowCount() == 0 and w.missing_combo.currentData() == "only"
+    w.missing_combo.setCurrentIndex(w.missing_combo.findData(None))
+    wait(0.2)
+    w.view.setCurrentIndex(w.model.index(60))
+    wait(0.1)
+    w.view.verticalScrollBar().setValue(700)
+    wait(0.2)
+    assert state() == before, (before, state())
+    viewstate.show_added(w)                 # a restart from here brings back the view from before it
+    wait(0.5)
     if sys.argv[3] == "crash":
         w._keep_view()                      # what the timer does; then the app is gone without closing
         print(json.dumps(before), flush=True)

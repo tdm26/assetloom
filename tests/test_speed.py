@@ -149,3 +149,36 @@ def test_a_scan_that_finds_nothing_keeps_the_saved_counts(tmp_path):
     os.rename(root / "Props" / "Table.duf", root / "Props" / "Bench.duf")
     idx.replace_library_assets(lib, scan_root(str(root)))
     assert idx._stamp() != before
+
+
+def test_folder_words_are_read_once_with_the_same_answer():
+    """The scan looks at each folder once instead of once per file; the answer must not change."""
+    from assetloom import adult, classify, dazmeta, scanner
+    paths = ["People/Genesis 8 Female/Poses/V/Golden/Palace Sofa.duf", "People/Genesis 9/Clothing/V/Coat/Red.duf",
+             "Props/V/New/gens 1.duf", "Props/V/Nude Lips/Makeup 01.duf", "Props/V/Nude/a.duf", "a.duf",
+             "Runtime/libraries/pose/V/g8f hair.duf", "People/V/LeonRE9G9/light one.duf", "Props/Starlight13/x.duf"]
+    for p in paths:
+        folder, _, name = p.rpartition("/")
+        assert adult._path_is_adult(folder, name, ("V", None)) == adult.is_adult(p, "V", None), p
+    assert [classify.daz_category("/" + p, None) for p in paths[:2] + paths[-1:]] == ["Pose", "Wardrobe", "Prop"]
+    assert classify.daz_category("/x/y/light one.duf", None) == "Light"
+    assert [dazmeta.figure_from_text(p) for p in paths[:2]] == ["Genesis 8 Female", "Genesis 9"]
+    assert dazmeta.figure_from_text("Props/V/LeonRE9G9/a.duf") == "Genesis 9"
+    assert dazmeta.figure_from_text("Props/LeonRE9G9/Victoria 4.duf") == "Victoria 4"     # the surer of the two
+    for n in ("a.duf", "a.tar.gz", ".hidden", "..a.b", "none", "end.", "..."):
+        assert scanner._splitext(n) == os.path.splitext(n)
+
+
+def test_adult_items_are_found_without_reading_the_library(tmp_path):
+    from assetloom.db import Index
+    idx = Index(str(tmp_path / "a.sqlite"))
+    lib = idx.add_library(str(tmp_path))
+    for i, adult in enumerate((1, 1, 0, 0)):
+        idx.conn.execute("INSERT INTO assets (id, library_id, type, name, dir, primary_path, adult) VALUES (?,?,?,?,?,?,?)",
+                         ("i%d" % i, lib, "daz", "n", "d", "p%d" % i, adult))
+    idx.set_adult("i1", False)                   # the user's own word wins
+    idx.set_adult("i2", True)
+    idx.set_adult("gone", True)
+    assert idx.adult_ids() == {"i0", "i2"} and idx.adult_count() == 2
+    plan = " ".join(r[3] for r in idx.conn.execute("EXPLAIN QUERY PLAN SELECT id FROM assets WHERE adult = 1"))
+    assert "COVERING INDEX ix_assets_adult" in plan

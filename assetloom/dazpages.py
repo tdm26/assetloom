@@ -27,7 +27,9 @@ kala olympia olivia van-helsing julius mira amelia karmen zack dain death wang m
 gren-the-troll snow-queen jennie walter xola tara kai koa
 """.split()
 _OTHER = ("victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
-          "genesis-8-male-body-morphs", "genesis-8-male-head-morphs")
+          "genesis-8-male-body-morphs", "genesis-8-male-head-morphs") + tuple("touchable-" + n for n in (
+              "lynna pina adeline kinley savanna heidi reine nomi lana skyla nyo lyall alma cutie wild-wind "
+              "wind-warrior short-hair classic-long classic-long-curly").split())
 
 
 def _key(name: str) -> str:

@@ -120,9 +120,10 @@ class Listing:
                         seen[d] = entry
                         _t, files, sizes, dates, subdirs = entry
                         if stats_out is not None:
+                            at = os.path.join(d, "")
                             for n, size, date in zip(files, sizes, dates):
                                 if size is not None:
-                                    stats_out[os.path.join(d, n)] = (size, date)
+                                    stats_out[at + n] = (size, date)
                         yield d, files
                         todo.extend(subdirs)
         self.changed += len(self.dirs.keys() - seen.keys())      # folders that are gone
