@@ -438,24 +438,30 @@ class Index:
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
             fts.append((aid, a.name, _fts_words(a.subtype, a.meta), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
-        with self.conn:
-            if len(gone) + len(changed) > 0.5 * max(1, len(old)) and len(rows) == len(seen):
-                # nearly everything is new: one pass is quicker than row-by-row deletes
-                self.conn.execute("DELETE FROM assets_fts WHERE id IN "
-                                  "(SELECT id FROM assets WHERE library_id=?)", (lib_id,))
-                self.conn.execute("DELETE FROM assets WHERE library_id=?", (lib_id,))
-            elif gone or changed:
-                self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone(id TEXT PRIMARY KEY)")
-                self.conn.execute("DELETE FROM _gone")
-                self.conn.executemany("INSERT OR IGNORE INTO _gone VALUES (?)", gone + changed)
-                self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _gone)")
-                self.conn.executemany("DELETE FROM assets WHERE id=?", gone)
+        # In short steps: a star or a tag set in the window meanwhile gets its turn. In one go a big scan
+        # held the database for longer than the window waits (5 s), and that change was lost.
+        # Each step leaves its items complete, so if the app closes halfway the next scan writes the rest.
+        words = self._word_rows(gone + changed)
+        steps = [(gone[i:i + 500], ()) for i in range(0, len(gone), 500)]
+        steps += [((), range(i, min(i + 500, len(rows)))) for i in range(0, len(rows), 500)]
+        for first, (out, part) in self._short_writes(steps):
+            if first:
+                self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
+            self.conn.executemany("DELETE FROM assets_fts WHERE rowid=? AND id=?", [
+                (words[i], i) for i in [x[0] for x in out] + [rows[k][0] for k in part] if i in words])
+            self.conn.executemany("DELETE FROM assets WHERE id=?", out)
             self.conn.executemany(
                 "INSERT OR REPLACE INTO assets (id, library_id, type, subtype, name, dir, primary_path, "
                 "files, maps, formats, exts, preview, resolution, size, mtime, meta, added) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-            self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", fts)
-            self._hide_new({x[0] for x in rows if x[0] not in old})
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [rows[k] for k in part])
+            self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", [fts[k] for k in part])
+            self._hide_new({rows[k][0] for k in part if rows[k][0] not in old})
+        with self.conn:
+            if tags is not None:       # tagged while this was being written: the words above are the old ones
+                mine = {x[0] for x in rows}
+                self._index_again([(r[0],) for r in self.conn.execute(
+                    "SELECT asset_id, tags, note FROM user_data").fetchall()
+                    if r[0] in mine and _fts_tags(r[1], r[2]) != tags.get(r[0], "")])
             had = {r[0] for r in self.conn.execute(
                 "SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))}
             if self.conn.execute("SELECT mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()[0]:
@@ -473,6 +479,34 @@ class Index:
         self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
         self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} if quick else None)
         return len(seen)
+
+    def _word_rows(self, ids) -> dict[str, int]:
+        """Where the search words of these items are: looked up once, as each look goes through all of them."""
+        if not ids:
+            return {}
+        with self.conn:
+            self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone(id TEXT PRIMARY KEY)")
+            self.conn.execute("DELETE FROM _gone")
+            self.conn.executemany("INSERT OR IGNORE INTO _gone VALUES (?)", ids)
+        return {i: n for n, i in self.conn.execute(
+            "SELECT rowid, id FROM assets_fts WHERE id IN (SELECT id FROM _gone)")}
+
+    def _short_writes(self, steps, hold: float = 0.4, pause: float = 0.12):
+        """Go through ``steps`` and save every ``hold`` seconds. SQLite looks again every 0.1 s when somebody
+        waits, so the pause has to be a little longer than that."""
+        since, first = time.time(), True
+        try:
+            for n, step in enumerate(steps):
+                yield first, step
+                first = False
+                if time.time() - since > hold and n + 1 < len(steps):
+                    self.conn.commit()
+                    time.sleep(pause)
+                    since = time.time()
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def _adult_places(self, lib_id: int, root: str, dirs) -> list[tuple[str, list]] | None:
         """Conditions for all items that share a product or vendor folder with these folders (adult.mark()
