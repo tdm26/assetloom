@@ -573,13 +573,17 @@ def _send_material(path, context, rig, bases, person, others, dirs, joints):
 
 
 def _light_scene(path, context):
-    """Render settings: of these, Blender can use the HDRI around the scene."""
+    """Render settings: of these, Blender can use the HDRI around the scene, or the place of the sun."""
     from mathutils import Matrix
     light = _beside("dazlight").surroundings(_read_duf(path))
     name = os.path.splitext(os.path.basename(path))[0]
     if light and light["sun"]:
-        raise TransferError("%s uses DAZ Studio's own sun and sky, which can't be moved to Blender. Use an HDRI "
-                            "or Blender's Sky Texture." % name)
+        _beside("core").set_world_sky(name, context, light["sun"], light["strength"], light["tint"])
+        context.scene.render.film_transparent = light["show"] is False
+        if light["sun"]["height"] < -1:
+            return "%s is a night sky: the sun is below the horizon." % name
+        return ("%s lights the scene now, with Blender's own sun and sky. To move the sun or make it brighter, "
+                "open the World's Sky Texture." % name)
     if not light or not light["picture"]:
         raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
     file = _library_file(light["picture"])
