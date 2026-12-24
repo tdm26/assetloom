@@ -5,7 +5,6 @@ Everything here is pure Python with no Qt dependency so it can be unit tested.
 from __future__ import annotations
 
 import functools
-import gzip
 import json
 import os
 import re
@@ -177,6 +176,23 @@ DAZ_FOLDER_HINTS = [
 ]
 
 
+def gunzip(data: bytes, limit: int = 0) -> bytes:
+    """Unpack gzip data, at most ``limit`` bytes when given. Some makers' files have stray spaces after
+    the packed part: DAZ Studio reads them, Python's gzip refuses."""
+    out = b""
+    while data[:2] == b"\x1f\x8b" and not (limit and len(out) >= limit):
+        d = zlib.decompressobj(31)
+        out += d.decompress(data, limit - len(out)) if limit else d.decompress(data)
+        if limit and len(out) >= limit:
+            break
+        if not d.eof:
+            if limit:                    # only the start of a file was given
+                break
+            raise EOFError("the packed data stops too early")
+        data = d.unused_data
+    return out
+
+
 def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
     """Read lightweight metadata from a .duf file (plain or gzipped JSON).
 
@@ -188,8 +204,7 @@ def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
             head = fh.read(2)
             fh.seek(0)
             if head == b"\x1f\x8b":
-                with gzip.open(fh) as gz:
-                    raw = gz.read(max_bytes)
+                raw = gunzip(fh.read(max_bytes), max_bytes)
             else:
                 raw = fh.read(max_bytes)
     except (OSError, EOFError, zlib.error):       # a damaged file must not stop a whole scan
