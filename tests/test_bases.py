@@ -381,3 +381,19 @@ def test_blender_gets_the_item_of_a_style(lib):
     assert set(got) == {red.id, gold.id}                   # not for what isn't installed, or goes on anything
     assert got[red.id] == {"bases": [dress.primary_path], "base_person": False} == got[gold.id]
     assert bases.for_blender(ix, [dress]) == {}
+
+
+def test_dragged_style_names_its_item(lib, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom import config
+    from assetloom.ui import main_window
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    ix, _res, _ = lib
+    red, dress = rows(ix, "Dress Red", "Dress")
+    m = main_window.AssetModel()
+    m.rows, m.library = [red, dress], ix
+    files = [u.toLocalFile() for u in m.mimeData([m.index(0), m.index(1)]).urls()]
+    jobs = [json.load(open(f, encoding="utf-8")) for f in files]
+    assert [j["options"].get("bases") for j in jobs] == [[dress.primary_path], None]
+    assert app is not None

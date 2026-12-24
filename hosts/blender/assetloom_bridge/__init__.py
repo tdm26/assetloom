@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 7),
+    "version": (0, 10, 8),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -119,14 +119,19 @@ def _context_override():
     return {}
 
 
+def _with_options(asset, opts):
+    asset.setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
+    for k in ("bases", "base_person"):          # the item a DAZ material is made for
+        asset.setdefault(k, opts.get(k))
+    return asset
+
+
 def run_job(path):
     with open(path, "r", encoding="utf-8") as fh:
         job = json.load(fh)
     opts = job.get("options", {})
     p = prefs()
-    job["asset"].setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
-    for k in ("bases", "base_person"):          # the item a DAZ material is made for
-        job["asset"].setdefault(k, opts.get(k))
+    _with_options(job["asset"], opts)
     if job.get("action") == "apply_mod":
         return _apply_mod_job(job)
     if job.get("action") == "fix_textures":
@@ -649,7 +654,10 @@ class ASSETLOOM_OT_drop(_ImportOptions, bpy.types.Operator):
             try:
                 with open(path, encoding="utf-8") as fh:
                     data = json.load(fh)
-                asset = data.get("asset", data)
+                asset = _with_options(data.get("asset", data), data.get("options") or {})
+                if target is not None and asset.get("type") == "daz":
+                    target.select_set(True)             # it goes on the character or clothing it was dropped on
+                    context.view_layer.objects.active = target
                 kinds.add(asset.get("type", ""))
                 msgs.append(apply_asset(
                     asset, context, target=target,

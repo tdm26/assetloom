@@ -7,6 +7,7 @@ import html
 import os
 from collections import OrderedDict
 import shutil
+import sqlite3
 import sys
 import time
 import zipfile
@@ -956,6 +957,7 @@ class AssetModel(QAbstractListModel):
         self.blank = QIcon(blank)
         self.drag_resolution = ""
         self.drag_target = "blender"
+        self.library = None           # the Index: finds the item a dragged material is made for
 
     def is_blurred(self, r) -> bool:
         """Shown blurred: an adult item, or a product where at least half the items are,
@@ -1116,6 +1118,12 @@ class AssetModel(QAbstractListModel):
         urls, ids = [], []
         raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         daz = self.drag_target == "daz"
+        made_for = {}
+        if self.library is not None and not raw and not daz:
+            try:
+                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12])
+            except (OSError, ValueError, sqlite3.Error):        # a drag must always start
+                applog.log("drag: the item of a material could not be looked up")
         for ix in indexes:
             r = self.rows[ix.row()]
             if r.type == "product":
@@ -1132,7 +1140,7 @@ class AssetModel(QAbstractListModel):
                     res = self.drag_resolution if (self.drag_resolution and
                                                     self.drag_resolution in
                                                     r.meta.get("res_maps", {})) else ""
-                    urls.append(QUrl.fromLocalFile(bridge.drag_file(r, res)))
+                    urls.append(QUrl.fromLocalFile(bridge.drag_file(r, res, options=made_for.get(r.id))))
                     continue
                 except OSError:
                     pass
@@ -2528,6 +2536,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:         # a busy database: at the next start
             applog.log("EXR pictures: %r" % exc)
         self.model = AssetModel(self)
+        self.model.library = self.index
         self.view = AssetView(self)
         self.view.setModel(self.model)
         self._win_timer = QTimer(self, singleShot=True, interval=30, timeout=self._update_window)
@@ -3008,7 +3017,6 @@ class MainWindow(QMainWindow):
     def _missing_batch(self, results):
         """Save results of a check. While a scan writes its items the database takes nothing else: saving
         then would stop the window for 5 seconds and fail, so the results wait for the scan."""
-        import sqlite3
         waiting = self._miss_waiting = getattr(self, "_miss_waiting", []) + list(results)
         if not waiting:
             return
