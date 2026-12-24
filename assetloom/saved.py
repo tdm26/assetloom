@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+import time
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS inner (pack INTEGER, name TEXT);
 CREATE INDEX IF NOT EXISTS ix_files_pack ON files(pack);
 CREATE INDEX IF NOT EXISTS ix_inner_pack ON inner(pack);
 """
+_ONE = threading.Lock()
 READERS = 4               # at once: a server answers slowly, but answers several
 
 
@@ -99,6 +102,11 @@ def _walk(root: str, stopped) -> dict[str, tuple[int, float]]:
 def scan(conn: sqlite3.Connection, roots, progress=lambda i, n: None, stopped=lambda: False) -> dict:
     """Bring the lists up to date. What was read stays when it is stopped, and it goes on there next time.
     Returns {'read', 'unread', 'away'}: ``away`` are the folders that can't be reached."""
+    with _ONE:                                       # AssetLoom's own look and the window's one after the other
+        return _scan(conn, roots, progress, stopped)
+
+
+def _scan(conn, roots, progress, stopped) -> dict:
     away, now = [r for r in roots if not os.path.isdir(r)], {}
     here = [r for r in roots if r not in away]
     for r in here:
@@ -121,7 +129,10 @@ def scan(conn: sqlite3.Connection, roots, progress=lambda i, n: None, stopped=la
                 break
             batch = todo[start:start + READERS * 4]
             with conn:
-                for p, (rels, inner, ok) in zip(batch, pool.map(contents, batch)):
+                for p, got in zip(batch, pool.map(lambda p: None if stopped() else contents(p), batch)):
+                    if got is None:              # stopped: AssetLoom closes and should not wait for these
+                        continue
+                    rels, inner, ok = got
                     i = conn.execute("INSERT INTO packs (path, size, mtime, known) VALUES (?, ?, ?, ?)",
                                      (p, *now[p], int(ok))).lastrowid
                     conn.executemany("INSERT OR IGNORE INTO files VALUES (?, ?)", ((f, i) for f in rels))
@@ -131,6 +142,26 @@ def scan(conn: sqlite3.Connection, roots, progress=lambda i, n: None, stopped=la
     bad = conn.execute("SELECT COUNT(*) FROM packs WHERE known = 0").fetchone()[0]
     applog.log("saved downloads: read %d of %d new ones, %d in the list, %d can't be read" % (read, len(todo), len(now), bad))
     return {"read": read, "unread": len(todo) - read, "away": away}
+
+
+def due(settings: dict) -> list[str]:
+    """The folders to look through now without being asked: once a day, and an hour after they could not be reached."""
+    dirs, last = folders(settings), settings.get("saved_looked") or {}
+    if not settings.get("saved_auto", True) or (last.get("dirs") == dirs and time.time() < last.get("next", 0)):
+        return []
+    return dirs
+
+
+def look(dirs, wanted: set[str], stopped=lambda: False) -> dict:
+    """scan(), and how many of the ``wanted`` files are in the saved downloads: {..., 'dirs', 'next', 'have'}."""
+    conn = open_db()
+    try:
+        got = scan(conn, dirs, stopped=stopped)
+        have = sum(k for _p, k, _s in with_files(conn, wanted))
+    finally:
+        conn.close()
+    wait = 0 if stopped() or got["unread"] else 3600 if got["away"] else 86400
+    return dict(got, dirs=dirs, next=time.time() + wait, have=have)
 
 
 def with_files(conn: sqlite3.Connection, wanted: set[str]) -> list[tuple[str, int, int]]:
