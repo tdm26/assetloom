@@ -10,11 +10,14 @@ from PySide6.QtWidgets import QLabel, QStackedWidget
 from .. import classify as C
 
 
-def fitted(pm: QPixmap, box: QSize, ratio: float = 1.0) -> QPixmap:
+def fitted(pm: QPixmap, box: QSize, ratio: float = 1.0, grow: bool = False) -> QPixmap:
     """The picture no larger than ``box``. On a screen that shows everything larger (``ratio`` over 1) it keeps
-    the pixels for that, instead of being made small first and blown up again."""
-    if pm.isNull() or (pm.width() <= box.width() and pm.height() <= box.height()):
+    the pixels for that, instead of being made small first and blown up again. With ``grow`` a smaller
+    picture is enlarged to fill the box."""
+    if pm.isNull():
         return pm
+    if pm.width() <= box.width() and pm.height() <= box.height():
+        return pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation) if grow else pm
     size = pm.size().scaled(box * ratio, Qt.KeepAspectRatio).boundedTo(pm.size())
     out = pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     shown = pm.size().scaled(box, Qt.KeepAspectRatio)

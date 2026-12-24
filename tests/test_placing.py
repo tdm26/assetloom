@@ -174,3 +174,15 @@ def test_finding_the_libraries_does_not_look_at_the_items(tmp_path, monkeypatch)
     monkeypatch.setattr(dazmeta, "find_daz_content_dirs", lambda: [])
     ix.replace_library_assets(ix.add_library(str(tmp_path / "Downloads")), scan_root(str(tmp_path / "Downloads")))
     assert services.daz_roots(ix) == [str(lib), str(deep)]        # one inside an ordinary folder is still found
+
+
+def test_page_of_a_product_known_by_its_folder():
+    page = lambda v, n: missing.product_page({"name": n, "vendor": v, "store": "", "sku": ""})
+    assert page("RuDy Studio", "SS09").endswith("/144327/secret-style-09")
+    assert page("Sveva", "dForce CS G9") == page("sveva", "dForceCapriSleepwear") != ""
+    assert page("RainbowLight", "dForce Bra & Panties(G8F)") == page("RainbowLight", "dForce Bra & Panties")
+    # the same name by someone else, another product of this maker, no maker
+    assert page("KrashWerks", "Serina") == page("RuDy Studio", "SS08") == page("", "SS09") == ""
+    from assetloom import dazpages
+    for _maker, _names, url in dazpages._FOLDERS:
+        assert url.startswith(("https://www.renderosity.com/", "https://www.daz3d.com/", "https://www.renderhub.com/"))

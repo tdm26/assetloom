@@ -90,3 +90,44 @@ def page(name: str) -> str:
     key = _key(name)
     slug = _PAGES.get(key) or _PAGES.get(re.sub(r"(?<=9)hd$", "", key))
     return "https://www.daz3d.com/" + slug if slug else ""
+
+
+# Products known only by the names of their folders in data/: maker | product folder(s) | page. Only pages of the
+# store that sells them, found by the product's full name and maker (2026-12-24).
+_R = "https://www.renderosity.com/marketplace/products/"
+_D = "https://www.daz3d.com/"
+_FOLDERS = (
+    ("Akhelloos", "AlekaHair", _D + "alo-aleka-hair-for-genesis-9-8-and-81-female"),
+    ("Chaosqueens-World", "CW_Olivia_G9", _R + "164736/cw-olivia-for-genesis-9"),
+    ("devianttuna13", "HighLegOnePieceSwimsuit", _R + "164410/dforce-high-leg-one-piece-swimsuit-for-g8f-and-g9"),
+    ("devianttuna13", "PointedToeAnkleBooties", _D + "pointed-toe-ankle-booties-for-g8f-and-g9"),
+    ("Sparkman", "dForce Scarlett Cocktail Dress",
+     "https://www.renderhub.com/sparkman/dforce-scarlett-cocktail-dress-for-genesis-8-females"),
+    ("RainbowLight", "dForce Bra & Panties(G8F)|dForce Bra & Panties",
+     _R + "155528/dforce-bra-panties-for-genesis-8-and-81-females"),
+    ("RainbowLight", "dForce Bra & Shorts", _R + "171870/dforce-bra-shorts-for-genesis-8-81-females"),
+    ("RainbowLight", "dForce Shirt Dress(G8F)|dForce Shirt Dress", _R + "143430/dforce-shirt-dress-for-genesis-8-females"),
+    ("Deva3D", "TDT-Marie", _R + "163635/tdt-marie-for-genesis-9"),
+    ("Deva3D", "TDT-Alia", _R + "127177/tdt-alia-for-genesis-8-female"),
+    ("Lilflame", "Disclosed II", _R + "112342/disclosed-ii-for-genesis-3-female-s-"),
+    ("SASE", "Serina", _R + "136704/sase-serina-for-genesis-8"),
+    ("Sveva", "dForceCapriSleepwear|dForce CS G8F|dForce CS G9", _R + "169401/dforce-capri-sleepwear-g8fg81-g9"),
+    ("RuDy Studio", "SS09", _R + "144327/secret-style-09"),
+    ("xtrart-3d", "Fashion_Relax Time", _R + "149318/x-fashion-dforce-relax-time-set-genesis-8-females"),
+    ("xtrart-3d", "X-Fashion_BikiniStars_Set", _D + "x-fashion-bikini-stars-set-for-genesis-8-81-and-genesis-9"),
+    ("Sue Yee", "SU Halter Sheath Dress|SU Halter Sheath Dress G9", _D + "dforce-su-halter-sheath-for-genesis-9-81-and-8-female"),
+    ("Sonada", "dForce Styling Milly Hair", _R + "154338/dforce-styling-milly-hair-for-genesis-8-and-81"),
+    ("Chevybabe25", "Beautiful Brows II", _D + "beautiful-brows-ii-merchant-resource-for-genesis-8-and-genesis-81-females"),
+)
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+_BY_FOLDER = {(_plain(maker), _plain(n)): url for maker, names, url in _FOLDERS for n in names.split("|")}
+
+
+def folder_page(vendor: str, name: str) -> str:
+    """The page of a product known by its folders data/<vendor>/<name>, or ''."""
+    return _BY_FOLDER.get((_plain(vendor), _plain(name)), "") if vendor else ""

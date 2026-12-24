@@ -1,0 +1,59 @@
+"""After a start the flagged items are read again only when that is due; after an install always."""
+import os
+import time
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from assetloom import config, missing
+from assetloom.ui.main_window import MainWindow as W
+
+
+def window(monkeypatch, settings):
+    saved = []
+    monkeypatch.setattr(config, "save", lambda s: saved.append(dict(s)))
+    w = SimpleNamespace(settings=settings, model=SimpleNamespace(missing_ids={1, 2}), looks=[], saved=saved,
+                        _look_again=False, _miss_waiting=None, missing_worker_busy=lambda: False,
+                        _missing_status_done=lambda: None, _report_completed=lambda: None)
+    w._start_look = lambda quick: w.looks.append("quick" if quick else "all")
+    w._look_when_free = lambda: (setattr(w, "_look_again", False), w._start_look(True))
+    w._recheck_flagged = lambda: W._recheck_flagged(w)
+    return w
+
+
+def done(w, arrived=True, todo=()):
+    W._recheck_done(w, SimpleNamespace(_stop=False, arrived=arrived, todo=list(todo)))
+
+
+def test_start_reads_everything_once_a_day(monkeypatch):
+    w = window(monkeypatch, {})
+    W._look_after_start(w)
+    done(w)
+    assert w.looks == ["quick", "all"]
+    done(w, arrived=False, todo=[1, 2])
+    assert w.saved[-1]["missing_looked"]["rules"] == missing.RULES_REV
+
+    again = window(monkeypatch, dict(w.settings))            # restarted a minute later
+    W._look_after_start(again)
+    done(again)
+    assert again.looks == ["quick"] and again.saved[-1]["missing_looked"]
+
+    for old in ({"rules": missing.RULES_REV, "at": time.time() - 90000}, {"rules": -1, "at": time.time()}):
+        late = window(monkeypatch, {"missing_looked": old})
+        W._look_after_start(late)
+        done(late)
+        assert late.looks == ["quick", "all"]
+
+
+def test_new_files_always_get_the_full_look(monkeypatch):
+    fresh = {"rules": missing.RULES_REV, "at": time.time()}
+    w = window(monkeypatch, {"missing_looked": dict(fresh)})
+    W._look_after_start(w)
+    done(w, todo=[1])                                        # something came in while the app was closed
+    assert w.looks == ["quick", "all"]
+
+    w = window(monkeypatch, {"missing_looked": dict(fresh)})
+    W._look_after_start(w)
+    W._recheck_flagged(w)                                    # an install right after the start
+    done(w)
+    assert w.looks == ["quick", "quick", "all"]
+    assert "missing_looked" not in w.saved[-1]               # closed before the end: the next start does it
