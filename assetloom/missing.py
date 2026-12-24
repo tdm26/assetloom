@@ -811,6 +811,23 @@ def misplaced_files(index) -> tuple[int, dict[str, str]]:
     return items, files
 
 
+def same_product(index, found: dict[str, str]) -> tuple[int, dict[str, str]]:
+    """(items that need them, ``found`` and what other flagged items need from the same product folders)."""
+    from .placing import product_folder
+    ensure_table(index)
+
+    def folder(f):
+        return (product_folder(f) or f.rpartition("/")[0]).lower()
+    want = {folder(f) for f in found}
+    items, files = 0, dict(found)
+    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND needs LIKE '%\"found\"%' "
+                                 "AND asset_id NOT IN " + _OFF):
+        more = {f: p for g in json.loads(js) for f, p in (g.get("found") or {}).items() if folder(f) in want}
+        items += bool(more)
+        files.update(more)
+    return items, files
+
+
 def fixable(index) -> tuple[int, dict[str, str]]:
     """Like misplaced_files(), for the items that miss nothing else: they are complete once these files are in place."""
     ensure_table(index)

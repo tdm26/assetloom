@@ -213,3 +213,18 @@ def test_a_makers_uv_set_in_the_figures_folder():
     assert (g["vendor"], g["product"]) == ("SloshWerks", "SloshWerks")
     g = missing.needs(["data/DAZ 3D/Genesis 8/Male/UV Sets/DAZ 3D/Base/Base Male.dsf"])[0]
     assert g["product"] == "Genesis 8 Male"
+
+
+def test_one_click_covers_the_whole_product(tmp_path):
+    root, _f = make(tmp_path, [TEX])
+    cup, other = "Runtime/Textures/V/Dishes/Cups/cup.jpg", "Runtime/Textures/V/Chairs/seat.jpg"
+    for name, ref in (("cup", cup), ("chair", other)):
+        put(root / ("Props/V/%s.duf" % name), json.dumps(
+            {"asset_info": {"id": "/x.duf", "type": "scene_subset"}, "scene": {"nodes": [{"url": "/" + ref}]}}).encode())
+    for t in (TEX, cup, other):
+        put(root / "Scene Builder" / t)
+    ix = index_of(tmp_path, root)
+    check_all(ix, root)
+    one = {TEX: str(root / "Scene Builder" / TEX)}
+    items, files = missing.same_product(ix, one)
+    assert items == 2 and set(files) == {TEX, cup} and one.keys() == {TEX}
