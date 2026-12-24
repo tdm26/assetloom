@@ -7,6 +7,7 @@ Examples
     tag:hero is:fav newer:7d added:1d used:30d is:unused note:lamp color:#a05030 rating>=4
     figure:"genesis 9" product:"Toon Dino"
     coll:"Client X" in:Downloads
+    like:"Red Dress"          (after "Find items that look like this")
 
 Free words are AND-ed and prefix-matched; "quoted words" match as a phrase;
 -word excludes. Unknown key:value pairs are treated as plain words.
@@ -75,6 +76,7 @@ class Query:
     tileable: bool | None = None
     works_with: str | None = None
     color: tuple[int, int, int] | None = None
+    like: str = ""                     # the name of an item whose look-alikes were searched
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -222,6 +224,8 @@ def parse(text: str) -> Query:
                         q.older_than = secs
                 else:
                     q.errors.append("use e.g. newer:7d")
+            elif key in ("like", "looks"):
+                q.like = val
             elif key in ("color", "colour"):
                 c = parse_color(val)
                 if c:

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, missing, picfix, placing, render, services, sync, thumbs
+from .. import APP_NAME, __version__, applog, bases, bridge, config, fileops, looks, missing, picfix, placing, render, services, sync, thumbs
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, Row
 from ..listing import Listing
@@ -312,6 +312,32 @@ class AnalyzeWorker(QThread):
             done = min(len(todo), start + 200)
             self.progress.emit(done, len(todo))
         idx.conn.close()
+
+
+class LooksWorker(QThread):
+    """Finds items that look like one item, off the UI thread."""
+    progress = Signal(int, int)
+    found = Signal(object, object)       # the item, ids (None: no picture or stopped) or an error text
+
+    def __init__(self, row):
+        super().__init__()
+        self.row = row
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        idx = Index(config.DB_PATH)
+        try:
+            res = looks.find(idx, self.row, lambda: self._stop, self.progress.emit)
+        except Exception as exc:
+            applog.log("looks: %r" % exc)
+            res = str(exc)
+        finally:
+            idx.conn.close()
+        if not self._stop:
+            self.found.emit(self.row, res)
 
 
 class RenderWorker(QThread):
@@ -1904,7 +1930,7 @@ class MainWindow(QMainWindow):
         self.backup_timer.timeout.connect(self._auto_backup)
         self.backup_timer.start()
         QTimer.singleShot(40000, self._auto_backup)
-        self.scene_worker = self.downloads_worker = None
+        self.scene_worker = self.downloads_worker = self.looks_worker = None
         self._new_zips: list[str] = []
         QTimer.singleShot(120000, self.read_scenes)
         self.downloads_timer = QTimer(self, interval=30 * 60 * 1000)
@@ -4168,6 +4194,8 @@ class MainWindow(QMainWindow):
             "\n".join(x.primary_path for x in rows)))
         menu.addAction("Copy asset name", lambda: QApplication.clipboard().setText(
             "\n".join(x.name for x in rows)))
+        if len(rows) == 1:
+            menu.addAction("Find items that look like this", lambda: self.find_look_alikes(r))
         menu.addSeparator()
         am = menu.addMenu("Adult content")
         am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
@@ -4222,6 +4250,38 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ look-alikes
+    def find_look_alikes(self, row):
+        old = self.looks_worker
+        if old and old.isRunning():
+            old.stop()
+            old.wait(2000)
+        w = self.looks_worker = LooksWorker(row)
+        w.progress.connect(lambda i, n: self.statusBar().showMessage(
+            "Comparing pictures: %s of %s" % (_n(i), _n(n))))
+        w.found.connect(self._look_alikes_found)
+        self.statusBar().showMessage("Looking for items like \"%s\"..." % row.name)
+        w.start()
+
+    def _look_alikes_found(self, row, res):
+        if isinstance(res, str):
+            self.statusBar().showMessage("Could not compare the pictures: " + res, 8000)
+        elif res is None:
+            self.statusBar().showMessage("\"%s\" has no picture to compare." % row.name, 8000)
+        elif len(res) < 2:
+            self.statusBar().showMessage("Nothing else of this kind to compare \"%s\" with." % row.name, 8000)
+        else:
+            text = 'like:"%s"' % looks.list_name(row.name)
+            self.search.setText(text)
+            self.search_timer.stop()
+            self.refresh()                   # now, also when the same name was asked again
+            said = "%s items that look like \"%s\", best first. Its own product is left out." % (
+                _n(len(res) - 1), row.name)
+            if self.group_combo.currentData() != "products" and self.model.rowCount() < len(res):
+                said = "%s items look like \"%s\", but your filters show %s of them. \"Reset filters\" shows all." % (
+                    _n(len(res) - 1), row.name, _n(self.model.rowCount()))
+            self.statusBar().showMessage(said, 8000)
 
     # ------------------------------------------------------------ clipboard
     def clip_rows(self, cut: bool):
@@ -6077,7 +6137,7 @@ class MainWindow(QMainWindow):
         self.view_timer.stop()
         if self.watcher:
             self.watcher.stop()
-        for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None),
+        for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,
                   getattr(self, "place_worker", None), self.scene_worker,
                   self.downloads_worker] + list(getattr(self, "_miss_jobs", {}).values()):
             if w and w.isRunning():
