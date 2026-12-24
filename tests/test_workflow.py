@@ -886,3 +886,15 @@ def test_a_7z_tells_what_is_in_it_without_unpacking(home):
     bad = home / "dl" / "bad.rar"
     bad.write_bytes(b"no archive")
     assert zipinstall.peek(zipinstall.read_zip(str(bad))).entries == []
+
+
+def test_downloads_in_folders_unpacked_by_hand(tmp_path):
+    dl = tmp_path / "dl"
+    for rel in ("Dress/reaction/Dress.zip", "Hat/a/b/c/Hat.zip", "Hat/a/data/no.zip", "Coat/part/Coat inner.zip", "Coat/Top.zip",
+                "Coat.rar"):
+        p = dl / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    # Coat.rar is still there, so the zips deep in the folder it was unpacked to are not listed again
+    assert sorted(os.path.basename(p) for p in zipinstall.find_archives(str(dl))) == ["Coat.rar", "Dress.zip", "Hat.zip", "Top.zip"]
+    assert len(zipinstall._places(str(dl), limit=3)) == 3

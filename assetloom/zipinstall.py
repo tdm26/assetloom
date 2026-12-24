@@ -657,9 +657,9 @@ def _later_part(name: str, names: set) -> bool:
 
 
 def find_archives(folder: str, limit: int = 2000) -> list[str]:
-    """Zip files in a folder and the folders right below it, newest first. One that comes in parts is listed once."""
+    """Zip files in a folder and the folders below it (see _places), newest first. One that comes in parts is listed once."""
     out = []
-    for depth_dir in [folder] + [e.path for e in _dirs(folder)]:
+    for depth_dir in _places(folder):
         try:
             with os.scandir(depth_dir) as it:
                 found = [e for e in it if e.is_file() and e.name.lower().endswith(ARCHIVES)]
@@ -673,7 +673,7 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
 def unfinished(folder: str) -> list[str]:
     """Downloads that a browser or download program started and did not finish: untouched for an hour."""
     out = []
-    for d in [folder] + [e.path for e in _dirs(folder)]:
+    for d in _places(folder):
         try:
             with os.scandir(d) as it:
                 for e in it:
@@ -710,6 +710,25 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
         elif pkg.kind == "other" and other and compare(pkg, [other], folders).status == NEW \
                 and any(os.path.splitext(e.rel)[1].lower() in classify.MODEL_EXTS for e in pkg.entries):
             out.append(pkg)
+    return out
+
+
+_CONTENT = {"data", "runtime", "node_modules"}      # no downloads in there
+
+
+def _places(folder: str, deep: int = 4, limit: int = 1500) -> list[str]:
+    """Where downloads can be: the folder and ``deep`` levels below it, for those unpacked by hand. The folder
+    right beside the download it was unpacked from is not followed further: that download has it all."""
+    out, level = [folder], [folder]
+    for depth in range(deep):
+        below = []
+        for d in level:
+            if depth == 1 and any(os.path.isfile(d + ext) for ext in ARCHIVES):
+                continue
+            below += [e.path for e in _dirs(d) if depth == 0 or e.name.lower() not in _CONTENT]
+            if len(out) + len(below) >= limit:
+                break
+        out, level = (out + below)[:limit], below
     return out
 
 
