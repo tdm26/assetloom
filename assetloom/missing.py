@@ -281,8 +281,10 @@ def _figure_addon(parts: list[str]):
             continue
         i = low.index(word, 3)
         rest = parts[i + 1:-1]
-        if len(rest) < 2 or rest[1].lower() == "base":
+        if len(rest) < 2:
             return None
+        if rest[1].lower() == "base":    # DAZ's own, or a maker's whose product the folders do not name
+            return None if rest[0].lower() == "daz 3d" else (rest[0], rest[0])
         if low[i + 1] == "daz 3d":       # "Genesis 3 Female Body Morphs" are products of their own
             if word == "morphs" and rest[1].lower() in ("body", "head"):
                 figure = parts[2] + (" " + parts[3] if low[3] in ("female", "male") else "")

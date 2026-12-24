@@ -26,7 +26,7 @@ victoria michael minerva nikolai ivar freja angela thimor joan genghis-khan xiu-
 kala olympia olivia van-helsing julius mira amelia karmen zack dain death wang maryam chert-the-troll
 gren-the-troll snow-queen jennie walter xola tara kai koa
 """.split()
-_OTHER = ("victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
+_OTHER = ("victoria-7", "victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
           "genesis-8-male-body-morphs", "genesis-8-male-head-morphs") + tuple("touchable-" + n for n in (
               "lynna pina adeline kinley savanna heidi reine nomi lana skyla nyo lyall alma cutie wild-wind "
               "wind-warrior short-hair classic-long classic-long-curly").split()) + (
@@ -68,6 +68,7 @@ _SKUS = """
 99773 Slingshot Leotard Outfit for Genesis 9
 98156 dForce Niuu Outfit for Genesis 9
 104367 Synthesis Bodysuit for Genesis 9
+91507 Fantasy Crowns for Genesis 9
 """
 
 
@@ -152,6 +153,14 @@ _FOLDERS = (
     ("Kujira", "KuJ Fashion Cute Suit for Genesis 9", _D + "kuj-fashion-cute-suit-for-genesis-9"),
     ("After Choices", "AC Upside Down Tears",
      "https://www.renderhub.com/after-choices/ac-upside-down-tears-for-genesis-8-8-1-female-and-genesis-9"),
+    ("BKC-TEX", "BKCBFshirt", "https://www.renderosity.com/rr/mod/bcs/boyfriend-shirt-megapack/113797"),
+    ("Sveva", "dForce Midnight Angel", _R + "167152/dforce-midnight-angel-g8g81f"),
+    ("kaleya", "TShirtG3F", _D + "t-shirt-g3f"),
+    ("Pawngame", "Advanced Natural Anatomy Layer for G8F",
+     "https://www.renderhub.com/pawngame/a-n-a-l-advanced-natural-anatomy-layer-for-g8f"),
+    ("Elena_Shvets", "Long_Sleeve_Top", "https://www.renderhub.com/elena-sh/long-sleeve-top-g8-female"),
+    ("powerage", "DieselPunk World", _R + "170993/dieselpunk-world-set-2-for-daz-studio"),
+    ("FeSoul", "FE Modern Long Hair", _D + "catalog/product/view/id/92732"),
     ("Rarestone", "Genesis 8.1 Female Skin Merchant Resrouce Vol01", _D + "catalog/product/view/id/82033"),
 )
 
@@ -160,6 +169,7 @@ _NAMED = (
     ("Casual Jeans and T-Shirt for Genesis Female", _D + "casual-jeans-and-t-shirt-for-genesis-2-female-s"),
     ("Faertara for Genesis 2 Female(s)", _D + "faertara-for-genesis-2-female-s"),
     ("MbM dForce Criss Cross Dress", _D + "mbm-dforce-criss-cross-dress"),
+    ("dForce SU Sexy Nurse Uniform for Genesis 9", _D + "dforce-su-sexy-nurse-uniform-for-genesis-9"),
     ("Kimberly for Genesis Accessories", _D + "kimberly-for-genesis-accessories"),
     ("X-Fashion dForce Sheer Lace Babydoll", _D + "x-fashion-dforce-sheer-lace-babydoll-for-genesis-8-and-81-females"),
     ("X-Fashion Sleeveless Outfit Bottoms for Genesis 8 and 8.1 Females",
