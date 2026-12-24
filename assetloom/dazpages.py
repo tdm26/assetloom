@@ -32,6 +32,42 @@ _OTHER = ("victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-
               "wind-warrior short-hair classic-long classic-long-curly").split())
 
 
+# Products that add-ons are made for, by the number of their page. An add-on's own data names its base product but not
+# its number. Checked against the store's or DAZ's documentation pages (2026-12-24).
+_SKUS = """
+112188 NG Cotton Bras Base Collection Volume 1 for Genesis 9
+115775 dForce Winterclad for Genesis 9
+82237 dForce Koharu Kimono for Genesis 8 Female
+110602 dForce Late Swim Bikini for Genesis 9
+114427 Invicta Couture Black Rose for Genesis 9
+104461 AH dForce Mei Chen Outfit for Genesis 9, 8 and 8.1 Female
+115533 dForce Strand-Based FE Low Ponytail Base Hair for Genesis 9,8 and 8.1
+115721 AH dForce Throne Tease Outfit For Genesis 9
+93229 dForce Solar Seduction Outfit for Genesis 9
+104941 dForce Tensai School Uniform for Genesis 9 Toons
+113569 Winter Spice Hair
+113951 dForce Obsidian Veil for Genesis 9 and 8 Female
+107540 dForce Pyjamalicious for Genesis 9 and 8 Female
+45541 T-Shirt Dress Outfit for Genesis 8 Female(s)
+112223 AH Dark Temptation Set For Genesis 9, 8 and 8.1 Female
+105110 Office Professional Suit Toon for Genesis 9
+89846 AJC Delta Force Outfit for Genesis 9
+107739 dForce SU Striped Swimsuit for Genesis 9, 8.1, and 8 Female
+106190 dForce Commercial Pilot Outfit for Genesis 9
+111997 dForce Distant Memory Outfit for Genesis 9
+101021 dForce Mid Date Outfit for Genesis 9
+53173 dForce My Guy Jeans and Shirt for Genesis 8 Male
+100031 dForce Bloom Swimwear for Genesis 9
+112172 dForce SU Sunscreen Clothing for Genesis 9
+101471 dForce SU Sexy Swimwear for Genesis 9, 8.1, and 8 Female
+110196 Mistral Fantasy Outfit for Genesis 9
+117451 dForce SU Evening Dress for Genesis 9
+99773 Slingshot Leotard Outfit for Genesis 9
+98156 dForce Niuu Outfit for Genesis 9
+104367 Synthesis Bodysuit for Genesis 9
+"""
+
+
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
@@ -39,6 +75,14 @@ def _key(name: str) -> str:
 _PAGES = {_key(s): s for s in [n + "-8" for n in _G8] + [n + "-9" for n in _G9] + list(_OTHER)}
 _PAGES.update({_key(n) + "9": n + "-9-hd" for n in _G9_HD})
 _PAGES.update({_key(s[4:]): s for s in list(_PAGES.values()) if s.startswith("the-")})     # folder "Girl8"
+
+
+_BY_NAME = {_key(name): sku for sku, name in (x.split(" ", 1) for x in _SKUS.strip().splitlines())}
+
+
+def sku(name: str) -> str:
+    """The number of a DAZ store product, when it is one of the checked ones."""
+    return _BY_NAME.get(_key(name), "")
 
 
 def page(name: str) -> str:

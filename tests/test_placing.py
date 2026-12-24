@@ -123,6 +123,13 @@ def test_product_page_from_the_items_product_data(tmp_path):
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps(meta),))
     leads = missing.product_leads(ix, aid, dict(geo, product="Fantasy Crowns", vendor="Hypertaf"))
     assert [(x["name"], x["why"]) for x in leads] == [("Fantasy Crowns for Genesis 9", "base"), (meta["product"], "own")]
+    # an add-on names its base product without a number: a checked list has it for DAZ's store only
+    meta = {"product": "Sirens Textures", "sku": "110603", "store": "DAZ 3D", "fits_item": "/dForce Late Swim Bikini for Genesis 9/Top"}
+    ix.conn.execute("UPDATE assets SET meta=?", (json.dumps(meta),))
+    base = missing.product_leads(ix, aid, geo)[0]
+    assert missing.product_page(base) == "https://www.daz3d.com/catalog/product/view/id/110602"
+    ix.conn.execute("UPDATE assets SET meta=?", (json.dumps(dict(meta, store="Renderosity")),))
+    assert missing.product_page(missing.product_leads(ix, aid, geo)[0]) == ""
     # a product name guessed from folders proves nothing
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "V", "product_guess": True, "sku": "1"}),))
     assert missing.product_leads(ix, aid, geo) == []
