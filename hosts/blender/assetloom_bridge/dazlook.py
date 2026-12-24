@@ -60,6 +60,48 @@ def _own_names(value, names, tag):
     return value
 
 
+def is_layered(doc):
+    return ((doc or {}).get("asset_info") or {}).get("type") == "preset_layered_image"
+
+
+def _picture(what, mat, said, library):
+    """The picture a surface has now for ``what`` ("diffuse/image"): "#name" or a path, or ""."""
+    for w, keys in reversed(said):
+        if w == what:
+            return keys[-1][1] or ""
+    parts = [unquote(p) for p in what.split("/")]
+    for m in (mat, library.get(unquote((mat.get("url") or "").lstrip("#")))):
+        if not m:
+            continue
+        if parts[0] == "extra" and len(parts) > 3:
+            found = [c.get("channel") or {} for e in m.get("extra") or () for c in e.get("channels") or ()]
+            found = [c for c in found if c.get("id") == parts[3]]
+        else:
+            found = [(m.get(parts[0]) or {}).get("channel") or {}]
+        for c in found:
+            if c.get("image") or c.get("image_file"):
+                return c.get("image") or c["image_file"]
+    return ""
+
+
+def _stacked(changes, mat, said, library, pictures):
+    """Make-up, tattoos and wounds are saved as a skin with layers on it. DAZ Studio leaves out that skin,
+    often only a placeholder, and puts the other layers on the picture the character has."""
+    out = []
+    for w, keys in changes:
+        new = pictures.get(unquote(str(keys[-1][1] or "")).lstrip("#")) if w.endswith("/image") else None
+        now = _picture(w, mat, said, library) if new and len(new.get("map") or ()) > 1 else ""
+        if now:
+            under = pictures.get(unquote(now[1:])) if now.startswith("#") else \
+                {"map": [{"url": now, "label": unquote(now).split("/")[-1]}]}
+            if under and under.get("map"):
+                name = "Layers %dx %s" % (len(pictures), new["id"])
+                pictures[name] = {**new, "id": name, "name": name, "map": under["map"] + new["map"][1:]}
+                keys = [[0, "#" + quote(name)]]
+        out.append((w, keys))
+    return out
+
+
 def merged(layers, surfaces):
     """One material file for ``surfaces`` ({plain name: the mesh's own name}).
 
@@ -75,23 +117,25 @@ def merged(layers, surfaces):
         doc2 = {"scene": {"materials": here["m"], "animations": here["a"]}}
         for src, dst in ((lib, library), (img, images)):
             dst += [{**_own_names(x, names, tag), "id": tag + x["id"]} for x in src if x.get("id")]
-        prepared.append((_materials(doc2), _changes(doc2), on, is_shader(doc)))
+        prepared.append((_materials(doc2), _changes(doc2), on, is_shader(doc), is_layered(doc)))
+    known, pictures = {x["id"]: x for x in library}, {x["id"]: x for x in images}
     for s, own in sorted(surfaces.items()):
         mat, said = None, []
-        for full, changes, on, shader in prepared:
+        for full, changes, on, shader, layered in prepared:
             if on is not None and s not in on:
                 continue
             key = "" if shader else s
             if key in full:
                 mat, said = full[key], []
-            said += [(w, k) for name, w, k in changes if name == key]
+            new = [(w, k) for name, w, k in changes if name == key]
+            said += _stacked(new, mat, said, known, pictures) if layered and mat is not None else new
         if mat is None:
             unknown.append(own)
             continue
         mats.append({**mat, "id": own, "groups": [own]})
         anims += [{"url": "name://@selection#materials/%s:?%s" % (quote(own), w), "keys": k} for w, k in said]
     return ({"file_version": "0.6.0.0", "asset_info": {"id": "/AssetLoom/look.duf", "type": "preset_material"},
-             "image_library": images, "material_library": library,
+             "image_library": list(pictures.values()), "material_library": library,
              "scene": {"materials": mats, "animations": anims}}, unknown)
 
 

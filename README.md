@@ -1,8 +1,13 @@
-# AssetLoom 0.10.81
+# AssetLoom 0.10.82
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.10.82
+
+- **Make-up, wounds and tattoos keep the character's own skin in Blender.** These layered images are saved with a skin or a blank picture underneath, and Blender showed that one. Now only the layers go on the skin the character has, and a second one goes on top of the first. To take them off, send a skin material of the character again.
+- The Blender part needs **Update Blender add-on** once.
 
 ## New in 0.10.81
 
