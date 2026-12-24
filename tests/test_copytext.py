@@ -56,7 +56,7 @@ one = w._texture_note([g], 68)
 assert "whole texture folder" not in one and "other 67 files" in one and "Xelphy_2.0" in one, one
 assert "whole texture folder" in w._texture_note([g], 1)
 assert "whole texture folder" in w._texture_note([dict(g, files=["a/b/%d.jpg" % i for i in range(6)])], 8)
-print("all good")
+print("all good", flush=True)
 os._exit(0)
 '''
 
