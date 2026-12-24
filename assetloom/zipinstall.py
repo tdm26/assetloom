@@ -494,6 +494,16 @@ class Folders:
                 return cur, hit[1]
         return cur, -2
 
+    def names(self, root: str, rel: str) -> list[str]:
+        """What is in a folder of the library, in lower case."""
+        cur = root
+        for p in rel.split("/") if rel else ():
+            hit = self._list(cur).get(p.lower())
+            if hit is None:
+                return []
+            cur = os.path.join(cur, hit[0])
+        return list(self._list(cur))
+
 
 def compare(pkg: Package, roots, folders: Folders | None = None) -> Package:
     """Set ``status``: is it installed in one of the libraries already?"""
@@ -598,10 +608,69 @@ def _full(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112))
 
 
-def install(pkg: Package, root: str, replace: bool = False, progress=None, cancelled=None) -> dict:
+_PICTURE = {".jpg": (b"\xff\xd8",), ".jpeg": (b"\xff\xd8",), ".png": (b"\x89PNG",), ".tif": (b"II", b"MM"),
+            ".tiff": (b"II", b"MM"), ".exr": (b"v/1\x01",), ".hdr": (b"#?",), ".bmp": (b"BM",)}
+_ANY_PICTURE = tuple(m for ms in _PICTURE.values() for m in ms) + (b"GIF8", b"RIFF", b"8BPS")
+
+
+def _no_good(path: str, name: str = "") -> bool:
+    """Empty, or a picture that does not start like any picture does: what a broken unpack leaves behind."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+    return not head or (os.path.splitext(name or path)[1].lower() in _PICTURE and not head.startswith(_ANY_PICTURE))
+
+
+class SameAsset:
+    """Does a file in the library belong to the product that is being installed? Told by what else is in its
+    folder and by who put it there, not by its name."""
+    FOREIGN = 0.25         # a product's own folder may hold a few files of yours
+
+    def __init__(self, pkg: Package, root: str, folders: Folders):
+        self.root, self.folders = root, folders
+        self.names: dict[str, set] = {}              # folder -> what the download has in it
+        for e in pkg.entries:
+            parts = e.rel.lower().split("/")
+            for i in range(len(parts)):
+                self.names.setdefault("/".join(parts[:i]), set()).add(parts[i])
+        self.others: set = set()                     # files that came with other downloads
+        me = self._key(pkg.name)
+        for rec in installs():
+            if rec.get("done") and os.path.normcase(rec["root"]) == os.path.normcase(root) and \
+                    self._key(rec.get("name") or "") != me:
+                self.others.update(r.lower() for r in rec.get("same", []))
+                self.others.update(r[0].lower() for k in ("created", "replaced") for r in rec.get(k, []))
+        self._own: dict[str, bool] = {}
+
+    @staticmethod
+    def _key(name: str) -> frozenset:
+        from . import owned
+        return frozenset(owned.words(re.sub(r"\s*\(\d+\)$", "", name))) or frozenset([name.lower()])
+
+    def _own_folder(self, d: str) -> bool:
+        got = self._own.get(d)
+        if got is None:
+            mine = self.names.get(d, set())
+            there = self.folders.names(self.root, d)
+            # "coat.duf.png" and "coat.tip.png" are the pictures of coat.duf, whoever made them
+            stems = {n.split(".", 1)[0] for n in mine}
+            foreign = sum(1 for n in there if n not in mine and not (
+                n.endswith(".png") and n.split(".", 1)[0] in stems))
+            got = self._own[d] = foreign <= self.FOREIGN * len(there)
+        return got
+
+    def __call__(self, rel: str) -> bool:
+        low = rel.lower()
+        return low not in self.others and self._own_folder(low.rpartition("/")[0])
+
+
+def install(pkg: Package, root: str, replace: bool | str = False, progress=None, cancelled=None) -> dict:
     """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
-    swapped (the old one is stored with the record). When anything goes wrong, or it is
-    cancelled, everything done so far is taken back and InstallError is raised."""
+    swapped (the old one is stored with the record); ``replace="own"`` swaps only files of the same
+    asset and broken ones. When anything goes wrong, or it is cancelled, everything done so far is
+    taken back and InstallError is raised."""
     if pkg.kind in ("bad", "packed") or not pkg.entries:
         raise InstallError(pkg.problem or "Nothing to install")
     os.makedirs(root, exist_ok=True)
@@ -616,11 +685,12 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
     rec = {"id": rid, "name": pkg.name, "zip": pkg.path, "root": root, "time": time.time(), "kind": pkg.kind,
            "created": [], "replaced": [], "same": [], "kept": [], "folders": [], "done": False,
            "broken": [list(b) for b in pkg.broken], "damaged": list(pkg.damaged),
-           "damaged_in": []}
+           "damaged_in": [], "asked": replace == "own"}
     _save(rec)
     store = os.path.join(records_dir(), rid, "replaced")
     folders, total, did = Folders(), pkg.size or 1, 0
     real_root = os.path.realpath(root)
+    same_asset = SameAsset(pkg, root, Folders()) if replace == "own" else None
     outer = None
     part = ""
     try:
@@ -646,7 +716,7 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
                             rec["same"].append(rel)
                             did += e.size
                             continue
-                        if not replace:
+                        if not replace or (same_asset and not same_asset(rel) and not _no_good(dest)):
                             rec["kept"].append(rel)
                             did += e.size
                             continue
@@ -682,6 +752,11 @@ def install(pkg: Package, root: str, replace: bool = False, progress=None, cance
                         if (len(rec["damaged"]) - marks["damaged"]) * MAX_DAMAGED > counts[inner]:
                             raise
                         continue             # one broken file: everything else is still worth having
+                    if size >= 0 and _no_good(part, e.rel) and not _no_good(dest):
+                        _quiet_remove(part)
+                        part = ""
+                        rec["damaged"].append(rel)       # yours is the good one
+                        continue
                     if size >= 0:
                         keep = os.path.join(store, *rel.split("/"))
                         os.makedirs(os.path.dirname(keep), exist_ok=True)
