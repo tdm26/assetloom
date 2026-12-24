@@ -13,7 +13,8 @@ def window(monkeypatch, settings):
     monkeypatch.setattr(config, "save", lambda s: saved.append(dict(s)))
     w = SimpleNamespace(settings=settings, model=SimpleNamespace(missing_ids={1, 2}), looks=[], saved=saved,
                         _look_again=False, _miss_waiting=None, missing_worker_busy=lambda: False,
-                        _missing_status_done=lambda: None, _report_completed=lambda: None)
+                        _missing_status_done=lambda: None, _report_completed=lambda: None,
+                        _report_fixable=lambda: None)
     w._start_look = lambda quick: w.looks.append("quick" if quick else "all")
     w._look_when_free = lambda: (setattr(w, "_look_again", False), w._start_look(True))
     w._recheck_flagged = lambda: W._recheck_flagged(w)

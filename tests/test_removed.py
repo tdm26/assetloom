@@ -282,6 +282,27 @@ w._wanted_dlg = None
 M.missing.store(ix, [(i, M.missing.check_file(ix.get(i).primary_path, M.missing.Resolver([str(root)])), 1) for i in flagged])
 w.model.missing_ids |= flagged
 w.done_label.hide()
+# what they miss is on the drive in the wrong folder: said in the status line, until it is turned down
+def with_found(ids):
+    M.missing.store(ix, [(i, {"missing": ["Runtime/%s.jpg" % i], "refs": 1, "needs": [
+        {"vendor": "V", "product": "P", "kind": "textures", "files": ["Runtime/%s.jpg" % i],
+         "found": {"Runtime/%s.jpg" % i: str(root / "Props" / "x.jpg")}}]}, 1) for i in ids])
+real_put, asked = w.put_in_place, []
+w.put_in_place = lambda found: asked.append(len(found)) or False
+some = sorted(flagged)
+with_found(some[:1]); w._report_fixable()
+assert w.fix_label.isVisibleTo(w) and "1 item can be fixed" in w.fix_label.text(), w.fix_label.text()
+w._fix_clicked()
+assert asked == [1] and not w.fix_label.isVisibleTo(w)
+w._report_fixable()
+assert not w.fix_label.isVisibleTo(w)
+with_found(some); w._report_fixable()
+assert w.fix_label.isVisibleTo(w) == (len(some) > 1)
+w.put_in_place = lambda found: True
+w._fix_clicked()
+assert w.settings["fixable_seen"] == 0
+w.put_in_place = real_put
+M.missing.store(ix, [(i, M.missing.check_file(ix.get(i).primary_path, M.missing.Resolver([str(root)])), 1) for i in flagged])
 # a download the user kept has what is missing: it is offered by the item and by the product
 import zipfile
 from assetloom import saved

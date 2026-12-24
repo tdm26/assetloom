@@ -779,6 +779,20 @@ def misplaced_files(index) -> tuple[int, dict[str, str]]:
     return items, files
 
 
+def fixable(index) -> tuple[int, dict[str, str]]:
+    """Like misplaced_files(), for the items that miss nothing else: they are complete once these files are in place."""
+    ensure_table(index)
+    items, files = 0, {}
+    for (js,) in index.conn.execute("SELECT needs FROM missing_files WHERE n > 0 AND needs LIKE '%\"found\"%' "
+                                 "AND asset_id NOT IN " + _OFF):
+        groups = real_groups(json.loads(js))
+        if groups and all(len(g.get("found") or ()) == len(g["files"]) for g in groups):
+            items += 1
+            for g in groups:
+                files.update(g["found"])
+    return items, files
+
+
 # ---- where to look for a missing product -------------------------------------------------
 
 # Legitimate stores and the official product index only. People add their own in Settings.
