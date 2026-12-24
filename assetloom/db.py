@@ -364,6 +364,7 @@ class Index:
         rows, fts, changed = [], [], []
         seen = set()
         copies = []
+        kinds: dict[tuple, str] = {}             # few different lists of formats: written out once each
         for a in assets:
             aid = a.id
             if aid in seen:
@@ -371,8 +372,11 @@ class Index:
             seen.add(aid)
             if a.meta.get("copy_of"):
                 copies.append(aid)
+            formats = kinds.get(tuple(a.formats))
+            if formats is None:
+                formats = kinds[tuple(a.formats)] = json.dumps(a.formats)
             body = (a.type, a.subtype, a.name, a.dir, a.primary,
-                    json.dumps(a.files), json.dumps(a.maps), json.dumps(a.formats),
+                    json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}", formats,
                     " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
             prev = old.get(aid)
             if prev is not None and prev[:-1] == body:

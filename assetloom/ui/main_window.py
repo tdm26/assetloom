@@ -182,6 +182,16 @@ class ScanWorker(QThread):
         self._stop = True
 
     def run(self):
+        # Python looks through all objects for unused ones each time many are made. A scan makes
+        # millions that are all in use: that took a third of its time, and stopped the window meanwhile.
+        import gc
+        gc.disable()
+        try:
+            self._scan()
+        finally:
+            gc.enable()
+
+    def _scan(self):
         idx = Index(config.DB_PATH)   # own connection for this thread
         cache = DufCache(idx)
         dsx = DsxCache(os.path.join(config.HOME, "products.bin"))
@@ -2077,6 +2087,8 @@ class MainWindow(QMainWindow):
         self.crumbs.setTextFormat(Qt.RichText)
         self.crumbs.linkActivated.connect(self._crumb_clicked)
         self.crumbs.setStyleSheet("color:#bbb")
+        # a long path must not make the whole window wider
+        self.crumbs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         top.addWidget(self.crumbs, 1)
         self.folder_search = QLineEdit(placeholderText="Search folder...")
         self.folder_search.setClearButtonEnabled(True)
@@ -3801,6 +3813,9 @@ class MainWindow(QMainWindow):
         parts = [link % ("all", "All")]
         if global_search:
             parts.append("Search results")
+        elif viewstate.showing_added(self):
+            parts.append("<b>Just added</b> &nbsp; " + link.replace("#ccc", "#d9822b") % (
+                "back", "Back to your view"))
         else:
             sel = self.tree.selectedItems()
             data = sel[0].data(0, Qt.UserRole) if sel else None
@@ -3825,6 +3840,9 @@ class MainWindow(QMainWindow):
                             ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
 
     def _crumb_clicked(self, href: str):
+        if href == "back":
+            viewstate.leave_added(self)
+            return
         self.search.clear()
         if href == "all":
             self._select_sidebar(("all", None))
@@ -5175,6 +5193,8 @@ class MainWindow(QMainWindow):
             txt = ("Your library is empty.<br><br>%s &nbsp; \u00b7 &nbsp; %s &nbsp; \u00b7 &nbsp; %s" % (
                 link % ("add", "Add a folder"), link % ("daz", "Find DAZ libraries"),
                 link % ("online", "Browse online")))
+        elif not searching and viewstate.showing_added(self) and self.scan_worker and self.scan_worker.isRunning():
+            txt = "AssetLoom is reading the new files. They show up here in a moment."
         else:
             txt = "Nothing matches %s.<br><br>%s" % (
                 "this search" if searching else "these filters",

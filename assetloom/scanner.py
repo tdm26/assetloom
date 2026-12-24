@@ -67,7 +67,12 @@ class Asset:
 
     @property
     def exts(self) -> list[str]:
-        return sorted({os.path.splitext(f)[1].lower() for f in self.files})
+        out = set()
+        for f in self.files:
+            i = f.rfind(".")
+            plain = i > max(f.rfind("/"), f.rfind("\\")) + 1
+            out.add((f[i:] if plain else os.path.splitext(f)[1]).lower())
+        return sorted(out)
 
 
 def _pretty(name: str) -> str:
@@ -193,20 +198,27 @@ SCAN_REV = 6
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
 
+def _splitext(n: str) -> tuple[str, str]:
+    """os.path.splitext for a bare file name, which is asked millions of times in a large library."""
+    i = n.rfind(".")
+    return (n[:i], n[i:]) if i > 0 and n[0] != "." else os.path.splitext(n)
+
+
 def group_directory(d: str, names: list[str], root: str,
                     duf_reader: Callable[[str], dict] = C.read_duf_info,
                     include_dsf: bool = False) -> list[Asset]:
     """Group the files of a single directory into assets."""
     assets: list[Asset] = []
+    at = os.path.join(d, "").__add__            # the path of a file in it
     used: set[str] = set()
     by_ext: dict[str, list[str]] = defaultdict(list)
     for n in names:
-        by_ext[os.path.splitext(n)[1].lower()].append(n)
+        by_ext[_splitext(n)[1].lower()].append(n)
     lower_names = {n.lower(): n for n in names}
 
     # ---- DAZ .duf: one asset each, thumbnail next to it
     for n in sorted(by_ext.get(".duf", [])):
-        p = os.path.join(d, n)
+        p = at(n)
         stem = n[:-4]
         thumb = None
         pics = []
@@ -215,20 +227,20 @@ def group_directory(d: str, names: list[str], root: str,
                      n + ".jpg"):
             real = lower_names.get(cand.lower())
             if real and real not in used:
-                pics.append(os.path.join(d, real))
+                pics.append(at(real))
                 used.add(real)
         copy_of = None
         if not pics:
             # "Name (2).duf" copies and names with stray spaces borrow the original's picture
             base = _DUP_RE.sub("", stem).strip()
             if base != stem and _DUP_RE.search(stem) and (base + ".duf").lower() in lower_names:
-                copy_of = os.path.join(d, lower_names[(base + ".duf").lower()])
+                copy_of = at(lower_names[(base + ".duf").lower()])
             if base != stem:
                 for cand in (base + ".tip.png", base + ".duf.tip.png", base + ".duf.png",
                              base + ".png", base + ".jpg"):
                     real = lower_names.get(cand.lower())
                     if real:
-                        pics.append(os.path.join(d, real))
+                        pics.append(at(real))
                         break
         if pics:
             thumb = pics[0]
@@ -242,7 +254,7 @@ def group_directory(d: str, names: list[str], root: str,
         assets.append(a)
         used.add(n)
     for n in sorted(by_ext.get(".dsf", []) if include_dsf else []):
-        p = os.path.join(d, n)
+        p = at(n)
         assets.append(Asset(type="daz", name=_pretty(n[:-4]), root=root, dir=d, primary=p,
                             files=[p], subtype="Support File", formats=[".dsf"]))
         used.add(n)
@@ -261,7 +273,7 @@ def group_directory(d: str, names: list[str], root: str,
             if poser_support:
                 used.add(n)
                 continue
-            p = os.path.join(d, n)
+            p = at(n)
             stem = n[: -len(ext)]
             thumb = None
             base = _DUP_RE.sub("", stem).strip()      # "Pose (2).pz2" borrows "Pose.png"
@@ -271,13 +283,13 @@ def group_directory(d: str, names: list[str], root: str,
                     ((base + ".rsr",) if base != stem else ()):
                 real = lower_names.get(cand.lower())
                 if real and thumb is None:
-                    thumb = os.path.join(d, real)
+                    thumb = at(real)
                     used.add(real)
             pa = Asset(type="poser", name=_pretty(stem), root=root, dir=d, primary=p,
                        files=[p] + ([thumb] if thumb else []), preview=thumb,
                        subtype=ext[1:].upper(), formats=[ext])
             if base != stem and (base + ext).lower() in lower_names:
-                pa.meta["copy_of"] = os.path.join(d, lower_names[(base + ext).lower()])
+                pa.meta["copy_of"] = at(lower_names[(base + ext).lower()])
             assets.append(pa)
             used.add(n)
 
@@ -287,7 +299,7 @@ def group_directory(d: str, names: list[str], root: str,
     model_groups: dict[str, list[str]] = defaultdict(list)
     for ext in C.MODEL_EXTS:
         for n in by_ext.get(ext, []):
-            stem = os.path.splitext(n)[0]
+            stem = _splitext(n)[0]
             key = " ".join(t for t in C.tokens(stem) if not C.RES_RE.match(t)
                            and not t.startswith("lod"))
             model_groups[key or stem.lower()].append(n)
@@ -295,20 +307,20 @@ def group_directory(d: str, names: list[str], root: str,
                    ".obj", ".abc", ".dae", ".ply", ".stl", ".3ds", ".x3d"]
     model_assets: list[Asset] = []
     for key, members in model_groups.items():
-        members.sort(key=lambda n: format_rank.index(os.path.splitext(n)[1].lower())
-                     if os.path.splitext(n)[1].lower() in format_rank else 99)
-        files = [os.path.join(d, n) for n in members]
+        members.sort(key=lambda n: format_rank.index(_splitext(n)[1].lower())
+                     if _splitext(n)[1].lower() in format_rank else 99)
+        files = [at(n) for n in members]
         # sidecar .mtl / .bin files
         for n in members:
-            stem = os.path.splitext(n)[0]
+            stem = _splitext(n)[0]
             for side in (".mtl", ".bin"):
                 real = lower_names.get((stem + side).lower())
-                if real and os.path.join(d, real) not in files:
-                    files.append(os.path.join(d, real))
+                if real and at(real) not in files:
+                    files.append(at(real))
                     used.add(real)
-        a = Asset(type="model", name=_pretty(os.path.splitext(members[0])[0]), root=root,
+        a = Asset(type="model", name=_pretty(_splitext(members[0])[0]), root=root,
                   dir=d, primary=files[0], files=files,
-                  formats=sorted({os.path.splitext(n)[1].lower() for n in members}))
+                  formats=sorted({_splitext(n)[1].lower() for n in members}))
         used.update(members)
         model_assets.append(a)
     assets.extend(model_assets)
@@ -326,8 +338,8 @@ def group_directory(d: str, names: list[str], root: str,
     for n in names:
         if n in used:
             continue
-        ext = os.path.splitext(n)[1].lower()
-        stem = os.path.splitext(n)[0]
+        ext = _splitext(n)[1].lower()
+        stem = _splitext(n)[0]
         if ext == ".hdr":
             hdris.append(n)
             continue
@@ -375,19 +387,19 @@ def group_directory(d: str, names: list[str], root: str,
                     mat_extra[key].extend(by_res[r].values())
 
     # HDRIs: tonemapped preview = plain image with the same key
-    plain_by_key = {C.detect_map(os.path.splitext(n)[0])[1]: n for n in plain}
+    plain_by_key = {C.detect_map(_splitext(n)[0])[1]: n for n in plain}
     for n in sorted(hdris):
-        p = os.path.join(d, n)
-        stem = os.path.splitext(n)[0]
+        p = at(n)
+        stem = _splitext(n)[0]
         key = C.detect_map(stem)[1]
         prev = plain_by_key.pop(key, None)
         files = [p]
         if prev:
-            files.append(os.path.join(d, prev))
+            files.append(at(prev))
             plain.remove(prev)
         a = Asset(type="hdri", name=_pretty(key or stem), root=root, dir=d, primary=p,
-                  files=files, preview=os.path.join(d, prev) if prev else None,
-                  resolution=C.size_tag(stem) or "", formats=[os.path.splitext(n)[1].lower()])
+                  files=files, preview=at(prev) if prev else None,
+                  resolution=C.size_tag(stem) or "", formats=[_splitext(n)[1].lower()])
         assets.append(a)
 
     # Materials: need a colour map or at least two maps
@@ -400,24 +412,24 @@ def group_directory(d: str, names: list[str], root: str,
             loose_maps.extend(mat_extra.get(key, []))
             continue
         primary_name = maps.get("basecolor") or maps.get("normal") or next(iter(maps.values()))
-        files = [os.path.join(d, n) for n in maps.values()]
-        files += [os.path.join(d, n) for n in mat_extra.get(key, [])]
+        files = [at(n) for n in maps.values()]
+        files += [at(n) for n in mat_extra.get(key, [])]
         resmaps = mat_resolutions.get(key)
         res_label = ", ".join(r for r in resmaps if r) if resmaps else (C.size_tag(primary_name) or "")
-        a = Asset(type="material", name=_pretty(key or os.path.splitext(primary_name)[0]),
-                  root=root, dir=d, primary=os.path.join(d, primary_name), files=files,
-                  maps={m: os.path.join(d, n) for m, n in maps.items()},
+        a = Asset(type="material", name=_pretty(key or _splitext(primary_name)[0]),
+                  root=root, dir=d, primary=at(primary_name), files=files,
+                  maps={m: at(n) for m, n in maps.items()},
                   resolution=res_label,
-                  formats=sorted({os.path.splitext(n)[1].lower() for n in maps.values()}))
+                  formats=sorted({_splitext(n)[1].lower() for n in maps.values()}))
         if resmaps:
-            a.meta["res_maps"] = {r or "default": {m: os.path.join(d, n) for m, n in mm.items()}
+            a.meta["res_maps"] = {r or "default": {m: at(n) for m, n in mm.items()}
                                   for r, mm in resmaps.items()}
         mat_assets.append(a)
 
     # Previews: match by key, otherwise to the only asset in the folder
     for n in previews:
-        p = os.path.join(d, n)
-        pkey = " ".join(t for t in C.tokens(os.path.splitext(n)[0])
+        p = at(n)
+        pkey = " ".join(t for t in C.tokens(_splitext(n)[0])
                         if t.rstrip("0123456789") not in C.PREVIEW_WORDS
                         and not C.RES_RE.match(t))
         target = None
@@ -452,16 +464,17 @@ def group_directory(d: str, names: list[str], root: str,
 
     # ---- Clips: a video named like an asset is that asset's preview clip
     # ("Walk Cycle.duf" + "Walk Cycle.mp4"); any other video is an asset of its own.
-    clips = [n for n in names if os.path.splitext(n)[1].lower() in C.VIDEO_EXTS | C.ANIM_EXTS]
+    moving = by_ext.keys() & (C.VIDEO_EXTS | C.ANIM_EXTS)
+    clips = [n for n in names if _splitext(n)[1].lower() in moving] if moving else []
     if clips and _DOC_DIR.search(d.replace("\\", "/") + "/"):
         # little animations that illustrate a manual ("SDK/docs/qt/images/flickable.gif")
-        clips = [n for n in clips if os.path.splitext(n)[1].lower() not in C.ANIM_EXTS]
+        clips = [n for n in clips if _splitext(n)[1].lower() not in C.ANIM_EXTS]
     if clips:
         by_stem = {os.path.splitext(os.path.basename(a.primary))[0].lower(): a for a in assets}
         only = assets[0] if len(assets) == 1 else None
         for n in sorted(clips):
-            p = os.path.join(d, n)
-            stem, ext = os.path.splitext(n)
+            p = at(n)
+            stem, ext = _splitext(n)
             key = _CLIP_WORDS.sub("", stem).strip(" _-.").lower()
             owner = by_stem.get(stem.lower()) or by_stem.get(key)
             if owner is None and only is not None and (key != stem.lower() or len(clips) == 1) \
@@ -480,8 +493,8 @@ def group_directory(d: str, names: list[str], root: str,
     # that belong to the .duf files.
     if not any(a.type in ("daz", "poser") for a in assets) and not _is_daz_dir(d):
         for n in sorted(plain + loose_maps):
-            p = os.path.join(d, n)
-            stem, ext = os.path.splitext(n)
+            p = at(n)
+            stem, ext = _splitext(n)
             assets.append(Asset(type="image", name=_pretty(stem), root=root, dir=d, primary=p,
                                 files=[p], preview=p, subtype=(C.detect_map(stem)[0] or ""),
                                 resolution=C.size_tag(stem) or "", formats=[ext.lower()]))
@@ -538,17 +551,17 @@ def scan_root(root: str, include_dsf: bool = False,
     # files on a slow or network drive takes an hour, so only open the unknown ones.
     from . import dazmeta as DM
     products = DM.ProductIndex(dsx_cache)
-    root_of_dir: dict[str, str] = {}
+    table_of: dict[str, tuple] = {}      # folder -> (what its library's product files say, length of the library's path)
     read_file = reader
 
     def reader(p):  # noqa: F811
         d = os.path.dirname(p)
-        droot = root_of_dir.get(d)
-        if droot is None:
-            droot = root_of_dir[d] = DM.daz_root_of(p, root)
-        table = products.load_root(droot)
-        if table:
-            hit = table.get(p[len(droot):].lstrip("\\/").replace("\\", "/").lower())
+        got = table_of.get(d)
+        if got is None:
+            droot = DM.daz_root_of(p, root)
+            got = table_of[d] = products.load_root(droot), len(droot)
+        if got[0]:
+            hit = got[0].get(p[got[1]:].lstrip("\\/").replace("\\", "/").lower())
             if hit and hit.get("content_type") and DM.category_from_content_type(hit["content_type"])[0]:
                 skipped[0] += 1
                 return {}

@@ -591,7 +591,8 @@ class InstallDialog(_Window):
         return "<p style='margin:0 0 8px 0'><b>%s</b><br>%s</p>" % (e(p.name), "<br>".join(lines))
 
     def show_new(self):
-        self.win.search.setText("added:1h")
+        from . import viewstate
+        viewstate.show_added(self.win)
         self.accept()
 
     # history
