@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import time
 
 from PySide6.QtCore import Qt, QThreadPool, QUrl
@@ -66,7 +67,7 @@ class InstallDialog(_Window):
              zipinstall.PARTLY: ("Partly installed", WARN), zipinstall.CHANGED: ("Another version is installed", WARN)}
 
     def __init__(self, win, paths=(), roots=None, look=True):
-        super().__init__(win, "Install downloads", 980, 620)
+        super().__init__(win, "Install downloads", 1100, 680)
         self.roots = roots if roots is not None else win.install_libraries()
         self.wanted = win.missing_file_paths()
         self.packages: list = []
@@ -116,8 +117,8 @@ class InstallDialog(_Window):
         self.tree.setHeaderLabels(["Product", "Status", "Files", "Size", "Download"])
         self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        for i, w in ((1, 330), (2, 70), (3, 80), (4, 180)):
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        for i, w in ((0, 270), (2, 60), (3, 80), (4, 150)):
             self.tree.setColumnWidth(i, w)
         self.tree.itemChanged.connect(lambda *_a: self._count())
         v.addWidget(self.tree, 1)
@@ -131,6 +132,11 @@ class InstallDialog(_Window):
         self.tidy.setChecked(bool(win.settings.get("remove_installed", True)))
         self.tidy.toggled.connect(self._tidy_changed)
         v.addWidget(self.tidy)
+        self.result = QTextBrowser()
+        self.result.setOpenExternalLinks(True)
+        self.result.setMaximumHeight(190)
+        self.result.hide()
+        v.addWidget(self.result)
         self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. DAZ products go "
                            "into the library; textures and models go into your AssetLoom downloads folder.")
         self.info.setWordWrap(True)
@@ -304,14 +310,17 @@ class InstallDialog(_Window):
                 text = "Installed with AssetLoom"
             elif p.kind == "packed":
                 text = "%s: tick it to unpack and install" % os.path.splitext(p.path)[1][1:].upper()
-            if p.broken and not p.failed:
-                text, color = text + ", but not all of it: " + "; ".join("%s: %s" % tuple(b) for b in p.broken), WARN
+            if (p.broken or p.damaged) and not p.failed:
+                bits = [plural(len(p.broken), "product")] if p.broken else []
+                bits += [plural(len(p.damaged), "damaged file")] if p.damaged else []
+                text = ("Installed" if p.path in self.fresh else text) + ", except " + " and ".join(bits)
+                color = WARN
             if p.failed:
                 text, color = "Failed: " + p.failed, BAD
             fills = 0 if p.failed else zipinstall.fills(p, self.wanted) if p.status != zipinstall.INSTALLED else 0
             if fills:
                 text += ", has %s of your missing files" % "{:,}".format(fills)
-            if p.kind != "bad" and p.status == zipinstall.PARTLY and not p.failed:
+            if p.kind != "bad" and p.status == zipinstall.PARTLY and not (p.failed or p.broken or p.damaged):
                 text += " (%d of %d files)" % (p.have, len(p.entries))
             it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
                                   size_text(p.size) if p.entries else "", os.path.basename(p.path)])
@@ -457,7 +466,7 @@ class InstallDialog(_Window):
                     if p.broken:
                         applog.log("install: %s: %s" % (os.path.basename(p.path), zipinstall.all_there(rec)))
                     task.sig.item.emit((i, len(todo), p, "Installed" if not p.broken else
-                                        "Installed, but not " + "; ".join("%s: %s" % tuple(b) for b in p.broken)))
+                                        "Installed, except " + plural(len(p.broken), "product")))
                 except zipinstall.Cancelled:
                     zipinstall.forget(p)
                     if packed:
@@ -476,6 +485,7 @@ class InstallDialog(_Window):
                 task.sig.progress.emit(int(1000 * before / total), 1000)
                 zipinstall.forget(p)
             return done, failed, task.stop
+        self.result.hide()
         self._working("Installing %s..." % plural(len(todo), "product"))
         for p in todo:
             self._mark(p, "Waiting")
@@ -509,42 +519,66 @@ class InstallDialog(_Window):
             self.info.setText("Installing failed: %s" % res)
             return
         done, failed, stopped = res
-        kept = 0
         for p, rec in done:
             self.installed.append(rec)
             self.fresh.add(p.path)
-            kept += len(rec["kept"])
-            p.status = zipinstall.PARTLY if rec["broken"] else zipinstall.CHANGED if rec["kept"] \
-                else zipinstall.INSTALLED
+            p.damaged = rec["damaged"]
+            p.status = zipinstall.PARTLY if rec["broken"] or rec["damaged"] else \
+                zipinstall.CHANGED if zipinstall.really_kept(rec) else zipinstall.INSTALLED
             p.have, p.found_in = len(p.entries), rec["root"]
         self._idle()
         self.fill()
         self._fill_history()
-        text = "Installed %s." % plural(len(done), "product")
-        gone = sum(1 for p, _rec in done if p.removed)
-        if gone:
-            text += " %s moved to the Recycle Bin." % ("The download was" if gone == 1 else "%d downloads were" % gone)
-        for p, rec in done:
-            for name, why in rec["broken"]:
-                text += "\n\u2022 %s: %s inside it could not be installed. %s" % (p.name, name, why)
-        stays = [p for p, rec in done if p.stays and not rec["broken"]]
-        if stays:
-            text += "\n" + "\n".join("\u2022 The download of %s stays: %s" % (p.name, p.stays) for p in stays[:4])
-        if kept:
-            text += (" %s kept because your version is different; tick Replace and install again to use the ones "
-                     "from the download." % ("1 file was" if kept == 1 else "%d files were" % kept))
-        if failed:
-            text += " %s could not be installed:\n" % plural(len(failed), "product") + "\n".join(
-                "\u2022 %s: %s" % (p.name, why) for p, why in failed[:6])
-            if len(failed) > 6:
-                text += "\n\u2026 and %d more, see the list" % (len(failed) - 6)
+        binned = sum(1 for p, _rec in done if p.removed)
+        text = "%s installed%s." % (plural(len(done), "download"), ", %d not" % len(failed) if failed else "")
+        if binned:
+            text += " %s moved to the Recycle Bin." % ("One was" if binned == 1 else "%d were" % binned)
         if stopped:
-            text += "\nStopped; the product that was being installed was taken out again."
+            text += " Stopped; the product that was being installed was taken out again."
         self.info.setText(text)
+        notes = [self._note(p, rec) for p, rec in done] + [self._note(p, None, why) for p, why in failed]
+        self.result.setHtml("".join(n for n in notes if n))
+        self.result.setVisible(any(notes))
         new = [rec for _p, rec in done if rec["created"] or rec["replaced"]]
         if new:
             self.b_show.show()
             self.win.after_install(new)
+
+    def _note(self, p, rec, why="") -> str:
+        """What to know and do about one download, or '' when all went well."""
+        lines, again, e = [], [], html.escape
+        if why:
+            lines.append("<span style='color:#e07060'>Not installed.</span> " + e(why))
+            again.append(why)
+        else:
+            for name, reason in rec["broken"]:
+                lines.append("<b>%s</b> in it was not installed. %s" % (e(name), e(reason)))
+                again.append(name)
+            if rec["damaged"]:
+                n = len(rec["damaged"])
+                lines.append("%s broken in the download and left out: %s.<br>Everything else is installed. Download it "
+                             "again and install it to get %s." % (
+                                 "1 file is" if n == 1 else "%d files are" % n,
+                                 e(", ".join(f.rsplit("/", 1)[-1] for f in rec["damaged"][:6])) + (
+                                     " and %d more" % (n - 6) if n > 6 else ""), "it" if n == 1 else "them"))
+                again += rec["damaged_in"] or [os.path.basename(p.path)]
+            kept = zipinstall.really_kept(rec)
+            if kept:
+                lines.append("%s different from yours, so yours %s kept: %s.<br>It works as it is. To take what is in "
+                             "the download instead, tick <i>Replace</i> above and install it again." % (
+                                 "1 file is" if len(kept) == 1 else "%d files are" % len(kept),
+                                 "was" if len(kept) == 1 else "were",
+                                 e(", ".join(k.rsplit("/", 1)[-1] for k in kept[:4])) + (
+                                     " and %d more" % (len(kept) - 4) if len(kept) > 4 else "")))
+            if p.stays and not lines:
+                lines.append("Installed. The download stays in the folder: %s." % e(p.stays))
+        numbers = {m for t in again for m in re.findall(r"\bIM(\d{8})-", t)}
+        for m in sorted(numbers):
+            lines.append("If it is yours, get it again from <a href='%s'>your DAZ Product Library</a>." % e(
+                gone.from_account({"sku": str(int(m)), "store": "DAZ 3D"})[0][1]))
+        if not lines:
+            return ""
+        return "<p style='margin:0 0 8px 0'><b>%s</b><br>%s</p>" % (e(p.name), "<br>".join(lines))
 
     def show_new(self):
         self.win.search.setText("added:1h")

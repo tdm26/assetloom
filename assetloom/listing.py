@@ -16,6 +16,7 @@ import zlib
 from . import scanner
 
 VERSION = 1
+CHUNK = 64             # folders a thread looks at in one go
 
 
 def _support_dirs(root: str) -> list[str]:
@@ -82,7 +83,7 @@ class Listing:
     def walk(self, named=(), progress=None, cancelled=None, stats_out: dict | None = None, workers: int = 4):
         """Yield (folder, [file names]) for the whole library. ``named``: folders to open whatever
         their date says."""
-        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+        from concurrent.futures import ThreadPoolExecutor
         top = os.path.normcase(self.root)
         named = {os.path.normcase(os.path.abspath(d)) for d in named}
         for d in list(named):        # and the way to it: a folder that was skipped may count now
@@ -98,32 +99,32 @@ class Listing:
         if self.dirs:                # which folders are DAZ libraries is found by the walk itself
             for d, (_t, _f, _s, _m, subs) in self.dirs.items():
                 self._mark_library(d, subs)
+        # many folders go to a thread at once: waiting on a job for each of the tens of thousands of folders
+        # took far longer than looking at them, and left no time for the window
+        todo, step = [self.root], CHUNK if self.dirs else 4      # opening a folder takes longer than its date
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            pending = {pool.submit(self._visit, self.root, named)}
-            while pending:
-                if cancelled and cancelled():
-                    for f in pending:
-                        f.cancel()
-                    return
-                done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                for fut in done:
-                    d, entry, opened = fut.result()
-                    if opened:
-                        self.opened += 1
-                        old = self.dirs.get(d)
-                        if old is None or not _same(old, entry):
-                            self.changed += 1
-                        if progress:
-                            progress(d)
-                    seen[d] = entry
-                    _t, files, sizes, dates, subdirs = entry
-                    if stats_out is not None:
-                        for n, size, date in zip(files, sizes, dates):
-                            if size is not None:
-                                stats_out[os.path.join(d, n)] = (size, date)
-                    yield d, files
-                    for sd in subdirs:
-                        pending.add(pool.submit(self._visit, sd, named))
+            while todo:
+                some, todo = todo[:workers * step * 4], todo[workers * step * 4:]
+                parts = [some[i:i + step] for i in range(0, len(some), step)]
+                for part in pool.map(lambda ds: [self._visit(d, named) for d in ds], parts):
+                    if cancelled and cancelled():
+                        return
+                    for d, entry, opened in part:
+                        if opened:
+                            self.opened += 1
+                            old = self.dirs.get(d)
+                            if old is None or not _same(old, entry):
+                                self.changed += 1
+                            if progress:
+                                progress(d)
+                        seen[d] = entry
+                        _t, files, sizes, dates, subdirs = entry
+                        if stats_out is not None:
+                            for n, size, date in zip(files, sizes, dates):
+                                if size is not None:
+                                    stats_out[os.path.join(d, n)] = (size, date)
+                        yield d, files
+                        todo.extend(subdirs)
         self.changed += len(self.dirs.keys() - seen.keys())      # folders that are gone
         self.dirs, self.support = seen, support
 

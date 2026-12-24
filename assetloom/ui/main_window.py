@@ -1780,6 +1780,7 @@ class MainWindow(QMainWindow):
         self._watch_mute: dict[int, float] = {}      # library id -> ignore its changes until then
         self._watch_deferred: set[int] = set()       # changed during such a pause: check afterwards
         self.scan_queue: set[int] = set()
+        self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
         self.watcher = None
         self._watch_sig = _WatchSignal()
@@ -4581,7 +4582,10 @@ class MainWindow(QMainWindow):
         if self.analyze_worker and self.analyze_worker.isRunning():
             self.analyze_worker.stop()
         if self.scan_worker and self.scan_worker.isRunning():
-            self.scan_queue.update(r["id"] for r in libs)
+            for r in libs:              # the folders to look at are kept, or a small change would mean a full scan
+                known = self.scan_folders.get(r["id"], set()) if r["id"] in self.scan_queue else set()
+                self.scan_folders[r["id"]] = None if quick is None or known is None else known | quick
+                self.scan_queue.add(r["id"])
             return
         self._start_scan(libs, {only: quick} if quick is not None else None)
 
@@ -4602,7 +4606,9 @@ class MainWindow(QMainWindow):
     def _scan_finished(self):
         if self.scan_queue:
             ids, self.scan_queue = self.scan_queue, set()
-            self._start_scan([r for r in self.index.libraries() if r["id"] in ids])
+            quick = {k: v for k, v in self.scan_folders.items() if k in ids and v is not None}
+            self.scan_folders = {}
+            self._start_scan([r for r in self.index.libraries() if r["id"] in ids], quick)
             return
         self.rescan_btn.setEnabled(True)
         import time as _t
@@ -5247,6 +5253,10 @@ class MainWindow(QMainWindow):
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
 
         for lib_id, folders in libs.items():
+            if self.watcher and self.watcher.has_changes(lib_id):     # it saw these files arrive: one scan is enough
+                seen = self.watcher.take_folders(lib_id)
+                self.watcher.take_samples(lib_id)
+                folders = None if seen is None else folders | seen
             self.rescan(only=lib_id, quick=folders)
 
     def show_scene_use(self, paths=()):
@@ -5560,6 +5570,8 @@ class MainWindow(QMainWindow):
 
     def _library_changed(self, lib_id):
         import time as _t
+        if self.watcher and not self.watcher.has_changes(lib_id):
+            return                      # a scan that was started since then has looked at it
         what = self.watcher.take_samples(lib_id) if self.watcher else []
         left = self._watch_mute.get(lib_id, 0) - _t.time()
         if left > 0:
