@@ -1765,6 +1765,7 @@ class AddonInstallDialog(QDialog):
         from .. import blenderaddon
         self.zip_path, self.worker, self._anyway = zip_path, None, False
         self.setWindowTitle("Install the Blender add-on")
+        self.updates_itself = bool(config.load().get("addon_auto", True))
         lay = QVBoxLayout(self)
         t = QLabel("Install AssetLoom into Blender")
         t.setStyleSheet("font-size:16px;font-weight:600")
@@ -1825,7 +1826,8 @@ class AddonInstallDialog(QDialog):
         self.b_install.setText("%s in Blender %s" % ("Install" if not have else "Reinstall" if have == new else
                                                      "Update", got[1]))
         self.state.setText("Version %s is not installed yet." % new if not have else
-                           "Version %s is installed." % have if have == new else
+                           "Version %s is installed, the newest one. Nothing to do: AssetLoom updates it by itself." % have
+                           if have == new and self.updates_itself else "Version %s is installed." % have if have == new else
                            "Version %s is installed, this is %s." % (have, new))
 
     def _install(self):

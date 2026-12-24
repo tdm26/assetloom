@@ -117,3 +117,24 @@ def test_addon_is_brought_up_to_date_while_blender_is_closed(tmp_path, monkeypat
         (there / "blender_manifest.toml").write_text('version = "%s"\n' % old)
         (source / "blender_manifest.toml").write_text('version = "0.10.30"\n')
         assert blenderaddon.refresh(str(source)) == answer
+
+
+def test_the_window_says_when_there_is_nothing_to_do(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from assetloom import blenderaddon, config
+    from assetloom.ui.main_window import AddonInstallDialog
+    app = QApplication.instance() or QApplication([])
+    have = ["1.2.3"]
+    monkeypatch.setattr(blenderaddon, "blenders", lambda _c="": [("blender.exe", "5.0")])
+    monkeypatch.setattr(blenderaddon, "installed_version", lambda _v: have[0])
+    monkeypatch.setattr(blenderaddon, "zip_version", lambda _p: "1.2.3")
+    monkeypatch.setattr(config, "load", lambda: dict(config.DEFAULTS))
+    dlg = AddonInstallDialog("x.zip")
+    assert "Nothing to do" in dlg.state.text() and "Reinstall" in dlg.b_install.text()
+    dlg.updates_itself, have[0] = False, "1.2.3"
+    dlg._show_state()
+    assert dlg.state.text() == "Version 1.2.3 is installed."
+    have[0] = "1.2.2"
+    dlg._show_state()
+    assert "this is 1.2.3" in dlg.state.text()
+    app.processEvents()

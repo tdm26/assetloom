@@ -523,6 +523,34 @@ def test_a_download_is_copied_to_the_server(home, monkeypatch):
     assert "could not be copied" in zipinstall.keep_copy(path, str(home / "file" / "x")) and os.path.exists(path)
 
 
+def test_a_download_in_parts_is_one_download(home):
+    dl, server = home / "dl", home / "server"
+    dl.mkdir()
+    for n in ("Coat.part1.rar", "Coat.part2.rar", "Coat.part10.rar", "Hat.rar", "Hat.r00", "Hat.r01", "Hat Box.r00", "B.zip",
+              "Late.part2.rar"):
+        (dl / n).write_bytes(n.encode() * 50)
+    base = lambda ps: [os.path.basename(p) for p in ps]              # noqa: E731
+    assert sorted(base(zipinstall.find_archives(str(dl)))) == ["B.zip", "Coat.part1.rar", "Hat.rar", "Late.part2.rar"]
+    coat, hat = str(dl / "Coat.part1.rar"), str(dl / "Hat.rar")
+    assert base(zipinstall.volumes(coat)) == ["Coat.part1.rar", "Coat.part2.rar", "Coat.part10.rar"]
+    assert base(zipinstall.volumes(hat)) == ["Hat.rar", "Hat.r00", "Hat.r01"] and zipinstall.pretty_name(coat) == "Coat"
+    assert zipinstall.volumes(str(dl / "B.zip")) == [str(dl / "B.zip")]
+    assert "Part 3 " in zipinstall.missing_part(coat) and zipinstall.missing_part(hat) == ""
+    assert "Part 1 " in zipinstall.missing_part(str(dl / "Late.part2.rar"))
+    assert "Part 3 " in zipinstall.open_packed(coat).problem
+    os.rename(dl / "Coat.part10.rar", dl / "Coat.part3.rar")
+    assert zipinstall.missing_part(coat) == ""
+    server.mkdir()
+    (server / "Coat.part2.rar").write_bytes(b"of another one")
+    assert zipinstall.keep_copy(coat, str(server)) == ""
+    assert sorted(p.name for p in server.iterdir()) == [
+        "Coat (2).part1.rar", "Coat (2).part2.rar", "Coat (2).part3.rar", "Coat.part2.rar"]
+    gone = []
+    assert zipinstall.remove_download(coat, str(dl), lambda p: gone.append(p) or os.remove(p),
+                                      copy=lambda p: zipinstall.keep_copy(p, str(server))) == ""
+    assert base(gone) == ["Coat.part3.rar", "Coat.part2.rar", "Coat.part1.rar"] and len(list(server.iterdir())) == 4
+
+
 def test_settings_for_one_pc(home, monkeypatch):
     from assetloom import config
     monkeypatch.setattr(config, "SETTINGS_PATH", str(home / "s.json"))
