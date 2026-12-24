@@ -9,6 +9,7 @@ import gzip
 import json
 import os
 import re
+import struct
 import zlib
 
 MODEL_EXTS = {
@@ -286,3 +287,39 @@ def is_directx_normal(name: str) -> bool:
     toks = tokens(os.path.splitext(os.path.basename(name))[0])
     return any(t in ("dx", "normaldx", "directx", "nordx", "nrmdx") for t in toks) or \
         any(a in ("nor", "normal", "nrm") and b == "dx" for a, b in zip(toks, toks[1:]))
+
+
+@functools.lru_cache(maxsize=20000)
+def exr_size(path: str) -> tuple[int, int] | None:
+    """(width, height) from the head of an EXR file."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return None
+    if head[:4] != b"v/1\x01":
+        return None
+    at = 8
+    try:
+        while head[at]:                          # name, type, length, value; an empty name ends the list
+            end = head.index(b"\0", at)
+            kind = head.index(b"\0", end + 1)
+            length = struct.unpack_from("<i", head, kind + 1)[0]
+            if head[at:end] == b"dataWindow":
+                x0, y0, x1, y1 = struct.unpack_from("<4i", head, kind + 5)
+                return x1 - x0 + 1, y1 - y0 + 1
+            if length < 0:
+                return None
+            at = kind + 5 + length
+    except (IndexError, ValueError, struct.error):
+        pass
+    return None
+
+
+_PANORAMA = re.compile(r"(?i)hdri|360|panoram|equirect|lat_?long")
+
+
+def not_a_panorama(path: str) -> bool:
+    """An .exr can be the surroundings for lighting a scene, twice as wide as high, or just a texture."""
+    size = None if _PANORAMA.search(os.path.basename(path)) else exr_size(path)
+    return bool(size and size[1] > 0 and size[0] / size[1] < 1.5)
