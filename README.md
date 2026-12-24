@@ -4,6 +4,13 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.10.21
+
+- Fixed: sending a pose, expression or shape preset to a character in Blender set all its other body and face sliders back to zero. The character keeps its shape now. **Update the Blender add-on (now 0.10.1)** with the Blender add-on button.
+- **Expressions have their own place.** DAZ gives a facial expression the same file type as a pose, so AssetLoom listed them under Poses. Pose files in an "Expressions" folder are now under Expression. Your library is updated the first time you open it, without a scan.
+- **Find items that look like this.** Right-click one item, and AssetLoom compares its picture with others of the same kind: the shape, where the colours are, shared words in the name, and where DAZ files the item ("Props/Weapons/Blades"). For shaders and materials the colour counts more. The best matches come first, at most a few per product, and the item's own product is left out because you see that already. Add words to narrow it down, such as `like:"red dress" figure:g9`. It works on your PC, without AI or internet, and never changes your files.
+- **See how much disk space unused products take.** *Products I never use* has an "On disk" column now: library files, meshes, morphs and textures together. Click it to put the biggest on top, or select products to see their total. Every DAZ library in AssetLoom is measured, whichever way you added it. Folders that other products use too are left out where AssetLoom can tell. The first time takes a minute or two for a large library, after that it is there at once. Nothing is removed.
+
 ## New in 0.10.20
 
 - **Installing copies over files of the same asset.** When a download holds a file you already have under the same name in the same folder, and that folder belongs to this asset, the download's file is taken. The old one is kept, so Undo brings it back. AssetLoom still leaves a file alone when another product put it there or shares the folder; tick *Also copy over* for those.
