@@ -387,7 +387,8 @@ def import_model(asset, context, location=None, reuse=False):
 
 
 # ------------------------------------------------------------------ hdri
-def set_world_hdri(asset, context, strength=1.0):
+def set_world_hdri(asset, context, strength=1.0, dome=None, tint=None):
+    """``dome``: a rotation of the picture as DAZ Studio has it (mathutils Euler); ``tint``: a linear color on it."""
     scene = context.scene
     world = scene.world or bpy.data.worlds.new("World")
     scene.world = world
@@ -406,7 +407,19 @@ def set_world_hdri(asset, context, strength=1.0):
     bg.inputs["Strength"].default_value = strength
     nt.links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
     nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
-    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    if dome is not None:
+        mapping.vector_type = "TEXTURE"
+        mapping.inputs["Rotation"].default_value = dome
+    color = env.outputs["Color"]
+    if tint is not None and any(abs(c - 1) > 1e-3 for c in tint):
+        mix = nt.nodes.new("ShaderNodeVectorMath")
+        mix.operation = "MULTIPLY"
+        mix.label = "Tint"
+        mix.location = (-50, -250)
+        mix.inputs[1].default_value = tint
+        nt.links.new(color, mix.inputs[0])
+        color = mix.outputs["Vector"]
+    nt.links.new(color, bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
     world.name = asset["name"]
     return "World HDRI set to %s (rotate it with the Mapping node's Z rotation)" % asset["name"]

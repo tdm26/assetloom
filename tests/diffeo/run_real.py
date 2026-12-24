@@ -503,4 +503,33 @@ assert "Close is the scene's camera now" in dt.send(camera("Close", "preset_came
 assert "camera now" not in dt.send(camera("Set", "scene_subset"), C) and C.scene.camera.name == "Close"
 dt.send(camera("Wide", "preset_camera"), C)
 assert C.scene.camera.name == "Wide"
+
+# HDRI lighting saved as render settings
+minigen.png(os.path.join(root, "Runtime", "Textures", "AssetLoom Test", "sky.png"), (90, 120, 200))
+
+
+def render_settings(name, mode, picture):
+    channels = {"Environment Mode": mode, "Environment Intensity": 1.5, "Environment Tint": [1, 0.9, 0.8],
+                "Dome Rotation": 40, "Dome Orientation X": 10, "Draw Dome": True}
+    return preset(name, "preset_render_settings", {"extra": [{"type": "studio_render_settings", "channels": [
+        *({"channel": {"id": k, "current_value": v}} for k, v in channels.items()),
+        {"channel": {"id": "Environment Map", "current_value": 2, "image_file": picture}}]}]})
+
+
+SKY = "/Runtime/Textures/AssetLoom%20Test/"
+assert "lights the scene" in dt.send(render_settings("Evening", 0, SKY + "sky.png"), C)
+nodes = {n.type: n for n in C.scene.world.node_tree.nodes}
+assert nodes["TEX_ENVIRONMENT"].image.name.startswith("sky") and nodes["BACKGROUND"].inputs["Strength"].default_value == 3
+ours = nodes["MAPPING"].inputs["Rotation"].default_value.to_matrix()
+from math import radians  # noqa: E402
+from mathutils import Euler  # noqa: E402
+theirs = Euler((0, 0, -radians(40))).to_matrix() @ Euler((radians(10), 0, 0)).to_matrix()      # as in its render.py
+assert all(abs(a - b) < 1e-4 for r, q in zip(ours, theirs) for a, b in zip(r, q)), (ours, theirs)
+assert nodes["MAPPING"].vector_type == "TEXTURE" and not C.scene.render.film_transparent
+for bad, says in ((render_settings("Gone", 0, SKY + "gone.exr"), "gone.exr"), (render_settings("Sun", 2, SKY + "sky.png"), "sun")):
+    try:
+        dt.send(bad, C)
+        raise SystemExit("no light, no word")
+    except dt.TransferError as e:
+        assert says in str(e), e
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
