@@ -852,6 +852,35 @@ def test_the_daz_browser_loads_the_item_for_the_same_figure(tmp_path):
     assert [r.name for r in ix.made_for(red)][0] == "Sandals G9"
 
 
+def test_the_people_folder_says_the_figure():
+    f = dazmeta.figure_of_shelf
+    outfit = "People/Genesis 8 Female/Clothing/DC/Urban Outfit for Genesis 9, 8.1 and 8 Female/"
+    assert dazmeta.figure_from_text(outfit + "UF Boots.duf") == "Genesis 9"           # what it was filed under
+    assert f(outfit + "UF Boots.duf", "Genesis 9") == "Genesis 8 Female"
+    assert f(outfit.replace("/", "\\") + "UF Boots G8.duf", "Genesis 9") == "Genesis 8 Female"
+    assert f(outfit + "UF Boots.duf", "Genesis 8.1 Female") is None                   # fits both
+    assert f(outfit + "UF Boots.duf", None) is None
+    assert f("People/Genesis 3 Male/Accessories/Liam/Hat Genesis 3 Female.duf", "Genesis 3 Female") is None
+    assert f("Props/Chair/Chair.duf", "Genesis 9") is None
+
+
+def test_products_are_not_called_after_a_figure():
+    from types import SimpleNamespace as NS
+    root = "/l"
+    files = ["Scene Builder/People/Genesis 8 Male/Anatomy/T3D/USM 2/Tip.duf",       # unpacked one folder too deep
+             "Scene Builder/People/Genesis 8 Male/Anatomy/T3D/USM 3/Tip.duf",
+             "Props/IronStraddle/G8F/Seat.duf", "Props/IronStraddle/Object/G9F/Seat.duf",
+             "Shaders/Convert It/Genesis 8.1/Mouth.duf", "People/Genesis 9/Clothing/Vendor/Cool Dress/Mats/Red.duf"]
+    items = [NS(type="daz", primary=root + "/" + f, dir=root + "/" + f.rpartition("/")[0], meta={}) for f in files]
+    old, dazmeta.daz_root_of = dazmeta.daz_root_of, lambda p, r: root
+    try:
+        dazmeta.infer_folder_products(items, root)
+    finally:
+        dazmeta.daz_root_of = old
+    got = [a.meta.get("product") for a in items]
+    assert got[:3] == ["USM 2", "USM 3", "IronStraddle"] and got[4:] == ["Convert It", "Cool Dress"], got
+
+
 def test_card_title_number_names():
     from assetloom.ui.main_window import card_title
     assert card_title("01", "Stylized Walking Poses") == "Stylized Walking Poses 01"

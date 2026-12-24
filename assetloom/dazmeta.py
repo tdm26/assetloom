@@ -80,6 +80,30 @@ def figure_from_text(text: str) -> str | None:
     return _figure_rank(name, rank)[1] or figure
 
 
+def figure_key(meta: dict) -> tuple[str, str]:
+    """('8', 'f') for "Genesis 8.1 Female": what fits 8 fits 8.1. ('', '') when no figure is known."""
+    m = re.match(r"genesis\s*(\d*)\S*\s*(f|m)?", str(meta.get("figure") or ""), re.I)
+    return (m.group(1) or "1", (m.group(2) or "").lower()) if m else ("", "")
+
+
+def same_figure(a: tuple, b: tuple) -> bool:
+    return a[0] == b[0] and (a[1] == b[1] or not a[1] or not b[1])
+
+
+_SHELF = re.compile(r"(?:^|[\\/])people[\\/](genesis\s*\d[^\\/]*)[\\/]", re.I)
+
+
+def figure_of_shelf(rel_path: str, figure: str | None) -> str | None:
+    """The figure of the folder in "People" that an item is in, when ``figure`` is another one:
+    "Genesis 8 Female/Clothing/Urban Outfit for Genesis 9, 8.1 and 8/Boots" is for Genesis 8.
+    None when they agree, or when the file's own name says ``figure``."""
+    m = _SHELF.search(rel_path)
+    shelf = figure_from_text(m.group(1)) if m else None
+    if not shelf or not figure or same_figure(figure_key({"figure": shelf}), figure_key({"figure": figure})):
+        return None
+    return None if figure_from_text(os.path.basename(rel_path.replace("\\", "/"))) == figure else shelf
+
+
 _FIGURE_BASE = re.compile(r"^(genesis(\s*\d(\.\d)?)?|victoria\s*\d|michael\s*\d|dawn(\s*\d)?|"
                           r"aiko\s*\d|stephanie\s*\d|the\s+girl\s*\d?|david\s*\d)$", re.I)
 
@@ -408,6 +432,10 @@ def enrich(assets, scan_root: str, products: ProductIndex | None = None) -> Prod
             a.subtype = "Hair"
         if a.subtype == "Pose" and is_expression(rel_path):
             a.subtype = "Expression"
+        if a.type == "daz" and a.subtype not in ("Pose", "Expression", "Animation"):     # a pose for two is in one folder
+            f = figure_of_shelf(rel_path, a.meta.get("figure"))
+            if f:
+                a.meta["figure"] = f
         g = gender_of(a.meta.get("figure"), rel_path)
         if g:
             a.meta["gender"] = g
@@ -430,13 +458,15 @@ _TOP_CATEGORY = {"clothing", "hair", "poses", "characters", "anatomy", "accessor
                  "shapes", "expressions", "wardrobe", "props", "footwear", "shoes", "animations"}
 
 
+# "Iron Straddle/G8F", "Convert It/Genesis 8.1": which figure, not which product
+_FIGURE_NAME = re.compile(r"(?i)(genesis\s*\d(\.\d)?|g\d(\.\d)?)(\s*(female|male|f|m))?")
 _ORGANIZER = re.compile(r"(?i)[\s_\-]folders?$")
 
 
 @functools.lru_cache(maxsize=65536)
 def _is_part_name(name: str) -> bool:
     n = name.strip(" !_-.@#").lower()
-    return n in _PART_WORDS or n.isdigit() or len(n) <= 1 or bool(re.fullmatch(r"(\d+|0?\d+\s*-.*)", n)) \
+    return n in _PART_WORDS or bool(_FIGURE_NAME.fullmatch(n)) or n.isdigit() or len(n) <= 1 or bool(re.fullmatch(r"(\d+|0?\d+\s*-.*)", n)) \
         or bool(re.fullmatch(r"(iray|3dl|3delight|mats?|poses?)\b.*", n)) \
         or bool(re.match(r"(0\d+|\d+\s*[-.)])\s*\S", n))      # "01 Eyes", "1-Iris Maps", "06. Top Coat"
 
@@ -459,9 +489,11 @@ def _is_sorting_name(name: str) -> bool:
 def _guess_product(root: str, parts: list[str], direct: set, children: dict) -> tuple[str, str, str] | None:
     """(product, its folder, vendor or "") for the items of one folder, from the folder names."""
     start = 1
-    if parts[0].lower() == "people" and len(parts) > 1 and figure_from_text("/" + parts[1] + "/") \
-            and re.match(r"(?i)\s*(genesis|victoria|michael|dawn|aiko)", parts[1]):
-        start = 3 if len(parts) > 2 and parts[2].lower() in _TOP_CATEGORY else 2
+    # (unpacked one folder too deep, "People" is in another folder: "Props/People/Genesis 9/...")
+    at = next((j for j, x in enumerate(parts[:3]) if x.lower() == "people"), None)
+    if at is not None and len(parts) > at + 1 and figure_from_text("/" + parts[at + 1] + "/") \
+            and re.match(r"(?i)\s*(genesis|victoria|michael|dawn|aiko)", parts[at + 1]):
+        start = at + (3 if len(parts) > at + 2 and parts[at + 2].lower() in _TOP_CATEGORY else 2)
     cand = parts[start:]
     if not cand:
         return None
