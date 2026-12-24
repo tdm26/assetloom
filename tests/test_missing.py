@@ -184,3 +184,14 @@ def test_the_figure_is_no_guess_for_a_stray_file(tmp_path):
     f.write_text('{"a": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf", "b": "/Stray/pores.jpg"}')
     g = next(g for g in missing.check_file(str(f), missing.Resolver([]))["needs"] if g["kind"] == "file")
     assert missing.lookup(g) is None
+
+
+@pytest.mark.parametrize("name, vendor, slug", [
+    ("Victoria8_1", "DAZ", "victoria-8-1"), ("Kiko8_1", "DAZ", "kiko-81"), ("MeiLin8", "DAZ", "mei-lin-8"),
+    ("victoria8", "daz", "victoria-8"), ("Girl8", "DAZ", "the-girl-8"), ("Michael9", "Daz", "michael-9-hd"),
+    ("Leona 9", "DAZ 3D", "leona-9"), ("Genesis 8 Female Body Morphs", "DAZ 3D", "genesis-8-female-body-morphs"),
+    ("Jada8_1", "DAZ", ""), ("Teeth", "DAZ", ""), ("Victoria 8", "SomeoneElse", "")])
+def test_daz_characters_link_to_their_page(name, vendor, slug):
+    lead = {"name": name, "vendor": vendor, "sku": "", "store": ""}
+    assert missing.product_page(lead) == ("https://www.daz3d.com/" + slug if slug else "")
+    assert missing.readme_page(lead) == ""

@@ -2423,6 +2423,9 @@ class MainWindow(QMainWindow):
                 every = '<a style="color:#8ab4f8" href="%s">all stores</a>' % _h.escape(
                     missing.search_all_url(st, look[0], look[1]))
                 where = "Look for it: %s \u00b7 %s<br>" % (links, every) if st else ""
+                page = missing.product_page({"name": look[0], "vendor": look[1]})
+                if page:
+                    where = '<a style="color:#8ab4f8" href="%s"><b>Open the product page</b></a><br>' % page + where
             title = "<b>%s</b>%s" % (_h.escape(look[0]), (" by " + _h.escape(look[1])) if look[1] else "") if look else ""
             if g.get("kind") == "file":
                 n = len(g["files"])
@@ -2455,7 +2458,8 @@ class MainWindow(QMainWindow):
             why = ("this item is made for it" if lead["why"] == "base"
                    else "this item's own product: install it again" if i == 0
                    else "this item's own product")
-            links = [a % (page, "<b>Open the product page</b>"), a % (missing.readme_page(lead), "file list")] \
+            readme = missing.readme_page(lead)
+            links = [a % (page, "<b>Open the product page</b>")] + ([a % (readme, "file list")] if readme else []) \
                 if page else [a % (_h.escape(u), _h.escape(label)) for label, u in self._search_links(lead)]
             out.append("%s<b>%s</b> <span style='color:#999'>(%s)</span><br>%s<br>" % (
                 "Get: " if i == 0 else "If it is not in there: ", _h.escape(lead["name"]), why, " \u00b7 ".join(links)))
@@ -2914,7 +2918,7 @@ class MainWindow(QMainWindow):
         text = []
         for e in want:
             page = missing.product_page(e)
-            links = [(("Open the product page"), page), ("file list", missing.readme_page(e))] if page \
+            links = [x for x in (("Open the product page", page), ("file list", missing.readme_page(e))) if x[1]] if page \
                 else self._search_links(e)
             text.append("%s%s\t%d items\t%s" % (e["name"], " by " + e["vendor"] if e["vendor"] else "", e["items"],
                                                links[0][1] if links else ""))
