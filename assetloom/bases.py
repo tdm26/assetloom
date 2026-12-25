@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS daz_load_keys (    -- "d:/data/v/p/item" or "n:node n
 );
 CREATE INDEX IF NOT EXISTS ix_load_keys ON daz_load_keys(key);
 CREATE INDEX IF NOT EXISTS ix_load_keys_id ON daz_load_keys(asset_id);
+CREATE TABLE IF NOT EXISTS daz_needs (        -- what each preset says about the item it is for, once it was read
+    asset_id TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,                      -- NEEDS_REV, size and time of the file then
+    need TEXT NOT NULL                        -- JSON, without the channels; "null" when it changes no item
+);
 """
 
 # library categories that only change something; everything else can put an item in the scene
@@ -217,6 +222,49 @@ def read_need(path: str) -> Need | None:
         # a clothing preset saved with its figure around it: the figure is not what it recolours
         n.dirs = {d for d in n.dirs if not is_figure_dir(d)}
     return n
+
+
+NEEDS_REV = 1           # raise when read_need() learns to read more
+_KEPT = ("files", "dirs", "names", "figures", "surfaces", "morphs")
+
+
+class Needs:
+    """read_need() for the many presets of a product, remembered in the library database: a product can have
+    hundreds, and opening them all takes seconds. Without the channels, which a list does not need."""
+
+    def __init__(self, index):
+        self.index, self.new = index, []
+        ensure_tables(index)
+
+    def read(self, row) -> Need | None:
+        try:
+            st = os.stat(row.primary_path)
+        except OSError:
+            return None
+        stamp = "%d %d %.3f" % (NEEDS_REV, st.st_size, st.st_mtime)
+        r = self.index.conn.execute("SELECT stamp, need FROM daz_needs WHERE asset_id=?", (row.id,)).fetchone()
+        if r and r[0] == stamp:
+            d = json.loads(r[1])
+            return d and Need(type=d["type"], **{k: set(d[k]) if k in ("dirs", "surfaces", "morphs") else d[k] for k in _KEPT})
+        need = read_need(row.primary_path)
+        self.new.append((row.id, stamp, json.dumps(need and dict(
+            {k: sorted(v) if isinstance(v, set) else v for k in _KEPT for v in [getattr(need, k)]}, type=need.type))))
+        return need
+
+    def save(self) -> None:
+        """Only to be faster next time: when a scan is writing, the list does not wait for it."""
+        if not self.new:
+            return
+        wait = self.index.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.index.conn.execute("PRAGMA busy_timeout=200")
+        try:
+            with self.index.conn:
+                self.index.conn.executemany("INSERT OR REPLACE INTO daz_needs VALUES (?,?,?)", self.new)
+            self.new = []
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            self.index.conn.execute("PRAGMA busy_timeout=%d" % wait)
 
 
 _POSED = re.compile(r"^name://@selection(?:/([^:#?/]+))?[^:#?]*:")
@@ -744,7 +792,8 @@ def _styles_of_product(index, row, limit: int) -> list[str]:
     mine = dazmeta.figure_key(row.meta)
     got = index.conn.execute(
         "SELECT a.id, json_extract(a.meta, '$.figure') FROM assets a WHERE json_extract(a.meta, '$.product') = ? "
-        "AND a.library_id = ? AND a.type = 'daz' AND a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+        # the + keeps SQLite from going through the whole library instead of the product
+        "AND +a.library_id = ? AND +a.type = 'daz' AND +a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
         "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) ORDER BY a.dir, a.name COLLATE NOCASE LIMIT ?"
         % ",".join("?" * len(STYLES)), [product, row.library_id] + list(STYLES) + [limit])
     return [i for i, fig in got if not (fig and mine[0]) or dazmeta.same_figure(mine, dazmeta.figure_key({"figure": fig}))]
@@ -784,12 +833,13 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
     has = [(r, {s for i in finder.items(r) for s in i["surfaces"]}) for r in others]
     theirs = set().union(*(x for _r, x in has))
     their_keys = set().union(*(finder._keys(r) for r in others))
+    needs = Needs(index)
     for i in ids:
         if stop():
             break
         if i not in below or (others and not alone):
             r = index.get(i)
-            need = read_need(r.primary_path) if r is not None else None
+            need = needs.read(r) if r is not None else None
             keys = need and ({"d:" + d for d in need.dirs} or {"n:" + node_key(x) for x in need.names})
             if need and need.morphs and not keys:       # a shape: for the item that has its sliders
                 dirs, _hit = finder._has_sliders(r, need, [row] + others)
@@ -816,6 +866,7 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
                 if any(x & need.surfaces and finder._likeness(o, path) > like for o, x in has):
                     continue
         out[i] = 1
+    needs.save()
     return list(out)
 
 

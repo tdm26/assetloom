@@ -1,6 +1,8 @@
 """A shape preset of an outfit goes on the piece whose sliders it sets."""
 import json
 import os
+import sqlite3
+import time
 
 import pytest
 
@@ -93,3 +95,29 @@ def test_shapes_in_another_folder_of_the_product(lib):
     ix._json_cache.clear()
     got = {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, "Skirt")[0])}
     assert got == {"Breeze", "Larger Bow", "Skirt Bow Larger"}
+
+
+def test_the_second_time_the_presets_are_not_opened_again(lib, monkeypatch):
+    ix, _res = lib
+    top = _rows(ix, "Top")[0]
+    first = bases.styles_of(ix, top)
+    read, opened = bases.read_need, []
+    monkeypatch.setattr(bases, "read_need", lambda p: opened.append(p) or read(p))
+    assert bases.styles_of(ix, top) == first and not opened
+    breeze = _rows(ix, "Breeze")[0].primary_path         # its maker's update: this one is read again
+    os.utime(breeze, (1, 1))
+    assert bases.styles_of(ix, top) == first and opened == [breeze]
+
+
+def test_a_list_does_not_wait_for_a_scan_that_writes(lib, tmp_path):
+    ix, _res = lib
+    top = _rows(ix, "Top")[0]
+    want = bases.styles_of(ix, top)
+    ix.conn.execute("DELETE FROM daz_needs")
+    ix.conn.commit()
+    other = sqlite3.connect(ix.conn.execute("PRAGMA database_list").fetchone()[2])
+    other.execute("BEGIN IMMEDIATE")
+    t = time.time()
+    assert bases.styles_of(ix, top) == want and time.time() - t < 2
+    other.rollback()
+    other.close()
