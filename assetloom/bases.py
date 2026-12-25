@@ -160,7 +160,7 @@ class Need:
     figures: list = field(default_factory=list)
     surfaces: set = field(default_factory=set)
     channels: set = field(default_factory=set)     # (surface, channel) it sets
-    morphs: set = field(default_factory=set)       # sliders a shape preset sets, lower case
+    morphs: set = field(default_factory=set)       # sliders a shape or properties preset sets, lower case
 
 
 def read_need(path: str) -> Need | None:
@@ -207,6 +207,7 @@ def read_need(path: str) -> Need | None:
                 to.append(name)
     for m in scene.get("materials") or []:
         n.surfaces.update(m.get("groups") or [])
+    moved = set()
     for a in scene.get("animations") or []:
         m = _CHANNEL.match(a.get("url") or "")
         if m:
@@ -215,16 +216,21 @@ def read_need(path: str) -> Need | None:
                 ch = ch.split(tail)[0]
             n.channels.add((unquote(m.group(1)), ch))
             n.surfaces.add(unquote(m.group(1)))       # many presets name their surfaces only here
-        m = _SLIDER.match(a.get("url") or "") if n.type == "preset_shape" else None
+        m = _SLIDER.match(a.get("url") or "") if n.type in ("preset_shape", "preset_properties") else None
         if m:
             n.morphs.add(unquote(m.group(1)).lower())
+            if any(isinstance(k, list) and len(k) > 1 and k[1] for k in a.get("keys") or []):
+                moved.add(unquote(m.group(1)).lower())
+    if n.type == "preset_properties" and moved:
+        # it is often saved with every slider of everything on the figure: only what it moves says whose it is
+        n.morphs = moved
     if len(n.dirs) > 1 and any(not is_figure_dir(d) for d in n.dirs) and n.names:
         # a clothing preset saved with its figure around it: the figure is not what it recolours
         n.dirs = {d for d in n.dirs if not is_figure_dir(d)}
     return n
 
 
-NEEDS_REV = 1           # raise when read_need() learns to read more
+NEEDS_REV = 2           # raise when read_need() learns to read more
 _KEPT = ("files", "dirs", "names", "figures", "surfaces", "morphs")
 
 
@@ -552,6 +558,8 @@ class Finder:
         # a shape sets sliders, and the files of those lie with the item that has them
         if need.morphs and not need.dirs:
             dirs, hit = self._has_sliders(row, need, near)
+            if need.type == "preset_properties" and len(made) == 1 and dirs & {i["dir"] for i in self.items(made[0])}:
+                hit = []                         # "Zero Morphs" is for the whole outfit, as its maker says
             if hit:
                 need.dirs = dirs                 # tells the pieces of an outfit apart, see _targets
                 return "ready", hit[:1], "It sets sliders this item has", hit[1:12]
@@ -1066,7 +1074,8 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
-                    "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")} for v in look]
+                    "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
+                     or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]
                   for look in looks],
     }
 
