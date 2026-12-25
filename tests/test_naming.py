@@ -349,3 +349,72 @@ def test_where_an_item_was_made_from_is_not_needed(tmp_path):
         "modifiers": [{"presentation": {"icon_large": "/data/DAZ 3D/Morphs/smile.png"}}],
         "materials": [{"image": "/Runtime/Textures/RHS/smile.png"}]}}, indent=1))
     assert missing.references(str(f)) == ["data/DAZ 3D/Chasm/stand.dsf", "Runtime/Textures/RHS/smile.png"]
+
+
+def _own_mesh(node, surfaces, **more):
+    return dict({"nodes": [{"id": node + "-1", "url": "#" + node.replace(" ", "%20"), "geometries": [{"id": "g-1", "url": "#g"}]}],
+                 "materials": [{"geometry": "#g-1", "groups": [s]} for s in surfaces]}, **more)
+
+
+def test_items_with_their_mesh_in_the_file(tmp_path, monkeypatch):
+    """Bandages, blood and some hair have no file in data/: the mesh is in the .duf."""
+    from assetloom import dazfile
+    root = tmp_path / "lib"
+    p = root / "People" / "Genesis 8 Female"
+    band = p / "Accessories" / "V" / "Bandages"
+    for n in ("01", "02"):
+        _duf(band / "Legs" / ("BA Bandage %s Legs.duf" % n), "wearable", _own_mesh("Bandage %s Legs" % n, ["Legs", "Torso"]))
+    _duf(band / "Legs" / "Materials" / "BA Bandage 02 Legs Bloody.duf", "preset_material", {"materials": [{"groups": ["Legs"]}]})
+    _duf(p / "Characters" / "V" / "Ada" / "Ada Blood.duf", "wearable", _own_mesh("Ada Blood", ["Legs", "Torso"]))
+    _duf(p / "Characters" / "V" / "Ada" / "Materials" / "Ada Skin.duf", "preset_material", {"materials": [{"groups": ["Legs"]}]})
+    _duf(p / "Clothing" / "V" / "Thing" / "Thing.duf", "wearable", _own_mesh("Geometry Shell 1", ["A"]))
+    assert bases.read_loader(str(p / "Clothing" / "V" / "Thing" / "Thing.duf")) == []       # the name says nothing
+    (got,) = bases.read_loader(str(band / "Legs" / "BA Bandage 01 Legs.duf"))
+    assert (got["dir"], got["surfaces"]) == ("#ba bandage 01 legs.duf#bandage 01 legs", ["Legs", "Torso"])
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    rows = {os.path.basename(r.primary_path): r for r in ix.search("")}
+
+    def base(name):
+        groups, _plain = bases.plan(ix, [rows[name]])
+        return [os.path.basename(b.primary_path) for b in groups[0].bases], groups[0]
+    names, g = base("BA Bandage 02 Legs Bloody.duf")
+    assert names == ["BA Bandage 02 Legs.duf"] and g.dirs == [] and g.nodes == ["Bandage 02 Legs"]
+    assert base("Ada Skin.duf")[0] == []                 # a skin is not for the blood of the same character
+    # a big file: only what it puts in the scene is read
+    big = p / "Clothing" / "V" / "Big" / "Big.duf"
+    big.parent.mkdir(parents=True)
+    big.write_text(json.dumps({"asset_info": {"type": "wearable"}, "geometry_library": [{"id": "g", "v": list(range(3000))}],
+                               "scene": _own_mesh("Big Dress", ["Cloth"])}, indent="\t"))
+    monkeypatch.setattr(dazfile, "MAX_DUF_BYTES", 1000)
+    assert [i["node"] for i in bases.read_loader(str(big))] == ["Big Dress"]
+    assert bases.read_loader(str(big), big=False) == []
+    big.write_text(big.read_text().replace('"asset_info": {\n\t\t"type": "wearable"', '"asset_info": {\n\t\t"type": "preset_pose"'))
+    assert bases.read_loader(str(big)) == []
+
+
+def test_the_shell_over_a_dress(tmp_path):
+    root = tmp_path / "lib"
+    d = root / "People" / "Genesis 9" / "Clothing" / "V" / "Gyp Dress"
+    _duf(d / "GD Dress.duf", "wearable", {"nodes": [{"id": "dress", "url": "/data/V/Gyp/dress/dress.dsf#dress", "geometries": [{"id": "g"}]}],
+                                          "materials": [{"geometry": "#g", "groups": ["Top"]}]})
+    _duf(d / "GD Geoshell.duf", "wearable", _own_mesh("dress_Shell", ["Top"]))
+    for n in ("Colors/GD Blue.duf", "Geoshell Materials/GD Blue.duf"):
+        _duf(d / n, "preset_material", {"materials": [{"groups": ["Top"]}]})
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.item_id', '/V/Shell') WHERE primary_path LIKE '%GD Geoshell.duf'")
+    ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.fits_item', '/V/Shell') WHERE primary_path LIKE '%GD Blue.duf'")
+    ix._json_cache.clear()
+    got = {os.path.basename(os.path.dirname(r.primary_path)): os.path.basename(bases.plan(ix, [r])[0][0].bases[0].primary_path)
+           for r in ix.search("") if r.primary_path.endswith("GD Blue.duf")}
+    assert got == {"Colors": "GD Dress.duf", "Geoshell Materials": "GD Geoshell.duf"}
+
+
+def test_items_that_looked_empty_are_read_again(tmp_path):
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.conn.executescript("CREATE TABLE daz_loads (asset_id TEXT PRIMARY KEY, mtime REAL NOT NULL, items TEXT NOT NULL, seen REAL);"
+                          "INSERT INTO daz_loads VALUES ('a', 1, '[]', 1), ('b', 1, '[{}]', 1);")
+    bases.ensure_tables(ix)
+    bases.ensure_tables(ix)
+    assert [r[0] for r in ix.conn.execute("SELECT asset_id FROM daz_loads")] == ["b"]

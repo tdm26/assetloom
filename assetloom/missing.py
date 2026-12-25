@@ -362,7 +362,7 @@ class Resolver:
                 names = [n for n in os.listdir(d) if n.lower().endswith(".duf")][:60]
             except OSError:
                 names = []
-            self._items[d] = [i for n in names for i in bases.read_loader(os.path.join(d, n))]
+            self._items[d] = [i for n in names for i in bases.read_loader(os.path.join(d, n), big=False)]
         return self._items[d]
 
     def folder_exists(self, rel: str) -> bool:

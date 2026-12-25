@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -57,6 +58,10 @@ _BONE = re.compile(r"^(hip|pelvis|spine\d?|abdomen\w*|chest\w*|neck\w*|head|[lr]
 _BODY_DIR = re.compile(r"^/data/daz 3d/genesis( \d)?/(base|(fe)?male[^/]*)$", re.I)
 _PLAIN_FIGURE = re.compile(r"^genesis[ \d.]*(( basic)? (fe)?male)?( 8\.1)?( basic)?$", re.I)
 _WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anatomy|wardrobe)[\\/]", re.I)
+# what DAZ Studio calls a new shell or primitive: in a scene that name can be anything
+_NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cylinder|cone|torus|group|instance|primitive)"
+                      r"[ _\-]*\d*$")
+_SKIN = {"torso", "legs", "arms", "body", "face", "head"}
 _NODE = re.compile(r"^name://@selection/([^:#?/]+)")
 _CHANNEL = re.compile(r"^name://@selection[^#]*#materials/([^:]+):\?(.*)$")
 
@@ -92,15 +97,17 @@ def is_figure_dir(d: str) -> bool:
     return bool(_FIGURE_DIR.match(d + "/"))
 
 
-def read_loader(path: str) -> list[dict]:
+def read_loader(path: str, big: bool = True) -> list[dict]:
     """The items (figures, clothing, props) a .duf puts in the scene, bones left out:
-    [{'dir', 'node', 'surfaces'}]. Empty for presets, scripts and whole scenes."""
+    [{'dir', 'node', 'surfaces'}]. Empty for presets and scripts. ``big``: also read files that carry their meshes
+    with them, which takes a second or two each."""
     try:
-        if os.path.getsize(path) > dazfile.MAX_DUF_BYTES:
-            return []
+        large = os.path.getsize(path) > dazfile.MAX_DUF_BYTES
     except OSError:
         return []
-    data = dazfile.load_json(path)
+    if large and not big:
+        return []
+    data = dazfile.load_scene(path) if large else dazfile.load_json(path)
     if not isinstance(data, dict):
         return []
     if str((data.get("asset_info") or {}).get("type") or "").startswith("preset"):
@@ -112,11 +119,15 @@ def read_loader(path: str) -> list[dict]:
         if url.startswith("name:"):
             continue
         f, frag, _ = dazfile.split_url(url)
-        if not f.startswith("/data/"):
+        own = ""
+        if not f and frag and n.get("geometries") and not _NO_NAME.match(frag):
+            # a mesh kept in this file itself. It has no folder in data/: the file stands for it
+            f = own = "#%s#%s" % (re.split(r"[\\/]", path)[-1].lower(), frag.lower())
+        elif not f.startswith("/data/"):
             continue
         it = by_file.get(f)
         if it is None:
-            it = by_file[f] = {"dir": item_dir(f), "node": frag or n.get("id", ""), "surfaces": []}
+            it = by_file[f] = {"dir": own or item_dir(f), "node": frag or n.get("id", ""), "surfaces": []}
             items.append(it)
         for g in n.get("geometries") or []:
             by_geo[g.get("id")] = it
@@ -202,6 +213,15 @@ def ensure_tables(index) -> None:
     index.conn.executescript(SCHEMA)
     if "seen" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
         index.conn.execute("ALTER TABLE daz_loads ADD COLUMN seen REAL")      # databases from 0.8.17/0.8.18
+    if "rev" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
+        # before 0.11.20 items with their mesh in the .duf looked empty: read those again
+        try:
+            with index.conn:
+                index.conn.execute("ALTER TABLE daz_loads ADD COLUMN rev INTEGER")
+                index.conn.execute("DELETE FROM daz_loads WHERE items = '[]'")
+        except sqlite3.OperationalError as e:
+            if "duplicate" not in str(e) and "locked" not in str(e):    # another thread was first, or it is for later
+                raise
 
 
 _LOADER_SQL = ("a.type = 'daz' AND a.subtype NOT IN (%s) AND lower(substr(a.primary_path, -4)) = '.duf' "
@@ -358,12 +378,26 @@ class Finder:
                     len(self.items(c)), -len(os.path.commonprefix([c.dir, folder])), len(_file_name(c)), _file_name(c))
         return key
 
+    def _is_shell(self, c) -> bool:
+        items = self.items(c)
+        return c.id not in self.selected and bool(items) and all(
+            i["dir"].startswith("#") and "shell" in i["node"].lower() for i in items)
+
+    def _not_a_skin(self, c, row) -> bool:
+        """Blood, tape and bandages are shells around the whole figure, so they have its surfaces ("Legs", "Torso").
+        The skins of the same product have those too: only what lies below the shell's own folder is for the shell."""
+        items = self.items(c)
+        if c.id in self.selected or not items or not all(i["dir"].startswith("#") for i in items) \
+                or not any(s.lower() in _SKIN for i in items for s in i["surfaces"]):
+            return True
+        return bool(_WORN.search(row.dir + "/")) and (row.dir + os.sep).startswith(c.dir + os.sep)
+
     def _has_body(self, row) -> bool:
         return any(_BODY_DIR.match(i["dir"]) for i in self.items(row))
 
     def find(self, row, need: Need) -> tuple[str, list, str, list]:
         """(status, bases, why, other possible bases)."""
-        near = self.near(row)
+        near = [c for c in self.near(row) if self._not_a_skin(c, row)]
         fits = (row.meta or {}).get("fits_item")
         chosen = [self._rows[i] for i in self.selected if self._rows[i] is not None and self._rows[i].type == "daz"
                   and self._rows[i].subtype not in NOT_LOADERS and self.items(self._rows[i])]
@@ -433,6 +467,11 @@ class Finder:
                 hit = sorted((c for c in pool(near, chosen) if self._covers(c, need)), key=rank)
                 if hit:
                     return "ready", hit[:1], "Same product, and it has these surfaces", hit[1:12]
+            if self._is_shell(made[0]) and "shell" not in "/".join(re.split(r"[\\/]", row.primary_path)[-3:]).lower():
+                # a dress and the shell over it share one entry and all surfaces: a plain color is for the dress
+                worn = sorted((c for c in pool(near, chosen) if not self._is_shell(c) and self._covers(c, need)), key=rank)
+                if worn:
+                    return "ready", worn[:1], "Same product, and it has these surfaces", made[:1] + worn[1:12]
             return "ready", made[:1], "The product file says it was made for this item", made[1:12]
         # 4: surfaces, only within the same product, where the names mean something
         near = sorted(pool(near, chosen), key=rank)
@@ -732,7 +771,7 @@ def set_base(finder: Finder, g: Group, bases) -> None:
     g.bases = list(bases)
     items = [i for b in g.bases for i in finder.items(b)]
     g.nodes = [i["node"] for i in items]
-    g.dirs = [i["dir"] for i in items]
+    g.dirs = [i["dir"] for i in items if i["dir"].startswith("/")]
     g.figure = bool(items) and is_figure_dir(items[0]["dir"])
     if g.bases:
         g.status = "ready"
