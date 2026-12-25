@@ -42,6 +42,22 @@ def job_asset(row) -> dict:
     }
 
 
+FITTED = ("Wardrobe", "Hair", "Anatomy")
+
+
+def daz_asset(row) -> dict:
+    """job_asset for DAZ Studio. It asks which figure clothing was made for when that is another one than the person
+    in the scene, and waits for the answer; the scripts choose it themselves, so they have to know."""
+    a = job_asset(row)
+    if row.type == "daz" and row.subtype in FITTED:
+        from . import classify, dazfile
+        # the folder it is in can say another figure than the item itself does
+        own = dazfile.made_on(row.primary_path, classify.daz_library_root(row.primary_path) or "")
+        if own and not a["figure"].startswith(own):         # "Genesis 8" says less than "Genesis 8 Female"
+            a["figure"] = own
+    return a
+
+
 def make_job(row, host: str, options: dict | None = None, action: str = "import",
              extra: dict | None = None) -> dict:
     return {
@@ -50,7 +66,7 @@ def make_job(row, host: str, options: dict | None = None, action: str = "import"
         "created": time.time(),
         "host": host,
         "action": action,
-        "asset": job_asset(row),
+        "asset": daz_asset(row) if host == "daz" else job_asset(row),
         "options": options or {},
         **(extra or {}),
     }

@@ -308,6 +308,34 @@ def read_figure(path: str, atype: str = "figure") -> dict:
 
 
 # ------------------------------------------------------------------ .duf presets
+_BASE = re.compile(r'"preferred_base"\s*:\s*"/Genesis ?(\d?)(?:/(Female|Male)?( 8_1)?)?', re.I)      # /Genesis 8/Female 8_1
+
+
+def made_on(path: str, root: str) -> str:
+    """The figure a piece of clothing or hair was made on ("Genesis 8 Female"), as its own file in data/ says it;
+    "" when it does not. ``root``: the content folder the .duf is in."""
+    try:
+        if not root or os.path.getsize(path) > MAX_DUF_BYTES:
+            return ""
+    except OSError:
+        return ""
+    scene = (load_json(path) or {}).get("scene") or {}
+    seen = set()
+    for n in scene.get("nodes") or []:
+        m = re.search(r"/data/[^#?]+", unquote(str(n.get("url") or "")), re.I)
+        if not m or m.group(0).lower() in seen or len(seen) > 5:
+            continue
+        seen.add(m.group(0).lower())
+        try:
+            text = read_text(os.path.join(root, *m.group(0).strip("/").split("/")))[0]
+        except (OSError, EOFError, zlib.error):
+            continue
+        b = _BASE.search(text)              # these files are large, and this is all that is needed of them
+        if b:
+            return " ".join(["Genesis"] + [x for x in ((b[1] or "") + (".1" if b[3] else ""), (b[2] or "").title()) if x])
+    return ""
+
+
 def _walk(obj, fn):
     if isinstance(obj, dict):
         fn(obj)
