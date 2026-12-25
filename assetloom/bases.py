@@ -779,6 +779,7 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
         others.update((r.id, r) for r in finder.near(row))
     others = [] if body else [r for r in others.values() if r.id != row.id]
     mine = finder._keys(row)
+    my_dirs = {i["dir"] for i in finder.items(row)}
     parts = {s for i in finder.items(row) for s in i["surfaces"]}
     has = [(r, {s for i in finder.items(r) for s in i["surfaces"]}) for r in others]
     theirs = set().union(*(x for _r, x in has))
@@ -790,6 +791,16 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
             r = index.get(i)
             need = read_need(r.primary_path) if r is not None else None
             keys = need and ({"d:" + d for d in need.dirs} or {"n:" + node_key(x) for x in need.names})
+            if need and need.morphs and not keys:       # a shape: for the item that has its sliders
+                dirs, _hit = finder._has_sliders(r, need, [row] + others)
+                if dirs:
+                    if dirs & my_dirs:
+                        out[i] = 1
+                    continue
+                shared = {d for d, have in finder._sliders(row).items() if have & need.morphs - finder._on_people(row, d)}
+                if shared:                              # a bow that several pieces have
+                    out[i] = 1
+                    continue
             if keys and not keys & mine:
                 # for another item, or for the figure. But a Genesis 9 style often still names the Genesis 8
                 # item: when nothing here has that name and the surfaces are this item's, it is for this one
