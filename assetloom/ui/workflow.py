@@ -80,6 +80,7 @@ class InstallDialog(_Window):
         self.roots = roots if roots is not None else win.install_libraries()
         self.wanted = win.missing_file_paths()
         win.items_completed.connect(self._completed)
+        win.new_checked.connect(self._checked)
         self.packages: list = []
         self.installed: list = []            # records made while this window was open
         self.fresh: set = set()              # what was installed just now stays in the list
@@ -165,6 +166,7 @@ class InstallDialog(_Window):
         self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. DAZ products go "
                            "into the library; textures and models go into your AssetLoom downloads folder.")
         self.info.setWordWrap(True)
+        self.info.linkActivated.connect(self._info_link)
         v.addWidget(self.info)
         self.bar = QProgressBar()
         self.bar.hide()
@@ -622,8 +624,49 @@ class InstallDialog(_Window):
             self.done_items = getattr(self, "done_items", 0) + n
             said = "<span style='color:#7ec87e'>%s in your library that missed files %s complete now.</span>" % (
                 plural(self.done_items, "item"), "is" if self.done_items == 1 else "are")
-            text = self.info.text().split("<br><span")[0]
-            self.info.setText(text + "<br>" + said)
+            self._say(done=said)
+
+    def _checked(self, n: int, need: dict):
+        """The new items themselves: do they have all they need?"""
+        if not (self.isVisible() and self.installed):
+            return
+        self.new_need, bad = need, len(need["missing"])
+        if not bad:
+            self._say(new="<span style='color:#7ec87e'>Checked: %s</span>" % (
+                "the new item has every file it needs." if n == 1 else
+                "all {:,} new items have every file they need.".format(n)))
+            return
+        text = "%s still miss%s files." % ("The new item" if n == 1 else "{:,} of the {:,} new items".format(bad, n),
+                                           "es" if bad == 1 else "")
+        names = need["products"]
+        if names:
+            text += " To get: %s%s." % (", ".join("<b>%s</b>" % html.escape(x) for x, _k in names[:3]),
+                                        " and %d more" % (len(names) - 3) if len(names) > 3 else "")
+        links = [("show", "Show %s" % ("it" if bad == 1 else "them")), ("wanted", "Find where to get %s" % (
+            "it" if len(names) == 1 else "them"))] if names else [("show", "Show %s" % ("it" if bad == 1 else "them"))]
+        if need["fixable"]:
+            links.append(("fix", "Fix %s without a download" % plural(len(need["fixable"]), "item")))
+        self._say(new="<span style='color:#e0a040'>%s</span> %s" % (
+            text, " \u00b7 ".join("<a style='color:#6fb1ff' href='%s'>%s</a>" % x for x in links)))
+
+    def _say(self, **lines):
+        """Lines under what the install itself said."""
+        base = self.info.text().split("<br><span")[0]
+        if base != getattr(self, "_said_under", None):   # another install since: its own lines
+            self._said_under, self._said = base, {}
+        self._said.update(lines)
+        self.info.setText("<br>".join([base] + [self._said[k] for k in ("done", "new") if k in self._said]))
+
+    def _info_link(self, href: str):
+        from . import viewstate
+        if href == "show":
+            viewstate.show_picked(self.win, self.new_need["missing"], "New items that still need files")
+            self.accept()
+        elif href == "wanted":
+            self.accept()
+            self.win.show_wanted_products()
+        elif href == "fix":
+            self.win._fix_clicked()
 
     def _note(self, p, rec, why="") -> str:
         """What to know and do about one download, or '' when all went well."""

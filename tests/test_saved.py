@@ -222,6 +222,7 @@ def test_installing_from_the_server(server, tmp_path, monkeypatch):
 
     class Win(QWidget):
         items_completed = Signal(int)
+        new_checked = Signal(int, dict)
         settings = {"install_from": str(tmp_path / "dl"), "downloads_dir": str(tmp_path / "other"),
                     "install_copy_to": str(tmp_path / "copies")}
 
