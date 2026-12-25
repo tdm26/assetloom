@@ -121,3 +121,40 @@ def test_a_list_does_not_wait_for_a_scan_that_writes(lib, tmp_path):
     assert bases.styles_of(ix, top) == want and time.time() - t < 2
     other.rollback()
     other.close()
+
+
+def _options(**sliders):
+    d = _shape()
+    d["asset_info"]["type"] = "preset_properties"
+    d["scene"]["animations"] = [{"url": "name://@selection#%s:?value/value" % k.replace("_", "%20"), "keys": [[0, v]]}
+                                for k, v in sliders.items()]
+    return d
+
+
+def test_properties_go_by_the_sliders_they_move(lib, tmp_path):
+    """Saved with all sliders of the whole outfit: what is not zero tells the piece."""
+    ix, _res = lib
+    d = tmp_path / "lib" / C / "Options"
+    d.mkdir()
+    (d / "Shoulder Free.duf").write_text(json.dumps(_options(Top_Down=1, Wind_Front=0, Bow_Size=0)))
+    (d / "Storm.duf").write_text(json.dumps(_options(Top_Down=0, Wind_Front=0.5, Bow_Size=0)))
+    (d / "Fancy Bow.duf").write_text(json.dumps(_options(Top_Down=0, Wind_Front=0, Bow_Size=1)))
+    assert bases.read_need(str(d / "Storm.duf")).morphs == {"wind front"}
+    (d / "Reset.duf").write_text(json.dumps(_options(Top_Down=0, Bow_Size=0)))
+    assert bases.read_need(str(d / "Reset.duf")).morphs == {"top down", "bow size"}
+    ix.replace_library_assets(ix.add_library(str(tmp_path / "lib")), scan_root(str(tmp_path / "lib")))
+    finder = bases.Finder(ix)
+
+    def base(name):
+        row = _rows(ix, name)[0]
+        status, found, _why, _others = finder.find(row, bases.read_need(row.primary_path))
+        return _file(found[0]) if status == "ready" else status
+    assert [base(n) for n in ("Shoulder Free", "Storm", "Reset")] == ["Top", "Skirt", "Top"]
+    assert base("Fancy Bow") == "unknown"               # both pieces have a bow: not guessed
+    outfit = _rows(ix, "!Night Set")[0]                 # its maker made this one for the whole outfit
+    ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.fits_path', ?) WHERE primary_path LIKE '%Reset.duf'",
+                    (outfit.primary_path,))
+    ix._json_cache.clear()
+    assert base("Reset") == "!Night Set"
+    listed = {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, "Skirt")[0])}
+    assert "Storm" in listed and "Shoulder Free" not in listed
