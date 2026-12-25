@@ -3384,18 +3384,19 @@ class MainWindow(QMainWindow):
         if not todo:
             return False                 # a scan that brings them in is still to come
         self._new_ids = getattr(self, "_new_ids", set()) | {a for a, _p in todo}
-        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
+        self.missing_worker = self._new_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
         w.batch.connect(self._missing_batch)
         w.finished.connect(lambda: self._new_done(w))
         w.start()
         return True
 
     def _new_done(self, w):
-        if w._stop:
+        if w._stop or w is not self._new_worker:
             return                       # newer files came in: the look after them does the rest
         if getattr(self, "_miss_waiting", None):
             QTimer.singleShot(1000, lambda: self._new_done(w))
             return
+        self._new_worker = None
         ids, self._new_ids, self._new_files = self._new_ids, set(), set()
         need = missing.what_they_need(self.index, sorted(ids & self.model.missing_ids))
         applog.log("missing files: %d new items checked, %d of them miss files" % (len(ids), len(need["missing"])))
