@@ -73,3 +73,23 @@ def test_the_chosen_outfit_is_used_and_the_piece_in_it_is_aimed_at(lib):
     assert g.variations[0].nodes == ["Skirt"]
     look = bases.job_set(g, g.variations)["looks"][0][0]
     assert look["nodes"] == ["Skirt"] and look["pose"]
+
+
+def test_an_item_lists_the_shapes_it_has_sliders_for(lib):
+    ix, _res = lib
+
+    def shapes(name):
+        return {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, name)[0])}
+    body = {"Tight Skin", "Top Pressure ON"}            # for the person: shown with every piece, as before
+    assert shapes("Top") == {"Off One Side", "Larger Bow"} | body
+    assert shapes("Skirt") == {"Breeze", "Larger Bow", "Skirt Bow Larger"} | body
+    assert shapes("!Night Set") == {"Off One Side", "Breeze", "Larger Bow", "Skirt Bow Larger"} | body
+
+
+def test_shapes_in_another_folder_of_the_product(lib):
+    ix, _res = lib
+    ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.product', 'Night Set')")
+    ix.conn.execute("UPDATE assets SET dir = replace(dir, 'Night Set/Shapes', 'Night Set Shapes') WHERE dir LIKE '%Shapes'")
+    ix._json_cache.clear()
+    got = {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, "Skirt")[0])}
+    assert got == {"Breeze", "Larger Bow", "Skirt Bow Larger"}
