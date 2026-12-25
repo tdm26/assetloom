@@ -61,6 +61,7 @@ _WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anat
 # what DAZ Studio calls a new shell or primitive: in a scene that name can be anything
 _NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cylinder|cone|torus|group|instance|primitive)"
                       r"[ _\-]*\d*$")
+_PART = re.compile(r"(?i)doors?(?![a-z])|wheel|tires?(?![a-z])|trunk|bonnet|(?<![a-z])(hood|lid|window|drawer|lever|handle|seat)")
 _SKIN = {"torso", "legs", "arms", "body", "face", "head"}
 _NODE = re.compile(r"^name://@selection/([^:#?/]+)")
 _CHANNEL = re.compile(r"^name://@selection[^#]*#materials/([^:]+):\?(.*)$")
@@ -544,9 +545,28 @@ class Finder:
                            "The pose names this item")):
             cand = sorted((c for c in cand if c.subtype != "Scene Subset" and not any(
                 is_figure_dir(i["dir"]) for i in self.items(c))), key=rank)
-            if cand:
+            if cand and self._the_one(cand[0], row, need):
                 return "ready", cand[:1], why, cand[1:12]
         return "unknown", [], "", []
+
+    def _the_one(self, item, row, need: Need) -> bool:
+        """Is this surely the thing? "Left Ear Position 5" is for any of forty earrings, and its product file names
+        just one of them: bringing that one would be wrong. And a pose of a car's door names no part, because the door
+        has to be selected: it would turn the car."""
+        stem = _file_name(row)
+        if not need.names and _PART.search(stem):
+            return False
+        path = "/".join(re.split(r"[\\/]", row.primary_path)[-4:])
+        me, like = scanner.plain_name(_file_name(item)), self._likeness(item, path)
+
+        def close(c):                    # "Hair/Clips/Poses" is for what lies in "Clips", not for the hair
+            return len(c.dir) if (row.dir + os.sep).startswith(c.dir + os.sep) else 0
+        others = [c for c in self.near(row) if scanner.plain_name(_file_name(c)) != me and c.subtype != "Scene Subset"
+                  and not self._has_body(c)]
+        said = set(re.findall(r"[a-z0-9]+", path.lower()))
+        words = re.findall(r"[a-z0-9]+", scanner._FIGURE_WORDS.sub(" ", _file_name(item).replace("_", " ")).lower())
+        return not others or (all(w in said for w in words) and all(
+            self._likeness(c, path) < like and close(c) <= close(item) for c in others))
 
     def _own_version(self, row, need: Need, bases, near):
         """Vendors ship one outfit for several figures and reuse the style files as they are, so

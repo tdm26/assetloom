@@ -6,7 +6,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.11.22
 
-- **The pose of an object now brings the object.** A pose that opens a cabinet door or tilts a chair does nothing in DAZ Studio when that item is not in the scene. AssetLoom now finds the item it was made for and sends it along, as it does for materials. If the item is in the scene already, that one is posed. Poses for people work as before.
+- **The pose of a hair or an object now brings it along.** A pose that sweeps a hair to one side or lays down a surfboard does nothing in DAZ Studio when that item is not in the scene. AssetLoom now sends the item with it, as it does for materials. If the item is in the scene already, that one is posed. This only happens when it is clear which item is meant; other poses, and poses for people, work as before.
 - **The check after an install no longer reports twice.** When a second scan came in between, the install window could say "0 new items" after the right result.
 
 ## New in 0.11.21
