@@ -2467,6 +2467,15 @@ class MainWindow(QMainWindow):
         """Items that should not show up in any result. The files on the drive stay as they are."""
         self._mark_ids([r.id for r in rows], "hidden", hide)
 
+    def hide_addons(self, ids, products: int):
+        """Extras for clothes and props that the user does not have."""
+        if QMessageBox.question(self, APP_NAME, "Remove %s add-on%s from your view?\n\nThey are made for %s that your "
+                                "library does not have, so they can't be used now.\n\nNothing is deleted. Ctrl+Z or Tools > "
+                                "Items I removed from my view brings them back, for example when you get the product." % (
+                                    _n(len(ids)), "" if len(ids) == 1 else "s",
+                                    "a product" if products == 1 else "%s products" % _n(products))) == QMessageBox.Yes:
+            self._mark_ids(ids, "hidden", True)
+
     def hide_folder(self, path: str):
         """The same for a whole folder, with everything that is added to it later."""
         n = len(self.index.search(dir_prefix=path, lazy=True))
@@ -3515,6 +3524,7 @@ class MainWindow(QMainWindow):
         old = missing.outdated(self.index)
         want = missing.wanted_products(self.index)
         n_placed, found = missing.misplaced_files(self.index)
+        extra, made_for = missing.addons_only(want)
         at_saved = saved.where({f for e in want for f in e["files"]})
         mine = [saved.best(e["files"], at_saved) for e in want]
         dlg = QDialog(self)
@@ -3551,6 +3561,13 @@ class MainWindow(QMainWindow):
                 dlg.accept()
                 e = want[int(url.toString().rsplit(":", 1)[1])]
                 viewstate.show_picked(self, e["ids"], "Items that need " + (e.get("full") or e["name"] or "an unknown product"))
+            elif url.toString() == "assetloom:addons":
+                dlg.accept()
+                viewstate.show_picked(self, extra, "Add-ons for products I don't have")
+            elif url.toString() == "assetloom:hideaddons":
+                dlg.accept()
+                self.hide_addons(extra, len(made_for))
+                self.show_wanted_products()
             elif url.toString() == "assetloom:check":
                 dlg.accept()
                 self.start_missing_check(True)
@@ -3577,6 +3594,12 @@ class MainWindow(QMainWindow):
                             _n(n), "is" if n == 1 else "are", "it" if n == 1 else "them all") if n else
                         "<p><b>You may have some of these already.</b> <a href='assetloom:saved'>Look in my saved "
                         "downloads</a>, for example on your server.</p>")
+            if extra:
+                rows.append("<p><b>%s item%s only an add-on</b>, such as materials for %s, and your library has nothing of the "
+                            "product %s made for. <a href='assetloom:addons'>Show them</a> \u00b7 <a href='assetloom:hideaddons'>"
+                            "Remove them all from my view</a></p>" % (
+                                _n(len(extra)), " is" if len(extra) == 1 else "s are", _h.escape(made_for[0]),
+                                "it is" if len(extra) == 1 else "they are"))
             rows.append("<h3>%s product%s to get, most needed first</h3>" % (_n(len(want)), "" if len(want) == 1 else "s"))
             top = len({i for e in want[:25] for i in e["ids"]})
             if len(want) > 50:

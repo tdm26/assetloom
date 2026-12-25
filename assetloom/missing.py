@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 11
+RULES_REV = 12
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
@@ -227,6 +227,13 @@ class Resolver:
             else:
                 return cur
         return ""
+
+    def original(self, rel: str) -> str:
+        """The full path of what "Plate01 (2)/UV Sets/..." is a copy of, else ''. DAZ Studio numbers the second plate in
+        a scene like that, and a preset saved from it asks for a folder that no product has."""
+        plain = re.sub(r" \(\d{1,2}\)(?=/|\.\w+$)", "", rel)
+        return next(filter(None, (self.locate(r, plain) for r in self.roots)), "") \
+            if plain != rel and rel.lower().startswith("data/") else ""
 
     def renamed(self, rel: str, item: str) -> str:
         """The file's full path when one folder on the way to it was renamed by its maker, who forgot the item: the
@@ -569,7 +576,8 @@ def check_file(path: str, resolver: Resolver, parked=None) -> dict:
     for g in groups:
         if g["kind"] != PARKED:
             found = {f: p for f in g["files"] for p in [resolver.misplaced(f) or resolver.around(f, path) or resolver.similar(f)
-                                                   or resolver.renamed(f, path) or resolver.by_maker(f, path)] if p}
+                                                   or resolver.original(f) or resolver.renamed(f, path)
+                                                   or resolver.by_maker(f, path)] if p}
             if found:
                 g["found"] = found
             elif g["kind"] == "textures" and not any(resolver.folder_exists(f) for f in g["files"]):
@@ -797,16 +805,29 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
         if first not in cache:
             r = index.conn.execute(
                 "SELECT json_extract(meta, '$.sku'), json_extract(meta, '$.store') FROM assets "
-                "WHERE json_extract(meta, '$.product') = ? AND json_extract(meta, '$.sku') IS NOT NULL LIMIT 1",
+                "WHERE json_extract(meta, '$.product') = ? ORDER BY json_extract(meta, '$.sku') IS NULL LIMIT 1",
                 (first,)).fetchone()
-            cache[first] = (str(r[0]), r[1] or "") if r else ("", "")
-        sku, store = cache[first]
+            cache[first] = (str(r[0] or ""), r[1] or "", True) if r else ("", "", False)
+        sku, store, have = cache[first]
         if not sku and (store or meta.get("store", "")).startswith("DAZ 3D"):
             sku = dazpages.sku(first)
-        base = {"name": first, "sku": sku, "store": store or meta.get("store", ""), "why": "base"}
+        base = {"name": first, "sku": sku, "store": store or meta.get("store", ""), "why": "base", "have": have}
     # an add-on brings its own textures; geometry and UV sets come from the product it is made for
     order = (own, base) if group.get("kind") == "textures" else (base, own)
+    if group.get("kind") == "product files" and all(map(_IN_FIGURE.match, group.get("files") or [""])):
+        # a character that uses the morphs of another product: "Minami HD" and "200 Plus"
+        said = _telling(group.get("product", ""))
+        order = tuple(x for x in order if x and said & _telling(x["name"]))
     return [x for x in order if x]
+
+
+_IN_FIGURE = re.compile(r"(?i)data/daz 3d/genesis[^/]*/.+/morphs/[^/]+/[^/]+/")
+
+
+def _telling(name: str) -> set[str]:
+    """The words of a product's name that tell it from others."""
+    return {w for w in _words(name) if len(w) > 2} - {"genesis", "female", "male", "for", "and", "the", "body", "head",
+                                                      "morphs", "hair", "character", "expressions"}
 
 
 def product_page(lead: dict) -> str:
@@ -905,6 +926,13 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
         if best and names[best] * 2 > sum(names.values()):
             tally[key]["full"] = best
     return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+
+
+def addons_only(want: list[dict]) -> tuple[list[str], list[str]]:
+    """(items, products) of ``want`` = wanted_products(): materials and other extras made for a product of which the
+    library has nothing at all. They can't be used before the user gets that product."""
+    base = [e for e in want if e["why"] == "base" and not e.get("have")]
+    return list(dict.fromkeys(i for e in base for i in e["ids"])), [e.get("full") or e["name"] for e in base]
 
 
 def partly_there(dirs, roots, most: int = 20) -> int:

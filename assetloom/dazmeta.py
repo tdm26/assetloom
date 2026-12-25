@@ -550,6 +550,12 @@ def _guess_product(root: str, parts: list[str], direct: set, children: dict) -> 
     return name.strip(" !_@#") or name, os.path.join(root, *parts[:depth]), author
 
 
+def _is_shelf(parts: list[str]) -> bool:
+    """"People/Genesis 9/Characters": a folder where many products put their items, so it says nothing about whose
+    a file is."""
+    return len(parts) < 2 or all(_is_part_name(p) or p.lower() in _TOP_CATEGORY for p in parts[1:])
+
+
 def infer_folder_products(assets, scan_root: str) -> int:
     """Give content that was installed by hand (no product file) a product from its folders.
 
@@ -580,7 +586,7 @@ def infer_folder_products(assets, scan_root: str) -> int:
     # (a copy, an extra preset someone saved) belongs to that product
     owner: dict[str, dict] = {}
     for a in daz:
-        if a.meta.get("product") and not a.meta.get("product_guess"):
+        if a.meta.get("product") and not a.meta.get("product_guess") and not _is_shelf(where[a.dir][1]):
             owner.setdefault(os.path.normcase(a.dir), a.meta)
     guesses: dict[str, tuple[str, str, str] | None] = {}
     n = 0

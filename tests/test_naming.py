@@ -293,3 +293,46 @@ def test_the_whole_branch_of_the_maker_is_searched(tmp_path):
     assert found("Runtime/Textures/Kaos/Lights/kaoslamp.jpg") == prop        # Props and the rest are searched too
     first = put(tex / "Lamp" / "kaoslamp.jpg", b"texture")
     assert found("Runtime/Textures/Kaos/Lights/kaoslamp.jpg") == first       # but after data, People and Runtime
+
+
+def test_a_numbered_copy_in_a_scene_is_not_missing(tmp_path):
+    """"Plate01 (2)" is the second Plate01 in the maker's scene."""
+    from assetloom import missing
+    root = tmp_path / "lib"
+    uv = root / "data" / "Polish" / "Jet" / "Plate01" / "UV Sets" / "Polish" / "Base"
+    uv.mkdir(parents=True)
+    (uv / "default.dsf").write_text("{}")
+    res = missing.Resolver([str(root)])
+    asked = "data/Polish/Jet/Plate01 (2)/UV Sets/Polish/Base/default.dsf"
+    assert res.original(asked) == str(uv / "default.dsf")
+    assert res.original(asked.replace("Plate01", "Plate02")) == "" == res.original(asked.replace(" (2)", ""))
+    assert res.original("Runtime/Textures/Polish/Wood (2).jpg") == ""
+    item = root / "Props" / "Polish" / "Mat.duf"
+    item.parent.mkdir(parents=True)
+    item.write_text(json.dumps({"scene": {"materials": [{"uv_set": "/" + asked.replace(" ", "%20") + "#default"}]}}))
+    got = missing.check_file(str(item), res)
+    assert got["needs"][0]["found"] == {asked: str(uv / "default.dsf")}
+    from assetloom import placing
+    (pair,) = placing.plan(got["needs"][0]["found"], [str(root)])
+    assert pair[1] == os.path.join(str(root), *asked.split("/"))
+
+
+def test_a_shelf_says_nothing_about_the_product(tmp_path):
+    """A character someone saved right in "Characters" is not part of the product that has an item there too."""
+    from types import SimpleNamespace as NS
+    from assetloom import dazmeta
+    root = str(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "People").mkdir()
+    def item(rel, **meta):
+        p = os.path.join(root, *rel.split("/"))
+        return NS(type="daz", primary=p, dir=os.path.dirname(p), meta=meta)
+    real = {"product": "Agrippina HD", "sku": "64079", "store": "DAZ 3D"}
+    items = [item("People/Genesis 8 Female/Characters/Agrippina.duf", **real),
+             item("People/Genesis 8 Female/Characters/TX Garance.duf"),
+             item("People/Genesis 8 Female/Clothing/V/Coat/Coat.duf", product="Coat", sku="5"),
+             item("People/Genesis 8 Female/Clothing/V/Coat/My Coat.duf"),
+             item("People/Genesis 8 Female/Clothing/V/Coat/Materials/Red.duf")]
+    dazmeta.infer_folder_products(items, root)
+    assert [i.meta.get("sku") for i in items] == ["64079", None, "5", "5", "5"]
+    assert items[1].meta.get("product") is None

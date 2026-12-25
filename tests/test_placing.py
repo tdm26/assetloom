@@ -130,6 +130,18 @@ def test_product_page_from_the_items_product_data(tmp_path):
     assert missing.product_page(base) == "https://www.daz3d.com/catalog/product/view/id/110602"
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps(dict(meta, store="Renderosity")),))
     assert missing.product_page(missing.product_leads(ix, aid, geo)[0]) == ""
+    # morphs that a character borrows from another product
+    morph = dict(kind="product files", product="200 Plus", vendor="DogZ&Zev0",
+                 files=["data/DAZ 3D/Genesis 8/Female/Morphs/DogZ&Zev0/200 Plus/Cheeks.dsf"])
+    ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "Minami HD", "sku": "50437", "store": "DAZ 3D"}),))
+    assert missing.product_leads(ix, aid, morph) == []
+    leona = dict(morph, product="Leona9", files=["data/DAZ 3D/Genesis 9/Base/Morphs/DAZ 3D/Leona9/x.dsf"])
+    ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "Leona 9 Shape Add-On", "sku": "1", "store": "DAZ 3D"}),))
+    assert [x["why"] for x in missing.product_leads(ix, aid, leona)] == ["own"]
+    # add-ons for something the library has nothing of
+    want = [{"name": "Coat", "why": "base", "have": False, "ids": ["a", "b"]}, {"name": "Hat", "why": "base", "have": True, "ids": ["c"]},
+            {"name": "Bag", "why": "base", "have": False, "ids": ["b", "d"]}, {"name": "V", "why": "folder", "ids": ["e"]}]
+    assert missing.addons_only(want) == (["a", "b", "d"], ["Coat", "Bag"])
     # a product name guessed from folders proves nothing
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "V", "product_guess": True, "sku": "1"}),))
     assert missing.product_leads(ix, aid, geo) == []
