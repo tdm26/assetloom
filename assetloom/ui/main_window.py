@@ -5283,7 +5283,7 @@ class MainWindow(QMainWindow):
         if host == "daz":
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                need_base = any(bases.is_variation(r) for r in ok)
+                need_base = any(bases.is_variation(r) or bases.pose_of_a_thing(r) for r in ok)
                 resolver = missing.Resolver(self.missing_roots()) if need_base else None
             finally:
                 QApplication.restoreOverrideCursor()

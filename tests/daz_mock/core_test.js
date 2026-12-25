@@ -112,6 +112,9 @@ M.scene.sel = fig;
   assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Style03.duf', 'Pants G9_34']]); assert.equal(M.scene.sel, g9, 'your selection is kept');
   // the preset did nothing: that is said, not hidden behind "applied"
   assert(/Nothing changed for Style03/.test(m), m);
+  // a pose changes no surface: nothing to say about that
+  const posed = JSON.parse(JSON.stringify(style)); posed[0][0].pose = true;
+  assert(!/Nothing changed/.test(alLoadSet(set(posed))));
   // TDM, 2026-12-22: the pants were added again, so two pairs sit on the figure; every click must show
   const p10 = new M.Node('Pants G9_34', [new M.Mat('Metal'), new M.Mat('Fabric')]); p10.kind = 'DzFigure'; p10.follow = p9; p10.getAssetUri = p9.getAssetUri;
   const g9set = (n) => set([[{ asset: { type: 'daz', name: n, primary: n }, nodes: ['Pants G9_34'], surfaces: ['Fabric', 'Metal'] }]], { nodes: ['Pants G9_34'], dirs: ['/data/v/p/pants g9'] });

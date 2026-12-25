@@ -21,7 +21,7 @@ class TransferDialog(QDialog):
         self.setWindowTitle("Send to DAZ Studio")
         self.resize(820, 560)
         v = QVBoxLayout(self)
-        head = QLabel("A material or style only works on the item it was made for, so that item is sent with it. "
+        head = QLabel("A material, style or pose of an object only works on the item it was made for, so that item is sent with it. "
                       "Untick anything you don't want.")
         head.setWordWrap(True)
         v.addWidget(head)

@@ -208,6 +208,32 @@ def read_need(path: str) -> Need | None:
     return n
 
 
+_POSED = re.compile(r"^name://@selection(?:/([^:#?/]+))?[^:#?]*:")
+
+
+def read_pose(path: str) -> Need | None:
+    """What a pose of a thing (an open door, a skirt that spreads, a folded chair) says about it. None for the pose
+    of a person or an animal with a person's bones: that goes on whoever is selected."""
+    data = dazfile.load_json(path) if path.lower().endswith(".duf") else None
+    if not isinstance(data, dict):
+        return None
+    n = Need(type=str((data.get("asset_info") or {}).get("type") or "").lower())
+    scene, moved = data.get("scene") or {}, False
+    if n.type != "preset_pose" or not isinstance(scene, dict):
+        return None
+    for x in list(scene.get("animations") or []) + list(scene.get("nodes") or []):
+        m = _POSED.match(x.get("url") or "") if isinstance(x, dict) else None
+        if m is None:
+            continue
+        moved = True
+        name = unquote(m.group(1) or "")
+        if _BONE.match(name) or _FIGURE_NODE.match(node_key(name)):
+            return None
+        if name and name not in n.names:
+            n.names.append(name)
+    return n if moved else None
+
+
 # ------------------------------------------------------------------ what each item loads
 def ensure_tables(index) -> None:
     index.conn.executescript(SCHEMA)
@@ -505,6 +531,23 @@ class Finder:
             return "ready", body[:1], "It changes the skin of this figure", body[1:12]
         return "unknown", [], "", near[:30]
 
+    def find_pose(self, row, need: Need) -> tuple[str, list, str, list]:
+        """The thing a pose is for: only what the product file names, or what has the name the pose uses and stands in
+        the same product. Everything else is posed as it always was, on what is selected."""
+        fits, own = (row.meta or {}).get("fits_item"), (row.meta or {}).get("fits_path")
+        made = self._loaders("a.library_id = ? AND a.primary_path = ?", (row.library_id, own)) if own else []
+        if fits and not made:
+            made = self._loaders("json_extract(a.meta, '$.item_id') = ?", (fits,))
+        rank = self._rank(row, False)
+        for cand, why in ((made, "The product file says it was made for this item"),
+                          ([c for c in self.near(row) if {"n:" + node_key(x) for x in need.names} & self._keys(c)],
+                           "The pose names this item")):
+            cand = sorted((c for c in cand if c.subtype != "Scene Subset" and not any(
+                is_figure_dir(i["dir"]) for i in self.items(c))), key=rank)
+            if cand:
+                return "ready", cand[:1], why, cand[1:12]
+        return "unknown", [], "", []
+
     def _own_version(self, row, need: Need, bases, near):
         """Vendors ship one outfit for several figures and reuse the style files as they are, so
         the Genesis 9 style still names the Genesis 8 pants. The piece next to the style, for the
@@ -690,6 +733,11 @@ def is_variation(row) -> bool:
     return row.type == "daz" and row.subtype in VARIATIONS
 
 
+def pose_of_a_thing(row) -> bool:
+    """A pose that needs its item in the scene, as materials do. Reads the file."""
+    return row.type == "daz" and row.subtype == "Pose" and read_pose(row.primary_path) is not None
+
+
 def _targets(need: Need, base_items) -> list[str]:
     """Names of the scene items (among those the base loads) a preset goes on."""
     out = []
@@ -715,11 +763,15 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
     groups: dict[tuple, Group] = {}
     plain = []
     for r in rows:
-        need = read_need(r.primary_path) if is_variation(r) else None
+        pose = read_pose(r.primary_path) if r.type == "daz" and r.subtype == "Pose" else None
+        need = pose or (read_need(r.primary_path) if is_variation(r) else None)
         if need is None:
             plain.append(r)
             continue
-        status, bases, why, options = finder.find(r, need)
+        status, bases, why, options = (finder.find_pose if pose else finder.find)(r, need)
+        if pose and status != "ready":
+            plain.append(r)              # goes on whatever is selected
+            continue
         if status == "unknown" and not options and (need.type not in MATERIAL_TYPES or not need.surfaces):
             plain.append(r)              # a shader, a figure's shape: goes on whatever is selected
             continue
@@ -851,7 +903,7 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
-                    "surfaces": sorted(v.need.surfaces)[:200]} for v in look]
+                    "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type == "preset_pose"} for v in look]
                   for look in looks],
     }
 
