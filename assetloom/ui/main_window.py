@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, looks, missing, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, looks, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -36,7 +36,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted
-from . import look, transfer, viewstate
+from . import itempage, look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -254,6 +254,7 @@ class ScanWorker(QThread):
                 self.mirrors_found = bool(idx.detect_mirrors())
                 idx.hide_copies = self.hide_copies
                 idx.warm_counts(rest=False)     # only works out what is not up to date
+                parts.part_ids(idx)
                 if self.products:               # they are on screen: ready before the window asks for them
                     warm_products(idx)
         except Exception as exc:
@@ -2065,7 +2066,8 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _blank_filter():
         return {"types": [], "subtype": None, "library_id": None, "favorites": False,
-                "collection_id": None, "dir_prefix": None, "extra": "", "picture_fix": None}
+                "collection_id": None, "dir_prefix": None, "extra": "", "picture_fix": None,
+                "whole": False}
 
     def _ensure_special_libraries(self):
         for key in ("created_dir", "downloads_dir"):
@@ -2360,11 +2362,13 @@ class MainWindow(QMainWindow):
                                       "Only items that were checked are listed: Tools > Missing files.")
         self.missing_combo.currentIndexChanged.connect(self.refresh)
         self.group_combo = QComboBox()
-        self.group_combo.addItem("Show: Items", "items")
+        self.group_combo.addItem("Show: Main items", "main")
+        self.group_combo.addItem("Show: Everything", "all")
         self.group_combo.addItem("Show: Products", "products")
-        self.group_combo.setToolTip("Products shows one card per DAZ product (or folder for "
+        self.group_combo.setToolTip("Main items leaves out colors, materials, shapes and poses that belong to an item:\n"
+                                    "double-click the item to see them on its own page.\nProducts shows one card per DAZ product (or folder for "
                                     "content without product info); double-click to open it")
-        self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "items"))))
+        self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "main"))))
         self.group_combo.currentIndexChanged.connect(self.refresh)
         self.fit_combo = QComboBox()
         self.fit_combo.setToolTip("DAZ content made for a figure (from product data or folder names)")
@@ -2393,6 +2397,7 @@ class MainWindow(QMainWindow):
         self.sort_combo.setToolTip("Sort by")
         row.addWidget(self.sort_combo)
         lay.addWidget(holder)
+        lay.addWidget(itempage.build_bar(self))
         return bar
 
     def _adult_changed(self):
@@ -2538,6 +2543,7 @@ class MainWindow(QMainWindow):
             c.setCurrentIndex(0)
             c.blockSignals(False)
         self.folder_search.clear()
+        itempage.clear_filters(self)
         self.refresh()
 
     def _build_body(self):
@@ -4534,7 +4540,7 @@ class MainWindow(QMainWindow):
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
-        rows = find(query)
+        rows, self._parts_out = itempage.arrange(self, find(query), q, f, subtype)
         step = lambda name: self._steps.append((name, time.perf_counter()))     # noqa: E731
         step("search")
         self._corrected = ""
@@ -4544,7 +4550,7 @@ class MainWindow(QMainWindow):
                 again = find(fixed)
                 if again:
                     rows, self._corrected = again, fixed
-        if self.group_combo.currentData() == "products":
+        if self.group_combo.currentData() == "products" and not itempage.shown(self):
             ids = getattr(rows, "ids", None)
             rows = products_of_everything(self.index, ids) if getattr(rows, "everything", False) else \
                 group_products_fast(self.index, ids) if ids is not None else group_products(rows)
@@ -4570,6 +4576,7 @@ class MainWindow(QMainWindow):
         self._pick_again(picked)
         step("details")
         self._update_crumbs(bool(text_all))
+        itempage.update_bar(self)
         self._update_status()
         self._update_empty(bool(text_all or text_folder))
         step("rest")
@@ -4609,7 +4616,7 @@ class MainWindow(QMainWindow):
                 "Removed from my view" if self.filter["extra"] == viewstate.HIDDEN else "Just added")
                 + (link % ("wanted", "Back to the products to get") + " &nbsp; "
                    if picked and self._picked_title.startswith("Items that need") else "")
-                + link % ("back", "Back to your view"))
+                + ("" if itempage.shown(self) else link % ("back", "Back to your view")))
         else:
             sel = self.tree.selectedItems()
             data = sel[0].data(0, Qt.UserRole) if sel else None
@@ -4631,9 +4638,12 @@ class MainWindow(QMainWindow):
             parts.append("<span style='color:#e0b050'>Nothing is spelled that way. Showing "
                          "<b>%s</b></span>" % _h.escape(self._corrected))
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
-                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
+                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()) + itempage.note(self))
 
     def _crumb_clicked(self, href: str):
+        if href == "everything":
+            self.group_combo.setCurrentIndex(self.group_combo.findData("all"))
+            return
         if href == "back":
             viewstate.leave_added(self)
             return
@@ -4839,13 +4849,13 @@ class MainWindow(QMainWindow):
 
     def open_product(self, r):
         """Products view: show the items of one product."""
-        self.group_combo.setCurrentIndex(self.group_combo.findData("items"))
+        self.group_combo.setCurrentIndex(0)
         if r.meta.get("product") and not r.meta.get("folder"):
             self.search.setText('product:"%s"' % r.meta["product"].replace('"', ""))
         else:       # a folder, or a product worked out from its folder
             self.search.clear()
             self.filter = self._blank_filter()
-            self.filter["dir_prefix"] = r.meta.get("folder") or r.dir
+            self.filter.update(dir_prefix=r.meta.get("folder") or r.dir, whole=True)
             self.refresh()
 
     def _default_action(self, ix):
@@ -4855,6 +4865,9 @@ class MainWindow(QMainWindow):
             return
         if r.type == "video":             # clips open big; Open plays them in your player
             self.quick_look()
+            return
+        if itempage.opens(self, r):
+            itempage.open_item(self, r)
             return
         # follow the 'Drag to' choice, so DAZ users get materials/HDRIs in DAZ too
         want_daz = r.type in ("daz", "poser") or (self.model.drag_target == "daz" and r.type in DAZ_TYPES)
@@ -5068,6 +5081,9 @@ class MainWindow(QMainWindow):
         presets may have to be read: that is done in the background."""
         from .tools import _Task
         r = r or self.current
+        if r is not None and parts.is_main(r):
+            itempage.open_item(self, r)
+            return
         if r is None or getattr(getattr(self, "_styles_task", None), "running", False):
             return
 
@@ -5088,8 +5104,10 @@ class MainWindow(QMainWindow):
             elif not ids:
                 self.statusBar().showMessage("No styles found for %s" % r.name, 6000)
             elif self.current is not None and self.current.id == r.id:      # else: went on to something else
-                viewstate.show_picked(self, ids, "Styles for " + item.name if item is not None
-                                      else "Styles in the folder of " + r.name)
+                if item is not None:
+                    itempage.open_item(self, item, select=r)
+                else:
+                    viewstate.show_picked(self, ids, "Styles in the folder of " + r.name)
         self._styles_task = _Task(work)
         self._styles_task.sig.done.connect(done)
         self._styles_link(r, busy=True)
@@ -6609,7 +6627,8 @@ class MainWindow(QMainWindow):
                 ("Ctrl+Shift+O", "Do I already own this? (copy a store link first)"),
                 ("Ctrl+L", "Show the selected item in the list"), ("Alt+Left", "Back to the item before"),
                 ("Space", "Quick look: big preview (arrows step, Space/Esc close)"),
-                ("Enter / double-click", "Send to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
+                ("Enter / double-click", "Open the page of an item with its colors, materials and poses. On that page, and for "
+                 "anything without a page: send it to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
                 ("0 - 5", "Rate the selected items"), ("F", "Favorite / unfavorite"),
                 ("Ctrl+A", "Select everything shown"),
                 ("Drag a tile", "Drop onto Blender or the DAZ window"),

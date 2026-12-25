@@ -134,6 +134,14 @@ M.scene.sel = fig;
   // clothing added while the pants are selected is fitted to the person, not to the pants
   let onto = null; App.getContentMgr = () => ({ openFile: () => { onto = M.scene.sel; return true; }, findFile: () => '' });
   M.scene.nodes = [g9, p9]; M.scene.sel = p9; alApply({ type: 'daz', subtype: 'Wardrobe', name: 'Coat', primary: '/l/Coat.duf' }, {}); assert.equal(onto, g9);
+  // no person in the scene: hair is not fitted to the earrings, whether they are selected or not
+  const ring = new M.Node('Hoops'); ring.kind = 'DzFigure'; M.scene.nodes = [ring];
+  const hair = { type: 'daz', subtype: 'Hair', name: 'Gabri', primary: '/l/Gabri.duf', figure: 'Genesis 9' };
+  for (const chosen of [ring, null]) {
+    onto = 1; M.scene.sel = chosen; m = alApply(hair, {}); assert.equal(onto, null); assert(/no person/.test(m), m);
+    onto = 1; M.scene.sel = chosen; alLoadSet(set([[]], { bases: [hair], nodes: ['Gabri'] })); assert.equal(onto, null);
+  }
+  M.scene.nodes = [ring, g9]; M.scene.sel = ring; alApply(hair, {}); assert.equal(onto, g9);
   M.scene.nodes = [g9, coat, p9]; M.scene.sel = g9;
   App.getContentMgr = () => ({ openFile: () => { M.scene.sel.mats[1].props['Base Color'].setValue('new'); return true; }, findFile: () => '' });
   m = alLoadSet(set(style)); assert(!/Nothing changed/.test(m), m);
@@ -174,4 +182,10 @@ fs.writeFileSync(q+'/0001.json', JSON.stringify({asset:{type:'daz', name:'Pose',
 fs.writeFileSync(q+'/0002.json', '{broken');
 console.log('queue done:', alProcessQueue(), fs.readdirSync(q), fs.readdirSync(q+'/failed'));
 assert.equal(viewMoves.length, 2);
+// a job that made DAZ Studio hang goes to "failed" instead of being loaded again
+fs.rmSync(q, {recursive:true}); fs.mkdirSync(q);
+for (const f of ['1.json', '2.json']) fs.writeFileSync(q+'/'+f, JSON.stringify({asset:{type:'daz', name:f, primary:'/lib/'+f+'.duf'}, options:{}}));
+fs.writeFileSync(q+'.working', '1.json'); M.opened.length = 0;
+assert.equal(alProcessQueue(), 1); assert.deepEqual(M.opened, ['/lib/2.json.duf']);
+assert.deepEqual(fs.readdirSync(q+'/failed'), ['1.json']); assert(!fs.existsSync(q+'.working'));
 console.log('ALL DAZ MOCK CHECKS PASSED');

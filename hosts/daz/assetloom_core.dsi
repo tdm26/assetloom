@@ -454,7 +454,13 @@ function alLoadDaz(asset) {
 			sel = made;
 			picked = alLabel(made);
 		}
-		if (!sel) {
+		// Genesis clothing and hair only go on a person: DAZ Studio asks about anything else, in a window that
+		// its own progress window blocks, and then hangs (earrings alone in the scene, TDM 2026-12-25)
+		if (fits && alGeneration(asset.figure) && !alPersonFor(sel)) {
+			if (sel) { alSelectOnly([]); }
+			sel = null;
+			note = " There is no person to put it on" + (alSceneFigures().length > 1 ? " (select the one you mean)" : "") + ".";
+		} else if (!sel) {
 			var figs = alSceneFigures();
 			if (figs.length == 1) {
 				Scene.setPrimarySelection(figs[0]);
@@ -795,7 +801,7 @@ function alOtherVersionInScene(set, looks, sel) {
 function alLoadSet(set) {
 	var sel = Scene.getPrimarySelection(), person = alPersonFor(sel);
 	var looks = set.looks || [], said = [], failed = [], same = [], done = 0, first = null, loaded = false;
-	var baseNames = [];
+	var baseNames = [], alone = "";
 	for (var b = 0; b < set.bases.length; b++) { baseNames.push(set.bases[b].name); }
 	var item = baseNames.join(" + ");
 	for (var l = 0; l < Math.max(looks.length, 1); l++) {
@@ -814,7 +820,7 @@ function alLoadSet(set) {
 			var before = alNodeSet();
 			for (b = 0; b < set.bases.length; b++) {
 				alSelectOnly(person && !set.figure ? [person] : []);
-				alLoadDaz(set.bases[b]);
+				if (/no person to put it on/.test(alLoadDaz(set.bases[b]))) { alone = " There is no person in the scene to put it on."; }
 			}
 			var nodes = Scene.getNodeList();
 			for (i = 0; i < nodes.length; i++) {
@@ -870,7 +876,7 @@ function alLoadSet(set) {
 	}
 	// what you had selected stays selected, unless the item is new
 	if (first) { alSelectOnly([sel && !loaded ? sel : first]); }
-	return said.join("; ") + (looks.length > 1 ? " (copies after the first are hidden in the Scene pane)" : "") + "."
+	return said.join("; ") + (looks.length > 1 ? " (copies after the first are hidden in the Scene pane)" : "") + "." + alone
 		+ (failed.length ? " Could not load " + failed.join(", ") + "." : "")
 		+ (same.length ? " Nothing changed for " + same.join(", ") + ": it may have that look already." : "");
 }
@@ -1050,12 +1056,35 @@ function alRefreshView() {
 		return false;
 	}
 }
+// The job being loaded is named in this file, so that one that made DAZ Studio hang is not loaded again.
+var alBusy = false;
+function alWorkingOn(name) {
+	var path = alHome() + "/queue/daz.working", f = new DzFile(path);
+	if (!name) { try { new DzDir(alHome() + "/queue").remove("daz.working"); } catch (e) { } return; }
+	if (f.open(DzFile.WriteOnly | DzFile.Truncate)) { f.write(name); f.close(); }
+}
+
+function alHungOn() {
+	var f = new DzFile(alHome() + "/queue/daz.working"), name = "";
+	if (f.exists() && f.open(DzFile.ReadOnly)) { name = String(f.read()); f.close(); }
+	return name;
+}
+
 function alProcessQueue() {
+	// a timer can fire while DAZ Studio asks something in the middle of a job
+	if (alBusy) { return 0; }
+	alBusy = true;
+	try { return alRunQueue(); } finally { alBusy = false; }
+}
+
+function alRunQueue() {
 	var qdir = alQueueDir();
 	var dir = new DzDir(qdir);
 	if (!dir.exists()) {
 		return 0;
 	}
+	var hung = alHungOn();
+	if (hung) { alWorkingOn(""); }
 	var files = dir.entryList(["*.json"], DzDir.Files, DzDir.Name);
 	var done = 0;
 	for (var i = 0; i < files.length; i++) {
@@ -1064,12 +1093,17 @@ function alProcessQueue() {
 		try {
 			var job = alReadJson(qdir + "/" + files[i]);
 			if (!job) { continue; }
+			if (files[i] == hung) {
+				throw "DAZ Studio was closed while it loaded this, so it is not loaded again. Send it again to retry";
+			}
+			alWorkingOn(files[i]);
 			msg = job.action == "apply_mod" ? alApplyMod(job.mod)
 				: (job.action == "import_set" ? alLoadSet(job.set) : alApply(job.asset, job.options));
 		} catch (e) {
 			msg = alErr("job " + files[i], e);
 			failed = true;
 		}
+		alWorkingOn("");
 		alLog(msg);
 		try { App.statusLine("AssetLoom: " + msg); } catch (e3) { }
 		if (failed) {

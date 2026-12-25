@@ -31,17 +31,18 @@ def showing_added(win) -> bool:
     return win.filter.get("extra") in (ADDED, HIDDEN, PICKED) and not win.search.text().strip()
 
 
-def show_picked(win, ids, title: str) -> None:
-    """Just these items, under a title, with a way back."""
+def show_picked(win, ids, title: str, item=None) -> None:
+    """Just these items, under a title, with a way back. ``item``: they are the page of this one."""
     win.index.picked, win._picked_title = list(ids), title
-    show_added(win, PICKED)
+    show_added(win, PICKED, item)
 
 
-def show_added(win, what: str = ADDED) -> None:
+def show_added(win, what: str = ADDED, item=None) -> None:
     """The newest items (or the ones removed from the view, or picked ones), whatever is filtered or searched now. That view is kept: "Back" brings it
     back, and it is also the one a restart brings back."""
     if not showing_added(win):
         win._before_added = capture(win)
+    win._item_page = item
     quiet = [win.search, win.folder_search, win.tree] + [getattr(win, n) for n in COMBOS]
     for w in quiet:
         w.blockSignals(True)
@@ -82,7 +83,9 @@ def capture(win) -> dict:
     return {
         "search": win.search.text(), "folder_search": win.folder_search.text(),
         "combos": {n: getattr(win, n).currentData() for n in COMBOS},
-        "side": sel[0].data(0, Qt.UserRole) if sel else None, "filter": dict(win.filter),
+        "side": sel[0].data(0, Qt.UserRole) if sel else None,
+        # a search typed on such a page: "Back" brings back that search, over the whole library
+        "filter": win._blank_filter() if win.filter.get("extra") in (ADDED, HIDDEN, PICKED) else dict(win.filter),
         "open": [it.data(0, Qt.UserRole) for it in win._iter_tree() if it.isExpanded() and it.data(0, Qt.UserRole)],
         "current": win.current.id if win.current is not None else None,
         "top": _top_row(win),

@@ -73,6 +73,15 @@ class Watch:
     def nobody_there(self) -> bool:
         return not self.results and not self.listening() and time.time() - self.started > PATIENCE
 
+    def quiet(self) -> int:
+        """Minutes since a listener last said it is there: it says nothing while it loads something, or while the
+        program waits for an answer."""
+        try:
+            at = os.path.getmtime(os.path.join(self.home, "queue", self.host + ".listening"))
+        except OSError:
+            return 0
+        return int((time.time() - max(at, self.started)) // 60) if self.listening() else 0
+
 
 def summary(watch: Watch, waiting: int) -> tuple[str, str]:
     """(kind, text) for the line at the bottom of the window: kind is "wait", "good" or "bad"."""
@@ -85,6 +94,8 @@ def summary(watch: Watch, waiting: int) -> tuple[str, str]:
     if waiting:
         if watch.nobody_there():
             return "wait", "%s has not taken it yet. Is it open and listening?" % name
+        if watch.quiet() >= 2:
+            return "wait", "%s is on it for %d minutes now. Look there: it may be asking you something." % (name, watch.quiet())
         return "wait", "%s is working on it (%d left)..." % (name, waiting)
     if good:
         return "good", "%s: %s" % (name, watch.results[0][1] if good == 1 else "all %d arrived" % good)
