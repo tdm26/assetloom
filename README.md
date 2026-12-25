@@ -1,8 +1,17 @@
-# AssetLoom 0.11.28
+# AssetLoom 0.11.30
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.30
+
+- **The files DAZ Studio complained about are repaired first.** The first check of all morph files is also several times faster, and goes on where it was when the app is closed in between.
+
+## New in 0.11.29
+
+- **Clothing and hair made for another figure go on the person in your scene by themselves.** DAZ Studio used to open its Auto-Fit window, ask which figure the item was made for and what type of item it is, and wait. AssetLoom now reads that figure from the item's own file and fits it directly, for example a Genesis 8 top on Genesis 9. This also works for items that lie in the folder of the wrong figure. When a person has no shape to fit such an item with, it is added on its own and the message says so.
+- **"Duplicate Formulas Found" is repaired.** DAZ Studio shows this when a morph file sets the same value twice, and then it ignores one of the two, so the shape is not quite right either. AssetLoom checks the morph files of your Genesis figures after the start and after every scan, adds the two values up into one, and keeps the original file. *Tools > DAZ Studio* has the switch for it, a button to check right away, and one to put the originals back.
 
 ## New in 0.11.28
 

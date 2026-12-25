@@ -441,6 +441,78 @@ function alGeneration(figure) {
 	return m ? m[1] : (/genesis/i.test(String(figure || "")) ? "1" : "");
 }
 
+// The "clone" shape DAZ Studio fits another figure's clothing with: this figure in the shape of that one.
+// null when the figure has none. "Genesis 8" alone (no sex): the one of the person's own, else the female.
+function alCloneOf(person, figure) {
+	var gen = alGeneration(figure);
+	if (!gen) { return null; }
+	var sex = /female/i.test(figure) ? "Female" : (/male/i.test(figure) ? "Male" : "");
+	var own = /(^|[^e])male/i.test(alFigureName(person)) ? "Male" : "Female";
+	var want = gen == "1" ? [""] : (gen == "9" ? ["9"] : (sex ? [gen + sex]
+		: [gen + own, gen + (own == "Male" ? "Female" : "Male")]));
+	try {
+		var obj = person.getObject();
+		for (var w = 0; w < want.length; w++) {
+			for (var i = 0; i < obj.getNumModifiers(); i++) {
+				var m = obj.getModifier(i), name = String(m.name).toLowerCase().replace(/[^a-z0-9]/g, "");
+				if (name == ("clonegenesis" + want[w]).toLowerCase()) { return m; }
+			}
+		}
+	} catch (e) { alLog("clone shapes: " + e); }
+	return null;
+}
+
+// Clothing or hair made for another figure than the person in the scene. Loaded with the person selected, DAZ
+// Studio asks "Which figure is it originally designed for?" and "What type of item?" and waits (TDM 2026-12-25).
+// So it is loaded on its own and then fitted with that figure already chosen, the way the Transfer Utility does.
+function alLoadAcross(asset, person) {
+	var before = alNodeSet(), clone = alCloneOf(person, asset.figure), fitted = 0, loose = 0;
+	alSelectOnly([]);
+	if (!App.getContentMgr().openFile(asset.primary, true)) {
+		alSelectOnly([person]);
+		return "Could not load " + asset.name;
+	}
+	var nodes = Scene.getNodeList(), fresh = [], things = [];
+	for (var i = 0; i < nodes.length; i++) {
+		if (before[nodes[i].elementID] || alIsBone(nodes[i])) { continue; }
+		things.push(nodes[i]);
+		try {
+			if (!nodes[i].inherits("DzSkeleton") || !nodes[i].getObject() || nodes[i].getFollowTarget()) { continue; }
+			fresh.push(nodes[i]);
+		} catch (e1) { }
+	}
+	if (!fresh.length && things.length) {
+		// a plain object (a ring, a hat): nothing to fit, DAZ Studio hangs it on the selected person's bone
+		for (i = things.length - 1; i >= 0; i--) { try { Scene.removeNode(things[i]); } catch (e3) { } }
+		alSelectOnly([person]);
+		App.getContentMgr().openFile(asset.primary, true);
+		return "Loaded " + asset.name + ". Note: it was made for " + asset.figure + ", so check where it sits.";
+	}
+	for (i = 0; i < fresh.length; i++) {
+		var ok = false;
+		if (clone) {
+			try {
+				var u = new DzTransferUtility();
+				u.setSource(person);
+				u.setSourceBaseMorph(clone);
+				u.setTarget(fresh[i]);
+				u.setTransferBinding(true);
+				u.setAdjustTargetBase(true);
+				u.setFitToFigure(true);
+				u.setParentToFigure(true);
+				u.setAddSmoothModifier(true);
+				ok = u.doTransfer() && !!fresh[i].getFollowTarget();
+			} catch (e2) { alLog("fit " + asset.name + ": " + e2); }
+		}
+		if (ok) { fitted++; } else { loose++; }
+	}
+	alSelectOnly([person]);
+	var who = alFigureName(person);
+	return "Loaded " + asset.name + "." + (fitted ? " It was made for " + asset.figure + " and is now fitted to " + who + "."
+		: "") + (loose || !fresh.length ? " Note: it was made for " + asset.figure + (fitted ? ", and a part of it" : " and")
+		+ " could not be fitted to " + who + ", so it stands in the scene on its own." : "");
+}
+
 function alLoadDaz(asset) {
 	var sub = asset.subtype || "";
 	var sel = Scene.getPrimarySelection();
@@ -502,6 +574,9 @@ function alLoadDaz(asset) {
 	if (fits && sel) {
 		// clothing is fitted to the person, also when something they wear is selected
 		var person = alPersonFor(sel);
+		if (person && alGeneration(asset.figure) && !alSameFigure(alFigureName(person), asset.figure)) {
+			return alLoadAcross(asset, person);
+		}
 		if (person && !alSameNode(person, sel)) { alSelectOnly([person]); }
 	}
 	if (sub == "Prop" || sub == "Accessory") { there = alNodeSet(); }
