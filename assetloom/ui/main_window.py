@@ -36,7 +36,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted
-from . import transfer, viewstate
+from . import look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -152,7 +152,8 @@ def apply_theme(app) -> None:
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         pal.setColor(QPalette.Disabled, role, QColor("#777777"))
     app.setPalette(pal)
-    app.setStyleSheet("QToolTip { color:#e6e6e6; background:#333; border:1px solid #555; }")
+    app.setStyleSheet(look.STYLE)
+    look.dress(app)
 
 
 def human_size(n: int) -> str:
@@ -2086,32 +2087,34 @@ class MainWindow(QMainWindow):
         self.act_dl.setCheckable(True)
         self.act_dl.setChecked(bool(self.settings.get("watch_downloads", True)))
         self.act_dl.toggled.connect(self._toggle_downloads)
+        m.addSeparator()
         self._act(m, "Import asset pack (.alpack)...", self.import_pack)
         self._act(m, "Export a catalog for my phone...", self.export_catalog)
         self._act(m, "Backups of tags, ratings and collections...", self.show_backups)
+        m.addSeparator()
         self._act(m, "Settings...", self.open_settings, QKeySequence("Ctrl+,"))
         m.addSeparator()
         self._act(m, "Quit", self.close, QKeySequence.Quit)
-        e = self.menuBar().addMenu("&Edit")
+        e = self.edit_menu = self.menuBar().addMenu("&Edit")
         self.undo_action = e.addAction("Undo")
         self.undo_action.setShortcut(QKeySequence.Undo)
         self.undo_action.triggered.connect(lambda _=False: self.undo())
         self.undo_action.setEnabled(False)
         self._undo: list[tuple[str, dict]] = []
         c = self.menuBar().addMenu("&Create")
-        self._act(c, "PBR texture (from photo or procedural)...", self.create_texture,
+        self._act(c, "PBR texture...", self.create_texture,
                   QKeySequence("Ctrl+T"))
-        self._act(c, "Model (primitive, relief, image card)...", self.create_model,
+        self._act(c, "3D model...", self.create_model,
                   QKeySequence("Ctrl+M"))
         o = self.menuBar().addMenu("&Online")
-        self._act(o, "Browse Poly Haven / ambientCG / Poliigon...", self.open_online,
+        self._act(o, "Browse online libraries...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
         t = self.menuBar().addMenu("&Tools")         # what is used every day, then the rest by subject
-        self._act(t, "What do I need to get? (missing products)...", lambda: self.show_wanted_products())
+        self._act(t, "What do I need to get?", lambda: self.show_wanted_products())
         self._act(t, "Look in my saved downloads for missing files...", self.show_saved_downloads)
-        self._act(t, "Do I already own this?...", self.show_owned, QKeySequence("Ctrl+Shift+O"))
+        self._act(t, "Do I already own this?", self.show_owned, QKeySequence("Ctrl+Shift+O"))
         self._act(t, "Products I never use...", self.show_never_used)
-        self._act(t, "What does this scene use?...", lambda: self.show_scene_use())
+        self._act(t, "What does this scene use?", lambda: self.show_scene_use())
         self._act(t, "Items I removed from my view", self.show_hidden_items)
         self._act(t, "Undo the last install...", self.undo_last_install)
         t.addSeparator()
@@ -2138,7 +2141,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Fix all flagged pictures now", lambda: self.start_picture_fix(retry=True))
         self._act(m, "Stop fixing pictures", self.stop_picture_fix)
         m.addSeparator()
-        self._act(m, "Render thumbnails for selection (Blender)", self.render_selected, QKeySequence("Ctrl+R"))
+        self._act(m, "Render thumbnails for selection", self.render_selected, QKeySequence("Ctrl+R"))
         self._act(m, "Render thumbnails for all models and materials", self.render_all)
         self._act(m, "Clear thumbnail cache", self.clear_thumbs)
         m.addSeparator()
@@ -2146,7 +2149,7 @@ class MainWindow(QMainWindow):
                                       self.settings.get("auto_fix_pictures", True), self._toggle_auto_fix)
         m = t.addMenu("Tags and ratings")
         self._act(m, "Tag / rate selection...", self.bulk_tag, QKeySequence("Ctrl+Shift+T"))
-        self._act(m, "Auto-tag selection (offline + optional AI)...", self.auto_tag)
+        self._act(m, "Auto-tag selection...", self.auto_tag)
         m = t.addMenu("Library folders")
         self._act(m, "Find duplicate files...", lambda: self._run_tool(DuplicatesDialog(self.index, self)))
         m.addSeparator()
@@ -2155,7 +2158,7 @@ class MainWindow(QMainWindow):
                                  "Files Windows named 'Something (2)' that sit next to the original")
         self.watch_action = switch(m, "Watch library folders for changes", self.settings.get("watch_folders", True),
                                    self._toggle_watch)
-        self.dsf_action = switch(m, "Show DAZ support files (data/ .dsf, Runtime/Textures)",
+        self.dsf_action = switch(m, "Show DAZ support files",
                                  self.settings.get("include_dsf"), self._toggle_dsf)
         t.addSeparator()
         m = t.addMenu("DAZ Studio")
@@ -2182,9 +2185,11 @@ class MainWindow(QMainWindow):
         self._act(h, "What's new", self.show_news)
         self._act(h, "Pro Search syntax", lambda: SearchHelpDialog(self).show())
         self._act(h, "How to connect Blender and DAZ", self.show_help)
+        self._act(h, "Keyboard shortcuts", self.show_shortcuts)
+        h.addSeparator()
         self._act(h, "Open DAZ log", lambda: self._open_home_file("logs/daz.log"))
         self._act(h, "Open DAZ self-test report", lambda: self._open_home_file("logs/daz-selftest.txt"))
-        self._act(h, "Keyboard shortcuts", self.show_shortcuts)
+        h.addSeparator()
         self._act(h, "Check for updates", lambda: self.check_updates(quiet=False))
         self._act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, "%s %s\nA local 3D asset library for Blender and DAZ Studio.\n\n"
@@ -2211,10 +2216,10 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.LeftToolBarArea, rail)
         group = QActionGroup(self)
         self.page_actions = []
-        for i, (label, icon) in enumerate((("Local", QStyle.SP_DirHomeIcon),
-                                           ("Online", QStyle.SP_DriveNetIcon),
-                                           ("Create", QStyle.SP_FileDialogNewFolder))):
-            act = QAction(self.style().standardIcon(icon), label, self, checkable=True)
+        for i, (label, icon) in enumerate((("Local", "library"),
+                                           ("Online", "online"),
+                                           ("Create", "create"))):
+            act = QAction(look.line_icon(icon), label, self, checkable=True)
             act.setChecked(i == 0)
             act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
             group.addAction(act)
@@ -2224,10 +2229,10 @@ class MainWindow(QMainWindow):
         tb = QToolBar("Main", self)
         tb.setMovable(False)
         self.addToolBar(tb)
-        add = QPushButton(self.style().standardIcon(QStyle.SP_DirOpenIcon), " Add folder")
+        add = QPushButton(look.line_icon("add-folder"), " Add folder")
         add.clicked.connect(lambda: self.add_library())
         tb.addWidget(add)
-        self.rescan_btn = QPushButton(self.style().standardIcon(QStyle.SP_BrowserReload), " Rescan")
+        self.rescan_btn = QPushButton(look.line_icon("rescan"), " Rescan")
         self.rescan_btn.clicked.connect(lambda: self.rescan())
         tb.addWidget(self.rescan_btn)
         tb.addSeparator()
@@ -2250,11 +2255,13 @@ class MainWindow(QMainWindow):
         helpb.setToolTip("Pro Search syntax")
         helpb.clicked.connect(lambda: SearchHelpDialog(self).show())
         tb.addWidget(helpb)
-        f = QAction(self)
+        f = QAction("Find", self)
         f.setShortcut(QKeySequence.Find)
         f.triggered.connect(lambda: (self.show_page(0), self.search.setFocus(),
                                      self.search.selectAll()))
         self.addAction(f)
+        self.edit_menu.addSeparator()
+        self.edit_menu.addAction(f)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -4088,7 +4095,7 @@ class MainWindow(QMainWindow):
                           "%s\nSame files as %s, so its items are shown once. Right-click to use "
                           "this copy instead." % (r["path"], self._lib_path(mirror) or "another folder"))
             it.setData(0, Qt.UserRole, ("lib", r["id"]))
-            it.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
+            it.setIcon(0, look.line_icon("folder"))
             counts_by_dir = self.index.dir_counts(r["id"])
             self._add_dir_nodes(it, r["path"], counts_by_dir.keys(), counts_by_dir)
             it.setText(0, "%s  (%s)" % (label, _n(sum(counts_by_dir.values()))) if not mirror or not self.index.hide_copies
