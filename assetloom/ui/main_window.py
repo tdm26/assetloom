@@ -32,6 +32,7 @@ from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
+from .designer import can_design, open_designer
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
@@ -2111,6 +2112,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+T"))
         self._act(c, "3D model...", self.create_model,
                   QKeySequence("Ctrl+M"))
+        self._act(c, "Text and designs on clothing...", lambda: self.open_designer())
         o = self.menuBar().addMenu("&Online")
         self._act(o, "Browse online libraries...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
@@ -3996,6 +3998,10 @@ class MainWindow(QMainWindow):
         self.d_styles = QLabel("")
         self.d_styles.linkActivated.connect(lambda _href: self.show_styles())
         lay.addWidget(self.d_styles)
+        self.d_design = QLabel("<a style='color:#d9822b' href='design'>Remove text or add a design</a>")
+        self.d_design.setToolTip("Takes a printed text or logo off the clothing and puts your own picture or text on it")
+        self.d_design.linkActivated.connect(lambda _href: self.open_designer())
+        lay.addWidget(self.d_design)
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4705,6 +4711,8 @@ class MainWindow(QMainWindow):
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
+        if len(rows) == 1 and can_design(r):
+            menu.addAction("Remove text or add a design...", lambda: self.open_designer(r))
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))
@@ -4922,6 +4930,7 @@ class MainWindow(QMainWindow):
         self.d_files.clear()
         self.d_related.clear()
         self.d_styles.hide()
+        self.d_design.hide()
         self.d_res_row.setVisible(False)
         if not has:
             self.d_preview.setText("Select an item in the grid\nto see more detailed information")
@@ -5068,6 +5077,7 @@ class MainWindow(QMainWindow):
             QThreadPool.globalInstance().start(task)
 
     def _styles_link(self, r, busy=False):
+        self.d_design.setVisible(can_design(r))
         ok = r is not None and bases.may_have_styles(self.index, r)
         self.d_styles.setVisible(ok)
         if ok:
@@ -5810,6 +5820,15 @@ class MainWindow(QMainWindow):
         dlg.created.connect(self._created)
         dlg.show()
 
+    def open_designer(self, row=None):
+        """Takes a print off a piece of clothing and puts own designs on it."""
+        row = row or self.current
+        if not can_design(row):
+            QMessageBox.information(self, APP_NAME, "Click a piece of clothing (or one of its materials) first, then choose "
+                                    "this again.")
+            return
+        open_designer(self, row)
+
     def create_model(self):
         mats = self.index.search(types=["material"], limit=2000)
         dlg = CreateModelDialog(self.settings, mats, lambda: ViewerPanel(), self)
@@ -6347,6 +6366,7 @@ class MainWindow(QMainWindow):
         self.d_rel_head.setVisible(False)
         self.d_related.setVisible(False)
         self.d_styles.hide()
+        self.d_design.hide()
         self.d_files_head.setText("Items (%d)" % m["count"])
         for i in m["item_ids"][:200]:
             x = self.index.get(i)

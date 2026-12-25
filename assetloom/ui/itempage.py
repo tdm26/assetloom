@@ -150,6 +150,10 @@ def build_bar(win) -> QWidget:
     back.setToolTip("Back to the list as you left it")
     back.clicked.connect(lambda: viewstate.leave_added(win))
     bar.layout().addWidget(back)
+    draw = QPushButton("Design\u2026", bar)
+    draw.setToolTip("Remove a printed text or logo from this item, or put your own design on it")
+    draw.clicked.connect(lambda: shown(win) and win.open_designer(shown(win)))
+    bar.layout().addWidget(draw)
     win.item_chips = []
     box = win.item_folders = QComboBox(bar)
     box.setToolTip("Only what is in one of the item's folders")
