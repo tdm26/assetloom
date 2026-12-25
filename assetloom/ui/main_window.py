@@ -36,7 +36,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted
-from . import itempage, look, transfer, viewstate
+from . import formulacheck, itempage, look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -2044,6 +2044,7 @@ class MainWindow(QMainWindow):
         self._new_zips: list[str] = []
         self._zips_fill = 0                 # how many of the missing files are in them
         QTimer.singleShot(120000, self.read_scenes)
+        formulacheck.later(self, 180)
         self.downloads_timer = QTimer(self, interval=30 * 60 * 1000)
         self.downloads_timer.timeout.connect(self.look_in_downloads)
         self.downloads_timer.start()
@@ -2171,6 +2172,12 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+Shift+D"))
         self._act(m, "Morph packs (park and restore)...", self.show_morph_packs)
         self._act(m, "DAZ library report...", self.daz_report)
+        m.addSeparator()
+        self._act(m, "Repair \"Duplicate Formulas Found\" now", lambda: formulacheck.start(self, asked=True))
+        self._act(m, "Put repaired morph files back...", lambda: formulacheck.put_back(self))
+        switch(m, "Repair duplicate formulas by itself", self.settings.get("fix_formulas", True),
+               lambda on: self._save_switch("fix_formulas", on),
+               "New morph files are checked after every scan. The original of a repaired file is kept")
         m.addSeparator()
         self._act(m, "Install DAZ Studio scripts...", self.export_daz_scripts)
         m = t.addMenu("Blender")
@@ -5720,6 +5727,7 @@ class MainWindow(QMainWindow):
         self._miss_auto_idle = self._loads_done = False
         QTimer.singleShot(20000, self._auto_missing_tick)
         QTimer.singleShot(60000, self.read_scenes)
+        formulacheck.later(self, 30)
         applog.log("scan finished after %.0fs" % (self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended)))
         self._scan_took, self._scan_began = self._scan_ended - (getattr(self, "_scan_began", 0) or self._scan_ended), 0
         for w in self._scan_workers:
@@ -5898,6 +5906,10 @@ class MainWindow(QMainWindow):
         if self.current is not None and self.current.id in ids:
             if self.preview_i == 0:
                 self._show_preview_image()
+
+    def _save_switch(self, key, on):
+        self.settings[key] = bool(on)
+        config.save(self.settings)
 
     def _toggle_auto_fix(self, on):
         self.settings["auto_fix_pictures"] = bool(on)
@@ -7013,7 +7025,7 @@ class MainWindow(QMainWindow):
         if self.watcher:
             self.watcher.stop()
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,
-                  getattr(self, "place_worker", None), self.scene_worker,
+                  getattr(self, "place_worker", None), self.scene_worker, getattr(self, "formula_worker", None),
                   self.downloads_worker, self.remove_worker] + list(getattr(self, "_miss_jobs", {}).values()):
             if w and w.isRunning():
                 w.stop()

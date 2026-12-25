@@ -1066,11 +1066,11 @@ def styles(variations) -> list[list]:
 def job_set(g: Group, variations, copies: bool = False) -> dict:
     """What alLoadSet in the DAZ scripts needs: the items to load, the names to look for in the
     scene first, and which presets go on each copy, in order."""
-    from .bridge import job_asset
+    from .bridge import daz_asset, job_asset
     looks = styles(variations) if copies and not g.figure else [
         sorted(variations, key=lambda v: -len(v.need.channels or v.need.surfaces))]
     return {
-        "bases": [job_asset(b) for b in g.bases],
+        "bases": [daz_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,

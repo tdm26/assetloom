@@ -142,6 +142,34 @@ M.scene.sel = fig;
     onto = 1; M.scene.sel = chosen; alLoadSet(set([[]], { bases: [hair], nodes: ['Gabri'] })); assert.equal(onto, null);
   }
   M.scene.nodes = [ring, g9]; M.scene.sel = ring; alApply(hair, {}); assert.equal(onto, g9);
+  // clothing made for another figure (TDM, 2026-12-25): DAZ Studio would ask which one and wait. It is loaded on its
+  // own, then fitted with that figure's clone shape already chosen
+  {
+    const cl = (names) => ({ getNumModifiers: () => names.length, getModifier: i => ({ name: names[i] }) });
+    const eva = new M.Node('Genesis 9'); eva.kind = 'DzFigure'; eva.getObject = () => cl(['Other', 'CloneGenesis2Female', 'CloneGenesis8Male', 'CloneGenesis8Female']);
+    const calls = []; let worn = [], made = [], works = true;
+    global.DzTransferUtility = function () {
+      for (const k of ['Source', 'SourceBaseMorph', 'Target', 'TransferBinding', 'AdjustTargetBase', 'FitToFigure', 'ParentToFigure', 'AddSmoothModifier']) this['set' + k] = v => { this[k] = v; };
+      this.doTransfer = () => { calls.push(this); if (works) this.Target.follow = this.Source; return works; };
+    };
+    Scene.removeNode = n => { M.scene.nodes = M.scene.nodes.filter(x => x != n); };
+    App.getContentMgr = () => ({ openFile: () => { worn.push(M.scene.sel); for (const k of made) { const x = new M.Node('Top'); x.kind = k; if (k == 'DzFigure') x.getObject = () => ({}); M.scene.nodes.push(x); } return true; }, findFile: () => '' });
+    const top = (figure, name) => ({ type: 'daz', subtype: 'Wardrobe', name: name || 'Hx Top', primary: '/l/Top.duf', figure });
+    const go = (figure) => { worn = []; calls.length = 0; M.scene.nodes = [ring, eva]; M.scene.sel = eva; return alApply(top(figure), {}); };
+    made = ['DzFigure', 'DzFigure'];
+    m = go('Genesis 8 Female'); console.log(m); assert.deepEqual(worn, [null]); assert.equal(calls.length, 2);
+    assert(calls.every(u => u.Source == eva && u.SourceBaseMorph.name == 'CloneGenesis8Female' && u.FitToFigure)); assert(/now fitted to Genesis 9/.test(m)); assert.equal(M.scene.sel, eva);
+    go('Genesis 8.1 Male'); assert.equal(calls[0].SourceBaseMorph.name, 'CloneGenesis8Male');
+    go('Genesis 8'); assert.equal(calls[0].SourceBaseMorph.name, 'CloneGenesis8Female');
+    go('Genesis 9'); assert.deepEqual(worn, [eva]); assert.equal(calls.length, 0);                 // its own: as always
+    m = go('Genesis 3 Male'); console.log(m); assert.equal(calls.length, 0); assert.deepEqual(worn, [null]); assert(/could not be fitted/.test(m));
+    works = false; m = go('Genesis 8 Female'); assert(/could not be fitted/.test(m), m); works = true;
+    made = ['DzNode']; m = go('Genesis 8 Female'); console.log(m); assert.deepEqual(worn, [null, eva]); assert.equal(M.scene.nodes.length, 3);   // a hat hangs on the head
+    // sent together with a color: the same way, and the color goes on it
+    made = ['DzFigure']; worn = []; calls.length = 0; M.scene.nodes = [eva]; M.scene.sel = eva;
+    m = alLoadSet(set([[{ asset: { type: 'daz', name: 'Red', primary: '/l/Red.duf' }, nodes: ['Top'], surfaces: [] }]], { bases: [top('Genesis 8 Female')], nodes: ['Top'] }));
+    console.log(m); assert.equal(calls.length, 1); assert.equal(worn[0], null); assert.equal(worn[1].name, 'Top');
+  }
   M.scene.nodes = [g9, coat, p9]; M.scene.sel = g9;
   App.getContentMgr = () => ({ openFile: () => { M.scene.sel.mats[1].props['Base Color'].setValue('new'); return true; }, findFile: () => '' });
   m = alLoadSet(set(style)); assert(!/Nothing changed/.test(m), m);
