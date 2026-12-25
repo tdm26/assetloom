@@ -415,6 +415,36 @@ def test_items_that_looked_empty_are_read_again(tmp_path):
     ix = Index(str(tmp_path / "db.sqlite"))
     ix.conn.executescript("CREATE TABLE daz_loads (asset_id TEXT PRIMARY KEY, mtime REAL NOT NULL, items TEXT NOT NULL, seen REAL);"
                           "INSERT INTO daz_loads VALUES ('a', 1, '[]', 1), ('b', 1, '[{}]', 1);")
+
+    def left():
+        return [r[0] for r in ix.conn.execute("SELECT asset_id FROM daz_loads ORDER BY 1")]
     bases.ensure_tables(ix)
+    assert left() == ["b"]
+    bases.store_loads(ix, [("c", [], 1)])           # empty for this version too: read once
+    ix._loads_rev = None
     bases.ensure_tables(ix)
-    assert [r[0] for r in ix.conn.execute("SELECT asset_id FROM daz_loads")] == ["b"]
+    assert left() == ["b", "c"]
+    ix.conn.execute("UPDATE daz_loads SET rev = 1")
+    ix._loads_rev = None
+    bases.ensure_tables(ix)
+    assert left() == ["b"]
+
+
+def test_a_shell_is_called_by_its_label(tmp_path):
+    def shell(label):
+        scene = _own_mesh("Geometry Shell 1", ["Legs"])
+        scene["nodes"][0]["label"] = label
+        return scene
+    root = tmp_path / "lib"
+    band = root / "People" / "Genesis 8 Female" / "Accessories" / "V" / "Bandages" / "Legs"
+    for n in ("01", "02"):
+        _duf(band / ("BA Bandage %s Legs.duf" % n), "wearable", shell("Bandage %s Legs" % n))
+        _duf(band / "Location" / ("BA " + n) / ("BA Bandage %s Legs L 05.duf" % n), "preset_material", {"materials": [{"groups": ["Legs"]}]})
+    _duf(root / "x.duf", "wearable", shell("Geometry Shell (2)"))
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    for n in ("01", "02"):
+        r = next(r for r in ix.search("") if r.primary_path.endswith("Bandage %s Legs L 05.duf" % n))
+        (g,), _plain = bases.plan(ix, [r])
+        assert [os.path.basename(b.primary_path) for b in g.bases] == ["BA Bandage %s Legs.duf" % n] and g.nodes == ["Bandage %s Legs" % n]
+    assert bases.read_loader(str(root / "x.duf")) == []

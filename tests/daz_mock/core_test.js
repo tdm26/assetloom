@@ -141,6 +141,12 @@ M.scene.sel = fig;
   const eve = new M.Node('Genesis 9'); eve.kind = 'DzFigure'; const mk = (who) => { const x = new M.Node('Pants_6076', [new M.Mat('Metal'), new M.Mat('Fabric')]); x.kind = 'DzFigure'; x.follow = who; return x; };
   const pa = mk(g9), pb = mk(eve); M.scene.nodes = [g9, eve, pa, pb]; M.scene.sel = eve;
   alLoadSet(set(style)); assert.equal(pb.mats[1].props['Base Color'].v, 'new'); assert.equal(pa.mats[1].props['Base Color'].v, null);
+  // shells all have the same name: the label tells them apart
+  const shell = (label) => { const x = new M.Node(label, [new M.Mat('Legs'), new M.Mat('Torso')]); x.name = 'Geometry Shell 1'; x.follow = g9; return x; };
+  const b1 = shell('Bandage 01 Legs'), b2 = shell('Bandage 02 Legs (2)'); M.scene.nodes = [g9, b1, b2]; M.scene.sel = g9;
+  m = alLoadSet({ bases: [{ type: 'daz', name: 'BA Bandage 02 Legs', primary: '/l/BA2.duf' }], nodes: ['Bandage 02 Legs'], dirs: [], figure: false,
+    looks: [[{ asset: { name: 'L 05', primary: '/l/L05.duf' }, nodes: ['Bandage 02 Legs'], surfaces: ['Legs'] }]] }); console.log(m);
+  assert.equal(M.scene.nodes.length, 3); assert.equal(b2.mats[1].props['Base Color'].v, 'new'); assert.equal(b1.mats[1].props['Base Color'].v, null);
   // a material on its own with the person selected goes on what they wear, or says why not
   const file = require('os').tmpdir() + '/al_style.duf'; fs.writeFileSync(file, JSON.stringify({ scene: { materials: [{ groups: ['Fabric'] }] } }));
   const body = new M.Node('Genesis9', [new M.Mat('Torso')]); body.kind = 'DzFigure'; pa.follow = body;
