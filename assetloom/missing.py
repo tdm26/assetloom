@@ -34,12 +34,13 @@ CREATE INDEX IF NOT EXISTS ix_missing_n_id ON missing_files(n, asset_id);
 """
 
 # Raise it when the rules for what counts as missing change: flagged items are then checked again.
-RULES_REV = 12
+RULES_REV = 13
 CHECKABLE = (".duf", ".dsf")
 _EXT = (r"dsf|duf|dsa|dse|dsb|jpe?g|png|tiff?|bmp|tga|exr|hdr|dds|webp|obj|fbx|bvh|abc|"
         r"pz2|cr2|pp2|hr2|fc2|mc6|pmd|rsr")
-# any quoted "/path/to/file.ext" or "/path/file.ext#part", wherever it stands in the file
-_REF = re.compile(r'"(/[^"#?\r\n\\]{2,400}?\.(?:%s))(?:[#?][^"\r\n]*)?"' % _EXT, re.I)
+# any quoted "/path/to/file.ext" or "/path/file.ext#part", wherever it stands in the file. The first group is set for
+# notes that DAZ Studio never loads: the Poser file or .obj an item was once made from, and the icon of a slider
+_REF = re.compile(r'(?:"(location|source_file|icon_large)"\s*:\s*)?"(/[^"#?\r\n\\]{2,400}?\.(?:%s))(?:[#?][^"\r\n]*)?"' % _EXT, re.I)
 _ID = re.compile(r'"id"\s*:\s*"(/[^"#]+)')
 
 
@@ -59,7 +60,9 @@ def references(path: str) -> list[str]:
     own = own_path(text)
     seen, out = set(), []
     for m in _REF.finditer(text):
-        rel = unquote(m.group(1)).strip("/")
+        if m.group(1):
+            continue
+        rel = unquote(m.group(2)).strip("/")
         key = rel.lower()
         if key == own or key in seen:
             continue

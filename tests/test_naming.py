@@ -336,3 +336,16 @@ def test_a_shelf_says_nothing_about_the_product(tmp_path):
     dazmeta.infer_folder_products(items, root)
     assert [i.meta.get("sku") for i in items] == ["64079", None, "5", "5", "5"]
     assert items[1].meta.get("product") is None
+
+
+def test_where_an_item_was_made_from_is_not_needed(tmp_path):
+    """DAZ Studio notes the Poser file an item was converted from. It loads the .dsf only."""
+    from assetloom import missing
+    f = tmp_path / "Stand.duf"
+    f.write_text(json.dumps({"scene": {"nodes": [{"geometries": [{
+        "url": "/data/DAZ%203D/Chasm/stand.dsf#stand",
+        "legacy_source_info": {"location": "/Runtime/Geometries/RHS/stand.obj"},
+        "extra": [{"source_file": "/Runtime/Geometries/RHS/stand.obj"}, {"source_file": "/runtime/libraries/props/Stand.pp2"}]}]}],
+        "modifiers": [{"presentation": {"icon_large": "/data/DAZ 3D/Morphs/smile.png"}}],
+        "materials": [{"image": "/Runtime/Textures/RHS/smile.png"}]}}, indent=1))
+    assert missing.references(str(f)) == ["data/DAZ 3D/Chasm/stand.dsf", "Runtime/Textures/RHS/smile.png"]
