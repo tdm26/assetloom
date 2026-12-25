@@ -76,6 +76,26 @@ def load_json(path: str) -> dict | None:
         return None
 
 
+MAX_LOADER_BYTES = 160 * 1024 * 1024
+_SCENE = re.compile(r'\n[ \t]{0,8}"scene"\s*:\s*(?=\{)')
+
+
+def load_scene(path: str) -> dict | None:
+    """{"asset_info", "scene"} of a .duf that carries its meshes with it (tens of MB): only the last part of the file,
+    which says what is put in the scene, is parsed."""
+    try:
+        if os.path.getsize(path) > MAX_LOADER_BYTES:
+            return None
+        text, cut = read_text(path, 400_000_000)
+        at = None if cut else next(reversed(list(_SCENE.finditer(text))), None)
+        if at is None:
+            return None
+        return {"asset_info": {"type": _jstr(text, "type", max(0, text.find('"asset_info"')))},
+                "scene": json.JSONDecoder().raw_decode(text, at.end())[0]}
+    except (OSError, ValueError, EOFError, zlib.error, MemoryError):
+        return None
+
+
 def split_url(url: str) -> tuple[str, str, str]:
     """'Genesis9:/data/DAZ%203D/G9/Genesis9.dsf#body_bs_X?value' -> (file, id, property).
     The file part is URL-decoded and lower-cased so it can be compared across files."""
