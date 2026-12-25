@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, faces, fileops, looks, missing, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, looks, missing, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -5266,6 +5266,17 @@ class MainWindow(QMainWindow):
                 "blender": "Blender can't open this asset type.",
                 "daz": "This asset type can't be sent to DAZ Studio."}[host])
             return
+        notes = {r.id: t for r in ok if (t := dazfile.note_text(r.primary_path)) is not None}
+        if notes:                       # a maker's tip card: there is nothing in it to load
+            cards, ok = [r for r in ok if r.id in notes], [r for r in ok if r.id not in notes]
+            if not ok:
+                said = next((t for t in notes.values() if t), "")
+                QMessageBox.information(self, APP_NAME, (
+                    '"%s" is a note from the maker, not an item. There is nothing in it to send: its picture is all '
+                    "there is to it." % cards[0].name if len(cards) == 1 else
+                    "These %d files are notes from the maker, not items. There is nothing in them to send." % len(cards))
+                    + ("\n\nIt says:\n" + said if said and len(cards) == 1 else ""))
+                return
         groups, copies = [], False
         if host == "daz" and not self._daz_listener_ok():
             return

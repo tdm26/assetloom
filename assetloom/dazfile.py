@@ -76,6 +76,35 @@ def load_json(path: str) -> dict | None:
         return None
 
 
+_PICTURE = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8")
+
+
+def note_text(path: str) -> str | None:
+    """Makers put cards among their items ("!INFO", "Hover Tip", a line with their name): .duf files that only exist
+    for the picture shown with them. Returns what is written in such a file ("" when that is nothing to read), None
+    for everything else, also for empty, cut off or damaged items."""
+    if not path.lower().endswith(".duf"):
+        return None
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            data = fh.read(4097)
+    except OSError:
+        return None
+    if data.startswith(_PICTURE):
+        return ""
+    if size > 4096 or not data.strip(b"\0 \t\r\n") or data.startswith(b"\x1f\x8b") or b"\0" in data:
+        return None
+    text = data.decode("utf-8", "replace").strip()
+    if '"asset_info"' in text:          # was meant to be an item
+        return None
+    try:
+        json.loads(text)
+        return None
+    except ValueError:
+        return "" if text[0] in "{[" else text
+
+
 MAX_LOADER_BYTES = 160 * 1024 * 1024
 _SCENE = re.compile(r'\n[ \t]{0,8}"scene"\s*:\s*(?=\{)')
 
