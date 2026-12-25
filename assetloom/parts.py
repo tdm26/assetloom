@@ -1,0 +1,129 @@
+"""Main items and what belongs to them. The list can show only what loads by itself (a dress, a hair, a chair) and
+leave its colours, materials, shapes and own poses to the item's page. A preset that has no such item in the library
+(a pack of shaders or poses) is a main item itself, so nothing gets out of reach."""
+from __future__ import annotations
+
+import os
+
+from . import bases
+
+STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
+POSES = ("Pose", "Expression", "Animation")
+_WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
+_PEOPLE = ("Genesis", "Victoria", "Michael")
+_KEY = "parts1"             # another number when the rules below change
+
+# what the buttons on an item's page are called, in this order
+GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
+          ("Shape Preset", "Shapes"), ("Morph", "Morphs"), ("Properties Preset", "Properties"), ("Pose", "Poses"),
+          ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
+          ("Visibility Preset", "Visibility"))
+
+
+def is_main(row) -> bool:
+    """Does this item have a page of its own?"""
+    return row.type == "daz" and row.subtype not in bases.NOT_LOADERS and row.subtype not in STYLES + POSES
+
+
+def part_ids(index) -> set[str]:
+    """Ids of everything that belongs to another item of the library. Kept until a scan changes something."""
+    return index._cached(_KEY, lambda: _work_out(index))
+
+
+def known(index):
+    """The same when it is worked out already, else None (it takes seconds on a big library)."""
+    return index._known(_KEY)
+
+
+def _work_out(index) -> set[str]:
+    rows = index.conn.execute(
+        "SELECT id, library_id, dir, subtype, json_extract(meta, '$.product'), json_extract(meta, '$.fits_name'), "
+        "json_extract(meta, '$.fits_item'), json_extract(meta, '$.item_id') FROM assets WHERE type = 'daz'").fetchall()
+    copies = {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
+    products, dirs, worn, items = set(), set(), set(), set()
+    for aid, lib, d, sub, product, _name, _fits, item in rows:
+        if sub in bases.NOT_LOADERS or sub in STYLES or sub in POSES or aid in copies:
+            continue
+        if product:
+            products.add((lib, product))
+        if item:
+            items.add(item)
+        d = d.rstrip("\\/")
+        if os.path.basename(d.replace("\\", "/")).lower() not in bases._SHELVES:
+            dirs.add((lib, d))
+            if sub in _WORN:
+                worn.add((lib, d))
+    below: dict = {}
+
+    def inside(lib, d, which, name):
+        """Is there a main item in this folder or in one above it?"""
+        key = (name, lib, d)
+        if key not in below:
+            up = d[:max(d.rfind("\\"), d.rfind("/"), 0)]
+            below[key] = (lib, d) in which or bool(up) and inside(lib, up, which, name)
+        return below[key]
+
+    out = set()
+    for aid, lib, d, sub, product, name, fits, _item in rows:
+        d = d.rstrip("\\/")
+        if sub in STYLES:
+            if (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all"):
+                out.add(aid)
+        elif sub in POSES:
+            if (fits and fits in items and not str(name or "").startswith(_PEOPLE)) or inside(lib, d, worn, "worn"):
+                out.add(aid)
+    return out
+
+
+def of_item(index, row, stop=lambda: False) -> list[str]:
+    """Ids of all that belongs to a main item: its styles, and its own poses, morphs and the like."""
+    out = dict.fromkeys(bases.styles_of(index, row, stop=stop))
+    kinds = [s for s in STYLES + POSES if s not in bases.STYLES]
+    marks = ",".join("?" * len(kinds))
+    where, args = bases._tree(row)
+    if where:
+        out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+            "SELECT a.id FROM assets a WHERE %s AND a.type = 'daz' AND a.subtype IN (%s) LIMIT 3000" % (where, marks),
+            args + kinds)))
+    out.update((r.id, None) for r in index.made_for(row, 1500) if r.subtype in kinds
+               and (r.meta or {}).get("fits_path") in (None, row.primary_path))
+    product = (row.meta or {}).get("product")
+    if product:
+        # a character's make-up is often in another folder; the styles of clothing were looked at one by one above
+        kinds = [k for k in kinds if k not in POSES] + (list(bases.STYLES) if row.subtype in ("Character", "Figure") else [])
+        out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+            "SELECT a.id FROM assets a WHERE json_extract(a.meta, '$.product') = ? AND +a.library_id = ? "
+            "AND +a.type = 'daz' AND +a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+            "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 3000" % ",".join("?" * len(kinds)),
+            [product, row.library_id] + kinds)))
+    out.pop(row.id, None)
+    return list(out)
+
+
+def rest_of(index, row, ids) -> list[str]:
+    """Parts in the item's folder and product that are not in ``ids``: for its sister pieces, or not clearly for it."""
+    kinds = STYLES + POSES
+    marks = ",".join("?" * len(kinds))
+    out: dict = {}
+    where, args = bases._tree(row)
+    if where:
+        out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+            "SELECT a.id FROM assets a WHERE %s AND a.type = 'daz' AND a.subtype IN (%s) LIMIT 5000" % (where, marks),
+            args + list(kinds))))
+    product = (row.meta or {}).get("product")
+    if product:
+        out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+            "SELECT a.id FROM assets a WHERE json_extract(a.meta, '$.product') = ? AND +a.library_id = ? "
+            "AND +a.type = 'daz' AND +a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+            "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 5000" % marks,
+            [product, row.library_id] + list(kinds))))
+    have = set(ids) | {row.id}
+    return [i for i in out if i not in have]
+
+
+def groups(index, ids) -> list[tuple[str, str, int]]:
+    """[(subtype, what to call it, how many)] of the parts on an item's page."""
+    import json
+    n = dict(index.conn.execute("SELECT subtype, COUNT(*) FROM assets WHERE id IN (SELECT value FROM json_each(?)) "
+                                "GROUP BY subtype", (json.dumps(list(ids)),)))
+    return [(s, name, n[s]) for s, name in GROUPS if n.get(s)]

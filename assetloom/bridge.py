@@ -148,6 +148,17 @@ def pending(host: str, queue_dir: str | None = None) -> int:
         return 0
 
 
+def sending(host: str, queue_dir: str | None = None, within: int = 600) -> bool:
+    """Is something on its way that was sent a moment ago? What waits longer is kept in the queue anyway: the program is
+    closed, or it hangs."""
+    qdir = os.path.join(queue_dir or config.QUEUE_DIR, host)
+    try:
+        return any(time.time() - os.path.getmtime(os.path.join(qdir, n)) < within
+                   for n in os.listdir(qdir) if n.endswith(".json"))
+    except OSError:
+        return False
+
+
 def open_with_system(path: str) -> None:
     """Open a file with its associated program (e.g. .duf -> DAZ Studio)."""
     if sys.platform.startswith("win"):

@@ -1,8 +1,14 @@
-# AssetLoom 0.11.27
+# AssetLoom 0.11.28
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.28
+
+- **The list shows main items, and each item has its own page.** Outfits, hair, props and characters are in the list; their colors, materials, shapes and poses are not mixed in between any more. Double-click an item to open its page with everything that belongs to it. Buttons filter by kind (materials, shapes, poses...), there is a list of its folders, and the search box searches on the page. Double-click a color there to send it. **Back** brings back the list as you left it.
+- *Show: Everything* lists all presets as before. Packs of shaders, poses or make-up without an item of their own stay in the list, and materials are listed when you ask for them: with a category, a folder that has nothing else, or *Missing files*. A last button on the page, *Rest of its product*, has what is for the other pieces.
+- **Hair sent without a person in the scene no longer makes DAZ Studio hang.** With only a pair of earrings in the scene, DAZ Studio tried to fit the hair to the earrings and asked a question that its own progress window blocked. The hair is now added on its own. If DAZ Studio is closed in the middle of loading something, that item is not loaded again by itself at the next start. When DAZ Studio is busy for minutes, AssetLoom says that it may be waiting for an answer.
 
 ## New in 0.11.27
 
@@ -1044,7 +1050,7 @@ Checked again on a real 238,000-item DAZ library:
 - **Big libraries:** tested with 27,000 DAZ items. Rescans are about 50x faster, there's no 20,000-item display cap, and thumbnails load for what's on screen first with capped memory.
 - **Quick look:** press Space on a tile for a big preview (arrow keys step through). **F** favorites, **0-5** rates. *Help > Keyboard shortcuts* lists them all.
 - **Tools > DAZ Studio > DAZ library report** shows how much product, figure, category and thumbnail info AssetLoom found.
-- Double-click / Enter follows *Drag to*, so DAZ users get materials and HDRIs in DAZ.
+- Double-click / Enter opens the page of an item that has its own colors, materials or poses. Anything else is sent and follows *Drag to*, so DAZ users get materials and HDRIs in DAZ.
 - Works on smaller screens (1366 px laptops): the filter bar wraps and the details panel no longer cuts off buttons.
 - *Create model* previews live as you change it. The Online page explains connection problems in plain words.
 
