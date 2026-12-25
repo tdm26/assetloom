@@ -1,8 +1,14 @@
-# AssetLoom 0.11.15
+# AssetLoom 0.11.16
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.16
+
+- **AssetLoom is better at telling what a missing file belongs to.** An item that lies directly in a shared folder, such as `Characters` or `Poses`, no longer gets the name and store link of another product in that folder. Missing body and head morphs now name the morph pack that has them.
+- **Fewer false alarms:** "Plate01 (2)" is a second copy of "Plate01" in the maker's scene. When you have the original, **Put them in place** adds what DAZ Studio asks for.
+- **Remove add-ons you can't use, all at once.** **What do I need to get?** shows how many items are only extras for a product you don't have, and removes them from your view with one click. Nothing is deleted, and you can bring them back.
 
 ## New in 0.11.15
 
