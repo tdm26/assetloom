@@ -1,8 +1,12 @@
-# AssetLoom 0.11.20
+# AssetLoom 0.11.21
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.21
+
+- **Makers' tip cards are no longer sent as if they were items.** Some products have files like "!INFO" or "Hover Tip" between their items: only a picture or a line of text, with nothing to load. When you send one, AssetLoom now says so and shows what is written in it. When you send it together with real items, only the items go.
 
 ## New in 0.11.20
 
