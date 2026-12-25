@@ -530,6 +530,13 @@ function alNodeKey(name) {
 	return String(name || "").replace(/([_\-]\d+)+$/, "").toLowerCase();
 }
 
+// The same for a scene item. Every new shell is called "Geometry Shell 1": there the label tells which one it is
+// (without the "(2)" of a second one and the " - Red" that alLoadSet adds to copies).
+function alKeyOf(node) {
+	if (!/^(geometry shell|shell|geograft)[ _\-]*\d*$/i.test(alNodeKey(node.name))) { return alNodeKey(node.name); }
+	return alNodeKey(alLabel(node).replace(/\s+-\s.*$/, "").replace(/\s*\(\d+\)$/, ""));
+}
+
 function alIsBone(node) {
 	try { return node.inherits("DzBone"); } catch (e) { return false; }
 }
@@ -551,7 +558,7 @@ function alNodesNamed(names, dirs, list) {
 	var want = {}, out = [], i;
 	for (i = 0; i < names.length; i++) { want["k" + alNodeKey(names[i])] = 1; }
 	for (i = 0; i < list.length; i++) {
-		if (alIsBone(list[i]) || !want["k" + alNodeKey(list[i].name)]) { continue; }
+		if (alIsBone(list[i]) || !(want["k" + alKeyOf(list[i])] || want["k" + alNodeKey(list[i].name)])) { continue; }
 		var file = alNodeFile(list[i]), ok = !file || !dirs || !dirs.length;
 		for (var d = 0; d < (dirs || []).length && !ok; d++) { ok = file.indexOf(dirs[d] + "/") == 0; }
 		if (ok) { out.push(list[i]); }
@@ -690,7 +697,7 @@ function alSetInScene(set, looks, sel) {
 		var byLabel = alNodeByLabel(set.bases[0].own_name || set.bases[0].name);
 		if (byLabel) { return [[byLabel]]; }
 	}
-	for (i = 0; i < found.length; i++) { have["k" + alNodeKey(found[i].name)] = 1; }
+	for (i = 0; i < found.length; i++) { have["k" + alKeyOf(found[i])] = have["k" + alNodeKey(found[i].name)] = 1; }
 	for (i = 0; i < names.length; i++) {
 		if (!have["k" + alNodeKey(names[i])]) { return alOtherVersionInScene(set, looks, sel); }
 	}
@@ -738,7 +745,7 @@ function alCopiesFor(found, sel) {
 	}
 	var copies = [], count = {};
 	for (i = 0; i < use.length; i++) {
-		var k = "k" + alNodeKey(use[i].name), n = count[k] || 0;
+		var k = "k" + alKeyOf(use[i]), n = count[k] || 0;
 		count[k] = n + 1;
 		if (!copies[n]) { copies[n] = []; }
 		copies[n].push(use[i]);
@@ -749,9 +756,9 @@ function alCopiesFor(found, sel) {
 // The item "one" and the first of each other piece in the list.
 function alCopyWith(found, one) {
 	var out = [one], have = {};
-	have["k" + alNodeKey(one.name)] = 1;
+	have["k" + alKeyOf(one)] = 1;
 	for (var i = 0; i < found.length; i++) {
-		var k = "k" + alNodeKey(found[i].name);
+		var k = "k" + alKeyOf(found[i]);
 		if (!have[k]) { have[k] = 1; out.push(found[i]); }
 	}
 	return out;
@@ -761,12 +768,12 @@ function alCopyWith(found, one) {
 // same; [] when it is not clear which is meant.
 function alOneKind(list, sel) {
 	var i, key = "", out = [];
-	for (i = 0; i < list.length; i++) { if (alSameNode(list[i], sel)) { key = alNodeKey(sel.name); } }
-	if (!key && list.length) { key = alNodeKey(list[0].name); }
+	for (i = 0; i < list.length; i++) { if (alSameNode(list[i], sel)) { key = alKeyOf(sel); } }
+	if (!key && list.length) { key = alKeyOf(list[0]); }
 	else if (!list.length) { return []; }
 	var picked = false;
 	for (i = 0; i < list.length; i++) {
-		if (alNodeKey(list[i].name) == key) { out.push(list[i]); }
+		if (alKeyOf(list[i]) == key) { out.push(list[i]); }
 		if (alSameNode(list[i], sel)) { picked = true; }
 	}
 	return picked || out.length == list.length ? out : [];

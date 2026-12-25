@@ -60,7 +60,7 @@ _PLAIN_FIGURE = re.compile(r"^genesis[ \d.]*(( basic)? (fe)?male)?( 8\.1)?( basi
 _WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anatomy|wardrobe)[\\/]", re.I)
 # what DAZ Studio calls a new shell or primitive: in a scene that name can be anything
 _NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cylinder|cone|torus|group|instance|primitive)"
-                      r"[ _\-]*\d*$")
+                      r"[ _\-]*\d*( \(\d+\))?$")
 _PART = re.compile(r"(?i)doors?(?![a-z])|wheel|tires?(?![a-z])|trunk|bonnet|(?<![a-z])(hood|lid|window|drawer|lever|handle|seat)")
 _SKIN = {"torso", "legs", "arms", "body", "face", "head"}
 _NODE = re.compile(r"^name://@selection/([^:#?/]+)")
@@ -121,6 +121,9 @@ def read_loader(path: str, big: bool = True) -> list[dict]:
             continue
         f, frag, _ = dazfile.split_url(url)
         own = ""
+        if not f and _NO_NAME.match(frag or "") and n.get("geometries"):
+            # every new shell is a "Geometry Shell 1": what its maker called it is the label
+            frag = str(n.get("label") or "").strip()
         if not f and frag and n.get("geometries") and not _NO_NAME.match(frag):
             # a mesh kept in this file itself. It has no folder in data/: the file stands for it
             f = own = "#%s#%s" % (re.split(r"[\\/]", path)[-1].lower(), frag.lower())
@@ -236,19 +239,25 @@ def read_pose(path: str) -> Need | None:
 
 
 # ------------------------------------------------------------------ what each item loads
+LOADS_REV = 2           # raise when read_loader() learns to read more. 1: meshes in the .duf (0.11.20), 2: named by label
+
+
 def ensure_tables(index) -> None:
     index.conn.executescript(SCHEMA)
     if "seen" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
         index.conn.execute("ALTER TABLE daz_loads ADD COLUMN seen REAL")      # databases from 0.8.17/0.8.18
-    if "rev" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
-        # before 0.11.20 items with their mesh in the .duf looked empty: read those again
-        try:
-            with index.conn:
+    if getattr(index, "_loads_rev", None) == LOADS_REV:
+        return
+    try:
+        with index.conn:
+            if "rev" not in [r[1] for r in index.conn.execute("PRAGMA table_info(daz_loads)")]:
                 index.conn.execute("ALTER TABLE daz_loads ADD COLUMN rev INTEGER")
-                index.conn.execute("DELETE FROM daz_loads WHERE items = '[]'")
-        except sqlite3.OperationalError as e:
-            if "duplicate" not in str(e) and "locked" not in str(e):    # another thread was first, or it is for later
-                raise
+            # items that looked empty to an older version are read again
+            index.conn.execute("DELETE FROM daz_loads WHERE items = '[]' AND COALESCE(rev, 0) < ?", (LOADS_REV,))
+        index._loads_rev = LOADS_REV
+    except sqlite3.OperationalError as e:
+        if "duplicate" not in str(e) and "locked" not in str(e):    # another thread was first, or it is for later
+            raise
 
 
 _LOADER_SQL = ("a.type = 'daz' AND a.subtype NOT IN (%s) AND lower(substr(a.primary_path, -4)) = '.duf' "
@@ -271,8 +280,8 @@ def store_loads(index, results) -> None:
     with index.conn:
         index.conn.executemany("DELETE FROM daz_load_keys WHERE asset_id=?", [(a,) for a, _i, _m in results])
         index.conn.executemany(
-            "INSERT OR REPLACE INTO daz_loads (asset_id, mtime, items, seen) "
-            "VALUES (?,?,?,(SELECT mtime FROM assets WHERE id=?))", [(a, m, json.dumps(i), a) for a, i, m in results])
+            "INSERT OR REPLACE INTO daz_loads (asset_id, mtime, items, seen, rev) "
+            "VALUES (?,?,?,(SELECT mtime FROM assets WHERE id=?),?)", [(a, m, json.dumps(i), a, LOADS_REV) for a, i, m in results])
         index.conn.executemany("INSERT INTO daz_load_keys VALUES (?,?)", [
             (k, a) for a, items, _m in results
             for k in sorted({"d:" + i["dir"] for i in items} | {"n:" + node_key(i["node"]) for i in items})])
