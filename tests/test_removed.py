@@ -248,6 +248,17 @@ M.missing.store(ix, [(i, {"missing": ["data/V/P%d/x.dsf" % n], "refs": 1, "needs
 (root / "data/V/P1").mkdir(parents=True, exist_ok=True); (root / "data/V/P1/x.dsf").write_bytes(b"x")
 res = M.missing.Resolver([str(root)])
 assert [i for i, _p in M.missing.with_arrived_files(w.index, res)] == [sorted(flagged)[1]]
+# just installed: the new items are checked by themselves, right after the scan
+told = []
+w.new_checked.connect(lambda n, need: told.append((n, need)))
+new = sorted(flagged)[:2]
+w.index.conn.execute("DELETE FROM missing_files WHERE asset_id IN (?,?)", new); w.index.conn.commit()
+w._new_files = {os.path.normcase(os.path.normpath(w.index.get(i).primary_path)) for i in new}
+w._miss_auto_idle = True
+recheck(w); wait(2.5)
+assert [n for n, _x in told] == [2] and w._new_files == set(), told
+assert set(told[0][1]["missing"]) == {i for i in new if i in w.model.missing_ids} and told[0][1]["missing"]
+assert told[0][1]["products"], told
 assert M.missing.with_arrived_files(w.index, res, lambda: True) == []
 # files that come in while a check runs: that check is stopped, and a new look follows
 class Slow(M.MissingWorker):

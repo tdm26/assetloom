@@ -418,6 +418,7 @@ def test_install_window_shows_each_download(home, monkeypatch):
 
     class Win(QWidget):
         items_completed = Signal(int)
+        new_checked = Signal(int, dict)
         settings = {"install_from": str(home / "dl"), "downloads_dir": str(home / "other")}
         shown = []
 
@@ -467,6 +468,13 @@ def test_install_window_shows_each_download(home, monkeypatch):
     win.items_completed.emit(1)
     assert dlg.info.text().startswith(before) and dlg.info.text().count("complete now") == 1
     assert "4 items in your library" in dlg.info.text()
+    # and the new items themselves
+    win.new_checked.emit(5, {"missing": ["a", "b"], "fixable": ["b"], "products": [("Hat <G9>", 1)]})
+    said = dlg.info.text()
+    assert said.startswith(before) and "4 items in your library" in said and "2 of the 5 new items still miss files" in said
+    assert "Hat &lt;G9&gt;" in said and "Fix 1 item without a download" in said and "href='wanted'" in said
+    win.new_checked.emit(5, {"missing": [], "fixable": [], "products": []})
+    assert "all 5 new items have every file" in dlg.info.text() and "still miss" not in dlg.info.text()
     bad = next(p for p in dlg.packages if p.failed)
     assert bad.kind == "packed"             # it can be ticked and tried again
     dlg.close()

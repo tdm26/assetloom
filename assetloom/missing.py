@@ -780,6 +780,28 @@ def unchecked(index, ids=None) -> list[tuple[str, str]]:
             if (want is None or r[0] in want) and r[1].lower().endswith(CHECKABLE)]
 
 
+def what_they_need(index, ids) -> dict:
+    """For items just installed that miss files: {"missing": their ids, "fixable": ids whose files are all on the
+    drive, "products": [(name, items that need it)], the most needed first}."""
+    bad, fixable, names = [], [], {}
+    for aid in ids:
+        got = stored(index, aid)
+        groups = [g for g in (got or {}).get("needs", []) if g["kind"] not in NOT_MISSING]
+        left = [g for g in groups if len(g.get("found") or {}) < len(g["files"])]
+        if not groups:
+            continue
+        bad.append(aid)
+        if not left:
+            fixable.append(aid)
+        said = set()
+        for g in left:
+            lead = next(iter(product_leads(index, aid, g)), {})
+            said.add(lead.get("full") or lead.get("name") or g.get("product") or "")
+        for n in said - {""}:
+            names[n] = names.get(n, 0) + 1
+    return {"missing": bad, "fixable": fixable, "products": sorted(names.items(), key=lambda x: (-x[1], x[0].lower()))}
+
+
 def product_leads(index, asset_id: str, group: dict) -> list[dict]:
     """The products a missing file can come from, by the item's own product data, best first:
     {'name', 'sku', 'store', 'why': 'base' | 'own'}. Empty for content without product data.

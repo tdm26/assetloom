@@ -1955,6 +1955,7 @@ class _UpdateSignal(QObject):
 
 class MainWindow(QMainWindow):
     items_completed = Signal(int)        # so many items that missed files have them all now
+    new_checked = Signal(int, dict)      # so many items were installed, and missing.what_they_need of them
 
     def __init__(self):
         super().__init__()
@@ -3266,6 +3267,7 @@ class MainWindow(QMainWindow):
         again, for what the quick look can't see. A check that began before the files came in is stopped:
         what it says is out of date."""
         if not self.model.missing_ids:
+            self._check_new()
             return
         self._miss_before = getattr(self, "_miss_before", set()) | self.model.missing_ids
         self._quick_is_enough = False
@@ -3333,11 +3335,48 @@ class MainWindow(QMainWindow):
             self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
             config.save(self.settings)
         elif not self._look_again and not self.missing_worker_busy():
-            if enough and not w.todo:
+            if self._check_new():
+                self._quick_is_enough = enough and not w.todo
+            elif enough and not w.todo:
                 config.save(self.settings)
             else:
                 self.settings.pop("missing_looked", None)
                 self._start_look(quick=False)
+
+    def _check_new(self) -> bool:
+        """Check what was just installed right after the scan that brings it in. True when that began."""
+        files = getattr(self, "_new_files", None)
+        if not files or self.missing_worker_busy() or (self.scan_worker and self.scan_worker.isRunning()):
+            return False
+        todo = [(a, p) for a, p in missing.unchecked(self.index) if os.path.normcase(os.path.normpath(p)) in files]
+        if not todo:
+            return False                 # a scan that brings them in is still to come
+        self._new_ids = getattr(self, "_new_ids", set()) | {a for a, _p in todo}
+        self.missing_worker = w = MissingWorker(todo, self.missing_roots(), self.morph_vaults())
+        w.batch.connect(self._missing_batch)
+        w.finished.connect(lambda: self._new_done(w))
+        w.start()
+        return True
+
+    def _new_done(self, w):
+        if w._stop:
+            return                       # newer files came in: the look after them does the rest
+        if getattr(self, "_miss_waiting", None):
+            QTimer.singleShot(1000, lambda: self._new_done(w))
+            return
+        ids, self._new_ids, self._new_files = self._new_ids, set(), set()
+        need = missing.what_they_need(self.index, sorted(ids & self.model.missing_ids))
+        applog.log("missing files: %d new items checked, %d of them miss files" % (len(ids), len(need["missing"])))
+        self._missing_status_done()
+        self._report_fixable()
+        if need["missing"]:
+            self.statusBar().showMessage("%s of the %s new items still need files. Tools > What do I need to get? lists them." % (
+                _n(len(need["missing"])), _n(len(ids))), 20000)
+        self.new_checked.emit(len(ids), need)
+        enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
+        if not enough and not self._look_again and not self.missing_worker_busy():
+            self.settings.pop("missing_looked", None)
+            self._start_look(quick=False)
 
     def _report_completed(self):
         """Say which items have everything they need since the last time."""
@@ -6360,6 +6399,9 @@ class MainWindow(QMainWindow):
             files = [f[0] for f in rec.get("created", []) + rec.get("replaced", [])]
             libs.setdefault(lib_id, set()).update(
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
+            self._new_files = getattr(self, "_new_files", set()) | {
+                os.path.normcase(os.path.normpath(os.path.join(rec["root"], *f.split("/")))) for f in files
+                if f.lower().endswith(missing.CHECKABLE)}
         self._recheck_flagged()          # now, without waiting for the scan
 
         for lib_id, folders in libs.items():
