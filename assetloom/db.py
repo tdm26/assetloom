@@ -231,6 +231,7 @@ class Index:
         self._count_mem: dict = {}
         self.last_diff = 0
         self.diff_samples: list[str] = []
+        self.new_daz: list[str] = []
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self.conn = sqlite3.connect(path, check_same_thread=False)
@@ -511,6 +512,8 @@ class Index:
         for i, in gone + changed:
             self._json_cache.pop(i, None)
         self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
+        # DAZ items that came in since the last scan; a library that is read for the first time has none
+        self.new_daz = [r[6] for r in rows if r[0] not in old and r[2] == "daz"] if old else []
         self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} if quick else None)
         return len(seen)
 

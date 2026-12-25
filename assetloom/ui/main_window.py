@@ -179,6 +179,7 @@ class ScanWorker(QThread):
         self.include_dsf = include_dsf
         self._stop = False
         self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
+        self.new_items: list[str] = []       # DAZ items that came in since the scan before
         self.mirrors_found = False
         self.products = False
 
@@ -234,6 +235,7 @@ class ScanWorker(QThread):
                 applog.log("product files not remembered: %r" % exc)
             n = idx.replace_library_assets(lib_id, assets, quick=quick)
             self.diffs[lib_id] = idx.last_diff
+            self.new_items += idx.new_daz
             if idx.diff_samples:
                 applog.log("changed, for example: " + "; ".join(idx.diff_samples))
                 idx.diff_samples.clear()
@@ -2640,6 +2642,14 @@ class MainWindow(QMainWindow):
         self.done_label.linkActivated.connect(self._show_completed)
         self.done_label.hide()
         self.statusBar().addPermanentWidget(self.done_label)
+        self._need_ids: list[str] = []
+        self.need_label = QLabel("")
+        self.need_label.setStyleSheet("padding:0 8px")
+        self.need_label.setToolTip("These items came in lately and miss files. Click to see them; each one says what it "
+                                   "needs and where to get it.")
+        self.need_label.linkActivated.connect(self._show_needing)
+        self.need_label.hide()
+        self.statusBar().addPermanentWidget(self.need_label)
         self.fix_label = QLabel("")
         self.fix_label.setStyleSheet("padding:0 8px")
         self.fix_label.setToolTip("The files they miss are on your drive, in a folder where DAZ Studio does not look.\n"
@@ -3326,9 +3336,10 @@ class MainWindow(QMainWindow):
             return
         applog.log("missing files: %s, %d still missing files" % (
             "%d items had files that came in" % len(w.todo) if w.arrived else
-            "looked again at %d flagged items" % len(w.todo), len(self.model.missing_ids)))
+            "looked again at %d flagged items" % len(w.todo), missing.counts(self.index)[1]))
         self._missing_status_done()
         self._report_completed()
+        self._show_need_label()
         self._report_fixable()
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
         if not w.arrived:
@@ -3342,6 +3353,27 @@ class MainWindow(QMainWindow):
             else:
                 self.settings.pop("missing_looked", None)
                 self._start_look(quick=False)
+
+    MANY_NEW = 20000                     # a drive full of assets: the background check takes its time with those
+
+    def _note_new(self, paths):
+        """Items to check as soon as they are in the library: installed here, copied in by hand or by DAZ's installer."""
+        new = {os.path.normcase(os.path.normpath(p)) for p in paths if p.lower().endswith(missing.CHECKABLE)}
+        if len(new) <= self.MANY_NEW:
+            self._new_files = getattr(self, "_new_files", set()) | new
+
+    def _show_need_label(self):
+        """The new items that still need files, until they have them or were looked at."""
+        self._need_ids = [i for i in self._need_ids if i in self.model.missing_ids]
+        n = len(self._need_ids)
+        self.need_label.setVisible(n > 0)
+        self.need_label.setText('<a style="color:#e0a040" href="need">%s new item%s files</a>' % (
+            _n(n), " needs" if n == 1 else "s need"))
+
+    def _show_needing(self, _href=""):
+        ids, self._need_ids = self._need_ids, []
+        self.need_label.hide()
+        viewstate.show_picked(self, ids, "New items that still need files")
 
     def _check_new(self) -> bool:
         """Check what was just installed right after the scan that brings it in. True when that began."""
@@ -3369,9 +3401,8 @@ class MainWindow(QMainWindow):
         applog.log("missing files: %d new items checked, %d of them miss files" % (len(ids), len(need["missing"])))
         self._missing_status_done()
         self._report_fixable()
-        if need["missing"]:
-            self.statusBar().showMessage("%s of the %s new items still need files. Tools > What do I need to get? lists them." % (
-                _n(len(need["missing"])), _n(len(ids))), 20000)
+        self._need_ids = need["missing"] + [i for i in self._need_ids if i not in ids]
+        self._show_need_label()
         self.new_checked.emit(len(ids), need)
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
         if not enough and not self._look_again and not self.missing_worker_busy():
@@ -5654,6 +5685,7 @@ class MainWindow(QMainWindow):
         import time as _t
         self._scan_ended = _t.time()
         self._roots_kept = None
+        self._note_new([p for w in self._scan_workers for p in w.new_items])
         self._recheck_flagged()
         self._miss_auto_idle = self._loads_done = False
         QTimer.singleShot(20000, self._auto_missing_tick)
@@ -6399,9 +6431,7 @@ class MainWindow(QMainWindow):
             files = [f[0] for f in rec.get("created", []) + rec.get("replaced", [])]
             libs.setdefault(lib_id, set()).update(
                 os.path.dirname(os.path.join(rec["root"], *f.split("/"))) for f in files)
-            self._new_files = getattr(self, "_new_files", set()) | {
-                os.path.normcase(os.path.normpath(os.path.join(rec["root"], *f.split("/")))) for f in files
-                if f.lower().endswith(missing.CHECKABLE)}
+            self._note_new(os.path.join(rec["root"], *f.split("/")) for f in files)
         self._recheck_flagged()          # now, without waiting for the scan
 
         for lib_id, folders in libs.items():

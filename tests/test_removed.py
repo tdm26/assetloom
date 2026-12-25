@@ -108,7 +108,7 @@ def test_marks_are_in_the_backup(tmp_path):
 
 
 RUN = r'''
-import os, sys, time
+import json, os, sys, time
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QTextBrowser
 from PySide6.QtCore import QUrl
@@ -259,6 +259,24 @@ recheck(w); wait(2.5)
 assert [n for n, _x in told] == [2] and w._new_files == set(), told
 assert set(told[0][1]["missing"]) == {i for i in new if i in w.model.missing_ids} and told[0][1]["missing"]
 assert told[0][1]["products"], told
+assert w.need_label.isVisible() and w._need_ids == told[0][1]["missing"]
+# copied in by hand: the scan that finds it has it checked too
+M.MainWindow._recheck_flagged = recheck
+old = next(w.index.get(i).primary_path for i in flagged)
+late = os.path.join(os.path.dirname(old), "Copied In.duf")
+Path(late).write_text(json.dumps({"scene": {"nodes": [{"url": "/data/V/Copied/c.dsf#x"}]}}))
+os.utime(late, (time.time() - 60,) * 2)
+w.rescan(); wait(4)
+assert [n for n, _x in told] == [2, 1], told
+one = told[1][1]["missing"]
+assert len(one) == 1 and w.index.get(one[0]).name == "Copied In" and one[0] in w._need_ids
+# its file comes in: it leaves the list by itself
+c = root / "data/V/Copied/c.dsf"
+c.parent.mkdir(parents=True); c.write_text("{}")
+w._recheck_flagged(); wait(1.5)
+assert one[0] not in w._need_ids and w._need_ids
+w._show_needing(); wait()
+assert not w.need_label.isVisible() and viewstate.showing_added(w)
 assert M.missing.with_arrived_files(w.index, res, lambda: True) == []
 # files that come in while a check runs: that check is stopped, and a new look follows
 class Slow(M.MissingWorker):
