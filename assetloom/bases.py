@@ -64,6 +64,9 @@ _NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cy
 _PART = re.compile(r"(?i)doors?(?![a-z])|wheel|tires?(?![a-z])|trunk|bonnet|(?<![a-z])(hood|lid|window|drawer|lever|handle|seat)")
 _SKIN = {"torso", "legs", "arms", "body", "face", "head"}
 _NODE = re.compile(r"^name://@selection/([^:#?/]+)")
+_PEOPLE = ("genesis 9/base", "genesis 8/female", "genesis 8/male", "genesis 8/female 8_1", "genesis 8/male 8_1",
+           "genesis 3/female", "genesis 3/male", "genesis 2/female", "genesis 2/male")
+_SLIDER = re.compile(r"^name://@selection[^#]*#([^/:?]+):\?value/")
 _CHANNEL = re.compile(r"^name://@selection[^#]*#materials/([^:]+):\?(.*)$")
 
 
@@ -152,6 +155,7 @@ class Need:
     figures: list = field(default_factory=list)
     surfaces: set = field(default_factory=set)
     channels: set = field(default_factory=set)     # (surface, channel) it sets
+    morphs: set = field(default_factory=set)       # sliders a shape preset sets, lower case
 
 
 def read_need(path: str) -> Need | None:
@@ -206,6 +210,9 @@ def read_need(path: str) -> Need | None:
                 ch = ch.split(tail)[0]
             n.channels.add((unquote(m.group(1)), ch))
             n.surfaces.add(unquote(m.group(1)))       # many presets name their surfaces only here
+        m = _SLIDER.match(a.get("url") or "") if n.type == "preset_shape" else None
+        if m:
+            n.morphs.add(unquote(m.group(1)).lower())
     if len(n.dirs) > 1 and any(not is_figure_dir(d) for d in n.dirs) and n.names:
         # a clothing preset saved with its figure around it: the figure is not what it recolours
         n.dirs = {d for d in n.dirs if not is_figure_dir(d)}
@@ -324,6 +331,7 @@ class Finder:
         self.index, self.resolver = index, resolver
         self.selected = {r.id for r in selected}
         self._items: dict[str, list] = {}
+        self._morphs: dict[str, set] = {}
         self._near: dict[str, list] = {}
         self._rows = {r.id: r for r in selected}
         ensure_tables(index)
@@ -493,6 +501,12 @@ class Finder:
                 if old:
                     return "ready", old[:1], "Same folder, same maker, and it has these surfaces", old[1:12]
                 return "missing", [], "", []
+        # a shape sets sliders, and the files of those lie with the item that has them
+        if need.morphs and not need.dirs:
+            dirs, hit = self._has_sliders(row, need, near)
+            if hit:
+                need.dirs = dirs                 # tells the pieces of an outfit apart, see _targets
+                return "ready", hit[:1], "It sets sliders this item has", hit[1:12]
         # 3: the vendor's product file
         rank = self._rank(row, False)
         if made:
@@ -557,6 +571,64 @@ class Finder:
             if cand and self._the_one(cand[0], row, need):
                 return "ready", cand[:1], why, cand[1:12]
         return "unknown", [], "", []
+
+    def _sliders(self, item) -> dict:
+        """{data folder: names of the sliders in it} of an item, figures left out."""
+        out = {}
+        for i in self.items(item):
+            d = i["dir"]
+            if not d.startswith("/") or is_figure_dir(d):
+                continue
+            if d not in self._morphs:
+                self._morphs[d] = self._slider_files(item, d + "/morphs")
+            out[d] = self._morphs[d]
+        return out
+
+    def _slider_files(self, item, folder: str, kinds=(".dsf",)) -> set:
+        lib = self.index.conn.execute("SELECT path FROM libraries WHERE id = ?", (item.library_id,)).fetchone()
+        top = os.path.join(dazmeta.daz_root_of(item.primary_path, lib[0]), *folder.strip("/").split("/"))
+        return {os.path.splitext(f)[0].lower() for _d, _s, files in os.walk(top) for f in files if f.lower().endswith(kinds)}
+
+    def _on_people(self, item, d: str) -> set:
+        """The sliders the maker of an item put on the figures: clothing that presses into the skin has a slider of
+        the same name on the body, and that is the one to set."""
+        maker = d.split("/")[2]
+        key = "people of " + maker
+        if key not in self._morphs:
+            self._morphs[key] = set().union(*(self._slider_files(       # .dhdm: its fine detail, named after the slider
+                item, "/data/daz 3d/%s/morphs/%s" % (f, maker), (".dsf", ".dhdm")) for f in _PEOPLE))
+        return self._morphs[key]
+
+    def _has_sliders(self, row, need: Need, near) -> tuple[set, list]:
+        """(data folder, items) with most of the sliders a shape sets. Nothing when several different pieces have
+        them (one bow on six kinds of panties), or when they are sliders of the person."""
+        fig, best, found = dazmeta.figure_key(row.meta or {}), 0, []
+        for c in near:
+            its = dazmeta.figure_key(c.meta or {})
+            other = bool(fig[0] and its[0]) and not dazmeta.same_figure(fig, its)
+            for d, have in self._sliders(c).items():
+                hit = need.morphs & have
+                n = len(hit)
+                if n and not hit <= self._on_people(c, d):
+                    found.append((n, not other, c, d))
+        if any(ok for _n, ok, _c, _d in found):
+            found = [x for x in found if x[1]]
+        best = max((x[0] for x in found), default=0)
+        found = [x for x in found if x[0] == best]
+        dirs = {x[3] for x in found}
+        if len(dirs) > 1:                # "Top Longer" is for "Dress G8F Top", not for "Dress G8F Skirt" or "Dress G9F Top"
+            there = set(re.findall(r"[a-z0-9]+", "/".join(re.split(r"[\\/]", row.primary_path)[-5:]).lower()))
+            like = {}
+            for d in dirs:
+                words = set(re.findall(r"[a-z0-9]+", d.rsplit("/", 1)[-1]))
+                like[d] = len(words & there) / max(len(words), 1)
+            dirs = {d for d in dirs if like[d] == max(like.values())}
+            found = [x for x in found if x[3] in dirs]
+        if len({scanner.plain_name(d.rsplit("/", 1)[-1]) for d in dirs}) != 1:
+            return set(), []
+        rank = self._rank(row, False)
+        return dirs, sorted({x[2].id: x[2] for x in found}.values(), key=lambda c: (c.id not in self.selected, len(
+            self.items(c)), rank(c)))
 
     def _the_one(self, item, row, need: Need) -> bool:
         """Is this surely the thing? "Left Ear Position 5" is for any of forty earrings, and its product file names
@@ -932,7 +1004,7 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
-                    "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type == "preset_pose"} for v in look]
+                    "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")} for v in look]
                   for look in looks],
     }
 

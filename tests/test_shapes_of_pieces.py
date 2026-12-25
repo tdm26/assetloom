@@ -1,0 +1,75 @@
+"""A shape preset of an outfit goes on the piece whose sliders it sets."""
+import json
+import os
+
+import pytest
+
+from assetloom import bases, missing
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+C = "People/Genesis 9/Clothing/V/Night Set/"
+
+
+def _shape(*sliders):
+    return {"asset_info": {"type": "preset_shape"}, "scene": {"animations": [
+        {"url": "name://@selection#%s:?value/value" % s, "keys": [[0, 1]]} for s in sliders]}}
+
+
+@pytest.fixture
+def lib(tmp_path):
+    root = tmp_path / "lib"
+
+    def put(rel, data):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(json.dumps(data))
+
+    def piece(name, *sliders, file=None):
+        d = "data/v/night set/%s/" % name.lower()
+        put(d + name.lower() + ".dsf", {})
+        for s in sliders:
+            put(d + "morphs/v/base/%s.dsf" % s, {})
+        return {"id": name, "url": "/" + d + name.lower() + ".dsf#" + name, "geometries": [{"id": "g" + name}]}
+    (root / "Runtime").mkdir(parents=True)
+    top, skirt = piece("Top", "Top Down", "Bow Size"), piece("Skirt", "Wind Front", "Bow Size")
+    put(C + "Top.duf", {"asset_info": {"type": "wearable"}, "scene": {"nodes": [top]}})
+    put(C + "Skirt.duf", {"asset_info": {"type": "wearable"}, "scene": {"nodes": [skirt]}})
+    put(C + "!Night Set.duf", {"asset_info": {"type": "wearable"}, "scene": {"nodes": [top, skirt]}})
+    put(C + "Shapes/Off One Side.duf", _shape("Top%20Down", "FBMSomebody"))
+    put(C + "Shapes/Breeze.duf", _shape("Wind%20Front"))
+    put(C + "Shapes/Larger Bow.duf", _shape("Bow%20Size"))          # both pieces have one
+    put(C + "Shapes/Skirt Bow Larger.duf", _shape("Bow%20Size"))    # its name tells
+    # clothing that presses into the skin: the slider is on both, and the one of the body is meant
+    put("data/v/night set/top/morphs/v/base/Top Pressure.dsf", {})
+    put("data/daz 3d/genesis 9/base/morphs/v/night set/Top Pressure.dhdm", {})
+    put(C + "Shapes/Top Pressure ON.duf", _shape("Top%20Pressure"))
+    put(C + "Shapes/Tight Skin.duf", _shape("body_bs_Pressure"))    # a slider of the person
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    return ix, missing.Resolver([str(root)])
+
+
+def _file(r):
+    return os.path.basename(r.primary_path)[:-4]
+
+
+def _rows(ix, *names):
+    return [next(r for r in ix.search("") if _file(r) == n) for n in names]
+
+
+def test_a_shape_finds_its_piece(lib):
+    ix, res = lib
+    groups, plain = bases.plan(ix, _rows(ix, "Off One Side", "Breeze", "Larger Bow", "Tight Skin", "Top Pressure ON",
+                                         "Skirt Bow Larger"), res)
+    assert [([_file(b) for b in g.bases], [_file(v.row) for v in g.variations]) for g in groups] == [
+        (["Top"], ["Off One Side"]), (["Skirt"], ["Breeze", "Skirt Bow Larger"])]
+    assert [_file(r) for r in plain] == ["Larger Bow", "Tight Skin", "Top Pressure ON"]
+
+
+def test_the_chosen_outfit_is_used_and_the_piece_in_it_is_aimed_at(lib):
+    ix, res = lib
+    (g,), plain = bases.plan(ix, _rows(ix, "Breeze", "!Night Set"), res)
+    assert [_file(b) for b in g.bases] == ["!Night Set"] and plain == []
+    assert g.variations[0].nodes == ["Skirt"]
+    look = bases.job_set(g, g.variations)["looks"][0][0]
+    assert look["nodes"] == ["Skirt"] and look["pose"]
