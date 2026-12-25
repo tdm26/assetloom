@@ -1,7 +1,7 @@
 ; Inno Setup script: wraps dist\AssetLoom into AssetLoom-Setup-<version>.exe
-; Build: iscc /DMyVersion=0.11.14 packaging\assetloom.iss
+; Build: iscc /DMyVersion=0.11.15 packaging\assetloom.iss
 #ifndef MyVersion
-  #define MyVersion "0.11.14"
+  #define MyVersion "0.11.15"
 #endif
 
 [Setup]
@@ -18,6 +18,7 @@ OutputBaseFilename=AssetLoom-Setup-{#MyVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assetloom.ico
 UninstallDisplayIcon={app}\AssetLoom.exe
 CloseApplications=yes
 
