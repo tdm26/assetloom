@@ -847,7 +847,7 @@ function alLoadSet(set) {
 			if (opened) {
 				names.push(look[p].asset.name);
 				done++;
-				if (known && !changed) { same.push(look[p].asset.name + " on " + alLabel(on[0])); }
+				if (known && !changed && !look[p].pose) { same.push(look[p].asset.name + " on " + alLabel(on[0])); }
 			}
 			else { failed.push(look[p].asset.name); }
 		}

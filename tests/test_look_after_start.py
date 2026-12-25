@@ -4,6 +4,8 @@ import time
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import pytest
+
 from assetloom import config, missing
 from assetloom.ui.main_window import MainWindow as W
 
@@ -60,3 +62,38 @@ def test_new_files_always_get_the_full_look(monkeypatch):
     done(w)
     assert w.looks == ["quick", "quick", "all"]
     assert "missing_looked" not in w.saved[-1]               # closed before the end: the next start does it
+
+
+def test_a_second_check_does_not_report_twice(monkeypatch):
+    """While the results of a check wait to be written, another scan can start a second check of the same files: only
+    the last one reports. The first took all ids, so the second said "0 new items", and the install window "all well"."""
+    pytest.importorskip("PySide6.QtWidgets")
+    from types import SimpleNamespace as NS
+    from assetloom.ui import main_window as mw
+    told, later, workers = [], [], []
+
+    class Worker:
+        def __init__(self, *_a):
+            self._stop, self.ends = False, []
+            self.batch, self.finished = NS(connect=lambda f: None), NS(connect=self.ends.append)
+            workers.append(self)
+
+        start = lambda self: None
+    monkeypatch.setattr(mw, "MissingWorker", Worker)
+    monkeypatch.setattr(mw.missing, "unchecked", lambda ix: [("id1", "/l/new.duf")])
+    monkeypatch.setattr(mw.missing, "what_they_need", lambda ix, ids: {"missing": ids})
+    monkeypatch.setattr(mw.QTimer, "singleShot", lambda ms, f: later.append(f))
+    nop = lambda *a: None
+    w = NS(index=None, scan_worker=None, missing_worker_busy=lambda: False, missing_roots=nop, morph_vaults=nop, _missing_batch=nop,
+           model=NS(missing_ids={"id1"}), _missing_status_done=nop, _report_fixable=nop, _show_need_label=nop, _need_ids=[],
+           new_checked=NS(emit=lambda n, need: told.append((n, need))), _quick_is_enough=True, _look_again=False,
+           _new_files={mw.os.path.normcase(mw.os.path.normpath("/l/new.duf"))}, _miss_waiting=[1])
+    w._new_done = lambda x: mw.MainWindow._new_done(w, x)
+    assert mw.MainWindow._check_new(w)
+    workers[0].ends[0]()                # its results are not written yet
+    assert mw.MainWindow._check_new(w)  # the next scan is done
+    w._miss_waiting = []
+    workers[1].ends[0]()
+    for f in later:
+        f()
+    assert told == [(1, {"missing": ["id1"]})]
