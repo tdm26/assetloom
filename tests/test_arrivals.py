@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from assetloom import arrivals
+from assetloom import arrivals, bridge
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -123,3 +123,24 @@ def test_the_line_in_the_window(tmp_path):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
     r = subprocess.run([sys.executable, "-c", CODE, str(lib)], env=env, capture_output=True, text=True, timeout=120)
     assert "fine" in r.stdout, r.stdout + r.stderr
+
+
+def test_an_old_send_does_not_hold_up_a_restart(tmp_path):
+    d = tmp_path / "daz"
+    d.mkdir()
+    (d / "1.json").write_text("{}")
+    assert bridge.sending("daz", str(tmp_path))
+    os.utime(d / "1.json", (time.time() - 900,) * 2)
+    assert not bridge.sending("daz", str(tmp_path)) and bridge.pending("daz", str(tmp_path)) == 1
+
+
+def test_a_program_that_asks_something(tmp_path):
+    (tmp_path / "queue" / "daz").mkdir(parents=True)
+    (tmp_path / "queue" / "daz" / "1.json").write_text("{}")
+    beat = tmp_path / "queue" / "daz.listening"
+    beat.write_text("1")
+    w = arrivals.Watch("daz", str(tmp_path))
+    assert "working on it" in arrivals.summary(w, w.look())[1]
+    w.started -= 200
+    os.utime(beat, (time.time() - 200,) * 2)
+    assert "asking you something" in arrivals.summary(w, w.look())[1]

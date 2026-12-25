@@ -6930,7 +6930,7 @@ class MainWindow(QMainWindow):
                         (self.fix_worker, "fixing pictures"), (getattr(self, "place_worker", None), "copying files")):
             if w is not None and w.isRunning():
                 return what
-        if bridge.pending("daz") or bridge.pending("blender"):
+        if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
         for x in QApplication.topLevelWidgets():
             if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
