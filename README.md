@@ -1133,6 +1133,12 @@ Checked again on a real 238,000-item DAZ library:
 - **Create > PBR texture.** Turn a photo into a tileable PBR set (seamless blending, light removal, height, normal, roughness and AO), or generate one procedurally: noise, bricks, tiles, wood, scratched metal, fabric or concrete. Live preview, up to 4K, PNG or JPG.
 - **Create > Model.** Seven primitives (plane, cube, rounded cube, sphere, cylinder, cone, torus) with UVs and any library material, plus heightmap reliefs and image cards (cut-outs and posters). Models are written as OBJ with their textures, ready for Blender or DAZ Studio (File > Import).
 
+### Text and designs on clothing
+- Take a printed text or logo off a shirt or another item, and put your own design on it. Right-click an item and choose *Remove text or add a design...*, press **Design...** on its page, or use *Create > Text and designs on clothing*.
+- **Find it for me** looks for prints and fills the place with matching fabric. You can also draw a box around one yourself.
+- Add a picture of your own (a plain background can be cut out), text in any font with outline and curve, or one of the ten examples. Click on the clothing to place a design; drag it, size it, turn it. It goes over seams, and the fabric shows through it.
+- The result is saved as a new style of the item in its *Custom Designs* folder. The maker's files are never changed. It is on the item's page and goes to DAZ Studio like any other style, together with the item. Open it again with *Design...* to go on with it.
+
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
@@ -1204,6 +1210,10 @@ assetloom/
   hostenv.py         finds DAZ Studio, Blender, Diffeomorphic and checks their setup
   autotag.py         offline tags and optional Claude AI tags
   duplicates.py      duplicate file finder
+  design.py          prints off clothing, designs on it, saved as a new style of the item
+  design_art.py      the example designs, and pictures of the user's own
+  fabric.py          finds prints on cloth and fills the place with matching fabric
+  meshview.py        reads the mesh of a DAZ item and draws small pictures of it
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from
   placing.py         copies files from the wrong library folder to the right one

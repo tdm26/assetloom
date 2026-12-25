@@ -4,6 +4,7 @@ leave its colours, materials, shapes and own poses to the item's page. A preset 
 from __future__ import annotations
 
 import os
+import re
 
 from . import bases
 
@@ -11,7 +12,8 @@ STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
 POSES = ("Pose", "Expression", "Animation")
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
-_KEY = "parts1"             # another number when the rules below change
+_MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
+_KEY = "parts2"             # another number when the rules below change
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
@@ -67,7 +69,7 @@ def _work_out(index) -> set[str]:
     for aid, lib, d, sub, product, name, fits, _item in rows:
         d = d.rstrip("\\/")
         if sub in STYLES:
-            if (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all"):
+            if _MADE_HERE.search(d) or (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all"):
                 out.add(aid)
         elif sub in POSES:
             if (fits and fits in items and not str(name or "").startswith(_PEOPLE)) or inside(lib, d, worn, "worn"):

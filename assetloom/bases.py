@@ -813,6 +813,10 @@ def may_have_styles(index, row) -> bool:
         return row.primary_path.lower().endswith(".duf")
     if row.type != "daz" or row.subtype in NOT_LOADERS:
         return False
+    from .design import own_folder
+    if index.conn.execute("SELECT 1 FROM assets WHERE library_id = ? AND dir = ? LIMIT 1",
+                          (row.library_id, own_folder(row.primary_path))).fetchone():
+        return True
     return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5)) \
         or bool(_styles_of_product(index, row, 1500))
 
@@ -875,6 +879,11 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
                     continue
         out[i] = 1
     needs.save()
+    # designs made in AssetLoom for this item (design.py), also when it lies loose on a shelf like "Clothing"
+    from .design import own_folder
+    out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+        "SELECT id FROM assets WHERE library_id = ? AND dir = ? AND type = 'daz' AND id NOT IN (SELECT asset_id FROM user_data "
+        "WHERE hidden = 1)", (row.library_id, own_folder(row.primary_path)))))
     return list(out)
 
 
