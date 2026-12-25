@@ -9,6 +9,9 @@ from PySide6.QtWidgets import QLabel, QMessageBox
 from .. import APP_NAME, applog, formulas
 
 
+WAIT = "Checking the morph files of your Genesis figures. The first time takes some minutes, and you can go on working..."
+
+
 class FormulaWorker(QThread):
     def __init__(self, roots, fix):
         super().__init__()
@@ -58,7 +61,9 @@ def start(win, asked=False) -> bool:
     """Check now. ``asked``: from the menu, so repair in any case and say what came out."""
     w = getattr(win, "formula_worker", None)
     if w is not None and w.isRunning():
-        win.formula_asked = win.formula_asked or asked
+        if asked:
+            win.formula_asked = True
+            win.statusBar().showMessage(WAIT)
         return False
     if not asked and (not win.settings.get("fix_formulas", True) or win.scan_worker and win.scan_worker.isRunning()):
         return False
@@ -70,7 +75,7 @@ def start(win, asked=False) -> bool:
     w.finished.connect(lambda: _done(win, w))
     w.start()
     if asked:
-        win.statusBar().showMessage("Checking the morph files of your Genesis figures. The first time takes a few minutes...")
+        win.statusBar().showMessage(WAIT)
     return True
 
 

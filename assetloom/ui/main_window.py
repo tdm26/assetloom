@@ -3419,7 +3419,7 @@ class MainWindow(QMainWindow):
         self._show_need_label()
         self.new_checked.emit(len(ids), need)
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
-        if not enough and not self._look_again and not self.missing_worker_busy():
+        if not enough and not getattr(self, "_look_again", False) and not self.missing_worker_busy():
             self.settings.pop("missing_looked", None)
             self._start_look(quick=False)
 

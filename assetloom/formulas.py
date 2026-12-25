@@ -7,7 +7,7 @@ come from a tool that wrote a correction in front of the value itself: the two b
 one formula of them that adds both up.
 
 A repaired file keeps its place and name. The original is kept in AssetLoom's own folder and can be put back.
-Reading some 16,000 morph files takes a minute or two the first time, so the app does it in a separate process
+Reading some 16,000 morph files takes a few minutes the first time, so the app does it in a separate process
 (python -m assetloom.formulas) and later only reads files that are new or changed."""
 import gzip
 import json
@@ -107,11 +107,15 @@ def _lists(data: dict):
                 yield m
 
 
+_OUTPUT = re.compile(rb'"output"\s*:\s*"([^"]*)"')
+
+
 def look(path: str) -> tuple[int, int]:
     """(values set twice that can be joined, those that can't). (0, 0) for a good file or one that can't be read."""
     try:
         text, _gz = _read(path)
-        if text.count(b'"output"') < 2:
+        outs = _OUTPUT.findall(text) if b'"formulas"' in text else ()
+        if len(set(outs)) == len(outs):             # quick: most of these files are megabytes of points
             return 0, 0
         data = json.loads(text.decode("utf-8-sig"))
         got = [merge(m["formulas"])[1:] for m in _lists(data)]
@@ -229,11 +233,16 @@ def check(roots, fix: bool = False, say=None, log_files=None) -> dict:
     named. {"looked", "found": [[path, joinable, not joinable]], "fixed": [path], "failed": [[path, why]],
     "pairs": [[file, file]]}"""
     state = _load()
-    known, now, found = state.get("seen") or {}, {}, []
-    looked = 0
+    known, now = state.get("seen") or {}, {}
+    fixed = state.get("fixed") or []
+    undone = {os.path.normcase(p) for p in state.get("undone") or []}
+    res = {"looked": 0, "found": [], "fixed": [], "failed": [], "pairs": []}
+
+    def keep(all_known=False):
+        # what was not reached yet stays known: the app can be closed halfway
+        _save({"seen": now if all_known else {**known, **now}, "fixed": fixed, "undone": sorted(undone)})
 
     def one(path, size, mtime):
-        nonlocal looked
         key = os.path.normcase(path)
         if key in now:
             return
@@ -242,14 +251,28 @@ def check(roots, fix: bool = False, say=None, log_files=None) -> dict:
             now[key] = old
         else:
             now[key] = [size, mtime, *look(path)]
-            looked += 1
-            if say and looked % 500 == 0:
-                say(looked)
-        if now[key][2] or now[key][3]:
-            found.append([path, now[key][2], now[key][3]])
-    for d in morph_dirs(roots):
-        for f in _files(d):
-            one(*f)
+            res["looked"] += 1
+            if res["looked"] % 500 == 0:
+                keep()
+                if say:
+                    say(res["looked"])
+        n, left = now[key][2:]
+        if not n and not left:
+            return
+        res["found"].append([path, n, left])
+        if not fix or not n or key in undone and fix != "all":
+            return
+        try:
+            rec = repair(path)
+        except (OSError, ValueError, EOFError, zlib.error) as e:
+            res["failed"].append([path, str(e)])
+            return
+        fixed.append(rec)
+        res["fixed"].append(path)
+        now[key] = [rec["size"], rec["mtime"], 0, left]
+        undone.discard(key)
+        keep()
+    # first the files DAZ Studio complained about, then all the others
     pairs = set()
     for log in logs() if log_files is None else log_files:
         try:
@@ -258,7 +281,7 @@ def check(roots, fix: bool = False, say=None, log_files=None) -> dict:
         except OSError:
             continue
         pairs |= {p for p in two if all(any(os.path.isfile(root + f) for root in roots) for f in p)}
-        for rel in named:
+        for rel in sorted(named):
             for root in roots:
                 path = os.path.join(root, *rel.strip("/").split("/"))
                 try:
@@ -267,23 +290,11 @@ def check(roots, fix: bool = False, say=None, log_files=None) -> dict:
                     continue
                 if path.lower().endswith(".dsf"):
                     one(path, st.st_size, st.st_mtime)
-    res = {"looked": looked, "found": found, "fixed": [], "failed": [], "pairs": sorted(map(list, pairs))}
-    undone = {os.path.normcase(p) for p in state.get("undone") or []}
-    fixed = state.get("fixed") or []
-    for path, n, _left in found:
-        if not fix or not n or os.path.normcase(path) in undone and fix != "all":
-            continue
-        try:
-            rec = repair(path)
-        except (OSError, ValueError, EOFError, zlib.error) as e:
-            res["failed"].append([path, str(e)])
-            continue
-        fixed.append(rec)
-        res["fixed"].append(path)
-        now.pop(os.path.normcase(path), None)
-        undone.discard(os.path.normcase(path))
-        _save({"seen": now, "fixed": fixed, "undone": sorted(undone)})
-    _save({"seen": now, "fixed": fixed, "undone": sorted(undone)})
+    for d in morph_dirs(roots):
+        for f in _files(d):
+            one(*f)
+    res["pairs"] = sorted(map(list, pairs))
+    keep(all_known=True)
     return res
 
 
