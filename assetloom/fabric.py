@@ -143,6 +143,11 @@ def _shrink(mask: np.ndarray, f: int) -> np.ndarray:
     return m.reshape(h, f, w, f).any((1, 3))
 
 
+def _shrink_max(a: np.ndarray, f: int) -> np.ndarray:
+    h, w = -(-a.shape[0] // f), -(-a.shape[1] // f)
+    return np.pad(a, ((0, h * f - a.shape[0]), (0, w * f - a.shape[1]))).reshape(h, f, w, f).max((1, 3))
+
+
 # ------------------------------------------------------------------ which pixels are the print
 def _apart(crop: np.ndarray, cloth: np.ndarray, reach: int, inside=None) -> np.ndarray:
     """How far each pixel is from the colour of the cloth there, in steps of the cloth's own unevenness. ``inside``:
@@ -179,8 +184,10 @@ def _apart(crop: np.ndarray, cloth: np.ndarray, reach: int, inside=None) -> np.n
         a = _box(a, reach)
     d = np.abs(a - ground).max(-1)
     d[~cloth] = 0
-    usual = np.median(d[plain])
-    return (d - usual) / max(1.0, 1.48 * float(np.median(np.abs(d[plain] - usual))))
+    # a hem beside the print makes the cloth look rougher than it is, a large print does so inside: the calmer one counts
+    usual, rough = min(((float(np.median(d[k])), float(np.median(np.abs(d[k] - np.median(d[k]))))) for k in (plain, cloth)),
+                       key=lambda v: v[1])
+    return (d - usual) / max(1.0, 1.48 * rough)
 
 
 def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, whole: bool = False):
@@ -202,7 +209,11 @@ def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, wh
         return window, inside & c
     px = max(1, round(max(H, W) / 2048))
     d = _apart(img[window], c, px, inside)
-    mask = d > 10 - 9 * strength                 # .5: 5.5 times as far off as the weave usually is
+    limit = 10 - 9 * strength                    # .5: 5.5 times as far off as the weave usually is
+    strong = d[inside & c & (d > .6 * limit)]
+    if len(strong) > .01 * inside.sum():         # a pale print is not much further off than that: half its own strength
+        limit = min(limit, max(.55 * limit, .5 * float(np.percentile(strong, 90))))
+    mask = d > limit
     # follow the soft edges of what was surely found, not every speck of the weave
     core = mask & inside
     if not core.any():
@@ -219,7 +230,11 @@ def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, wh
     short = min(x1 - x0, y1 - y0)
     near = grow(keep[lab], max(2, round(.12 * short / f)))
     close = np.bincount(lab.ravel(), weights=near.ravel(), minlength=n + 1) >= .5 * size
-    found = (keep | mostly & close)[lab]
+    # and are about as strong: a thread of a dark hem close by is not
+    peak = np.zeros(n + 1)
+    small = _shrink_max(d, f)[:lab.shape[0], :lab.shape[1]]
+    np.maximum.at(peak, lab.ravel(), small.ravel())
+    found = (keep | mostly & close & (peak > 1.4 * limit))[lab]
     # narrow gaps between letters go along: the cloth in them is easier made anew than matched on all sides
     r = max(1, round(.02 * short / f))
     found |= ~grow(~grow(np.pad(found, r), r), r)[r:-r, r:-r] & ins

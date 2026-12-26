@@ -410,6 +410,23 @@ def test_splashes_all_over_the_cloth_are_no_logo():
     assert out[470:620, 320:720].min(-1).max() < 100            # nothing of the letters is left
 
 
+def test_a_dark_hem_under_the_print_changes_nothing():
+    a = _cloth((165, 165, 165), 22).copy()
+    a[560:600] = (a[560:600] * .45).astype(np.uint8)
+    a[615:640] = (a[615:640] * .45).astype(np.uint8)
+    plain = a.copy()
+    im = Image.fromarray(a)
+    ImageDraw.Draw(im).text((330, 440), "HX Sports", (254, 254, 254), ImageFont.load_default(80))
+    printed = np.asarray(im)
+    cloth = np.ones(a.shape[:2], bool)
+    win, m = fabric.print_mask(printed, cloth, (320, 440, 720, 556))
+    mask = np.zeros(cloth.shape, bool)
+    mask[win] = m
+    letters = (printed != plain).any(-1) & (printed.min(-1) > 245)
+    assert letters.sum() > 3000 and (letters & ~mask).sum() < .002 * letters.sum()
+    assert not mask[566:].any()
+
+
 # ------------------------------------------------------------------ the window, and AssetLoom around it
 @pytest.fixture
 def win(lib, tmp_path, monkeypatch):
