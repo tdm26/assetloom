@@ -2404,12 +2404,19 @@ class MainWindow(QMainWindow):
         self.cat_combo.setToolTip("DAZ category: wardrobe, hair, poses, characters, props...")
         self.cat_combo.setMaximumWidth(230)         # its list is wider: it explains DAZ's names
         self.cat_combo.currentIndexChanged.connect(self.refresh)
+        self.length_combo = QComboBox()             # shown with the animations only
+        for key, label in ((None, "Length: Any"), ("-2", "Up to 2 seconds"), ("2-10", "2 to 10 seconds"),
+                           ("10-", "Over 10 seconds")):
+            self.length_combo.addItem(label, key)
+        self.length_combo.setToolTip("How long the animation lasts, read from its file")
+        self.length_combo.currentIndexChanged.connect(self.refresh)
+        self.length_combo.hide()
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
         self.reset_btn.clicked.connect(self.reset_filters)
         holder = QWidget()
         row = FlowLayout(holder, spacing=6)   # wraps onto a second line on small screens
-        for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo,
+        for w in (self.group_combo, self.app_combo, self.type_combo, self.fit_combo, self.cat_combo, self.length_combo,
                   self.ext_combo, self.tile_combo, self.adult_combo, self.missing_combo, self.reset_btn):
             row.addWidget(w)
         self.sort_combo = QComboBox()
@@ -2566,7 +2573,7 @@ class MainWindow(QMainWindow):
 
     def reset_filters(self):
         for c in (self.app_combo, self.type_combo, self.ext_combo, self.tile_combo, self.fit_combo,
-                  self.cat_combo, self.missing_combo):
+                  self.cat_combo, self.length_combo, self.missing_combo):
             c.blockSignals(True)
             c.setCurrentIndex(0)
             c.blockSignals(False)
@@ -4544,7 +4551,7 @@ class MainWindow(QMainWindow):
         if self.group_combo.currentData() == "products":
             bits.append("products")
         for name, combo in (("works", self.app_combo), ("type", self.type_combo), ("fits", self.fit_combo),
-                            ("category", self.cat_combo), ("ext", self.ext_combo), ("tiling", self.tile_combo),
+                            ("category", self.cat_combo), ("length", self.length_combo), ("ext", self.ext_combo), ("tiling", self.tile_combo),
                             ("adult", self.adult_combo), ("missing", self.missing_combo)):
             if combo.currentData() is not None:
                 bits.append("%s=%s" % (name, combo.currentData()))
@@ -4574,13 +4581,18 @@ class MainWindow(QMainWindow):
         if self.cat_combo.currentData():
             subtype = self.cat_combo.currentData()
             types = ["daz"]
+        self.length_combo.setVisible(subtype == "Animation")
+        if subtype != "Animation" and self.length_combo.currentIndex() > 0:     # no filter that can't be seen
+            self.length_combo.blockSignals(True)
+            self.length_combo.setCurrentIndex(0)
+            self.length_combo.blockSignals(False)
         asked = dict(
             types=types, subtype=subtype, figure=self.fit_combo.currentData(),
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
-            lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
+            length=self.length_combo.currentData(), lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
         find = lambda words: self.index.search(text=words, **asked)       # noqa: E731
         rows = find(query)
         found = len(rows)
@@ -4604,7 +4616,7 @@ class MainWindow(QMainWindow):
         # another search or filter starts with nothing selected: a forgotten item must not be sent or deleted along
         showing = (query, tuple(types), subtype, f["library_id"], f["favorites"], f["collection_id"], f["dir_prefix"],
                    f["picture_fix"]) + tuple(c.currentData() for c in (
-                       self.fit_combo, self.ext_combo, self.tile_combo, self.app_combo, self.adult_combo, self.missing_combo))
+                       self.fit_combo, self.ext_combo, self.tile_combo, self.app_combo, self.adult_combo, self.missing_combo, self.length_combo))
         picked = self._picked_ids() if showing == getattr(self, "_showing", None) else []
         self._showing = showing
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
@@ -4683,7 +4695,7 @@ class MainWindow(QMainWindow):
             parts.append("<span style='color:#e0b050'>Nothing is spelled that way. Showing "
                          "<b>%s</b></span>" % _h.escape(self._corrected))
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
-                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
+                            ' &nbsp; <span style="color:#777">%s item%s</span>' % (_n(self.model.rowCount()), "" if self.model.rowCount() == 1 else "s"))
         notes = [x for x in (lockout.note(self), itempage.note(self)) if x]
         self.left_out.setText(" &nbsp; ".join(notes))
         self.left_out.setVisible(bool(notes))
@@ -7079,7 +7091,7 @@ class MainWindow(QMainWindow):
         if (self.scan_worker and self.scan_worker.isRunning()) or \
                 (self.render_worker and self.render_worker.isRunning()):
             return
-        msg = "%s assets shown" % _n(self.model.rowCount())
+        msg = "%s asset%s shown" % (_n(self.model.rowCount()), "" if self.model.rowCount() == 1 else "s")
         if self.settings.get("hide_copies", True):
             n = getattr(self, "_copy_count", None)
             if n is None:

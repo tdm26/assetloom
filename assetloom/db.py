@@ -743,9 +743,10 @@ class Index:
                works_with: str | None = None, figure: str | None = None,
                lazy: bool = False, hide_copies: bool = False,
                adult: str | None = None, picture_fix: str | None = None,
-               missing: str | None = None, with_hidden: bool = False) -> list[Row]:
+               missing: str | None = None, with_hidden: bool = False, length: str | None = None) -> list[Row]:
         """Search the index. ``text`` understands the Pro Search syntax (see query.py).
 
+        ``length``: "2-10", "-2" or "10-", the seconds that an animation lasts.
         ``lazy=True`` returns a list-like :class:`LazyRows` that only loads the rows
         that are looked at, which keeps a 250,000-item library instant to browse."""
         q = parse_query(text)
@@ -844,6 +845,12 @@ class Index:
         if q.max_size is not None:
             where.append("a.size <= ?")
             args.append(q.max_size)
+        spans = [(q.min_length, q.max_length)] if (q.min_length, q.max_length) != (None, None) else []
+        if length:
+            spans.append(tuple(float(x) if x else None for x in length.split("-")))
+        for low, high in spans:
+            where.append("a.id IN (SELECT asset_id FROM asset_motion WHERE seconds > 0 AND seconds >= ? AND seconds <= ?)")
+            args += [low or 0, 1e9 if high is None else high]
         if q.newer_than is not None:
             where.append("a.mtime >= ?")
             args.append(time.time() - q.newer_than)

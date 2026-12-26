@@ -1,8 +1,12 @@
-# AssetLoom 0.11.42
+# AssetLoom 0.11.43
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.43
+
+- **Find animations by how long they last.** Pick the category *Animation* and a *Length* filter appears beside it. Or type it: `length>10s`, `length<1m`.
 
 ## New in 0.11.42
 
@@ -1168,7 +1172,7 @@ Checked again on a real 238,000-item DAZ library:
 - **Automatic asset identification.** PBR texture sets are grouped into one material, whatever naming scheme they use (Poliigon, Poly Haven, ambientCG, Unreal-style `T_*`, Substance exports). AssetLoom also recognizes models (`.blend .fbx .obj .glb .gltf .usd* .abc .stl .ply .dae .3ds .x3d`), HDRIs (`.hdr .exr`), DAZ `.duf` content (it reads each file's real type: Figure, Wardrobe, Pose, Material Preset and so on) and Poser files.
 - **Smart preview detection.** It uses the author's own previews, DAZ `.duf.png`/`.tip.png` thumbnails and HDRI preview JPGs. When there is no preview, it generates a lit material swatch or a tonemapped HDRI image.
 - **Thumbnail generation.** *Tools > Pictures > Render thumbnails* starts background Blender and renders a studio shot of each model, a material sphere, or chrome and white balls lit by the HDRI. It uses EEVEE and falls back to Cycles.
-- **Fast local search** with **Pro Search** filters: `type:` `cat:` `ext:` `res:` `has:normal` `tag:` `author:` `in:` `coll:` `color:red` `size>50mb` `newer:7d` `is:fav` `"exact phrase"` `-exclude`. You can save any search to the sidebar. Click **?** next to the search box for the full syntax.
+- **Fast local search** with **Pro Search** filters: `type:` `cat:` `ext:` `res:` `has:normal` `tag:` `author:` `in:` `coll:` `color:red` `size>50mb` `length>10s` `newer:7d` `is:fav` `"exact phrase"` `-exclude`. You can save any search to the sidebar. Click **?** next to the search box for the full syntax.
 - **Filters** by asset type, DAZ category, file extension, folder, collection and favorites. You can sort by name, newest, size, type or recently used.
 - **Optimized network drive browsing.** Folders are listed in parallel (16 at a time on network drives), file sizes come from the directory listing rather than one request per file, and `.duf` metadata is cached locally. Thumbnails are built once and kept on your PC, so a NAS library browses as fast as a local one. Network libraries show a 🌐 icon.
 - **Cross-platform:** Windows, macOS and Linux (Python with Qt).

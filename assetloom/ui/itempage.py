@@ -20,7 +20,7 @@ def _wants_parts(win, q, f, subtype) -> bool:
     return bool(subtype or any(kinds.of_word(w) in kinds.STYLES for w in q.words) or f.get("whole") or f["picture_fix"] or f["collection_id"] or f["favorites"] or q.subtypes or q.smarts
                 or q.products or q.collections or q.favorite or q.like or q.picked or q.hidden or q.copies
                 or q.added_within is not None or q.used_within is not None or q.notes
-                or win.missing_combo.currentData())
+                or q.min_length is not None or q.max_length is not None or win.missing_combo.currentData())
 
 
 def arrange(win, rows, q, f, subtype):

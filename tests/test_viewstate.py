@@ -173,6 +173,8 @@ def test_saving_waits_for_a_program_that_has_the_file_open(home, monkeypatch):
     real, tries = os.replace, []
 
     def busy(a, b):
+        if b != config.SETTINGS_PATH:       # a thread of an earlier test
+            return real(a, b)
         tries.append(1)
         if len(tries) < 3:
             raise PermissionError(13, "in use")
