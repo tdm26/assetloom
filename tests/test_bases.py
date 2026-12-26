@@ -351,6 +351,24 @@ def test_colours_whose_surfaces_the_hair_lists_under_another_name(lib):
     assert _base(ix, "Root Odd") == [("ready", ["Bun Hair.duf"])]           # the only hair there
 
 
+def test_surfaces_with_the_name_of_the_body_part_in_front(lib):
+    ix, _res, root = lib
+    part = "People/Genesis 9/Anatomy/D/Real Ears"
+    _more(root, ix, {
+        part + "/Real Ears.duf": _loader("Ears", "Real Ears_1026", ["Skin"], "D", "Real Ears"),
+        part + "/Tail.duf": _loader("Tail", "Tail_1", ["Skin"], "D", "Real Ears"),
+        part + "/Mats/Pale.duf": _mat("Real Ears_Skin", FULL),
+        part + "/Mats/Dark.duf": {**_mat("Arms", FULL), "scene": {
+            "materials": [{"groups": ["Arms"]}, {"groups": ["Real Ears_Skin"]}]}},
+        part + "/Mats/Other.duf": _mat("Long Ears_Skin", FULL)})
+    assert _base(ix, "Pale") == _base(ix, "Dark") == [("ready", ["Real Ears.duf"])]
+    g = bases.plan(ix, rows(ix, "Pale", "Dark"))[0][0]
+    looks = bases.job_set(g, g.variations, True)["looks"]          # no copies of a part that is joined to the person
+    assert len(looks) == 1 and [x["root"] for x in looks[0]] == [True, True]
+    assert not bases.plan(ix, rows(ix, "Panties Red"))[0][0].variations[0].root
+    assert _base(ix, "Other") == [("unknown", [])]
+
+
 def test_makeup_goes_on_the_plain_figure(lib):
     ix, _res, root = lib
     body = {"asset_info": {"type": "character"}, "scene": {

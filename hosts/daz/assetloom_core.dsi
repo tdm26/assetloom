@@ -924,11 +924,11 @@ function alLoadSet(set) {
 				var whole = look[p].root && looks.length == 1 && person;
 				if (whole) { on = [person]; }
 				alSelectOnly(on);
-				var was = alLookOf(copies[c]);
+				var seen = whole ? copies[c].concat([person]) : copies[c], was = alLookOf(seen);
 				if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
 					opened = true;
 					if (!was.known) { known = false; }
-					else if (alLookOf(copies[c]).text != was.text) { changed = true; }
+					else if (alLookOf(seen).text != was.text) { changed = true; }
 				}
 				if (whole) { break; }
 			}
