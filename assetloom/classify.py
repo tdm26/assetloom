@@ -295,25 +295,29 @@ def daz_thumbnail(path: str) -> str | None:
 
 
 def daz_library_root(path: str, seen: dict | None = None) -> str | None:
-    """Walk up from a file to the folder that holds ``data`` or ``Runtime``. ``seen`` keeps what each folder
+    """The content folder a file is in: the one that holds ``data`` and ``Runtime``. Products unpacked one folder too
+    deep leave a second "Runtime" in "People" or "Props": DAZ Studio does not look there, so the outermost folder with
+    both counts, and the nearest with one of them only when there is no such folder. ``seen`` keeps what each folder
     holds, for asking about many files of the same folders."""
     seen = {} if seen is None else seen
-    d = os.path.dirname(path)
+    d, near, whole = os.path.dirname(path), None, None
     for _ in range(12):
         if d not in seen:
             try:
-                seen[d] = not {"data", "runtime"}.isdisjoint(n.lower() for n in os.listdir(d))
+                seen[d] = len({"data", "runtime"} & {n.lower() for n in os.listdir(d)})
             except OSError:
                 seen[d] = None
-        if seen[d] is None:
+        if seen[d] is None and near is None:
             return None
-        if seen[d]:
-            return d
+        if seen[d] == 2:
+            whole = d
+        if seen[d] and near is None:
+            near = d
         parent = os.path.dirname(d)
         if parent == d:
-            return None
+            break
         d = parent
-    return None
+    return whole or near
 
 
 def is_directx_normal(name: str) -> bool:

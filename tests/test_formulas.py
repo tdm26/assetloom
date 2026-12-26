@@ -111,6 +111,7 @@ def test_a_new_morph_is_repaired_and_said(tmp_path, monkeypatch):
 def test_clothing_says_which_figure_it_was_made_on(tmp_path):
     root = tmp_path / "lib"
     (root / "Runtime").mkdir(parents=True)
+    (root / "People/Runtime/Support").mkdir(parents=True)       # a product unpacked one folder too deep (TDM's library)
 
     def item(rel, base, name="Hood"):
         dsf = root / "data/V" / name / (name + ".dsf")

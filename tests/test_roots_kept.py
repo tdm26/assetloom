@@ -30,5 +30,18 @@ def test_each_folder_is_opened_once(tmp_path, monkeypatch):
     seen = {}
     for n in range(5):
         assert classify.daz_library_root(str(lib / "Props" / "X" / ("%d.duf" % n)), seen) == str(lib)
-    assert len(opened) == 3
+    assert len(opened) == len(set(opened)) and str(lib) in opened
     assert classify.daz_library_root(str(tmp_path / "none" / "x.duf"), seen) is None
+
+
+def test_a_runtime_in_the_wrong_folder_is_not_the_library(tmp_path):
+    # TDM's library has People/Runtime: new textures went there, where DAZ Studio does not look
+    lib = tmp_path / "My DAZ 3D Library"
+    for d in ("data", "Runtime", "People/Runtime/Support", "People/Genesis 9/Clothing", "Props/data", "Props/Runtime", "Props/X"):
+        (lib / d).mkdir(parents=True)
+    assert classify.daz_library_root(str(lib / "People/Genesis 9/Clothing/Top.duf")) == str(lib)
+    assert classify.daz_library_root(str(lib / "Props/X/cup.duf")) == str(lib)
+    (tmp_path / "Loose/People/A").mkdir(parents=True)
+    (tmp_path / "Loose/data").mkdir()
+    assert classify.daz_library_root(str(tmp_path / "Loose/People/A/a.duf")) == str(tmp_path / "Loose")
+    assert classify.daz_library_root(str(tmp_path / "none/x.duf")) is None
