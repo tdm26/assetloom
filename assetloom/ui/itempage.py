@@ -73,7 +73,7 @@ def _work_out(win) -> None:
 def note(win) -> str:
     n = getattr(win, "_parts_out", 0)
     return "" if not n else (
-        ' &nbsp; <span style="color:#777">+ {:,} styles and poses on the pages of their items '
+        '<span style="color:#777">+ {:,} styles and poses on the pages of their items '
         '(double-click an item) &nbsp;</span><a style="color:#d9822b" href="everything">Show everything</a>'.format(n))
 
 

@@ -112,9 +112,9 @@ def _links(win) -> list[str]:
 
 
 def note(win) -> str:
-    """Behind the number of items found."""
+    """Above the items that were found."""
     got = _links(win) if win.model.rowCount() else []
-    return "".join(' &nbsp; <span style="color:#e0b050">+ %s</span>' % x for x in got)
+    return " &nbsp; ".join('<span style="color:#e0b050">+ %s</span>' % x for x in got)
 
 
 def empty(win) -> str:

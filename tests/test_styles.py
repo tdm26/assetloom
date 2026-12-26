@@ -63,7 +63,7 @@ w._crumb_clicked("back")
 # main items only: what belongs to the dress is on its page, a pack without an item stays
 w.group_combo.setCurrentIndex(w.group_combo.findData("main"))
 wait(lambda: names() == ["Night Dress", "Shoes", "Silk"])
-assert "+ 4 styles" in w.crumbs.text(), w.crumbs.text()
+assert "+ 4 styles" in w.left_out.text(), w.left_out.text()
 sent = []
 w.send_rows = lambda rows, host: sent.append(stem(rows[0]))
 def double(name):

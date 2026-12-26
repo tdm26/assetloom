@@ -2333,6 +2333,15 @@ class MainWindow(QMainWindow):
         self.folder_search.textChanged.connect(lambda: self.search_timer.start(180))
         top.addWidget(self.folder_search)
         lay.addLayout(top)
+        self.left_out = QLabel()        # what the list does not show, on lines of its own: a narrow window cut it off
+        self.left_out.setTextFormat(Qt.RichText)
+        self.left_out.setWordWrap(True)
+        keep = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        keep.setHeightForWidth(True)
+        self.left_out.setSizePolicy(keep)
+        self.left_out.linkActivated.connect(self._crumb_clicked)
+        self.left_out.hide()
+        lay.addWidget(self.left_out)
         self.type_combo = QComboBox()
         for key, label in ((None, "Type: Any"), ("material", "Texture"), ("model", "Model"),
                            ("hdri", "HDRI"), ("image", "Image"), ("video", "Clip / video"), ("daz", "DAZ"),
@@ -4660,7 +4669,10 @@ class MainWindow(QMainWindow):
             parts.append("<span style='color:#e0b050'>Nothing is spelled that way. Showing "
                          "<b>%s</b></span>" % _h.escape(self._corrected))
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
-                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()) + lockout.note(self) + itempage.note(self))
+                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()))
+        notes = [x for x in (lockout.note(self), itempage.note(self)) if x]
+        self.left_out.setText(" &nbsp; ".join(notes))
+        self.left_out.setVisible(bool(notes))
 
     def _crumb_clicked(self, href: str):
         if lockout.clicked(self, href):
