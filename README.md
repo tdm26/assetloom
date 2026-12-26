@@ -1187,6 +1187,10 @@ Checked again on a real 238,000-item DAZ library:
 - **Move, resize and turn** a design right on the 3D item: drag it, drag a corner of its frame, or drag the round handle. The arrow keys move it a little; + and - change its size.
 - **Move or resize this logo** does the same for the maker's own logo: it becomes a design you can move, make smaller or bigger, or turn.
 - **Remove parts...** erases parts of a design or logo with a brush or a box, or by clicking on a color or a whole letter or shape. Everything can be brought back, also after saving.
+- It is all in the **Design** tab (*Design Studio*) on the left. Pick a piece of clothing there, or right-click one in the library. **Only my designs** lists what you saved before.
+- **Draw** opens a drawing board: brush, eraser, eight shapes, text and pictures, in any color. Every part can be moved, resized and turned, and you see the drawing on the clothing while you make it. **Edit drawing** opens it again later, also for a picture or text you added.
+- **Views:** *3D* all around, *2D* flat from the front, back, left, right or top, *2D + 3D* beside each other, and *All sides* at once. You can move designs in every view; in 2D they hold on to the middle of the item. *Close-up* goes near to a design, *Before* shows the item as it was, *Preview* hides the frames.
+- **As many designs as you like**, on the front, back, sides and sleeves. **Copy** puts one on the other side or all around the item. Undo and Redo (Ctrl+Z, Ctrl+Y) go back step by step.
 - The result is saved as a new style of the item in its *Custom Designs* folder. The maker's files are never changed. It is on the item's page and goes to DAZ Studio like any other style, together with the item. Open it again with *Design...* to go on with it.
 
 ### Online libraries

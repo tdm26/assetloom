@@ -2241,7 +2241,7 @@ class MainWindow(QMainWindow):
         self.page_actions = []
         for i, (label, icon) in enumerate((("Local", "library"),
                                            ("Online", "online"),
-                                           ("Create", "create"))):
+                                           ("Create", "create"), ("Design", "design"))):
             act = QAction(look.line_icon(icon), label, self, checkable=True)
             act.setChecked(i == 0)
             act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
@@ -2647,6 +2647,9 @@ class MainWindow(QMainWindow):
         QVBoxLayout(self.online_page).setContentsMargins(0, 0, 0, 0)
         self.stack.addWidget(self.online_page)
         self.stack.addWidget(self._build_create_page())   # 2 Create
+        from .studio import StudioPage
+        self.studio = StudioPage(self)                    # 3 Design
+        self.stack.addWidget(self.studio)
         self.setCentralWidget(self._with_restart_bar(self.stack))
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
@@ -2809,6 +2812,8 @@ class MainWindow(QMainWindow):
             self.online_win.show()
         if i == 2:
             self._fill_created()
+        if i == 3:
+            self.studio.entered()
         self.stack.setCurrentIndex(i)
         self.page_actions[i].setChecked(True)
 
@@ -5878,11 +5883,10 @@ class MainWindow(QMainWindow):
     def open_designer(self, row=None):
         """Takes a print off a piece of clothing and puts own designs on it."""
         row = row or self.current
-        if not can_design(row):
-            QMessageBox.information(self, APP_NAME, "Click a piece of clothing (or one of its materials) first, then choose "
-                                    "this again.")
-            return
-        open_designer(self, row)
+        if can_design(row) and self.studio.may_leave():
+            open_designer(self, row)
+        else:
+            self.show_page(3)                             # pick an item there
 
     def create_model(self):
         mats = self.index.search(types=["material"], limit=2000)
@@ -7013,6 +7017,8 @@ class MainWindow(QMainWindow):
                 return what
         if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
+        if self.studio.unsaved():
+            return "a design that is not saved yet"
         for x in QApplication.topLevelWidgets():
             if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
                     t.document().isModified() for t in x.findChildren(QPlainTextEdit))):      # something is typed in
@@ -7087,6 +7093,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
+        if not self.restart_wanted and not self.studio.may_leave():       # a restart has asked already
+            e.ignore()
+            return
+        self.studio.close_design()
         self._settings_saved = None
         self._keep_view()
         self.view_timer.stop()

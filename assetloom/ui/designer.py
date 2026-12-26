@@ -1,31 +1,44 @@
 """The window that takes a print off a piece of clothing and puts own designs on it (design.py does the work)."""
 from __future__ import annotations
 
+import copy
 import os
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
                            QShortcut, QTransform)
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFontComboBox,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import applog, bases, config, design, design_art, meshview
 from ..db import Index
-from . import viewer
+from . import draw, viewer
 from .dialogs import ColorButton, pil_to_pixmap
 from .tools import _Task
 
 DRAG, STILL = 768, 2048             # texture sizes shown while something moves, and when it rests
 SPOTS = (("Front, upper", "front upper"), ("Front, middle", "front middle"), ("Front, lower", "front lower"),
          ("Left chest", "left chest"), ("Right chest", "right chest"), ("Back, upper", "back upper"),
-         ("Back, middle", "back middle"))
+         ("Back, middle", "back middle"), ("Back, lower", "back lower"), ("Left side", "left side"), ("Right side", "right side"),
+         ("Left sleeve", "left sleeve"), ("Right sleeve", "right sleeve"))
+# the ways to look at the item, and the sides of it: the angle around it and from above
+MODES = (("3D", "3d", "The item from all around"), ("2D", "2d", "One side of the item, flat like a drawing"),
+         ("2D + 3D", "both", "Both beside each other"), ("All sides", "all", "Front, back, left and right at once"),
+         ("Draw", "draw", "Make your own design and see it on the clothing while you draw"),
+         ("Remove text", "text", "The texture: mark text or logos that should go"))
+SIDES = (("Front", 0.0, 0.0), ("Back", np.pi, 0.0), ("Left", np.pi / 2, 0.0), ("Right", -np.pi / 2, 0.0), ("Top", 0.0, 1.5))
+SWATCHES = ("#ffffff", "#111111", "#d8262c", "#f28c1e", "#f7d21e", "#2ea44f", "#1f8fd6", "#1f3a93", "#7b3fa0", "#e85fa2")
 TIP_3D = ("Drag a design to move it, a corner of its frame to make it smaller or bigger, the round handle to turn it. Arrow keys "
           "move it a little, + and - change its size. Drag beside the clothing (or with the right button) to turn the view. "
           "Wheel: zoom.")
+TIP_FLAT = ("Drag a design to move it, a corner of its frame to make it smaller or bigger, the round handle to turn it. It holds on to "
+            "the middle of the item. Drag beside a design with the right button to move the view. Wheel: zoom.")
+TIP_DRAW = ("Draw on the board, or add a shape, text or picture. With Select you move, size and turn what is on it; double-click a "
+            "text to change it. On the clothing beside it you can move the whole design.")
 TIP_2D = "Draw a box around the text or logo that should go. Wheel: zoom. Right button: move the picture. Del: take a box away."
 
 
@@ -195,12 +208,21 @@ class _Frame(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground)
 
     def paintEvent(self, _e):
-        got = self.view.handles()
-        if got is None:
-            return
-        corners, top, knob = got
+        v = self.view
+        got = None if v.plain else v.handles()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if v.title:
+            p.setPen(QColor(255, 255, 255, 150))
+            p.drawText(QPointF(10, 20), v.title)
+        line = None if v.plain else v.middle_line()
+        if line is not None:
+            p.setPen(QPen(QColor("#ffb14a") if v.snapped else QColor(255, 255, 255, 60), 1, Qt.DashLine))
+            p.drawLine(QPointF(line, 0), QPointF(line, self.height()))
+        if got is None:
+            p.end()
+            return
+        corners, top, knob = got
         for pen in (QPen(QColor(0, 0, 0, 130), 3), QPen(QColor("#ffb14a"), 1.4)):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
@@ -211,6 +233,15 @@ class _Frame(QWidget):
         for c in corners:
             p.drawRect(QRectF(c[0] - 5, c[1] - 5, 10, 10))
         p.drawEllipse(QPointF(*knob), 6, 6)
+        la = v.designs()[1]
+        text = "%.1f x %.1f cm" % (la.width, la.width * la.art.height / max(1, la.art.width))
+        box = QRectF(p.fontMetrics().boundingRect(text)).adjusted(-6, -3, 6, 3)
+        box.moveCenter(QPointF(float(corners[:, 0].mean()), float(min(self.height() - 14, corners[:, 1].max() + 18))))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 150))
+        p.drawRoundedRect(box, 4, 4)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(box, Qt.AlignCenter, text)
         p.end()
 
 
@@ -222,9 +253,10 @@ class ItemView(viewer.GLView):
     remove = Signal()
     settled = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, flat=False):
         super().__init__(parent)
         self.mesh, self.grid, self.holds = None, False, ""
+        self.flat, self.title, self.plain, self.snapped = flat, "", False, False
         self.waiting = None
         self.designs = lambda: ([], None)       # all designs, and the one that is chosen
         self.setFocusPolicy(Qt.StrongFocus)
@@ -246,12 +278,79 @@ class ItemView(viewer.GLView):
         q = q[:, :2] / np.maximum(q[:, 3:], 1e-6)
         return np.stack([(q[:, 0] + 1) / 2 * self.width(), (1 - q[:, 1]) / 2 * self.height()], 1)
 
+    # ------------------------------------------------------------ where it is seen from
+    def _matrices(self):
+        """A flat view shows sizes as they are, wherever they are on the item."""
+        proj, view, eye = super()._matrices()
+        if self.flat:
+            half, far = self.half_height(), self.dist + self.radius * 6
+            proj = np.eye(4, dtype=np.float32)
+            proj[0, 0], proj[1, 1] = self.height() / max(1, self.width()) / half, 1 / half
+            proj[2, 2], proj[2, 3] = -2 / (2 * far), 0          # also what lies behind the eye
+        return proj, view, eye
+
+    def half_height(self) -> float:
+        return float(self.dist * np.tan(np.radians(20)))
+
+    def look_from(self, name: str) -> None:
+        """One of SIDES, with all of the item in view."""
+        self.yaw, self.pitch = next((y, p) for n, y, p in SIDES if n == name)
+        self.side = name
+        if self.flat:
+            self.title = {"Left": "Left (of the wearer)", "Right": "Right (of the wearer)"}.get(name, name)
+        self.whole()
+
+    def whole(self) -> None:
+        if self.mesh is None:
+            return
+        lo, hi = self.mesh.box()
+        self.target = ((lo + hi) / 2).astype(np.float32)
+        wide = max(hi[0] - lo[0], hi[2] - lo[2]) / 2
+        self.dist = float(max(self.radius * 2.3, wide * 1.1 / np.tan(np.radians(20)) * self.height() / max(1, self.width()) + wide / 2))
+        if self.flat:
+            _proj, view, _eye = self._matrices()
+            q = np.abs((np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) - self.target)
+                       @ view[:3, :3].T.astype(float)).max(0)
+            self.dist = float(max(q[1], q[0] * self.height() / max(1, self.width())) * 1.08 / np.tan(np.radians(20)))
+        self.update()
+
+    def close_up(self, la) -> None:
+        """Looks at one design from near by."""
+        self.target = np.asarray(la.at, np.float32)
+        big = max(la.width, la.width * la.art.height / max(1, la.art.width))
+        self.dist = float(max(4.0, big) * 1.9)
+        if self.flat:                       # the side the design is on
+            self.look_side(la.facing)
+        else:
+            self.face(la.facing)
+        self.update()
+
+    def look_side(self, facing) -> None:
+        f = np.asarray(facing)
+        name = ("Left" if f[0] > 0 else "Right") if abs(f[0]) > abs(f[2]) else "Front" if f[2] > 0 else "Back"
+        near = self.target, self.dist
+        self.look_from(name)
+        self.target, self.dist = near
+
+    def away(self, facing, at) -> bool:
+        """Whether a place on the item looks away from here."""
+        _proj, view, eye = self._matrices()
+        to_eye = view[2, :3] if self.flat else eye - np.asarray(at)
+        return bool(to_eye @ np.asarray(facing) <= .3 * np.linalg.norm(to_eye))    # nor from the edge
+
+    def middle_line(self):
+        """Where the middle of the item is, in the flat view of its front or back."""
+        if not self.flat or self.mesh is None or abs(np.sin(self.yaw)) > .01 or self.mesh.flat:
+            return None
+        lo, hi = self.mesh.box()
+        return float(self.on_screen([(lo + hi) / 2])[0][0])
+
     def handles(self):
         """(the corners of the chosen design, the middle of its top, the handle to turn it) in the window, or None"""
         la = self.designs()[1]
         if la is None or self.mesh is None:
             return None
-        if (self._matrices()[2] - np.asarray(la.at)) @ np.asarray(la.facing) <= 0:
+        if self.away(la.facing, la.at):
             return None                         # it is on the other side
         q = self.on_screen(la.corners())
         out = q[4] - q[[2, 3]].mean(0)
@@ -274,6 +373,8 @@ class ItemView(viewer.GLView):
         self.set_content(parts)
         self.yaw, self.pitch = 0.0, .08
         self.dist = self.radius * 2.3
+        if self.flat:
+            self.look_from(getattr(self, "side", "Front"))
 
     def show_pictures(self, pictures) -> None:
         self.waiting = pictures
@@ -302,7 +403,10 @@ class ItemView(viewer.GLView):
             return None
         proj, view, eye = self._matrices()
         x, y = 2 * pos.x() / max(1, self.width()) - 1, 1 - 2 * pos.y() / max(1, self.height())
-        d = np.linalg.inv((proj @ view).astype(float)) @ np.array([x, y, 1, 1.0])
+        back = np.linalg.inv((proj @ view).astype(float))
+        d = back @ np.array([x, y, 1, 1.0])
+        if self.flat:
+            eye = (back @ np.array([x, y, -1, 1.0]))[:3]
         d = d[:3] / d[3] - eye
         return meshview.hit(self.mesh, eye, d / np.linalg.norm(d))
 
@@ -343,6 +447,10 @@ class ItemView(viewer.GLView):
         return float(np.degrees(np.arctan2(self.mid[1] - pos[1], pos[0] - self.mid[0])))
 
     def _move_to(self, pos) -> None:
+        line = self.middle_line()
+        self.snapped = self.holds == "move" and line is not None and abs(pos[0] - line) < 6
+        if self.snapped:                                # it stays on the middle of the shirt
+            pos = np.array([line, pos[1]])
         got = self.under(QPointF(*pos))
         if got:
             self.placed.emit(got[0], got[1])
@@ -359,12 +467,18 @@ class ItemView(viewer.GLView):
             a = (self.start + self._angle(pos) + 180) % 360 - 180
             straight = round(a / 90) * 90
             self.turned.emit(float(straight if abs(a - straight) < 3 else a))
+        elif self.flat and e.buttons():                 # a flat view is moved, not turned
+            p = e.position().toPoint()
+            d, self.last = p - self.last, p
+            view, k = self._matrices()[1], 2 * self.half_height() / max(1, self.height())
+            self.target = self.target - (view[0, :3] * d.x() - view[1, :3] * d.y()) * np.float32(k)
+            self.update()
         else:
             super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, _e):
         if self.holds:
-            self.holds = ""
+            self.holds, self.snapped = "", False
             self.settled.emit()
 
     def keyPressEvent(self, e):
@@ -692,7 +806,9 @@ class GalleryDialog(QDialog):
 
 # ------------------------------------------------------------------ the window
 class DesignerDialog(QDialog):
-    """``open_it``: () -> design.Work, called beside the window. ``styles``: () -> [(name, file)] to start from."""
+    """The Design Studio for one item. It is shown in the Design tab of the main window (studio.py).
+
+    ``open_it``: () -> design.Work, called beside the window. ``styles``: () -> [(name, file)] to start from."""
     saved = Signal(str, bool)       # the new style, and whether to send it to DAZ Studio
 
     def __init__(self, title: str, open_it, styles, settings: dict, parent=None):
@@ -703,8 +819,12 @@ class DesignerDialog(QDialog):
         self.settings, self.work, self.title = settings, None, title
         self.busy, self.again, self.closed = False, False, False
         self._bases: dict = {}
+        self._below = None
         self._tasks: list = []
         self._quiet = False
+        self.mode, self.flats, self._was_wide = "", [], 0
+        self.past, self.next, self._now = [], [], []        # what the designs were like, to go back to
+        self._drawing, self._put, self._anchor = None, None, None
         self._build()
         self._lock("Reading the item\u2026")
 
@@ -717,10 +837,56 @@ class DesignerDialog(QDialog):
     def _build(self):
         lay = QHBoxLayout(self)
         left = QVBoxLayout()
-        self.tabs = QTabWidget()
-        two, three = QWidget(), QWidget()
-        self.sheet_view, self.item_view = SheetView(), ItemView()
-        v = QVBoxLayout(two)
+        bar = QHBoxLayout()
+        bar.setSpacing(3)
+        self.mode_btns = QButtonGroup(self)
+        for i, (name, _key, tip) in enumerate(MODES):
+            b = QPushButton(name, checkable=True)
+            b.setToolTip(tip)
+            self.mode_btns.addButton(b, i)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        self.undo_btn, self.redo_btn = QPushButton("Undo"), QPushButton("Redo")
+        self.undo_btn.setToolTip("Ctrl+Z")
+        self.redo_btn.setToolTip("Ctrl+Y")
+        bar.addWidget(self.undo_btn)
+        bar.addWidget(self.redo_btn)
+        left.addLayout(bar)
+        self.view_bar = QWidget()
+        bar = QHBoxLayout(self.view_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(3)
+        self.side_btns = []
+        for name, _y, _p in SIDES:
+            b = QPushButton(name)
+            b.setToolTip("Look at the item from here. Left and right are those of the person who wears it."
+                         if name in ("Left", "Right") else "Look at the item from here")
+            b.clicked.connect(lambda _c=False, n=name: self.look_from(n))
+            self.side_btns.append(b)
+            bar.addWidget(b)
+        bar.addSpacing(10)
+        self.near_btn, self.whole_btn = QPushButton("Close-up"), QPushButton("Whole item")
+        self.near_btn.setToolTip("Goes near to the chosen design")
+        self.spin_btn = QPushButton("Spin", checkable=True)
+        self.spin_btn.setToolTip("Turns the item slowly around")
+        self.compare_btn = QPushButton("Before")
+        self.compare_btn.setToolTip("Hold it down to see the item as it was")
+        self.plain_btn = QPushButton("Preview", checkable=True)
+        self.plain_btn.setToolTip("Hides the frame and the lines: the item as it will be sent")
+        for b in (self.near_btn, self.whole_btn, self.spin_btn, self.compare_btn, self.plain_btn):
+            bar.addWidget(b)
+        bar.addStretch(1)
+        left.addWidget(self.view_bar)
+        for b in self.mode_btns.buttons() + [self.undo_btn, self.redo_btn] + self.view_bar.findChildren(QPushButton) + [
+                self.near_btn, self.whole_btn, self.spin_btn, self.compare_btn, self.plain_btn] + self.side_btns:       # they fit beside each other in a small window
+            n = b.fontMetrics().horizontalAdvance(b.text()) + 8
+            b.setStyleSheet("QPushButton{padding:4px 3px; min-width:%dpx; max-width:%dpx}" % (n, n))
+
+        self.split = QSplitter()
+        self.sheet_page, self.sheet_view, self.item_view = QWidget(), SheetView(), ItemView()
+        self.board = draw.Board()
+        v = QVBoxLayout(self.sheet_page)
+        v.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
         self.sheet_box = QComboBox()
         self.sheet_box.setToolTip("The textures of this item")
@@ -729,13 +895,17 @@ class DesignerDialog(QDialog):
         top.addWidget(self.before)
         v.addLayout(top)
         v.addWidget(self.sheet_view, 1)
-        v.addWidget(self._note(TIP_2D))
-        v = QVBoxLayout(three)
-        v.addWidget(self.item_view, 1)
-        v.addWidget(self._note(TIP_3D))
-        self.tabs.addTab(three, "On the clothing (3D)")
-        self.tabs.addTab(two, "Texture (mark text to remove)")
-        left.addWidget(self.tabs, 1)
+        self.flat_page = QWidget()
+        self.flat_grid = QGridLayout(self.flat_page)
+        self.flat_grid.setContentsMargins(0, 0, 0, 0)
+        self.flat_grid.setSpacing(3)
+        for w in (self.sheet_page, self.board, self.flat_page, self.item_view):
+            self.split.addWidget(w)
+            self.split.setCollapsible(self.split.count() - 1, False)
+            self.split.setStretchFactor(self.split.count() - 1, 1)
+        left.addWidget(self.split, 1)
+        self.tip = self._note("")
+        left.addWidget(self.tip)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         left.addWidget(self.status)
@@ -789,12 +959,15 @@ class DesignerDialog(QDialog):
         box = QGroupBox("2. Designs on the item")
         g = QVBoxLayout(box)
         row = QHBoxLayout()
+        self.draw_btn = QPushButton("Draw your own design")
+        g.addWidget(self.draw_btn)
         self.pic_btn, self.text_btn, self.example_btn = QPushButton("Picture..."), QPushButton("Text..."), QPushButton("Examples...")
         for b in (self.pic_btn, self.text_btn, self.example_btn):
             row.addWidget(b)
         g.addLayout(row)
         self.layer_list = QListWidget()
-        self.layer_list.setFixedHeight(74)
+        self.layer_list.setFixedHeight(104)
+        self.layer_list.setIconSize(QSize(28, 28))
         g.addWidget(self.layer_list)
         self.layer_box = QWidget()
         f = QFormLayout(self.layer_box)
@@ -816,6 +989,16 @@ class DesignerDialog(QDialog):
         self.erase_btn.setToolTip("Erase parts of this design: with a brush, a box, or by clicking on a color or shape")
         self.less_btn, self.more_btn = QPushButton("Smaller"), QPushButton("Bigger")
         self.up_btn = QPushButton("On top")
+        self.copy_btn = QPushButton("Copy")
+        self.copy_btn.setToolTip("The same design once more: here, on the other side, or all around the item")
+        m = QMenu(self.copy_btn)
+        for name, turns in (("Beside this one", (None,)), ("On the other side", (180,)), ("On the wearer's left", (90,)),
+                            ("On the wearer's right", (-90,)), ("All around, 4 in all", (90, 180, -90)),
+                            ("All around, 6 in all", (60, 120, 180, -120, -60))):
+            m.addAction(name, lambda t=turns: self.copy_layer(t))
+        self.copy_btn.setMenu(m)
+        self.board_btn = QPushButton("Edit drawing")
+        self.board_btn.setToolTip("Opens this design on the drawing board: draw on it, or change what is on it")
         self.layer_del = QPushButton("Delete")
         size = QHBoxLayout()
         size.addWidget(self.width_box)
@@ -831,7 +1014,8 @@ class DesignerDialog(QDialog):
         f.addRow("Fabric", self.weave)
         g.addWidget(self.layer_box)
         grid = QGridLayout()
-        for i, b in enumerate((self.erase_btn, self.up_btn, self.layer_del, self.mirror, self.edit_text, self.ground)):
+        for i, b in enumerate((self.copy_btn, self.up_btn, self.layer_del, self.board_btn, self.erase_btn, self.mirror,
+                               self.edit_text, self.ground)):
             grid.addWidget(b, i // 3, i % 3)
         f.addRow(grid)
         self.solid = QCheckBox("Close lace and mesh under the design", checked=True)
@@ -859,14 +1043,18 @@ class DesignerDialog(QDialog):
         area.setWidget(side)
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        area.setFixedWidth(400)
+        area.setFixedWidth(350)
         area.setFrameShape(QScrollArea.NoFrame)
-        lay.addWidget(area)
+        self.panels = QStackedWidget()
+        self.panels.addWidget(area)
+        self.panels.addWidget(self._draw_panel())
+        self.panels.setFixedWidth(350)
+        lay.addWidget(self.panels)
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
 
         self.quick = QTimer(self, singleShot=True, interval=15, timeout=lambda: self._show(DRAG))
-        self.slow = QTimer(self, singleShot=True, interval=250, timeout=lambda: self._show(STILL))
+        self.slow = QTimer(self, singleShot=True, interval=250, timeout=self._rest)
         self.clean_timer = QTimer(self, singleShot=True, interval=300, timeout=self._clean)
         self.sheet_view.boxed.connect(self._boxed)
         self.sheet_view.picked.connect(self.clean_list.setCurrentRow)
@@ -874,22 +1062,27 @@ class DesignerDialog(QDialog):
         self.sheet_box.currentIndexChanged.connect(lambda _i: self._show_sheet())
         self.before.toggled.connect(lambda _c: self._show_sheet())
         self.find_btn.clicked.connect(lambda: self.find_prints())
-        self.mark_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
+        self.mark_btn.clicked.connect(lambda: self.set_mode("text"))
         self.clean_list.currentRowChanged.connect(self._clean_chosen)
         self.strength.valueChanged.connect(self._clean_changed)
         self.whole.toggled.connect(self._clean_changed)
         self.clean_del.clicked.connect(lambda: self._drop_clean())
-        self.item_view.designs = lambda: (self.work.layers if self.work and not self.busy else [], self._layer())
-        self.item_view.picked.connect(self.layer_list.setCurrentRow)
-        self.item_view.turned.connect(self.angle.setValue)
-        self.item_view.remove.connect(self._drop_layer)
+        self._listen(self.item_view)
+        self.mode_btns.idClicked.connect(lambda i: self._mode_clicked(MODES[i][1]))
+        self.undo_btn.clicked.connect(lambda: self.undo())
+        self.redo_btn.clicked.connect(lambda: self.redo())
+        self.near_btn.clicked.connect(lambda: self._layer() and [v.close_up(self._layer()) for v in self._views()])
+        self.whole_btn.clicked.connect(lambda: [v.whole() for v in self._views()])
+        self.spin_btn.toggled.connect(self.item_view.toggle_auto)
+        self.compare_btn.pressed.connect(self._show_before)
+        self.compare_btn.released.connect(lambda: self._show(STILL))
+        self.plain_btn.toggled.connect(self._plain)
+        self.draw_btn.clicked.connect(lambda: self.draw_new())
+        self.board_btn.clicked.connect(lambda: self.draw_edit(self._layer()))
         self.less_btn.clicked.connect(lambda: self.width_box.setValue(self.width_box.value() / 1.1))
         self.more_btn.clicked.connect(lambda: self.width_box.setValue(self.width_box.value() * 1.1))
         self.erase_btn.clicked.connect(lambda: self.erase_parts())
         self.lift_btn.clicked.connect(lambda: self.lift_logo())
-        self.item_view.placed.connect(self._placed)
-        self.item_view.sized.connect(lambda k: self.width_box.setValue(self.width_box.value() * k))
-        self.item_view.settled.connect(self.slow.start)
         self.pic_btn.clicked.connect(lambda: self.pick_picture())
         self.text_btn.clicked.connect(lambda: self.pick_text())
         self.example_btn.clicked.connect(lambda: self.pick_example())
@@ -909,6 +1102,101 @@ class DesignerDialog(QDialog):
         self.send_btn.clicked.connect(lambda: self.save(True))
         QShortcut(QKeySequence(Qt.Key_Delete), self.layer_list, lambda: self._drop_layer(), context=Qt.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key_Delete), self.clean_list, lambda: self._drop_clean(), context=Qt.WidgetShortcut)
+        self.set_mode("3d")
+
+    def _listen(self, v: ItemView) -> None:
+        v.designs = lambda: (self.work.layers if self.work and not self.busy else [], self._layer())
+        v.picked.connect(self.layer_list.setCurrentRow)
+        v.turned.connect(self.angle.setValue)
+        v.remove.connect(self._drop_layer)
+        v.placed.connect(self._placed)
+        v.sized.connect(lambda k: self.width_box.setValue(self.width_box.value() * k))
+        v.settled.connect(self.slow.start)
+
+    def _draw_panel(self) -> QWidget:
+        b, side = self.board, QWidget()
+        s = QVBoxLayout(side)
+        box = QGroupBox("Draw")
+        g = QVBoxLayout(box)
+        row = QHBoxLayout()
+        self.tool_btns = QButtonGroup(self)
+        for i, (name, key) in enumerate((("Brush", "brush"), ("Eraser", "erase"), ("Shape", "shape"), ("Select", "select"))):
+            t = QPushButton(name, checkable=True, checked=i == 0)
+            t.setProperty("tool", key)
+            t.setStyleSheet("QPushButton{padding:4px 3px; min-width:30px}")
+            self.tool_btns.addButton(t, i)
+            row.addWidget(t)
+        g.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(3)
+        for c in SWATCHES:
+            t = QPushButton()
+            t.setFixedSize(26, 24)
+            t.setStyleSheet("background:%s; border:1px solid #555" % c)
+            t.setToolTip(c)
+            t.clicked.connect(lambda _c=False, c=c: (self.ink.set_color(c), self._inked()))
+            row.addWidget(t)
+        row.addStretch(1)
+        g.addLayout(row)
+        f = QFormLayout()
+        self.ink, self.edge_ink = ColorButton(b.color), ColorButton(b.line_color)
+        self.pen_size = QSlider(Qt.Horizontal, minimum=2, maximum=200, value=b.size)
+        self.shape_box = QComboBox()
+        self.shape_box.addItems(draw.SHAPES)
+        self.shape_box.setCurrentText(b.shape)
+        self.filled = QCheckBox("Filled", checked=True)
+        self.edge = QSlider(Qt.Horizontal, minimum=0, maximum=60, value=0)
+        f.addRow("Color", self.ink)
+        f.addRow("Brush size", self.pen_size)
+        row = QHBoxLayout()
+        row.addWidget(self.shape_box, 1)
+        row.addWidget(self.filled)
+        f.addRow("Shape", row)
+        row = QHBoxLayout()
+        row.addWidget(self.edge, 1)
+        row.addWidget(self.edge_ink)
+        f.addRow("Outline", row)
+        g.addLayout(f)
+        s.addWidget(box)
+        box = QGroupBox("Add to the drawing")
+        row = QHBoxLayout(box)
+        for name, fn in (("Text...", lambda: self._board_text()), ("Picture...", lambda: self._board_picture()),
+                         ("Examples...", lambda: self._board_example())):
+            t = QPushButton(name)
+            t.setStyleSheet("QPushButton{padding:4px 3px; min-width:30px}")
+            t.clicked.connect(lambda _c=False, fn=fn: fn())
+            row.addWidget(t)
+        s.addWidget(box)
+        self.object_box = QGroupBox("The chosen part")
+        grid = QGridLayout(self.object_box)
+        for i, (name, fn) in enumerate((("Copy", b.double), ("To the front", lambda: b.shift(1)), ("To the back", lambda: b.shift(-1)),
+                                        ("Delete", b.remove))):
+            t = QPushButton(name)
+            t.clicked.connect(lambda _c=False, fn=fn: fn())
+            grid.addWidget(t, i // 2, i % 2)
+        s.addWidget(self.object_box)
+        row = QHBoxLayout()
+        for name, fn in (("Clear all", b.clear), ("New design", self.draw_new)):
+            t = QPushButton(name)
+            t.clicked.connect(lambda _c=False, fn=fn: fn())
+            row.addWidget(t)
+        s.addLayout(row)
+        self.draw_done = QPushButton("Done")
+        self.draw_done.clicked.connect(lambda: self.set_mode("3d"))
+        s.addWidget(self.draw_done)
+        s.addStretch(1)
+        self.tool_btns.idClicked.connect(lambda _i: self._tool(self.tool_btns.checkedButton().property("tool")))
+        self.ink.changed.connect(self._inked)
+        self.edge_ink.changed.connect(self._inked)
+        self.pen_size.valueChanged.connect(lambda n: (setattr(b, "size", n), b.update()))
+        self.edge.valueChanged.connect(lambda _n: self._inked())
+        self.filled.toggled.connect(lambda _c: self._inked())
+        self.shape_box.activated.connect(lambda _i: (setattr(b, "shape", self.shape_box.currentText()), self._tool("shape")))
+        b.edited.connect(self._board_edited)
+        b.picked.connect(self._board_picked)
+        b.wants_text.connect(self._board_text)
+        self._board_picked()
+        return side
 
     @staticmethod
     def _note(text):
@@ -932,13 +1220,13 @@ class DesignerDialog(QDialog):
     def _lock(self, text: str) -> None:
         self.busy = True
         self.side.setEnabled(False)
-        self.sheet_view.setEnabled(False)
-        self.item_view.setEnabled(False)
+        for w in (self.sheet_view, self.board, self.item_view, self.flat_page):
+            w.setEnabled(False)
         self.status.setText(text)
 
     def _free(self, text: str = "") -> None:
         self.busy = False
-        for w in (self.side, self.sheet_view, self.item_view):
+        for w in (self.side, self.sheet_view, self.board, self.item_view, self.flat_page):
             w.setEnabled(True)
         self.status.setText(text or " ".join(self.work.notes() if self.work else []))
 
@@ -956,11 +1244,179 @@ class DesignerDialog(QDialog):
         self.closed = True
         super().done(code)
 
+    def unsaved(self) -> bool:
+        return bool(not self.closed and self.work and (self.work.layers or self.work.cleans) and not getattr(self, "_kept", True))
+
     def reject(self):
-        if self.work and (self.work.layers or self.work.cleans) and not getattr(self, "_kept", True) and QMessageBox.question(
-                self, "Text and designs", "Close without saving this design?") != QMessageBox.Yes:
+        if self.unsaved() and QMessageBox.question(self, "Design Studio", "Close without saving this design?") != QMessageBox.Yes:
             return
         super().reject()
+
+    # -------------------------------------------------------------- keys
+    def event(self, e):
+        # the main window has its own Undo: here the keys belong to the design
+        if e.type() == QEvent.ShortcutOverride and (e.matches(QKeySequence.Undo) or e.matches(QKeySequence.Redo) or _redo(e)):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        if e.matches(QKeySequence.Redo) or _redo(e):
+            self.redo()
+        elif e.matches(QKeySequence.Undo):
+            self.undo()
+        elif e.key() != Qt.Key_Escape:                  # Escape would close it
+            super().keyPressEvent(e)
+
+    # -------------------------------------------------------------- the views
+    def _mode_clicked(self, key: str) -> None:
+        if key == "draw":
+            la = self._layer()
+            self.draw_edit(la) if la is not None and la.source.get("drawing") else self.draw_new()
+        else:
+            self.set_mode(key)
+
+    def set_mode(self, key: str) -> None:
+        self.mode = key
+        self.mode_btns.button([k for _n, k, _t in MODES].index(key)).setChecked(True)
+        n = {"2d": 1, "both": 1, "all": 4}.get(key, 0)
+        while len(self.flats) < n:                          # made when they are first asked for
+            i = len(self.flats)
+            v = ItemView(flat=True)
+            v.side, v.plain = SIDES[i][0], self.plain_btn.isChecked()
+            v.setMinimumSize(120, 120)
+            self._listen(v)
+            self.flats.append(v)
+            self.flat_grid.addWidget(v, i // 2, i % 2)
+            if self.work is not None:
+                v.show_mesh(self.work.mesh, [self.work.triangles(s) for s in self.work.sheets])
+        for i, v in enumerate(self.flats):
+            v.setVisible(i < n)
+        for i in (0, 1):
+            self.flat_grid.setColumnStretch(i, int(n > i))
+            self.flat_grid.setRowStretch(i, int(n > i * 2))
+        self.sheet_page.setVisible(key == "text")
+        self.board.setVisible(key == "draw")
+        self.flat_page.setVisible(n > 0)
+        self.item_view.setVisible(key in ("3d", "both", "draw"))
+        shown = sum(not self.split.widget(i).isHidden() for i in range(self.split.count()))
+        self.split.setSizes([1000 // shown] * self.split.count())
+        self.view_bar.setVisible(key != "text")
+        for b in self.side_btns:
+            b.setVisible(key != "all")
+        self.spin_btn.setVisible(key in ("3d", "both", "draw"))
+        if self.spin_btn.isHidden():
+            self.spin_btn.setChecked(False)
+        self.panels.setCurrentIndex(int(key == "draw"))
+        self.tip.setText({"text": TIP_2D, "draw": TIP_DRAW}.get(key, TIP_3D if key in ("3d", "both") else TIP_FLAT))
+        if key == "all":
+            for v, (name, _y, _p) in zip(self.flats, SIDES):
+                v.side = name
+        QTimer.singleShot(0, self, self._fit_flats)
+        self._history_buttons()
+        if self.work is not None and not self.busy:
+            self._show(STILL)
+            if key == "text":
+                self._show_sheet()
+
+    def _fit_flats(self) -> None:
+        """Once the views have their size."""
+        for v in self.flats:
+            if v.isVisible() and v.mesh is not None:
+                v.look_from(v.side)
+        if self.item_view.isVisible() and self.item_view.width() != self._was_wide:       # narrower: all of it is still seen
+            self._was_wide = self.item_view.width()
+            self.item_view.whole()
+
+    def _views(self) -> list:
+        return [v for v in [self.item_view] + self.flats if not v.isHidden() and not v.parentWidget().isHidden()]
+
+    def look_from(self, name: str) -> None:
+        for v in self._views():
+            v.look_from(name)
+
+    def _look_at(self, facing) -> None:
+        """Turns the views to the side a design is on."""
+        self.item_view.face(facing)
+        if self.flats and self.mode in ("2d", "both"):
+            v = self.flats[0]
+            v.look_side(facing)
+            v.whole()
+
+    def _to_designs(self) -> None:
+        """Back from the texture or the board to a view of the item."""
+        if self.mode in ("text", "draw"):
+            self.set_mode("3d")
+
+    def _plain(self, on: bool) -> None:
+        for v in [self.item_view] + self.flats:
+            v.plain = on
+            v.update()
+
+    def _show_before(self) -> None:
+        if self.busy or self.work is None:
+            return
+        if not self._before:
+            was = copy.copy(self.work)
+            was.cleans, was._cleaned = [], {}
+            self._before = [was.base_picture(s, DRAG * 2) for s in was.sheets]
+        for v in self._views():
+            v.show_pictures(self._before)
+
+    # -------------------------------------------------------------- going back
+    def _rest(self) -> None:
+        """Nothing moves any more: the sharp picture, and one step to go back to."""
+        self._show(STILL)
+        self._step()
+
+    def _look_of(self):
+        return [copy.copy(la) for la in self.work.layers]
+
+    def _step(self) -> None:
+        if self.work is None or self.busy:
+            return
+        now = self._look_of()
+        if now != self._now:
+            self.past = self.past[-80:] + [self._now]
+            self.next, self._now = [], now
+        self._history_buttons()
+
+    def _fresh_history(self) -> None:
+        """After a print was taken off or put back: the steps before belong to another look."""
+        self.past, self.next, self._now = [], [], self._look_of()
+        self._history_buttons()
+
+    def _history_buttons(self) -> None:
+        a, b = (self.board.done, self.board.undone) if self.mode == "draw" else (self.past, self.next)
+        self.undo_btn.setEnabled(bool(a))
+        self.redo_btn.setEnabled(bool(b))
+
+    def _go(self, a: list, b: list) -> None:
+        if a and not self.busy:
+            b.append(self._now)
+            self._now = a.pop()
+            self.work.layers = [copy.copy(la) for la in self._now]
+            self._kept = False
+            self._fill_lists(self.clean_list.currentRow(), max(0, self.layer_list.currentRow()))
+            self._show(STILL)
+            self._history_buttons()
+
+    def undo(self) -> None:
+        if self.busy or self.work is None:
+            return
+        if self.mode == "draw":
+            self.board.undo()
+            self._history_buttons()
+            return
+        self._step()                    # what was not at rest yet is a step too
+        self._go(self.past, self.next)
+
+    def redo(self) -> None:
+        if self.mode == "draw":
+            self.board.redo()
+            self._history_buttons()
+        elif self.work is not None:
+            self._go(self.next, self.past)
 
     # -------------------------------------------------------------- the item
     def _opened(self, res):
@@ -993,11 +1449,15 @@ class DesignerDialog(QDialog):
 
     def _new_shape(self):
         self._new_sheets()
-        self.item_view.show_mesh(self.work.mesh, [self.work.triangles(s) for s in self.work.sheets])
+        if self.mode == "draw":                 # the board belongs to a design on the item before
+            self.set_mode("3d")
+        for v in [self.item_view] + self.flats:
+            v.show_mesh(self.work.mesh, [self.work.triangles(s) for s in self.work.sheets])
         self._fill_lists()
         self._clean()
 
     def _new_sheets(self):
+        self._before, self._below = [], None
         self._bases.clear()
         self._quiet = True
         self.sheet_box.clear()
@@ -1041,6 +1501,18 @@ class DesignerDialog(QDialog):
             self._bases[key] = self.work.base_picture(sheet, size)
         return self._bases[key]
 
+    def _pictures(self, size: int) -> list:
+        """The textures with the designs. While one is moved, those below it are printed only once."""
+        i = self.layer_list.currentRow()
+        if size != DRAG or i < 1:
+            return [self.work.picture_with(s, size, self._base(s, size))[0] for s in self.work.sheets]
+        low, high = copy.copy(self.work), copy.copy(self.work)
+        low.layers, high.layers = self.work.layers[:i], self.work.layers[i:]
+        if self._below is None or self._below[0] != low.layers or self._below[1] is not self._bases:
+            self._below = ([copy.copy(la) for la in low.layers], self._bases,
+                           [low.picture_with(s, size, self._base(s, size))[0] for s in self.work.sheets])
+        return [high.picture_with(s, size, self._base(s, size), b)[0] for s, b in zip(self.work.sheets, self._below[2])]
+
     def _show(self, size: int) -> None:
         if self.busy or self.work is None:
             return
@@ -1048,8 +1520,12 @@ class DesignerDialog(QDialog):
             self.slow.start()
         # a sheet a tiny part of the item uses needs no large picture
         size = size if len(self.work.sheets) < 5 else min(size, 1024)
-        self.item_view.show_pictures([self.work.picture_with(s, size, self._base(s, size))[0] for s in self.work.sheets])
-        if size != DRAG and self.tabs.currentIndex() == 1:
+        views = self._views()
+        if views:
+            pictures = self._pictures(size)
+            for v in views:
+                v.show_pictures(pictures)
+        if size != DRAG and self.mode == "text":
             self._show_sheet()
 
     def _sheet(self):
@@ -1089,9 +1565,12 @@ class DesignerDialog(QDialog):
         self.layer_list.clear()
         for la in self.work.layers:
             s = la.source
-            self.layer_list.addItem('"%s"' % " ".join(s["text"].split())[:40] if s.get("text") else
-                                    s.get("example") or os.path.basename(s.get("file") or "")
-                                    or (s.get("lifted") and "Logo from %s" % s["lifted"]) or "Design")
+            name = ('"%s"' % " ".join(s["text"].split())[:40] if s.get("text") else
+                    s.get("example") or os.path.basename(s.get("file") or "")
+                    or (s.get("lifted") and "Logo from %s" % s["lifted"]) or (s.get("drawing") and "Your drawing") or "Design")
+            small = la.shown().copy()
+            small.thumbnail((56, 56))
+            self.layer_list.addItem(QListWidgetItem(QIcon(pil_to_pixmap(_on(small, (110, 116, 124)))), "%s, %s" % (name, _side_of(la.facing))))
         self._quiet = False
         self.clean_list.setCurrentRow(min(clean, self.clean_list.count() - 1))
         self.layer_list.setCurrentRow(min(layer, self.layer_list.count() - 1))
@@ -1163,6 +1642,7 @@ class DesignerDialog(QDialog):
                 return
             self._bases = res
             self._free(said)
+            self._fresh_history()
             self._show(STILL)
             self._show_sheet()
         self._run(do, done)
@@ -1187,8 +1667,7 @@ class DesignerDialog(QDialog):
             if not new:
                 self._free("Nothing that looks like writing was found. Draw a box around it on the texture."
                            if not work.cleans else "Nothing more was found.")
-                self.tabs.setCurrentIndex(1)
-                self._show_sheet()
+                self.set_mode("text")
                 return
             s = work.sheet_of(new[0].sheet)
             self.sheet_box.setCurrentIndex(work.sheets.index(s))
@@ -1213,7 +1692,7 @@ class DesignerDialog(QDialog):
         work, there = self.work, self._lifted(c)
         if there is not None:
             self.layer_list.setCurrentRow(next(i for i, la in enumerate(work.layers) if la is there))
-            self.tabs.setCurrentIndex(0)
+            self._to_designs()
             return
         self._lock("Picking up the logo\u2026")
 
@@ -1227,10 +1706,10 @@ class DesignerDialog(QDialog):
             self._kept = False
             self._free("The logo is a design now: drag it to move it, drag a corner to change its size.")
             self._fill_lists(self.clean_list.currentRow(), len(work.layers) - 1)
-            self.tabs.setCurrentIndex(0)
-            self.item_view.face(la.facing)
+            self._to_designs()
+            self._look_at(la.facing)
             self.item_view.setFocus()
-            self._show(STILL)
+            self._rest()
         self._run(lambda _t: work.lift(c), done)
 
     def erase_parts(self):
@@ -1252,7 +1731,8 @@ class DesignerDialog(QDialog):
             return
         la = self._layer()
         self.layer_box.setEnabled(la is not None)
-        self.item_view.update()
+        for v in self._views():
+            v.update()
         self.edit_text.setVisible(la is not None and "text" in la.source)
         self.ground.setVisible(la is not None and bool(la.source.get("ground")))
         if la is None:
@@ -1288,20 +1768,202 @@ class DesignerDialog(QDialog):
         if place is None:
             self.status.setText("There is no place for a design on this piece.")
             return
+        self._step()                    # each of these is a step of its own, however fast they follow
         self.work.layers.append(design.Layer(art, place[0], place[1], round(width, 1), source=source))
         self._fill_lists(self.clean_list.currentRow(), len(self.work.layers) - 1)
-        self.tabs.setCurrentIndex(0)
-        self.item_view.face(place[1])
+        self._to_designs()
+        self._look_at(place[1])
         self._changed()
+
+    # -------------------------------------------------------------- copies
+    def copy_layer(self, turns) -> None:
+        """The chosen design again: beside it (None) or so many degrees around the item."""
+        la = self._layer()
+        if la is None or self.busy:
+            return
+        new = []
+        for a in turns:
+            to = self.work.slide(la.at, la.facing, la.width * .3, -la.width * .3) if a is None else self.work.around(la.at, a)
+            if to:
+                n = copy.copy(la)
+                n.at, n.facing, n.source = to[0], to[1], dict(la.source)
+                n.source.pop("sheet", None)             # "Bring back" is about the maker's logo itself
+                new.append(n)
+        if not new:
+            self.status.setText("There is no cloth there for a copy.")
+            return
+        self._step()
+        self.work.layers += new
+        self._fill_lists(self.clean_list.currentRow(), len(self.work.layers) - 1)
+        if len(new) == 1:
+            self._look_at(new[0].facing)
+        self._changed()
+
+    # -------------------------------------------------------------- drawing
+    def draw_new(self) -> None:
+        if self.busy or self.work is None:
+            return
+        place = self.work.spot("front upper", self.work.usual_width())
+        if place is None:
+            self.status.setText("There is no place for a design on this piece.")
+            return
+        self._drawing, self._put = None, None
+        self._anchor = {"at": place[0], "facing": place[1], "unit": self.work.usual_width() * 1.3 / draw.BOARD}
+        self._open_board([], place[1])
+        self._tool("brush")
+
+    def draw_edit(self, la) -> None:
+        """A drawing goes on; any other design becomes the first thing on the board."""
+        if la is None or self.busy:
+            return
+        objects, box = la.source.get("drawing"), la.source.get("box")
+        if not objects or la.gone is not None:
+            w, h = la.art.size
+            k = 760 / max(w, h)
+            o = {"x": 500, "y": 500, "a": 0, "w": w * k, "h": h * k}
+            o.update({"k": "text", "text": {k: v for k, v in la.source.items() if k != "box"}} if la.source.get("text") and la.gone is None
+                     else {"k": "picture", "png": draw.packed(la.shown())})
+            objects, box = [o], [500 - w * k / 2, 500 - h * k / 2, 500 + w * k / 2, 500 + h * k / 2]
+        self._drawing, self._put, self._box = la, None, box
+        self._open_board(objects, la.facing)
+        self._tool("select")
+
+    def _open_board(self, objects, facing) -> None:
+        s = self.work.main_sheet()
+        a = np.asarray(self._base(s, DRAG))[self.work.cloth(s, DRAG, self._base(s, DRAG).height)]
+        c = a[:, :3].mean(0) if len(a) else (110, 115, 123)
+        self.board.ground = QColor(*(int(v) for v in c)).name()        # about the color of the cloth
+        self.board.load(objects)
+        self.set_mode("draw")
+        self.item_view.face(facing)
+        self.board.setFocus()
+
+    def _offset(self, la, box) -> tuple[float, float]:
+        """How far the middle of the drawing is from the middle of the board, in cm to the right and up."""
+        unit = la.width / max(1e-6, box[2] - box[0])
+        x, y = ((box[0] + box[2]) / 2 - 500) * unit * (-1 if la.mirror else 1), ((box[1] + box[3]) / 2 - 500) * unit
+        c, s = np.cos(np.radians(la.angle)), np.sin(np.radians(la.angle))
+        return x * c + y * s, x * s - y * c
+
+    def _board_edited(self, still: bool) -> None:
+        if self.work is None or self.busy:
+            return
+        got = draw.to_art(self.board.objects, 2000 if still else 700)
+        la = self._drawing
+        if la is not None and not any(x is la for x in self.work.layers):
+            la = self._drawing = None                   # it was deleted, or an Undo has brought a copy of it
+        if got is None:
+            if la is not None:
+                self.work.layers = [x for x in self.work.layers if x is not la]
+                self._drawing = None
+                self._fill_lists(self.clean_list.currentRow(), len(self.work.layers) - 1)
+                self._changed()
+            self._history_buttons()
+            return
+        art, box = got
+        if la is None:
+            a = self._anchor
+            la = self._drawing = design.Layer(art, a["at"], a["facing"], a["unit"] * (box[2] - box[0]))
+            self.work.layers.append(la)
+        elif self._put != (la.at, la.width, la.angle, la.mirror):       # moved or sized on the clothing since
+            dx, dy = self._offset(la, self._box)
+            at, facing = self.work.slide(la.at, la.facing, -dx, -dy)
+            self._anchor = {"at": at, "facing": facing, "unit": la.width / max(1e-6, self._box[2] - self._box[0])}
+        new = la.art.size != art.size or "drawing" not in la.source
+        la.art, la.gone, la.width = art, None, self._anchor["unit"] * (box[2] - box[0])
+        la.at, la.facing = self.work.slide(self._anchor["at"], self._anchor["facing"], *self._offset(la, box))
+        self._box = list(box)
+        self._put = la.at, la.width, la.angle, la.mirror
+        if still:
+            la.source = {"drawing": copy.deepcopy(self.board.objects), "box": self._box}
+        if new and still or self.layer_list.count() != len(self.work.layers):
+            i = next(i for i, x in enumerate(self.work.layers) if x is la)
+            self._fill_lists(self.clean_list.currentRow(), i)
+        self._history_buttons()
+        self._changed()
+
+    def _tool(self, key: str) -> None:
+        self.board.tool = key
+        for t in self.tool_btns.buttons():
+            t.setChecked(t.property("tool") == key)
+        if key != "select":
+            self.board.choose(None)
+        self.board.setCursor(Qt.ArrowCursor if key == "select" else Qt.CrossCursor)
+        self.board.update()
+
+    def _inked(self) -> None:
+        """Another color or outline: for what is drawn next, and for what is chosen."""
+        b, o = self.board, self.board.chosen()
+        b.color, b.line_color = self.ink.color, self.edge_ink.color
+        b.line, b.filled = self.edge.value(), self.filled.isChecked()
+        if o is None or self._quiet:
+            return
+        if o["k"] == "stroke":
+            b.change(c=b.color)
+        elif o["k"] == "shape":
+            b.change(c=b.color, line=b.line, lc=b.line_color, filled=b.filled or not b.line)
+        elif o["k"] == "text":
+            b.set_text({**o["text"], "color": b.color}, o)
+
+    def _board_picked(self) -> None:
+        o = self.board.chosen()
+        self.object_box.setEnabled(o is not None)
+        if o is None:
+            return
+        if self.board.tool != "select" and not self.board.holds:       # what was added can be moved at once
+            self.board.tool = "select"
+            for t in self.tool_btns.buttons():
+                t.setChecked(t.property("tool") == "select")
+            self.board.setCursor(Qt.ArrowCursor)
+        self._quiet = True
+        if o["k"] in ("stroke", "shape"):
+            self.ink.set_color(o["c"])
+        if o["k"] == "shape":
+            self.edge.setValue(int(o.get("line") or 0))
+            self.filled.setChecked(bool(o.get("filled", True)))
+            self.edge_ink.set_color(o.get("lc") or "#000000")
+        elif o["k"] == "text":
+            self.ink.set_color(o["text"].get("color") or "#ffffff")
+        self._quiet = False
+
+    def _board_text(self, o=None) -> None:
+        dlg = TextDialog(o["text"] if o else self.settings.get("design_text"), self)
+        if dlg.exec() == QDialog.Accepted:
+            self.settings["design_text"] = {k: v for k, v in dlg.source().items() if k != "text"}
+            self.board.set_text(dlg.source(), o)
+
+    def _board_picture(self) -> None:
+        path = self._ask_picture()
+        if path:
+            self._board_file(path)
+
+    def _board_file(self, path: str) -> None:
+        try:
+            art = design_art.open_art(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Picture", "This picture can't be opened: %s" % e)
+            return
+        self.board.add_picture({"png": draw.packed(art)})
+
+    def _board_example(self) -> None:
+        dlg = GalleryDialog(self.designs_dir(), self)
+        if dlg.exec() == QDialog.Accepted and dlg.chosen:
+            kind, what = dlg.chosen
+            self._board_file(what) if kind == "file" else self.board.add_picture({"example": what})
 
     def designs_dir(self) -> str:
         return os.path.join(self.settings.get("created_dir") or config.DEFAULTS["created_dir"], "Designs")
 
-    def pick_picture(self):
+    def _ask_picture(self) -> str:
         path, _f = QFileDialog.getOpenFileName(self, "Picture for the design", self.settings.get("designs_from") or self.designs_dir(),
                                                "Pictures (%s)" % " ".join("*" + e for e in design_art.PICTURES))
         if path:
             self.settings["designs_from"] = os.path.dirname(path)
+        return path
+
+    def pick_picture(self):
+        path = self._ask_picture()
+        if path:
             self.add_picture(path)
 
     def add_picture(self, path: str) -> None:
@@ -1365,21 +2027,25 @@ class DesignerDialog(QDialog):
         place = self.work.spot(key, la.width * la.art.height / max(1, la.art.width))
         if place:
             la.at, la.facing = place
-            self.item_view.face(place[1])
+            self._look_at(place[1])
             self._changed()
+        else:
+            self.status.setText("This item has no such place.")
 
     def _on_top(self):
         la = self._layer()
         if la is not None:
-            self.work.layers.remove(la)
-            self.work.layers.append(la)
+            self._step()
+            self.work.layers = [x for x in self.work.layers if x is not la] + [la]
             self._fill_lists(self.clean_list.currentRow(), len(self.work.layers) - 1)
             self._changed()
 
     def _drop_layer(self):
         la = self._layer()
         if la is not None and not self.busy:
-            self.work.layers.remove(la)
+            self._step()
+            i = next(i for i, x in enumerate(self.work.layers) if x is la)      # a copy can be just like it
+            self.work.layers.pop(i)
             self._fill_lists(self.clean_list.currentRow(), self.layer_list.currentRow())
             self._changed()
 
@@ -1410,6 +2076,15 @@ class DesignerDialog(QDialog):
             self.name.setText(design.free_name(work.item_path, name))
             self.saved.emit(res, send)
         self._run(lambda _t: design.save(work, name, solid), done)
+
+
+def _redo(e) -> bool:
+    return e.modifiers() == Qt.ControlModifier and e.key() == Qt.Key_Y
+
+
+def _side_of(facing) -> str:
+    x, _y, z = facing
+    return ("left" if x > 0 else "right") if abs(x) > abs(z) * 1.2 else "front" if z > 0 else "back"
 
 
 # ------------------------------------------------------------------ from the main window
@@ -1477,15 +2152,12 @@ def open_designer(win, row) -> DesignerDialog:
             if new is None:
                 applog.log("designer: the scan did not list %s" % path)
                 return
-            from . import itempage
-            item = found.get("row")
-            if item is not None:
-                itempage.open_item(win, item, select=new)
+            dlg.found = found.get("row"), new
             if send:
                 win.send_rows([new], "daz")
         win.rescan(only=lib["id"], then=then, quick=_folders(lib["path"], os.path.dirname(path)))
     dlg.saved.connect(saved)
-    dlg.show()
+    win.studio.put(dlg)
     return dlg
 
 

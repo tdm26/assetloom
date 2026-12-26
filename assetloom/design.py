@@ -513,10 +513,13 @@ class Work:
             im = im.point([int(i * t + .5) for t in sheet.tint for i in range(256)])
         return im
 
-    def picture_with(self, sheet: Sheet, size: int, base: Image.Image | None = None):
-        """(the sheet with all designs, how much of each pixel is covered by them or None)"""
+    def picture_with(self, sheet: Sheet, size: int, base: Image.Image | None = None, on: Image.Image | None = None):
+        """(the sheet with all designs, how much of each pixel is covered by them or None). ``on``: the base with
+        designs that are there already; the threads still come from ``base``."""
         im = base or self.base_picture(sheet, size)
         a, cover = None, None
+        if on is not None and on is not im:
+            a, cover = np.asarray(on).copy(), np.zeros((im.height, im.width), np.uint8)
         for layer in self.layers:
             for ys, xs, rgb, alpha in self._print(sheet, layer, im.width, im.height):
                 if a is None:
@@ -594,9 +597,13 @@ class Work:
         lo, hi = self.mesh.box()
         if self.mesh.flat:
             return ((0.0, 60.0, 0.0), (0.0, 0.0, 1.0))
+        if name.endswith("sleeve"):
+            return self._sleeve(1 if name.startswith("left") else -1)
+        if name.endswith("side"):
+            return self.around(((lo[0] + hi[0]) / 2, lo[1] + .4 * (hi[1] - lo[1]), hi[2]), 90 if name.startswith("left") else -90)
         back = name.startswith("back")
         x, share = {"front upper": (0, .68), "front middle": (0, .5), "front lower": (0, .2), "back upper": (0, .72),
-                    "back middle": (0, .5), "left chest": (.42, .68), "right chest": (-.42, .68)}.get(name, (0, .5))
+                    "back middle": (0, .5), "back lower": (0, .2), "left chest": (.42, .68), "right chest": (-.42, .68)}.get(name, (0, .5))
         d = np.array([0, 0, 1.0 if back else -1.0])
         z = lo[2] - 50 if back else hi[2] + 50
         mid, half = (lo[0] + hi[0]) / 2, (hi[0] - lo[0]) / 2
@@ -626,6 +633,46 @@ class Work:
         k = (np.linalg.norm(c - point, axis=1) < around) & (self.mesh.face @ n > .3)
         m = (self.mesh.face[k] * self.mesh.area[k, None]).sum(0) if k.any() else n
         return tuple(float(v) for v in point), tuple(float(v) for v in m / max(np.linalg.norm(m), 1e-9))
+
+    def slide(self, at, facing, dx: float, dy: float) -> tuple[tuple, tuple]:
+        """(place, facing) so many cm to the right and up from a place, on the cloth again when there is some."""
+        right, up, out = up_and_right(facing)
+        p = np.asarray(at, float) + right * dx + up * dy
+        h = meshview.hit(self.mesh, p + out * 12, -out)
+        return self.facing_at(h[0], h[1]) if h else (tuple(float(v) for v in p), tuple(facing))
+
+    def around(self, at, degrees: float) -> tuple[tuple, tuple] | None:
+        """(place, facing) at the same height, so far around the body: 180 is the back of what is in front. Looked for from
+        the inside, so that an arm beside the body is not in the way."""
+        lo, hi = self.mesh.box()
+        mid = np.array([(lo[0] + hi[0]) / 2, at[1], (lo[2] + hi[2]) / 2])
+        a = np.arctan2(at[0] - mid[0], at[2] - mid[2]) + np.radians(degrees)
+        d = np.array([np.sin(a), 0, np.cos(a)])
+        h = meshview.hit(self.mesh, mid, d, inside=True)
+        return self.facing_at(h[0], h[1]) if h else None
+
+    def _sleeve(self, side: int) -> tuple[tuple, tuple] | None:
+        """The outer side of the left (1) or right (-1) sleeve; None without sleeves."""
+        lo, hi = self.mesh.box()
+        mid, half, body = (lo[0] + hi[0]) / 2, (hi[0] - lo[0]) / 2, hi[2] - lo[2]
+        if self.mesh.flat or half < body * 1.05:
+            return None
+        c = self.mesh.pos[self.mesh.tri].mean(1)
+        x = (c[:, 0] - mid) * side
+
+        def middle(a, b):
+            k = (x > a) & (x <= b)
+            return np.average(c[k], axis=0, weights=self.mesh.area[k] + 1e-9) if k.any() else None
+        cut = body * .8 + (half - body * .8) / 2
+        inner, outer = middle(body * .8, cut), middle(cut, half)
+        if inner is None or outer is None:
+            return None
+        axis = outer - inner
+        d = np.array([-axis[1], axis[0], 0.0]) * side
+        d /= max(np.linalg.norm(d), 1e-9)
+        at = (inner + outer) / 2
+        h = meshview.hit(self.mesh, at + d * 60, -d)
+        return self.facing_at(h[0], h[1]) if h else None
 
     def usual_width(self) -> float:
         lo, hi = self.mesh.box()

@@ -107,7 +107,16 @@ def _create(p):
     p.drawLine(QPointF(8, 12), QPointF(16, 12))
 
 
-_DRAW = {"folder": _folder, "add-folder": _add_folder, "rescan": _rescan, "library": _library, "online": _online, "create": _create}
+def _design(p):
+    p.drawPolyline([QPointF(*q) for q in ((9, 4), (4, 6.5), (2.5, 11), (6, 12), (6, 20), (18, 20), (18, 12), (21.5, 11), (20, 6.5),
+                                          (15, 4))])
+    p.drawArc(QRectF(9, 1.5, 6, 5), 180 * 16, 180 * 16)
+    p.drawPolygon([QPointF(*q) for q in ((12, 9.5), (13.2, 12.3), (16, 12.6), (13.8, 14.5), (14.6, 17.4), (12, 15.8), (9.4, 17.4),
+                                         (10.2, 14.5), (8, 12.6), (10.8, 12.3))])
+
+
+_DRAW = {"folder": _folder, "add-folder": _add_folder, "rescan": _rescan, "library": _library, "online": _online, "create": _create,
+         "design": _design}
 
 
 def line_icon(name: str) -> QIcon:
