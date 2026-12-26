@@ -779,7 +779,8 @@ function alSetInScene(set, looks, sel) {
 		if (byLabel) { return [[byLabel]]; }
 	}
 	for (i = 0; i < found.length; i++) { have["k" + alKeyOf(found[i])] = have["k" + alNodeKey(found[i].name)] = 1; }
-	for (i = 0; i < names.length; i++) {
+	// one earring of a pair is worn: that one changes, and the other is not added
+	for (i = 0; i < names.length && !(set.any && found.length); i++) {
 		if (!have["k" + alNodeKey(names[i])]) { return alOtherVersionInScene(set, looks, sel); }
 	}
 	return alCopiesFor(found, sel);

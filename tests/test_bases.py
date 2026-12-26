@@ -457,3 +457,52 @@ def test_color_for_a_piece_the_product_entry_does_not_name(lib):
     assert (status, [b.id for b in got]) == ("ready", [dress.id])
     need.surfaces = {"Panties 1"}
     assert [b.id for b in bases.Finder(ix, None, [red]).find(red, need)[1]] == [panties.id]
+
+
+def test_a_color_for_a_pair_goes_on_both_sides(lib):
+    ix, _res, root = lib
+    d = "People/Genesis 9/Accessories/P/Pearls"
+
+    def uv(item):
+        return "/data/P/Pearls/%s/UV%%20Sets/P/Base/default.dsf#default" % item
+    files = {}
+    for thing, last in (("Earring", ""), ("Bracelet", ""), ("Glove", " Inside")):
+        for side in "LR":
+            files["%s/%s %s.duf" % (d, thing, side)] = _loader(
+                thing + side, "%s_%s_1" % (thing, side), ["Metal", "Gem" + (last if side == "R" else "")], "P", "Pearls")
+    files.update({d + "/Materials/Earring Gold.duf": _mat("Metal", FULL, uv("EarringL")),
+                  d + "/Materials/Earring Silver R.duf": _mat("Metal", FULL, uv("EarringR")),
+                  d + "/Materials/Bracelet Gold.duf": _mat("Metal", FULL, uv("BraceletL")),
+                  d + "/Materials/Glove Gem.duf": _mat("Gem", FULL, uv("GloveL"))})
+    _more(root, ix, files)
+    assert _base(ix, "Earring Gold") == [("ready", ["Earring L.duf", "Earring R.duf"])]
+    assert _base(ix, "Earring Silver R") == [("ready", ["Earring R.duf"])]
+    assert _base(ix, "Glove Gem") == [("ready", ["Glove L.duf"])]                 # the right one has no such surface
+    (g,), _ = bases.plan(ix, rows(ix, "Earring Gold"))
+    job = bases.job_set(g, g.variations)
+    assert job["any"] and job["looks"][0][0]["nodes"] == ["Earring_L_1", "Earring_R_1"] == job["nodes"]
+    # a bracelet for either arm: one is brought, but the color finds the other when that is the one in the scene
+    (g,), _ = bases.plan(ix, rows(ix, "Bracelet Gold"))
+    job = bases.job_set(g, g.variations)
+    assert [b["name"] for b in job["bases"]] == [rows(ix, "Bracelet L")[0].name] and job["any"]
+    assert job["looks"][0][0]["nodes"] == ["Bracelet_L_1", "Bracelet_R_1"]
+    r = rows(ix, "Bracelet Gold")[0]
+    assert os.path.basename(bases.for_blender(ix, [r])[r.id]["others"][0]) == "Bracelet R.duf"
+    # what was selected with it counts
+    (g,), plain = bases.plan(ix, rows(ix, "Earring L", "Earring Gold"))
+    assert [stem(b) for b in g.bases] == ["Earring L"] and not bases.job_set(g, g.variations)["any"] and not plain
+    (g,), plain = bases.plan(ix, rows(ix, "Earring L", "Earring R", "Earring Gold"))
+    assert len(g.bases) == 2 and g.chosen and not plain
+    # the other side's files are gone: the one that works is sent
+    os.makedirs(root / "data/P/Pearls/EarringL")
+    (root / "data/P/Pearls/EarringL/Earring_L_1.dsf").write_text("{}")
+    (g,), _ = bases.plan(ix, rows(ix, "Earring Gold"), missing.Resolver([str(root)]))
+    assert g.status == "ready" and [stem(b) for b in g.bases] == ["Earring L"]
+
+
+@pytest.mark.parametrize("name,out", [
+    ("Earring L G9", ("earring # g9", "l")), ("AppleWatchRight", ("applewatch#", "r")), ("LeftBoot", ("#boot", "l")),
+    ("Shoe_R", ("shoe_#", "r")), ("Leftover Rolls", ("leftover rolls", "")), ("Left and Right", ("# and #", "")),
+    ("Bright Copyright", ("bright copyright", ""))])
+def test_the_side_in_a_name(name, out):
+    assert bases._sideless(name) == out

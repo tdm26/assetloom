@@ -108,11 +108,14 @@ class TransferDialog(QDialog):
             self._ticks.append((g, v, c))
         self._fill_head(g, it)
         # the item was worked out from the files; another version can be picked instead
-        choices = [b for b in g.bases[:1]] + [o for o in g.options if o.id not in {b.id for b in g.bases}]
-        if len(g.bases) <= 1 and g.status != "missing" and g.options:
+        have = g.bases + g.other
+        choices = (have if g.sides or g.other else g.bases[:1]) + [o for o in g.options if o.id not in {b.id for b in have}]
+        if (len(g.bases) <= 1 or g.sides) and g.status != "missing" and (g.options or g.sides or g.other):
             box = QComboBox()
             if not g.bases:
                 box.addItem("Choose the item...", None)
+            if g.sides:
+                box.addItem("Both sides", tuple(g.bases))
             for r in choices:
                 box.addItem(r.name, r)
                 box.setItemData(box.count() - 1, r.primary_path, Qt.ToolTipRole)
@@ -157,8 +160,9 @@ class TransferDialog(QDialog):
             bases.set_base(self.finder, g, [])
             g.status = "unknown"
         else:
-            bases.set_base(self.finder, g, [row])
-            g.why = "You chose this item"
+            both = isinstance(row, tuple)
+            bases.set_base(self.finder, g, row if both else [row], both)
+            g.why = "You chose both sides" if both else "You chose this item"
             bases.incomplete(self.finder, g, self.resolver)
         self._fill_head(g, it)
         self._update()

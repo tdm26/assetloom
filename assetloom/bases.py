@@ -372,6 +372,8 @@ class Group:
     products: list = field(default_factory=list)   # missing.needs() groups to get
     options: list = field(default_factory=list)    # other items that could be the base
     hints: list = field(default_factory=list)      # names to show when the base is not known
+    sides: bool = False                            # ``bases`` are the left and the right one of a pair
+    other: list = field(default_factory=list)      # the one for the other side: not loaded, but it will do when it is there
 
 
 def _file_name(row) -> str:
@@ -612,6 +614,25 @@ class Finder:
         if body:
             return "ready", body[:1], "It changes the skin of this figure", body[1:12]
         return "unknown", [], "", near[:30]
+
+    def other_side(self, row, need: Need, bases) -> tuple[bool, list]:
+        """A color for "Earrings" was saved from the left one, and is for the right one too. (load both, [the item for
+        the other side]). Nothing for a preset that says its side, or when only one side was selected with it."""
+        if len(bases) != 1 or need.type not in MATERIAL_TYPES or not need.surfaces:
+            return False, []
+        one = bases[0]
+        name, side = _sideless(_file_name(one))
+        if not side or _SIDE.search(_file_name(row)) or _SIDE.search(os.path.basename(row.dir)):
+            return False, []
+        mine = need.surfaces & {s for i in self.items(one) for s in i["surfaces"]}
+        for c in self._loaders("a.library_id = ? AND a.dir = ?", (one.library_id, one.dir)):
+            if c.id == one.id or not mine or _sideless(_file_name(c)) != (name, "r" if side == "l" else "l") \
+                    or mine - {s for i in self.items(c) for s in i["surfaces"]}:
+                continue
+            if one.id in self.selected:
+                return (True, [c]) if c.id in self.selected else (False, [])
+            return bool(_BOTH.search(_file_name(one))), [c]
+        return False, []
 
     def find_pose(self, row, need: Need) -> tuple[str, list, str, list]:
         """The thing a pose is for: only what the product file names, or what has the name the pose uses and stands in
@@ -927,6 +948,21 @@ def _joined(need: Need, items) -> bool:
     return any(s.lower() in parts for s in need.surfaces)
 
 
+# "Earring L", "AppleWatchLeft", "Left Hand Cup": an item for one side
+_SIDE = re.compile(r"(?<![A-Za-z])(?i:left|right|l|r)(?![A-Za-z])|(?<=[a-z])(?:Left|Right)(?![a-z])|"
+                   r"(?<![A-Za-z])(?:Left|Right)(?=[A-Z])")
+# worn on both sides. Bracelets, rings and cups come for either hand, and one is enough
+_BOTH = re.compile(r"(?<![a-z])ear(?!th)|earring|shoe|sneaker|boots?(?![a-z])|heel|slipper|sandal|sock|stocking|glove|gauntlet|"
+                   r"sleeve|bracer|arm ?band|warmer|legging|garter|leg ?strap|eyes?(?![a-z])|sabaton|greave|knee|elbow|"
+                   r"skate|skis?(?![a-z])|airpod", re.I)
+
+
+def _sideless(name: str) -> tuple[str, str]:
+    """("Earring # G9", "l") for "Earring Left G9"; the side is "" when the name has none, or both."""
+    sides = {m.group(0)[0].lower() for m in _SIDE.finditer(name)}
+    return _SIDE.sub("#", name).lower(), sides.pop() if len(sides) == 1 else ""
+
+
 def _targets(need: Need, base_items) -> list[str]:
     """Names of the scene items (among those the base loads) a preset goes on."""
     out = []
@@ -968,8 +1004,14 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
                                                  "preset_layered_image"):
             plain.append(r)
             continue
+        sides, other = finder.other_side(r, need, bases) if status == "ready" and not pose else (False, [])
+        if sides:
+            bases = list(bases) + other
+            other = []
+        if sides or other:
+            options = [o for o in options if o.id not in {b.id for b in bases}]
         if status == "ready":
-            key = ("ready",) + tuple(b.id for b in bases)
+            key = ("ready",) + tuple(b.id for b in bases) + tuple("other " + b.id for b in other)
         elif status == "missing":
             key = ("missing",) + tuple(sorted(need.dirs))
         else:
@@ -980,7 +1022,7 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
             if status == "missing":
                 g.products = missing.needs([f.strip("/") for f in need.files])
             g.hints = need.names or sorted(need.surfaces)[:4]
-            set_base(finder, g, bases)
+            set_base(finder, g, bases, sides, other)
         g.variations.append(Variation(r, need, []))
         aim(finder, g, g.variations[-1])
     used = {b.id for g in groups.values() for b in g.bases}
@@ -1002,15 +1044,16 @@ def for_blender(index, rows) -> dict:
     for g in plan(index, rows)[0] if rows else ():
         if g.status == "ready":
             opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure,
-                    "others": [] if g.figure else [o.primary_path for o in g.options]}
+                    "others": [] if g.figure else [o.primary_path for o in g.other + [
+                        o for o in g.options if o.id not in {x.id for x in g.other}]]}
             out.update((v.row.id, opts) for v in g.variations if v.need.type in FOR_BLENDER)
     return out
 
 
-def set_base(finder: Finder, g: Group, bases) -> None:
+def set_base(finder: Finder, g: Group, bases, sides: bool = False, other=()) -> None:
     """Use ``bases`` for this group (also when the user picks another one)."""
-    g.bases = list(bases)
-    items = [i for b in g.bases for i in finder.items(b)]
+    g.bases, g.sides, g.other = list(bases), sides, list(other)
+    items = [i for b in g.bases + g.other for i in finder.items(b)]
     g.nodes = [i["node"] for i in items]
     g.dirs = [i["dir"] for i in items if i["dir"].startswith("/")]
     g.figure = bool(items) and is_figure_dir(items[0]["dir"])
@@ -1027,6 +1070,11 @@ def aim(finder: Finder, g: Group, v: Variation) -> None:
     v.root = v.joined or bool(v.need.figures) and "hierarchical" in v.need.type
     v.nodes = _targets(v.need, items) or \
         (list(v.need.names) if not g.bases else [])
+    if g.sides or g.other:               # the preset names one side, and goes on the other as well
+        v.nodes = []
+        for b in g.bases + g.other:
+            mine = finder.items(b)
+            v.nodes += [n for n in _targets(v.need, mine) or [i["node"] for i in mine[:1]] if n not in v.nodes]
 
 
 def incomplete(finder: Finder, g: Group, resolver) -> None:
@@ -1045,6 +1093,9 @@ def incomplete(finder: Finder, g: Group, resolver) -> None:
         lost = [f for f in refs if item_dir(f) in own
                 and "/uv sets/" not in f.lower() and "/morphs/" not in f.lower()
                 and f.lower().endswith(".dsf") and not resolver.exists(f)]
+        if lost and g.sides and b is not g.bases[0]:
+            set_base(finder, g, g.bases[:1])           # one side is better than none
+            return
         if lost:
             g.status, g.products = "missing", missing.needs(lost)
             g.why = "%s is in your library, but its own files are not installed" % b.name
@@ -1095,6 +1146,7 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "bases": [daz_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
+        "any": bool(g.sides or g.other),      # one side of a pair in the scene is enough: nothing is added then
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
                     "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
                      or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]
