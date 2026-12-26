@@ -23,6 +23,15 @@ jobs:
       - run: pytest -q tests
         env: {QT_QPA_PLATFORM: offscreen}
 
+  windows-start:              # does it run there? the job below only builds the installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.14"}
+      - run: pip install -e .[dev] pytest
+      - run: pytest -q -rP tests/test_start.py tests/test_applog.py tests/test_restart.py tests/test_db_busy.py tests/test_kinds.py tests/test_characters.py
+
   windows:
     needs: test
     runs-on: windows-latest
