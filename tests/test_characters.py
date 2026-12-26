@@ -37,3 +37,18 @@ def test_names_are_compared_without_the_figure():
     assert parts._name("V3D Agnes 8.1") == parts._name("V3D Agnes")
     assert parts._name("E3D !Maddy G9") == parts._name("E3D Maddy")
     assert parts._name("E3D Quine") != parts._name("E3D Quine Teen")
+
+
+def test_simulation_settings_and_tips_are_on_the_page_of_their_item(lib):
+    ix, _res, root = lib
+    d = _mat("Cloth", FULL)
+    d["asset_info"]["type"] = "preset_simulation_settings"
+    _more(root, ix, {"People/Genesis 9/Clothing/Robe/Robe.duf": _loader("Robe", "Robe_1", ["Cloth"], "Z", "Robe"),
+                     "People/Genesis 9/Clothing/Robe/Settings/Robe Sim.duf": d, "Scripts/Other Sim.duf": d})
+    robe, sim, other = rows(ix, "Robe", "Robe Sim", "Other Sim")
+    ix.conn.execute("UPDATE assets SET subtype = 'Simulation' WHERE id IN (?, ?)", (sim.id, other.id))
+    parts.forget(ix)
+    out = parts.part_ids(ix)
+    assert sim.id in out and other.id not in out and robe.id not in out
+    ids = parts.of_item(ix, robe)
+    assert sim.id in ids and ("Simulation", "Simulation settings", 1) in parts.groups(ix, ids)

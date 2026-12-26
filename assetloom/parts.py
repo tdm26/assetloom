@@ -10,16 +10,18 @@ from . import addons, bases
 
 STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
 POSES = ("Pose", "Expression", "Animation")
+HELPERS = ("dForce", "Simulation", "Preset", "Script", "Support")       # "Sim Along Timeline", "Smoothing ON", "!Tip"
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
-_KEY = "parts4"             # another number when the rules below change
+_KEY = "parts5"             # another number when the rules below change
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
           ("Shape Preset", "Shapes"), ("Morph", "Morphs"), ("Properties Preset", "Properties"), ("Pose", "Poses"),
           ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
-          ("Visibility Preset", "Visibility"))
+          ("Visibility Preset", "Visibility"), ("dForce", "dForce settings"), ("Simulation", "Simulation settings"),
+          ("Preset", "Other settings"), ("Script", "Scripts and tips"), ("Support", "Extras and tips"))
 
 
 # Makers put a character loose in "Characters" and its parts in a folder named after it: "Characters/V3D Agnes 8.1.duf"
@@ -48,7 +50,7 @@ def _named_folders(d: str, most: int = 3):
 
 def is_main(row) -> bool:
     """Does this item have a page of its own?"""
-    return row.type == "daz" and row.subtype not in bases.NOT_LOADERS and row.subtype not in STYLES + POSES
+    return row.type == "daz" and row.subtype not in bases.NOT_LOADERS and row.subtype not in STYLES + POSES + HELPERS
 
 
 def part_ids(index) -> set[str]:
@@ -78,7 +80,7 @@ def _work_out(index) -> set[str]:
     copies = {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
     products, dirs, worn, items, people = set(), set(), set(), set(), set()
     for aid, lib, d, sub, product, _made_for, _fits, item, path in rows:
-        if sub in bases.NOT_LOADERS or sub in STYLES or sub in POSES or aid in copies:
+        if sub in bases.NOT_LOADERS or sub in STYLES + POSES + HELPERS or aid in copies:
             continue
         if product:
             products.add((lib, product))
@@ -115,6 +117,9 @@ def _work_out(index) -> set[str]:
             if _MADE_HERE.search(d) or (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all") \
                     or of_a_character(lib, d):
                 out.add(aid)
+        elif sub in HELPERS:
+            if (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all") or of_a_character(lib, d):
+                out.add(aid)
         elif sub in POSES:
             if (fits and fits in items and not str(name or "").startswith(_PEOPLE)) or inside(lib, d, worn, "worn"):
                 out.add(aid)
@@ -136,9 +141,9 @@ def _own_folders(index, row) -> list[str]:
 
 
 def of_item(index, row, stop=lambda: False) -> list[str]:
-    """Ids of all that belongs to a main item: its styles, and its own poses, morphs and the like."""
+    """Ids of all that belongs to a main item: its styles, and its own poses, morphs, settings and the like."""
     out = dict.fromkeys(bases.styles_of(index, row, stop=stop))
-    kinds = [s for s in STYLES + POSES if s not in bases.STYLES]
+    kinds = [s for s in STYLES + POSES + HELPERS if s not in bases.STYLES]
     marks = ",".join("?" * len(kinds))
     where, args = bases._tree(row)
     if where:
@@ -159,7 +164,7 @@ def of_item(index, row, stop=lambda: False) -> list[str]:
     own = _own_folders(index, row)
     if own:
         import json
-        kinds = STYLES + POSES
+        kinds = STYLES + POSES + HELPERS
         out.update(dict.fromkeys(r[0] for r in index.conn.execute(
             "SELECT id FROM assets WHERE library_id = ? AND dir IN (SELECT value FROM json_each(?)) AND +type = 'daz' "
             "AND +subtype IN (%s) AND id NOT IN (SELECT asset_id FROM asset_copies) "
@@ -171,7 +176,7 @@ def of_item(index, row, stop=lambda: False) -> list[str]:
 
 def rest_of(index, row, ids) -> list[str]:
     """Parts in the item's folder and product that are not in ``ids``: for its sister pieces, or not clearly for it."""
-    kinds = STYLES + POSES
+    kinds = STYLES + POSES + HELPERS
     marks = ",".join("?" * len(kinds))
     out: dict = {}
     where, args = bases._tree(row)
