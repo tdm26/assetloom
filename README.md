@@ -1268,6 +1268,14 @@ Checked again on a real 238,000-item DAZ library:
 - **As many designs as you like**, on the front, back, sides and sleeves. **Copy** puts one on the other side or all around the item. Undo and Redo (Ctrl+Z, Ctrl+Y) go back step by step.
 - The result is saved as a new style of the item in its *Custom Designs* folder. The maker's files are never changed. It is on the item's page and goes to DAZ Studio like any other style, together with the item. Open it again with *Design...* to go on with it.
 
+### Shape and fit of clothing
+- Change the cut of a piece of clothing without losing its design: right-click it and choose *Change shape and fit...*, press **Shape...** on its page, or open the **Tailor** tab.
+- **Length.** Drag a sleeve, a leg or the hem, or pick a mark such as *Elbow*, *Knee*, *Ankle* or *Belly button*. Long becomes short and short becomes long; cuffs, ribbing and lace move along. Left and right can be different.
+- **Fit.** Tighter or looser, for the whole piece or for the chest, waist, hips, sleeves and legs. Sleeves and legs can also flare.
+- **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
+- **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
+- It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change shape and fit...* to go on with it.
+
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
@@ -1342,6 +1350,9 @@ assetloom/
   design.py          prints off clothing, designs on it, saved as a new style of the item
   design_art.py      the example designs, and pictures of the user's own
   fabric.py          finds prints on cloth and fills the place with matching fabric
+  tailor.py          changes the cut and fit of clothing: finds sleeves, legs and hems, cuts, lengthens, loosens
+  tailor_parts.py    zipper, buttons, pockets and cords for it
+  tailor_save.py     saves the result as a new DAZ item with its bones, morphs and UVs
   meshview.py        reads the mesh of a DAZ item and draws small pictures of it
   texfix.py          missing texture finder / relinker (.duf, .mtl)
   missing.py         which files an item needs, and which product they come from

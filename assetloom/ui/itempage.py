@@ -154,6 +154,10 @@ def build_bar(win) -> QWidget:
     draw.setToolTip("Remove a printed text or logo from this item, or put your own design on it")
     draw.clicked.connect(lambda: shown(win) and win.open_designer(shown(win)))
     bar.layout().addWidget(draw)
+    fit = QPushButton("Shape\u2026", bar)
+    fit.setToolTip("Change the shape of this item: longer or shorter, tighter or looser, with a zipper, buttons or pockets")
+    fit.clicked.connect(lambda: shown(win) and win.open_tailor(shown(win)))
+    bar.layout().addWidget(fit)
     win.item_chips = []
     box = win.item_folders = QComboBox(bar)
     box.setToolTip("Only what is in one of the item's folders")
