@@ -311,6 +311,18 @@ matte = preset("Matte", "preset_material", {"animations": changes("Cloth", Gloss
 dt.send(matte, C, bases=[shirt_path], others=[second])
 assert [o for o in rig.children if o.type == "MESH" and o != body] == [piece]
 assert nodes_of(piece, "cloth")[1] == {"skin_red"} and 0.91 in rough(piece, "cloth"), rough(piece, "cloth")
+# saved from a person with this piece joined on: "Second Shirt_Cloth" is the surface "Cloth" of that piece only
+blue = preset("Blue", "preset_material", {"materials": [{"id": "x", "url": "#Second%20Shirt_Cloth", "groups": ["Second Shirt_Cloth"], "diffuse": {
+    "channel": {"id": "diffuse", "type": "color", "value": [0, 0, 1]}}}], "animations": [
+        {**a, "url": a["url"].replace("Cloth", "Second%20Shirt_Cloth")} for a in changes("Cloth", Glossy_Roughness=0.33)]})
+skin = nodes_of(body, "body")
+C.view_layer.objects.active = rig
+print(dt.send(blue, C))
+assert 0.33 in rough(piece, "cloth") and nodes_of(piece, "cloth")[1] == set() and nodes_of(body, "body") == skin, rough(piece, "cloth")
+dull = preset("Dull", "preset_material", {"animations": [
+    {**a, "url": a["url"].replace("Cloth", "Second%20Shirt_Cloth")} for a in changes("Cloth", Glossy_Layered_Weight=0.5)]})
+dt.send(dull, C, bases=[second])
+assert 0.33 in rough(piece, "cloth") and [o for o in rig.children if o.type == "MESH" and o != body] == [piece]
 bpy.data.objects.remove(piece)
 
 tex = "/Runtime/Textures/AssetLoom%20Test/skin_red.png"

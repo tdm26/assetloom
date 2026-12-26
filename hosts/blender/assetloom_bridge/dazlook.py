@@ -147,6 +147,29 @@ def remembered(text):
         return []
 
 
+def own_surfaces(doc, parts, has):
+    """A preset saved from a person with a body part joined on calls that part's surfaces "Real Ears_Skin". The file with
+    the part's own names ("Skin") for the mesh of that part, else the same file. ``parts``: what the mesh can be called,
+    ``has``: its surfaces, both in small letters."""
+    def own(name):
+        key = plain(name)
+        return next((key[len(p) + 1:] for p in parts if p and key.startswith(p + "_") and key not in has
+                     and key[len(p) + 1:] in has), "")
+
+    mats, anims, changed = [], [], False
+    for m in _scene(doc).get("materials") or ():
+        groups = m.get("groups") or [m.get("id") or ""]
+        if any(map(own, groups)):
+            m, changed = {**m, "groups": [own(g) or g for g in groups]}, True
+        mats.append(m)
+    for a in _scene(doc).get("animations") or ():
+        m = _ANIM.match(a.get("url") or "")
+        if m and own(m.group(2)):
+            a, changed = {**a, "url": "%s#materials/%s:?%s" % (m.group(1), quote(own(m.group(2))), m.group(3))}, True
+        anims.append(a)
+    return {**doc, "scene": {**_scene(doc), "materials": mats, "animations": anims}} if changed else doc
+
+
 def note(layers):
     return json.dumps([[p, None if on is None else sorted(on)] for p, on in layers][-40:])
 
