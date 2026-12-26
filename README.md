@@ -1,8 +1,13 @@
-# AssetLoom 0.11.49
+# AssetLoom 0.11.50
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.50
+
+- **A color for a pair goes on both sides.** Earrings, shoes, socks and gloves that come as a left and a right item: a color that says no side used to change only one of them. When just one is in your scene, that one changes and nothing is added. You can still pick one side in the window before sending.
+- **Things made for either hand** (bracelets, rings, cups): AssetLoom still brings one, and now recognizes the other one when that is already in your scene.
 
 ## New in 0.11.49
 

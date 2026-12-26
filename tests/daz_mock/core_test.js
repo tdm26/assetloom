@@ -80,6 +80,15 @@ M.scene.sel = fig;
   // there already: not loaded again, even when the figure is what is selected
   applied = []; M.scene.sel = g9; m = alLoadSet(set([[mat('Blue')]])); console.log(m);
   assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Blue.duf', 'Pants_6076']]); assert.equal(M.scene.nodes.length, 2);
+  // a pair: both are loaded and coloured; when one is worn already, that one changes and nothing is added
+  files['/l/EarL.duf'] = ['Ear_L']; files['/l/EarR.duf'] = ['Ear_R'];
+  const pair = set([[Object.assign(mat('Gold'), { nodes: ['Ear_L', 'Ear_R'] })]], { any: true, nodes: ['Ear_L', 'Ear_R'], dirs: [],
+    bases: ['EarL', 'EarR'].map(n => ({ type: 'daz', subtype: 'Wardrobe', name: n, primary: '/l/' + n + '.duf' })) });
+  M.scene.nodes = [g9]; M.scene.sel = null; applied = []; m = alLoadSet(pair); console.log(m);
+  assert.deepEqual(applied.map(a => a[0]), ['/l/EarL.duf', '/l/EarR.duf', '/l/Gold.duf']); assert.equal(M.scene.nodes.length, 3);
+  M.scene.nodes = [g9, M.scene.nodes[2]]; M.scene.sel = null; applied = []; alLoadSet(pair);
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Gold.duf', 'Ear_R']]);
+  M.scene.nodes = [g9]; M.scene.sel = null;
   // colours of a part that is joined to the person: the part is loaded, the colour goes on the person
   M.scene.nodes = [g9]; M.scene.sel = null; applied = [];
   alLoadSet(set([[Object.assign(mat('Pale'), { root: true, nodes: [], surfaces: ['Pants_Skin'] })]]));
