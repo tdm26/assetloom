@@ -374,6 +374,7 @@ class Group:
     hints: list = field(default_factory=list)      # names to show when the base is not known
     sides: bool = False                            # ``bases`` are the left and the right one of a pair
     other: list = field(default_factory=list)      # the one for the other side: not loaded, but it will do when it is there
+    part: bool = False                             # picked on the base's page: a piece of an outfit in the scene will do
 
 
 def _file_name(row) -> str:
@@ -781,6 +782,22 @@ class Finder:
         return sorted(got, key=lambda c: (c.id not in self.selected, (c.meta or {}).get("figure") != same,
                                           len(_file_name(c)), _file_name(c)))
 
+    def goes_on(self, page, row, need: Need, bases) -> bool:
+        """Is this for the item whose page is open, or for a piece of it, though ``bases`` were found? A color that
+        only says "cloth 2" fits every top of a wardrobe: then the one the user is looking at is meant."""
+        if page is None or not bases or page.id in {b.id for b in bases} or not self.items(page) or self._has_body(page) \
+                or any(self._has_body(b) for b in bases):
+            return False
+        dirs = {i["dir"] for i in self.items(page)}
+        if need.dirs or need.names:             # colors for a whole set stay with the set, also on the page of its shorts
+            return need.dirs <= dirs if need.dirs else all({i["dir"] for i in self.items(b)} <= dirs for b in bases)
+        if not self._covers(page, need):
+            return False
+        # "Bag Red" stays with the bag; the names of an outfit's pieces count for the outfit (as in styles_of)
+        path = "/".join(re.split(r"[\\/]", row.primary_path)[-3:])
+        same = [page] + [r for r in self.near(page) if {i["dir"] for i in self.items(r)} <= dirs]
+        return max(self._likeness(r, path) for r in same) >= max(self._likeness(b, path) for b in bases)
+
     def _covers(self, row, need: Need) -> bool:
         return bool(need.surfaces) and need.surfaces <= {s for i in self.items(row) for s in i["surfaces"]}
 
@@ -989,12 +1006,29 @@ def _targets(need: Need, base_items) -> list[str]:
     return out
 
 
-def plan(index, rows, resolver=None) -> tuple[list[Group], list]:
-    """(groups to show and send, items that need no base). Items keep the order of ``rows``."""
-    return plan_with_finder(index, rows, resolver)[:2]
+def _pieces(v: Variation, items) -> list[str]:
+    """The pieces of an outfit that a color without a name in it goes on: the ones its file name speaks of ("Coat
+    Red"), else all that have its surfaces ("Cloth 1 Red")."""
+    if v.need.dirs or v.need.names or not v.need.surfaces:
+        return []
+    fit = [i for i in items if v.need.surfaces <= set(i["surfaces"])]
+
+    def words(text):
+        return set(re.findall(r"[a-z]{3,}", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower()))
+    named = [words(i["node"]) for i in fit]
+    shared = set.intersection(*named) if len(named) > 1 else set()
+    there = words(" ".join(re.split(r"[\\/]", v.row.primary_path)[-2:]))
+    said = [i for i, w in zip(fit, named) if (w - shared) & there]
+    return list(dict.fromkeys(i["node"] for i in said or fit))
 
 
-def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Finder"]:
+def plan(index, rows, resolver=None, page=None) -> tuple[list[Group], list]:
+    """(groups to show and send, items that need no base). Items keep the order of ``rows``. ``page``: the item whose
+    page they were picked on."""
+    return plan_with_finder(index, rows, resolver, page)[:2]
+
+
+def plan_with_finder(index, rows, resolver=None, page=None) -> tuple[list[Group], list, "Finder"]:
     rows = list({r.id: r for r in rows}.values())
     finder = Finder(index, resolver, rows)
     groups: dict[tuple, Group] = {}
@@ -1016,7 +1050,11 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
                                                  "preset_layered_image"):
             plain.append(r)
             continue
-        sides, other = finder.other_side(r, need, bases) if status == "ready" and not pose else (False, [])
+        on_page = status == "ready" and not pose and finder.goes_on(page, r, need, bases)
+        if on_page:
+            options = [o for o in list(bases) + options if o.id != page.id]
+            bases, why = [page], "You picked it on this item's page"
+        sides, other = finder.other_side(r, need, bases) if status == "ready" and not pose and not on_page else (False, [])
         if sides:
             bases = list(bases) + other
             other = []
@@ -1035,6 +1073,7 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
                 g.products = missing.needs([f.strip("/") for f in need.files])
             g.hints = need.names or sorted(need.surfaces)[:4]
             set_base(finder, g, bases, sides, other)
+        g.part = g.part or on_page or bool(page and bases and bases[0].id == page.id and len(finder.items(page)) > 1)
         g.variations.append(Variation(r, need, []))
         aim(finder, g, g.variations[-1])
     used = {b.id for g in groups.values() for b in g.bases}
@@ -1047,13 +1086,13 @@ def plan_with_finder(index, rows, resolver=None) -> tuple[list[Group], list, "Fi
 FOR_BLENDER = MATERIAL_TYPES + ("preset_layered_image", "preset_shape", "preset_properties")
 
 
-def for_blender(index, rows) -> dict:
+def for_blender(index, rows, page=None) -> dict:
     """{row id: options for its job} for the materials and shapes among ``rows`` whose item is in the library:
     the Blender add-on brings that item along when neither it nor another one it could be for ("others":
     the pieces of a wardrobe that share a color) is in the scene yet."""
     rows = [r for r in rows if is_variation(r)]
     out = {}
-    for g in plan(index, rows)[0] if rows else ():
+    for g in plan(index, rows, None, page)[0] if rows else ():
         if g.status == "ready":
             opts = {"bases": [b.primary_path for b in g.bases], "base_person": g.figure,
                     "others": [] if g.figure else [o.primary_path for o in g.other + [
@@ -1080,7 +1119,7 @@ def aim(finder: Finder, g: Group, v: Variation) -> None:
     items = [i for b in g.bases for i in finder.items(b)]
     v.joined = not g.figure and _joined(v.need, items)
     v.root = v.joined or bool(v.need.figures) and "hierarchical" in v.need.type
-    v.nodes = _targets(v.need, items) or \
+    v.nodes = g.part and _pieces(v, items) or _targets(v.need, items) or \
         (list(v.need.names) if not g.bases else [])
     if g.sides or g.other:               # the preset names one side, and goes on the other as well
         v.nodes = []
@@ -1158,7 +1197,8 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "bases": [daz_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
-        "any": bool(g.sides or g.other),      # one side of a pair in the scene is enough: nothing is added then
+        # one side of a pair, or one piece of the outfit, in the scene is enough: nothing is added then
+        "any": bool(g.sides or g.other or g.part),
         "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
                     "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
                      or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]

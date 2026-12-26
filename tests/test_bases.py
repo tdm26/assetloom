@@ -267,7 +267,7 @@ def test_window_can_be_switched_off(lib, monkeypatch):
     class Dialog:
         def __init__(self, win, finder, groups, plain, resolver):
             shown.append([g.status for g in groups])
-            self.skip = SimpleNamespace(isChecked=lambda: True)
+            self.skip = SimpleNamespace(filter={}, isChecked=lambda: True)
 
         def exec(self):
             return transfer.QDialog.Accepted
@@ -278,7 +278,7 @@ def test_window_can_be_switched_off(lib, monkeypatch):
         def want_copies(self):
             return False
     monkeypatch.setattr(transfer, "TransferDialog", Dialog)
-    win = SimpleNamespace(settings={}, index=ix)
+    win = SimpleNamespace(filter={}, settings={}, index=ix)
     win.set_transfer_window = lambda on: win.settings.update(daz_transfer_window=on)
     transfer.confirm(win, rows(ix, "Dress Red"), res)
     assert len(shown) == 1 and win.settings["daz_transfer_window"] is False
@@ -439,6 +439,26 @@ def test_a_whole_outfit_has_the_colors_of_its_pieces(lib):
         return sorted(stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, name)[0]))
     assert colors("Beach Top") == ["Beach Top Red"]
     assert colors("Outfit 7") == ["Beach Skirt Red", "Beach Top Red"]
+
+    # sent from the outfit's page, a color goes on the outfit and there on the right pieces
+    _more(root, ix, {prod + "MATS/Cloth Color Blue.duf": _mat("cloth", FULL)})
+    page, blue, red = rows(ix, "Outfit 7", "Cloth Color Blue", "Beach Skirt Red")
+    g, = bases.plan(ix, [blue], None, page)[0]
+    assert [b.id for b in g.bases] == [page.id] and g.variations[0].nodes == ["Top_1", "Skirt_1"]
+    assert bases.job_set(g, g.variations)["any"] and page.id not in {o.id for o in g.options} and g.options
+    g, = bases.plan(ix, [red], None, page)[0]
+    assert [b.id for b in g.bases] == [page.id] and g.variations[0].nodes == ["Skirt_1"]
+    # a color for both pieces, picked on the page of one of them, still goes on both
+    _more(root, ix, {prod + "MATS/Whole Set Gold.duf": _mat("cloth", FULL)})
+    both = bases.Need("preset_material", surfaces={"cloth"}, dirs={i["dir"] for i in bases.Finder(ix).items(page)})
+    gold, skirt = rows(ix, "Whole Set Gold", "Beach Skirt")
+    f = bases.Finder(ix)
+    assert not f.goes_on(skirt, gold, both, [page]) and f.goes_on(page, gold, both, [skirt])
+    # a color of something else stays with that, and without the page all is as before
+    bag = rows(ix, "Beach Bag Red")[0]
+    for r, at in ((red, None), (bag, rows(ix, "Beach Skirt")[0])):
+        g, = bases.plan(ix, [r], None, at)[0]
+        assert page.id not in {b.id for b in g.bases} and not bases.job_set(g, g.variations)["any"], r.name
 
 
 def test_blender_gets_the_item_of_a_style(lib):
