@@ -420,6 +420,27 @@ def test_styles_in_another_folder_of_the_product(lib):
     assert [stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, "Look 2")[0])] == ["Knit Red"]
 
 
+def test_a_whole_outfit_has_the_colors_of_its_pieces(lib):
+    ix, _res, root = lib
+    prod = "People/Genesis 9/Clothing/O/Beach Set/"
+    top, skirt = (_loader(n, n + "_1", ["cloth"], "O", "Beach Set") for n in ("Top", "Skirt"))
+    both = json.loads(json.dumps(top))
+    for part in ("nodes", "materials"):
+        both["scene"][part] += json.loads(json.dumps(skirt["scene"][part]).replace("#geo", "#geo2").replace('"geo"', '"geo2"'))
+    both["scene"]["materials"][-1]["geometry"] = "#geo2"
+    _more(root, ix, {
+        prod + "Pieces/Beach Top.duf": top, prod + "Pieces/Beach Skirt.duf": skirt,
+        prod + "Pieces/Beach Bag.duf": _loader("Bag", "Bag_1", ["cloth"], "O", "Beach Set"),
+        prod + "Outfits/Outfit 7.duf": both,
+        prod + "MATS/Beach Top Red.duf": _mat("cloth", FULL), prod + "MATS/Beach Skirt Red.duf": _mat("cloth", FULL),
+        prod + "MATS/Beach Bag Red.duf": _mat("cloth", FULL)})
+
+    def colors(name):
+        return sorted(stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, name)[0]))
+    assert colors("Beach Top") == ["Beach Top Red"]
+    assert colors("Outfit 7") == ["Beach Skirt Red", "Beach Top Red"]
+
+
 def test_blender_gets_the_item_of_a_style(lib):
     ix, _res, _ = lib
     red, gold, silk, leather, dress = rows(ix, "Dress Red", "Gold", "Silk", "Leather", "Dress")
