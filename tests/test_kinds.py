@@ -118,3 +118,42 @@ def test_the_words_for_a_category():
     assert kinds.also("Prop", "/Things", "Tree", "Environments/Nature") == {"Environment"}
     assert kinds.also("Material Preset", "/People/Genesis 9/Hair/Bob/Iray") == set()
     assert kinds.also("Properties Preset", "/People/Genesis 9/Extras", "Slow Walk Animation") == {"Animation"}
+
+
+def test_an_animation_is_known_by_its_movement(tmp_path):
+    import gzip
+    from assetloom import motion
+    root = tmp_path / "Library"
+    d = root / "People" / "Genesis 9" / "Poses" / "Maker"
+    d.mkdir(parents=True)
+
+    def save(name, keys, pack=False, kind="preset_pose"):
+        t = json.dumps({"asset_info": {"type": kind}, "scene": {"animations": [
+            {"url": "name://@selection#a", "keys": [[0, 1]]}, {"url": "name://@selection#b", "keys": keys}]}}).encode()
+        (d / name).write_bytes(gzip.compress(t) if pack else t)
+    save("Still.duf", [[0, 1]])
+    save("Same.duf", [[0, 1], [2, 1]])                  # two keys, but nothing changes
+    save("Idle.duf", [[0, 1], [1, 5], [14.7, 1]], pack=True)
+    save("Wave.duf", [[0, 1], [.5, 5]], kind="preset_properties")
+    (d / "Broken.duf").write_text('{"keys": [[0, 1], [')
+    ix = Index(str(tmp_path / "l.sqlite"))
+    lib = ix.add_library(str(root))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    find = lambda: _names(ix.search(subtype="Animation"))     # noqa: E731
+    assert find() == [] and motion.left(ix)
+    assert motion.look(ix) == 2
+    kinds.forget(ix)
+    assert find() == ["Idle", "Wave"] and dict(ix.subtypes("daz"))["Animation"] == 2
+    row = ix.search("idle")[0]
+    assert kinds.of_row(ix, row) == ["Animation"] and motion.words(motion.of_item(ix, row.id)) == "15 s"
+    # read once, and again when the file changed
+    assert motion.look(ix) == 0
+    save("Still.duf", [[0, 1], [3, 2]])
+    os.utime(d / "Still.duf", (time.time() + 50, time.time() + 50))
+    ix.replace_library_assets(lib, scan_root(str(root)))
+    assert motion.left(ix) and motion.look(ix) == 1 and "Still" in find()
+    assert motion.words(83) == "1:23 min" and motion.words(1.62) == "1.6 s"
+    # a drive that is away is no reason to believe that nothing moves
+    ix.conn.execute("DELETE FROM asset_motion")
+    os.rename(d, str(d) + " away")
+    assert motion.look(ix) == 0 and motion.left(ix)

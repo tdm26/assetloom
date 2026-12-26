@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -285,6 +285,7 @@ class AnalyzeWorker(QThread):
         self._stop = False
         self.hide_copies = hide_copies
         self._counting = None           # the connection, while a long count runs on it
+        self.new_moving = 0             # animations that were found by their movement
 
     def stop(self):
         self._stop = True
@@ -340,6 +341,14 @@ class AnalyzeWorker(QThread):
                 idx.set_colors(colors)
             done = min(len(todo), start + 200)
             self.progress.emit(done, len(todo))
+        self.progress.emit(1, 1)        # the rest takes minutes the first time, and nothing waits for it
+        try:
+            idx.hide_copies = self.hide_copies
+            self.new_moving = motion.look(idx, lambda: self._stop)
+            if self.new_moving:         # also when it was stopped halfway: the next start shows these
+                kinds.forget(idx)
+        except Exception as exc:
+            applog.log("movement: %r" % exc)
         idx.conn.close()
 
 
@@ -4993,6 +5002,9 @@ class MainWindow(QMainWindow):
         too = kinds.of_row(self.index, r)
         if too:
             bits.append("also " + ", ".join(too))
+        long = motion.of_item(self.index, r.id) if r.type == "daz" else 0
+        if long:
+            bits.append("moves for " + motion.words(long))
         self.d_sub.setToolTip("%s: %s" % (r.subtype, kinds.HINTS[r.subtype]) if r.type == "daz" and r.subtype in kinds.HINTS else "")
         if r.resolution:
             bits.append(r.resolution)
@@ -5802,7 +5814,7 @@ class MainWindow(QMainWindow):
         left = self.index.conn.execute(
             "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
             "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
-        if left:
+        if left or motion.left(self.index):
             applog.log("resuming library analysis")
             self.start_analyze()
 
@@ -5818,10 +5830,18 @@ class MainWindow(QMainWindow):
             return                          # it starts again when the scan is done
         self.analyze_worker = AnalyzeWorker(bool(self.settings.get("hide_copies", True)))
         self.analyze_worker.progress.connect(self._analyze_progress)
-        self.analyze_worker.finished.connect(lambda: (self._set_progress(None),
+        self.analyze_worker.finished.connect(lambda w=self.analyze_worker: (self._set_progress(None), self._found_moving(w),
                                                       self.export_daz_index()))
         self._set_progress(0, "Analyzing library 0%")
         self.analyze_worker.start()
+
+    def _found_moving(self, worker):
+        if worker.new_moving:
+            kinds.forget(self.index)
+            if kinds.missing(self.index):
+                lockout.prepare(self)       # shows them when it is done
+            else:
+                self.reload_sidebar()
 
     def _analyze_progress(self, i, n):
         pct = 100 * i / max(1, n)
