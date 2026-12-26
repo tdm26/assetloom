@@ -49,6 +49,16 @@ HINTS = {"Properties Preset": "saved slider settings of an item", "Material Pres
          "dForce": "settings for cloth simulation", "Simulation": "settings for cloth simulation",
          "Wardrobe": "clothing and shoes", "Anatomy": "body parts and what goes on them", "Support": "help files of a product"}
 _NAMES = {k.lower(): k for k in {*(r[0] for r in RULES), *HINTS, "Figure", "Script", "Preset"}}
+# What people type for a category. Only words that mean all of it: not every accessory is "jewelry", and a "mat" is no material
+_WORDS = {w: kind for kind, words in {
+    "Animation": "animation animations", "Pose": "pose poses", "Expression": "expression expressions",
+    "Shape Preset": "shape shapes", "Morph": "morph morphs", "Material Preset": "material materials",
+    "Shader Preset": "shader shaders", "Hair": "hair hairs hairstyle hairstyles", "Wardrobe": "wardrobe clothing clothes",
+    "Accessory": "accessory accessories", "Prop": "prop props", "Environment": "environment environments",
+    "Scene": "scene scenes", "Character": "character characters", "Light": "light lights", "Camera": "camera cameras",
+}.items() for w in words.split()}
+# these belong to an item, and the list with main items only leaves them out
+STYLES = ("Animation", "Pose", "Expression", "Shape Preset", "Morph", "Material Preset", "Shader Preset")
 _IN_NAME = ("Animation",)               # clear enough to count in the item's own name: "Walk Animation"
 
 
@@ -99,6 +109,11 @@ def full_name(kind: str) -> str | None:
     """The category with exactly this name, as it is written in the library. None: a part of one ("prop") or a place
     below one ("Wardrobe/Shirts")."""
     return _NAMES.get(kind.strip().lower())
+
+
+def of_word(word: str) -> str | None:
+    """The category a typed word stands for: "clothes" is Wardrobe."""
+    return _WORDS.get(word.strip().lower())
 
 
 def _ready(index) -> dict[str, list[str]]:

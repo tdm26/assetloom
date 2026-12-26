@@ -185,3 +185,19 @@ def test_lists_laid_over_each_other_are_the_same_lists(lib, tmp_path):
                 assert ix.search(lazy=True, **ask).ids == slow, ask
     names = [r.name for r in ix.search(lazy=True, adult="only", hide_copies=True)]
     assert names == ["Bent Knee Fix", "Gala Dress", "Smile", "Wide"]       # "Wide": from its folder
+
+
+def test_a_typed_category_word_finds_the_category(lib, tmp_path):
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(lib), scan_root(lib))
+    find = lambda text: _names(ix.search(text))     # noqa: E731
+    # nothing in its name, folder or data says "clothes"
+    gala = ["Gala Dress", "Gala Necklace"]          # its maker saved the necklace as clothing
+    assert "Gala Dress" in find("clothes") and find("gala clothes") == gala == find("clothes gala")
+    assert find("lazy animations") == ["Lazy Dog"] and "Stool" not in find("clothes")
+    # what has the words themselves is still found: a color for hair is no hair, but it is in a "Hair" folder
+    assert find("red hair") == ["Bob Hair Red"] and find("bob hair material") == ["Bob Hair Red"]
+    assert find("zzz clothes") == [] and find("-gala clothes") == [n for n in find("clothes") if "Gala" not in n]
+    ix.fuzzy = False
+    assert find("gala clothes") == gala
+    assert kinds.of_word("Lights") == "Light" and kinds.of_word("lightning") is None
