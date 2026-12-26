@@ -7,8 +7,10 @@ import functools
 import os
 import re
 
+from . import motion
+
 BIG = 20000                 # a library with more items than this takes seconds
-_KEY = "also1"              # another number when the rules below change
+_KEY = "also2"              # another number when the rules below change
 
 _MOTION = {"Pose", "Expression", "Animation", "Properties Preset", "Shape Preset", "Morph", "Preset"}
 _SHAPE = {"Shape Preset", "Morph", "Properties Preset", "Preset"}
@@ -71,10 +73,12 @@ def also(subtype: str, folder: str, name: str = "", smart: str = "") -> frozense
 def _work_out(index) -> dict[str, list[str]]:
     roots = {r[0]: len(r[1].rstrip("\\/")) for r in index.conn.execute("SELECT id, path FROM libraries")}
     out: dict[str, list[str]] = {}
+    moves = motion.moving(index)
     for aid, lib, sub, folder, name, smart in index.conn.execute(
             "SELECT id, library_id, subtype, dir, name, json_extract(meta, '$.smart') FROM assets WHERE type = 'daz'"
             + (" AND id NOT IN (SELECT asset_id FROM asset_copies)" if index.hide_copies else "")):
-        for kind in also(sub, folder[roots.get(lib, 0):], name, smart):
+        kinds = also(sub, folder[roots.get(lib, 0):], name, smart)
+        for kind in kinds | {"Animation"} if aid in moves and sub != "Animation" else kinds:
             out.setdefault(kind, []).append(aid)
     return out
 
@@ -82,6 +86,13 @@ def _work_out(index) -> dict[str, list[str]]:
 def all_ids(index) -> dict[str, list[str]]:
     """{category: ids of the items that belong to it besides their own category}, kept until a scan changes something."""
     return index._cached(_KEY, lambda: _work_out(index))
+
+
+def forget(index) -> None:
+    """Something the categories depend on was found without a scan."""
+    index._count_mem.pop(_KEY, None)
+    with index.conn:
+        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ?", (_KEY + "|%",))
 
 
 def is_name(kind: str) -> bool:
@@ -127,4 +138,7 @@ def of_row(index, row) -> list[str]:
         return []
     lib = index.conn.execute("SELECT path FROM libraries WHERE id = ?", (row.library_id,)).fetchone()
     root = len(lib[0].rstrip("\\/")) if lib else 0
-    return sorted(also(row.subtype, (row.dir or "")[root:], row.name, (row.meta or {}).get("smart") or ""))
+    out = also(row.subtype, (row.dir or "")[root:], row.name, (row.meta or {}).get("smart") or "")
+    if row.subtype != "Animation" and motion.of_item(index, row.id):
+        out = out | {"Animation"}
+    return sorted(out)

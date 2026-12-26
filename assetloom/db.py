@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS asset_props (      -- facts measured from the images
     asset_id TEXT PRIMARY KEY,
     tileable INTEGER                              -- 1 seamless, 0 not, NULL unknown
 );
+CREATE TABLE IF NOT EXISTS asset_motion (     -- how long a preset moves (motion.py); 0: it does not
+    asset_id TEXT PRIMARY KEY, mtime REAL, seconds REAL
+);
 CREATE TABLE IF NOT EXISTS asset_copies (     -- "Name (2).duf" next to "Name.duf"
     asset_id TEXT PRIMARY KEY, library_id INTEGER
 );
