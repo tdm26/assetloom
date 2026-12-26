@@ -28,6 +28,7 @@ def _no_windows_left():
     from PySide6.QtWidgets import QApplication
     for w in QApplication.topLevelWidgets():
         if isinstance(w, M.MainWindow):
-            w.close()
+            if hasattr(w, "restart_wanted"):        # some tests use a window that was never built up
+                w.close()
             w.deleteLater()
             QCoreApplication.sendPostedEvents(w, QEvent.DeferredDelete)
