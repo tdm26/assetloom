@@ -17,6 +17,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
+from PIL import Image
 
 from . import dazfile, design, meshview
 from .design import CantDo
@@ -51,16 +52,21 @@ class Near:
         self.pts = np.asarray(pts, float)
         self.lo = self.pts.min(0) if len(self.pts) else np.zeros(3)
         span = np.ptp(self.pts, axis=0).max() if len(self.pts) else 1.0
-        self.first = cell or max(1e-3, span / max(4.0, len(self.pts) ** .5 / 2))
+        self.first = cell or max(1e-3, span / max(4.0, len(self.pts) ** .5))
         self.grids: dict = {}
 
     def _grid(self, h):
         if h not in self.grids:
-            c = np.floor((self.pts - self.lo) / h).astype(np.int64) + 2
+            use = np.arange(len(self.pts))
+            if h > self.first * 1.5:                    # far away, one of several points that are close together will do
+                v = np.floor((self.pts - self.lo) / (h / 10)).astype(np.int64)
+                m = v.max(0) + 1
+                use = np.unique((v[:, 0] * m[1] + v[:, 1]) * m[2] + v[:, 2], return_index=True)[1]
+            c = np.floor((self.pts[use] - self.lo) / h).astype(np.int64) + 2
             n = c.max(0) + 3
             key = (c[:, 0] * n[1] + c[:, 1]) * n[2] + c[:, 2]
             order = np.argsort(key, kind="stable")
-            self.grids[h] = n, key[order], order
+            self.grids[h] = n, key[order], use[order]
         return self.grids[h]
 
     def query(self, q, k: int = 1):
@@ -204,6 +210,13 @@ class Round:
         p = np.pad(g, ((1, 1), (0, 0)), "edge")
         g = (p[:-2] + 2 * p[1:-1] + p[2:]) / 4
         return (np.roll(g, 1, 1) + 2 * g + np.roll(g, -1, 1)) / 4
+
+    def span(self) -> None:
+        """As cloth goes around it: straight over hollows, as between the legs."""
+        a = (np.arange(self.N) + .5) * 2 * np.pi / self.N
+        cos = np.cos(a[:, None] - a[None])
+        wide = np.max(self.g[:, :, None] * cos, axis=1)                 # how far the outline reaches in each direction
+        self.g = np.min(np.where(cos > .1, wide[:, None, :] / np.maximum(cos, .1), np.inf), axis=2)
 
     def at(self, s, angle):
         x = np.clip((np.asarray(s, float) - self.lo) / self.step, 0, self.n - 1 - 1e-9)
@@ -432,9 +445,12 @@ def _point(node: dict, what: str) -> np.ndarray:
 def _bones(doc: dict) -> dict:
     """{name: (middle of the joint, its end, the bone above it, the node)}"""
     out = {}
-    for n in doc.get("node_library") or []:
+    nodes = doc.get("node_library") or []
+    names = {str(n.get("id")): str(n.get("name") or n.get("id")) for n in nodes}      # Genesis 8 calls lShldr lShldrBend
+    for n in nodes:
         if n.get("type") == "bone":
-            out[str(n.get("name") or n.get("id"))] = (_point(n, "center_point"), _point(n, "end_point"), design._id(n.get("parent")), n)
+            up = design._id(n.get("parent"))
+            out[str(n.get("name") or n.get("id"))] = (_point(n, "center_point"), _point(n, "end_point"), names.get(up, up), n)
     return out
 
 
@@ -488,7 +504,7 @@ class Figure:
         self.bones = _bones(doc)
         got = _skin(doc, len(self.pos))
         self.joints, self.skin = got if got else ([], np.zeros((len(self.pos), 0), np.float32))
-        self.near = Near(self.pos, 2.0)
+        self.near = Near(self.pos, .8)
 
     def above(self, p):
         """(the nearest place of the skin, which way it faces there, how far above it, the point's number)"""
@@ -553,6 +569,7 @@ class Garment:
 
     def __init__(self, item_path: str, roots, piece: int = 0):
         self.item_path, self.roots = item_path, list(roots)
+        self._pictures: dict = {}
         self.pieces = design.pieces(item_path)
         if not self.pieces:
             raise CantDo("There is no clothing in this file whose shape could be changed.")
@@ -659,8 +676,19 @@ class Garment:
         x = np.where(self.leg["l"] + self.leg["r"] > .5, legs, x)
         f = self.cloth.face
         v = np.where(f >= 0, x[f], np.nan)
-        k = (np.nanmin(v, 1) < 0) & (np.nanmax(v, 1) > 0)
+        k = (np.nanmin(v, 1) < .02) & (np.nanmax(v, 1) > -.02)      # many items have a row of points right in the middle
         return float(self.cloth.middle()[k, 1].min()) if k.any() else None
+
+    def _two_legs(self) -> bool:
+        """Very short shorts: the cloth has an opening around each leg, not one around both."""
+        c = self.cloth
+        y, x = c.pos[:, 1], c.pos[:, 0] - self.hip[0]
+        found = set()
+        for pts, _uv, _f, _closed in chains(c, np.ones(len(c.face), bool), y < self.level["low hips"] + 6):
+            p = x[pts]
+            if np.ptp(p) > 6 and y[pts].min() < self.level["crotch"] + 4:
+                found |= {"l"} if p.min() > -1 else {"r"} if p.max() < 1 else set()
+        return len(found) == 2
 
     # -------------------------------------------------------------- the edges
     def _ends(self) -> list:
@@ -679,7 +707,8 @@ class Garment:
         cross = self._crossing()
         legs = {s: self.leg[s] > .35 for s in "lr"}
         self.skirt = False
-        if cross is None or cross - y.min() > 3:
+        low = y[self.arms < .35].min(initial=y.max())               # sleeves can hang lower than the hem
+        if cross is None or cross - low > 3 or cross - low > .3 and self.arms.max() < .3 and self._two_legs():
             only = cross is None and self.arms.max() < .3           # socks, stockings, boots
             for s in "lr":
                 line = self.lines.get("leg " + s)
@@ -768,7 +797,20 @@ class Garment:
         least = float(g.max()) + .5 if len(g) else float(f[on].min()) + 3
         e = End(key, label, line, f, s, a, r, on, length, min(least, length), 2.5, fix=fix)
         e.band = self._band(e)
+        slit = self._slit(e)
+        if slit > e.band:
+            e.band = slit
         return e
+
+    def _slit(self, e: End) -> float:
+        """How high a slit in the edge goes, as at the sides of a polo shirt. It moves with the edge as it is. 0: none."""
+        c = self.cloth
+        deep = 0.0
+        for pts, _uv, _f, _closed in chains(c, _faces_on(c, e.on), e.on):
+            d = e.length - e.f[pts]
+            if d.min() < 1 and 1.5 < d.max() < min(25.0, .6 * (e.length - e.least)):
+                deep = max(deep, float(d.max()) + .4)
+        return round(deep, 2)
 
     def _band(self, e: End) -> float:
         """How wide the cuff or the sewn edge is: a surface or a texture piece of its own at the end."""
@@ -785,7 +827,7 @@ class Garment:
         for lab in (c.mat, self._isle):
             at = np.isin(lab, np.unique(lab[tip]))
             b = e.length - float(low[inside & at].min())
-            if .8 < b < 13 and b < .6 * (e.length - e.least):
+            if .8 < b < (7 if e.key == "waist" else 13) and b < .6 * (e.length - e.least):
                 return round(b + .15, 2)
         return 2.5
 
@@ -794,6 +836,29 @@ class Garment:
 
     def mesh(self) -> meshview.Mesh:
         return self.cloth.mesh(self.surfaces)
+
+    def pictures(self, mat: int) -> list:
+        """The maps of a surface that show what is on the cloth: [(small picture, how much it counts, tiles, offset)]"""
+        if mat in self._pictures:
+            return self._pictures[mat]
+        out = self._pictures[mat] = []
+        try:
+            chans = design.read_look(self.item_path, self.piece.geometry_id).surfaces.get(self.surfaces[mat]) or {}
+        except (CantDo, OSError, ValueError, KeyError):
+            return out
+        for name, ch in chans.items():
+            n = name.lower()
+            much = 1.0 if name == design.COLOR or "opacity" in n else .5 if "normal" in n else 0
+            p = meshview.find(ch.image, self.roots) if much and ch.image and not ch.layered else None
+            if p:
+                try:
+                    with Image.open(p) as im:
+                        im.draft("RGB", (1024, 1024))
+                        im = im.convert("RGB").resize((768, 768))
+                    out.append((np.asarray(im, np.float32), much, np.array(ch.tiles, float), np.array(ch.offset, float)))
+                except (OSError, ValueError):
+                    pass
+        return out
 
     # -------------------------------------------------------------- places that can be wider or tighter
     def regions(self) -> list:
@@ -963,7 +1028,8 @@ def _measure(b: Built, e: End):
     elif e.key.startswith("leg"):
         on = _sum(b, _cols_below(b, g._bone(THIGH, e.key[-1]))) > .35
     elif e.key.startswith("top"):
-        on = _sum(b, _cols_below(b, g._bone(THIGH, e.key[-1]))) > .02
+        mine, other = (_sum(b, _cols_below(b, g._bone(THIGH, x))) for x in (e.key[-1], "lr".replace(e.key[-1], "")))
+        on = (mine > .02) & (mine > other)
     elif e.key == "hem":
         on = _arms(b) < .35
     else:
@@ -1079,10 +1145,27 @@ def _move_edge(b: Built, e: End, edge, gone, on, f, cut, band_from) -> None:
     c.new[pts] = True
     cutp = np.abs(f - cut) < 1e-9
     low = np.abs(f - band_from) < 1e-9
+    _meet(c, e, np.flatnonzero(cutp), pts[low[pts]], pts, up, f)
     upper, lower = chains(c, stay, cutp), chains(c, edge, low)
     _sew(b, e, upper, lower)
     n = len(c.face) - len(gone)
     _drop(b, np.concatenate([gone, np.zeros(n, bool)]))
+
+
+def _meet(c: Cloth, e: End, upper, lower, pts, up, f) -> None:
+    """Closes the step that folds leave between the cut and the edge that was moved there."""
+    if len(upper) < 3 or len(lower) < 3:
+        return
+    d, i = Near(c.pos[upper]).query(c.pos[lower], 2)
+    w = 1 / (d + .05)
+    gap = (c.pos[upper][i] * (w / w.sum(1, keepdims=True))[..., None]).sum(1) - c.pos[lower]
+    far = np.linalg.norm(gap, axis=1, keepdims=True)
+    gap *= np.minimum(1, 3 / np.maximum(far, 1e-9))
+    _d, j = Near(c.pos[lower]).query(c.pos[pts], 3)
+    v = 1 / (_d + .3) ** 2
+    move = (gap[j] * (v / v.sum(1, keepdims=True))[..., None]).sum(1)
+    band = max(e.length - (f[lower].min() if len(lower) else e.length), .1)
+    c.pos[pts] += move * (1 - .4 * np.clip(_d[:, :1] / band, 0, 1))
 
 
 def _sew(b: Built, e: End, upper: list, lower: list) -> None:
@@ -1137,8 +1220,206 @@ def _strip(c: Cloth, up, lo) -> None:
     c.add_faces(face, fuv, c.group[of], c.mat[of], c.pid[of])
 
 
+class _Weave:
+    """The texture for cloth that is made from nothing, below an edge with hardly any cloth above it, as very short
+    shorts: a plain piece of the cloth, without pockets, seams or holes, forth and back again."""
+
+    def __init__(self, b: Built, e: End, near):
+        c, g = b.cloth, b.g
+        F = c.face
+        small, inv = small_pieces(c.pieces(), c.pos)
+        t = c.pos[F[:, :3]]
+        nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        size = np.linalg.norm(nrm, axis=1)
+        ok = near & ~small[inv[F[:, 0]]] & (size > 1e-4) & (c.part == 0)
+        self.ok = ok.sum() > 12
+        if not self.ok:
+            return
+        self.mat = int(np.argmax(np.bincount(c.mat[ok], size[ok])))     # the cloth, not trims and labels
+        k = np.flatnonzero(ok & (c.mat == self.mat))
+        # what lies "up" and "across" on every face, and the texture for each cm of it
+        n = nrm[k] / size[k][:, None]
+        _s, _a, _r = e.line.find(t[k].mean(1))
+        up = e.line.place(_s - .5, _a, _r) - e.line.place(_s + .5, _a, _r)
+        up -= n * (up * n).sum(1, keepdims=True)
+        up /= np.maximum(np.linalg.norm(up, axis=1, keepdims=True), 1e-9)
+        across = np.cross(up, n)
+        mid = t[k].mean(1)
+        d = t[k] - mid[:, None]
+        A = np.stack([(d * across[:, None]).sum(2), (d * up[:, None]).sum(2), np.ones(d.shape[:2])], 2)
+        plane = np.linalg.solve(A, c.uv[k][:, :3])
+        isle = _uv_pieces(c)[k]
+        images = g.pictures(self.mat)
+        rng = np.random.default_rng(1)
+        try_ = rng.choice(len(k), min(500, len(k)), False, size[k] / size[k].sum())
+        best = None
+        maps: dict = {}
+        q = np.linspace(-1, 1, 9)
+        q = np.stack(np.meshgrid(q, q), 2).reshape(-1, 2)
+        for half in (4.0, 3.0, 2.2, 1.5, .9):
+            for i in try_:
+                M = plane[i]
+                uv = q @ (M[:2] * half) + M[2]
+                if isle[i] not in maps:
+                    maps[isle[i]] = _Isle(c.uv[k[isle == isle[i]]], F[k[isle == isle[i]], 3] >= 0)
+                if not maps[isle[i]].holds(uv):
+                    continue
+                rough = sum(w * _rough(im, uv * til + off) for im, w, til, off in images)
+                if best is None or rough + .6 / half < best[0]:
+                    best = rough + .6 / half, half, M, k[i]
+        if best is None:
+            i = int(np.argmax(size[k]))
+            best = 0, .5, plane[i], k[i]
+        _q, self.half, self.plane, self.face = best
+
+    def dress(self, c: Cloth, faces, x, y) -> None:
+        """Gives faces the texture and the surface of the cloth. ``x``, ``y``: cm across and down of each corner."""
+        h = self.half
+        fold = lambda v: np.abs((v + h) % (4 * h) - 2 * h) - h
+        c.uv[faces] = np.stack([fold(x), fold(y), np.ones(x.shape)], 2) @ self.plane
+        c.mat[faces], c.group[faces], c.pid[faces] = self.mat, c.group[self.face], c.pid[self.face]
+
+
+class _Isle:
+    """Which places of a texture belong to one piece of cloth."""
+    N = 160
+
+    def __init__(self, uv, four):
+        t = np.concatenate([uv[:, :3], uv[four][:, [0, 2, 3]]])
+        self.lo = t.min((0, 1))
+        self.step = max(1e-9, float((t.max((0, 1)) - self.lo).max()) / (self.N - 2))
+        self.map = np.zeros((self.N, self.N), bool)
+        m = int(np.clip(np.ceil(np.ptp(t, axis=1).max() / self.step * 1.5), 2, 40))
+        for i in range(m + 1):
+            for j in range(m + 1 - i):
+                p = (t[:, 0] * i + t[:, 1] * j + t[:, 2] * (m - i - j)) / m
+                q = ((p - self.lo) / self.step).astype(int)
+                self.map[q[:, 0], q[:, 1]] = True
+
+    def holds(self, uv) -> bool:
+        q = np.floor((uv - self.lo) / self.step).astype(int)
+        return bool((q >= 0).all() and (q < self.N).all() and self.map[q[:, 0], q[:, 1]].all())
+
+
+def _rough(im: np.ndarray, uv) -> float:
+    h, w = im.shape[:2]
+    x = np.clip(((uv[:, 0] % 1) * w).astype(int), 0, w - 1)
+    y = np.clip(((1 - uv[:, 1] % 1) * h).astype(int), 0, h - 1)
+    v = im[y, x]
+    return float(np.abs(v - np.median(v, 0)).mean() + .5 * np.abs(v - np.median(v, 0)).max()) / 10
+
+
+def _turn(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def _new_cloth(b: Built, e: End, f, on, more: float) -> bool:
+    """Makes an edge longer where there is hardly any cloth to copy: a tube of new cloth from the opening on. False: this
+    edge has no opening that goes all around."""
+    c = b.cloth
+    s, a, r = e.line.find(c.pos)
+    loops = []
+    hem = e.key == "hem"                                               # a cropped one runs through under the arms
+    for q in chains(c, np.ones(len(c.face), bool) if hem else _faces_on(c, on), np.ones(len(on), bool) if hem else on):
+        p = c.pos[q[0]]
+        if q[3] and np.linalg.norm(np.diff(p, axis=0), axis=1).sum() > 12 and np.percentile(f[q[0]], 20) > e.length - 4 and \
+                np.ptp(np.unwrap(a[q[0]])) > 4:
+            loops.append(q)
+    if not loops:
+        return False
+    loop = max(loops, key=lambda q: r[q[0]].mean())                     # the outer side of a hem
+    ring = loop[0]
+    # the finished edge above: it becomes cloth like the rest
+    mine = _faces_on(c, on)
+    trim = max(1.0, min(e.band, 3.5))
+    if e.key.startswith("sleeve"):
+        near = _sum(b, _cols_below(b, b.g._bone(UPPER_ARM, e.key[-1]))) > .1
+    else:
+        near = (hem | (c.pos[:, 1] < b.g.level["waist"])) & (_arms(b) < .3)
+    weave = _Weave(b, e, _faces_on(c, near) & (c.mean_of(f) < e.length - trim) & (c.mean_of(f) > e.length - (12 if hem else 60)))
+    if not weave.ok:
+        return False
+    tip = np.flatnonzero(mine & (c.mean_of(f) > e.length - 4) & (c.part == 0))
+    old = tip[:0] if hem else tip[c.mat[tip] != weave.mat]
+    if e.band != 2.5:
+        old = np.union1d(old, tip[c.mean_of(f)[tip] > e.length - trim])
+    around = max(24, int(np.ceil(2 * np.pi * r[ring].mean() / 1.3)))
+    where = {"s": (0, -5, 0), "h": (0, 0, -9)}.get(e.key[0], (-9 if e.key[-1] == "l" else 9, 0, 0))
+    seam = float(e.line.find((c.pos[ring].mean(0) + where)[None])[1][0])
+    ang = seam + np.arange(around) * 2 * np.pi / around                 # the ends of the pattern meet at the inside
+    o = np.argsort(a[ring])
+    start = np.interp(ang, a[ring][o], s[ring][o], period=2 * np.pi)
+    r0 = np.interp(ang, a[ring][o], r[ring][o], period=2 * np.pi)
+    for _ in range(2):
+        start = (np.roll(start, 1) + 2 * start + np.roll(start, -1)) / 4
+    end = float(np.median(start)) + more
+    size = Round(np.repeat(s[ring], 1), a[ring], r[ring], float(s[ring].min()) - 1, float(s[ring].max()) + 1)
+    wide = _new_size(b, e, size, float(s[ring].max()), end + 3)
+    rows = max(3, int(np.ceil(more / 1.4)))
+    _d, like = Near(c.pos[ring]).query(e.line.place(start, ang, r0), 1)
+    like = ring[like[:, 0]]
+    ids, far = [], []
+    high = 0.0
+    if len(old):
+        o = np.unique(c.face[old][c.face[old] >= 0])
+        so, ao, ro = e.line.find(c.pos[o])
+        high = float(np.clip(np.max(np.interp(ao, ang, start, period=2 * np.pi) - so), 0, 4))
+    end -= .4 * high
+    for j in range(rows + 3):
+        t = min((j + .6) / (rows - .4), 1.0) if j < rows else 1.0
+        sj = start + (end - start) * t
+        rj = wide(sj, ang)
+        k = float(smooth01((t * more) / 5.0))
+        rj = r0 * (1 - k) + rj * k
+        if j >= rows:                                                   # the hem is turned in
+            sj, rj = sj - (0.05, .5, 1.0)[j - rows], rj - .12
+        ids.append(c.add_points(like, e.line.place(sj, ang, np.maximum(rj, .3))))
+        far.append(np.full(around, t * more))
+    q = np.array(ids)
+    p, n = q[:-1], q[1:]
+    quads = np.stack([p, np.roll(p, -1, 1), np.roll(n, -1, 1), n], 2).reshape(-1, 4)
+    # it faces outwards, also when it hangs on a hem that is folded in
+    t = c.pos[quads[:, :3]]
+    way = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    mid = c.pos[quads].mean(1)
+    ms, ma, mr = e.line.find(mid)
+    if ((mid - e.line.place(ms, ma, np.zeros(len(ms)))) * way).sum(1)[:around * (rows - 1)].mean() < 0:
+        quads = quads[:, ::-1]
+    fc = loop[2]
+    if len(old):                                                        # lace or a cuff goes to the new end
+        n0 = len(c.pos)
+        to = np.full(n0 + 1, -1)
+        s2 = so + (end + .4 * high + .05) - np.interp(ao, ang, start, period=2 * np.pi)
+        r2 = ro + wide(s2, ao) - np.interp(ao, ang, r0, period=2 * np.pi) + .1
+        to[o] = c.add_points(o, e.line.place(s2, ao, np.maximum(r2, .3)))
+        ids.append(to[o])
+        far.append(np.full(len(o), more))
+        c.add_faces(to[c.face[old]], c.uv[old], c.group[old], c.mat[old], c.pid[old])
+    m0 = len(c.face)
+    c.add_faces(quads, np.zeros((len(quads), 4, 2)), c.group[fc[0]], weave.mat, c.pid[fc[0]])
+    first = chains(c, np.arange(len(c.face)) >= m0, np.isin(np.arange(len(c.pos)), q[0]))
+    if first:
+        _strip(c, loop, first[0])
+    faces = np.concatenate([old, np.arange(m0, len(c.face))])
+    F = c.face[faces]
+    s, a, _r = e.line.find(c.pos)
+    R = float(r[ring].mean())
+    mid = np.where(F >= 0, a[F] - seam, 0)
+    first_ = mid[:, :1] % (2 * np.pi)                                   # near the seam, corners stay on one side of it
+    x = first_ + _turn(mid - mid[:, :1])
+    m = np.where(F >= 0, x, 0).sum(1) / (F >= 0).sum(1)
+    x -= 2 * np.pi * np.floor(m / (2 * np.pi))[:, None]
+    weave.dress(c, faces, x * R, np.where(F >= 0, s[F], 0))
+    ids, far = np.concatenate(ids), np.concatenate(far)
+    _skin_there(b, ids, smooth01(far / 5.0), 4)
+    b.longer = True
+    return True
+
+
 def _lengthen(b: Built, e: End, f, on, more: float, band: float) -> None:
     c, g = b.cloth, b.g
+    if e.key.startswith(("leg", "sleeve", "hem")) and e.length - max(band, .6) - e.least < 5 and more > 2 and _new_cloth(b, e, f, on, more):
+        return
     cut = e.length - max(band, .6)
     room = cut - e.least
     if room < 1.0:                              # nearly no cloth to go on with: some of what is above it too
@@ -1233,6 +1514,8 @@ def _new_size(b: Built, e: End, size: Round, cut: float, far: float):
     if mine.sum() < 20:
         return lambda s, a: last(a)
     body = Round(s[mine], a[mine], r[mine], cut - 4, max(far, cut + 3), most=True)
+    if e.key == "hem":
+        body.span()
     ang = np.linspace(-np.pi, np.pi, 48, endpoint=False)
     clear = np.maximum(last(ang) - body.at(np.full(48, cut), ang), 0)
     hang = float(smooth01((clear.mean() - .8) / 3.0))
@@ -1242,7 +1525,7 @@ def _new_size(b: Built, e: End, size: Round, cut: float, far: float):
         gap = np.maximum(last(a) - body.at(np.full(np.shape(s), cut), a), GAP)
         out = hang * last(a) + (1 - hang) * (there + gap)
         out = np.maximum(out, there + GAP)
-        k = smooth01((np.asarray(s) - cut) / 3.0)
+        k = smooth01((np.asarray(s) - cut) / (8.0 if e.key == "hem" else 3.0))
         return last(a) * (1 - k) + out * k
     return wide
 
@@ -1331,8 +1614,8 @@ def _fit(b: Built, shape: Shape) -> None:
     more += np.maximum(flare, 0)
     pull = np.maximum(-flare, 0)
     way, clear = _outwards(b)
-    inner = (c.normals() * way).sum(1) < -.2
-    gap = np.where(inner | (inner.mean() < .15), GAP, GAP + .18)
+    more *= 1 - .75 * smooth01(way[:, 1] / .8)                          # loose cloth lies on the shoulders and hangs below the arm
+    gap = GAP + _layers(b, clear)
     room = np.maximum(clear - gap, 0)
     move = more - np.maximum(np.clip(less, 0, .97) * room, np.minimum(pull, .97 * room))
     move = c.spread(move, 5)
@@ -1350,6 +1633,28 @@ def _fit(b: Built, shape: Shape) -> None:
             x = (c.pos[:, 0] - g.hip[0]) * sg
             k = on & (x < .3) & (c.pos[:, 1] < g.level["crotch"] - 1) & c.new
             c.pos[k, 0] = g.hip[0] + sg * (.3 + .03 * np.maximum(x[k], -4))
+
+
+def _layers(b: Built, clear) -> np.ndarray:
+    """How far a point is above other cloth at the same place (cm, to half a centimetre): a pocket stays on top of the
+    shirt it is sewn on, however tight it gets."""
+    c, g = b.cloth, b.g
+    if g.figure is None:
+        return np.zeros(len(c.pos))
+    lab = np.zeros(len(c.pos), int)                                     # a pocket has a texture piece of its own
+    isle = _uv_pieces(c)
+    for k in range(4):
+        ok = c.face[:, k] >= 0
+        lab[c.face[ok, k]] = isle[ok]
+    v = np.floor((c.pos - c.pos.min(0)) / .4).astype(np.int64)          # the lowest point of every bit of cloth is enough
+    order = np.argsort(clear, kind="stable")
+    key = np.concatenate([v, lab[:, None]], 1)[order]
+    few = order[np.unique(key, axis=0, return_index=True)[1]]
+    d, i = Near(c.pos[few]).query(c.pos, 24)
+    i = few[i]
+    other = (lab[i] != lab[:, None]) & (d < 2.5)
+    under = np.where(other & (clear[i] < clear[:, None]), clear[i], np.inf).min(1)
+    return c.spread(np.where(np.isfinite(under), np.clip(clear - under, .12, .5), 0), 2)
 
 
 def _outwards(b: Built):
