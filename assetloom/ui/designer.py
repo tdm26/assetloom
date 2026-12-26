@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
                            QShortcut, QTransform)
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFontComboBox,
-                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter,
                                QStackedWidget, QVBoxLayout, QWidget)
 
@@ -18,6 +19,7 @@ from .. import applog, bases, config, design, design_art, meshview
 from ..db import Index
 from . import draw, viewer
 from .dialogs import ColorButton, pil_to_pixmap
+from .drawpanel import DrawPanel
 from .tools import _Task
 
 DRAG, STILL = 768, 2048             # texture sizes shown while something moves, and when it rests
@@ -31,25 +33,28 @@ MODES = (("3D", "3d", "The item from all around"), ("2D", "2d", "One side of the
          ("Draw", "draw", "Make your own design and see it on the clothing while you draw"),
          ("Remove text", "text", "The texture: mark text or logos that should go"))
 SIDES = (("Front", 0.0, 0.0), ("Back", np.pi, 0.0), ("Left", np.pi / 2, 0.0), ("Right", -np.pi / 2, 0.0), ("Top", 0.0, 1.5))
-SWATCHES = ("#ffffff", "#111111", "#d8262c", "#f28c1e", "#f7d21e", "#2ea44f", "#1f8fd6", "#1f3a93", "#7b3fa0", "#e85fa2")
+PARTS = ".design.json"              # beside the picture of a kept drawing: what is on it
 TIP_3D = ("Drag a design to move it, a corner of its frame to make it smaller or bigger, the round handle to turn it. Arrow keys "
           "move it a little, + and - change its size. Drag beside the clothing (or with the right button) to turn the view. "
           "Wheel: zoom.")
 TIP_FLAT = ("Drag a design to move it, a corner of its frame to make it smaller or bigger, the round handle to turn it. It holds on to "
             "the middle of the item. Drag beside a design with the right button to move the view. Wheel: zoom.")
-TIP_DRAW = ("Draw on the board, or add a shape, text or picture. With Select you move, size and turn what is on it; double-click a "
-            "text to change it. On the clothing beside it you can move the whole design.")
+TIP_DRAW = ("Draw on the board, or right on the clothing beside it. Hold still at the end of a line for a clean shape. With Select you "
+            "move, size and turn things; double-click a text or pen shape to change it. ? shows all shortcuts.")
 TIP_2D = "Draw a box around the text or logo that should go. Wheel: zoom. Right button: move the picture. Del: take a box away."
 
 
 # ------------------------------------------------------------------ text as a picture
 def text_picture(s: dict) -> Image.Image:
-    """The picture of a text design. s: text, font, bold, italic, color, outline, outline_color, arc"""
+    """The picture of a text design. s: text, font, bold, italic, color, outline, outline_color, arc,
+    space (between the letters), color2 and grad (down, across, round)"""
     lines = [t for t in str(s.get("text") or "").splitlines()] or [""]
     font = QFont(s.get("font") or "Arial")
     font.setPixelSize(260)
     font.setBold(bool(s.get("bold", True)))
     font.setItalic(bool(s.get("italic")))
+    if s.get("space"):
+        font.setLetterSpacing(QFont.AbsoluteSpacing, float(s["space"]) * 2.6)
     fm = QFontMetricsF(font)
     path = QPainterPath()
     arc = float(s.get("arc") or 0)
@@ -87,7 +92,10 @@ def text_picture(s: dict) -> Image.Image:
     if edge:
         p.strokePath(path, QPen(QColor(s.get("outline_color") or "#000000"), edge * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     path.setFillRule(Qt.WindingFill)
-    p.fillPath(path, QColor(s.get("color") or "#ffffff"))
+    b = path.boundingRect()
+    p.translate(b.center())
+    p.fillPath(path.translated(-b.center()), draw.ink({"c": s.get("color") or "#ffffff", "c2": s.get("color2"), "grad": s.get("grad")},
+                                                      b.width(), b.height()))
     p.end()
     a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 4]
     out = Image.fromarray(a.reshape(im.height(), im.width(), 4).copy(), "RGBA")
@@ -258,6 +266,7 @@ class ItemView(viewer.GLView):
         self.mesh, self.grid, self.holds = None, False, ""
         self.flat, self.title, self.plain, self.snapped = flat, "", False, False
         self.waiting = None
+        self.pen = lambda phase, pos, got: False        # draws on the item, when it wants to
         self.designs = lambda: ([], None)       # all designs, and the one that is chosen
         self.setFocusPolicy(Qt.StrongFocus)
         self.frame = _Frame(self)
@@ -417,6 +426,10 @@ class ItemView(viewer.GLView):
         if e.button() != Qt.LeftButton:
             return
         pos = np.array([e.position().x(), e.position().y()])
+        there = self.under(e.position())
+        if there is not None and self.pen("start", pos, there):
+            self.holds = "pen"
+            return
         got = self.handles()
         if got is not None:
             corners, _top, knob = got
@@ -428,7 +441,6 @@ class ItemView(viewer.GLView):
             if np.linalg.norm(corners - pos, axis=1).min() < 11:
                 self.holds, self.far = "size", max(4.0, np.linalg.norm(pos - self.mid))
                 return
-        there = self.under(e.position())
         layers, la = self.designs()
         if there is None or not layers:
             return
@@ -457,7 +469,9 @@ class ItemView(viewer.GLView):
 
     def mouseMoveEvent(self, e):
         pos = np.array([e.position().x(), e.position().y()])
-        if self.holds == "move":
+        if self.holds == "pen":
+            self.pen("go", pos, self.under(e.position()))
+        elif self.holds == "move":
             self._move_to(pos + self.grip)
         elif self.holds == "size":
             far = max(4.0, np.linalg.norm(pos - self.mid))
@@ -477,7 +491,10 @@ class ItemView(viewer.GLView):
             super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, _e):
-        if self.holds:
+        if self.holds == "pen":
+            self.holds = ""
+            self.pen("end", None, None)
+        elif self.holds:
             self.holds, self.snapped = "", False
             self.settled.emit()
 
@@ -702,6 +719,8 @@ class TextDialog(QDialog):
         self.outline = QSlider(Qt.Horizontal, minimum=0, maximum=20, value=int(s.get("outline") or 0))
         self.outline_color = ColorButton(s.get("outline_color") or "#000000")
         self.arc = QSlider(Qt.Horizontal, minimum=-100, maximum=100, value=int(s.get("arc") or 0))
+        self.space = QSlider(Qt.Horizontal, minimum=-20, maximum=100, value=int(s.get("space") or 0))
+        self.more = {k: s.get(k) for k in ("color2", "grad")}          # set on the drawing board
         style, line = QHBoxLayout(), QHBoxLayout()
         for w in (self.bold, self.italic):
             style.addWidget(w)
@@ -714,6 +733,7 @@ class TextDialog(QDialog):
         f.addRow("Color", self.color)
         f.addRow("Outline", line)
         f.addRow("Curve", self.arc)
+        f.addRow("Letter gap", self.space)
         self.show_it = QLabel(alignment=Qt.AlignCenter)
         self.show_it.setFixedSize(420, 170)
         self.show_it.setStyleSheet("background:#6b7078")
@@ -729,14 +749,15 @@ class TextDialog(QDialog):
             w.toggled.connect(self._show)
         for w in (self.color, self.outline_color):
             w.changed.connect(self._show)
-        for w in (self.outline, self.arc):
+        for w in (self.outline, self.arc, self.space):
             w.valueChanged.connect(self._show)
         self._show()
 
     def source(self) -> dict:
         return {"text": self.text.toPlainText(), "font": self.font_box.currentFont().family(), "bold": self.bold.isChecked(),
                 "italic": self.italic.isChecked(), "color": self.color.color, "outline": self.outline.value(),
-                "outline_color": self.outline_color.color, "arc": self.arc.value()}
+                "outline_color": self.outline_color.color, "arc": self.arc.value(), "space": self.space.value(),
+                **{k: v for k, v in self.more.items() if v}}
 
     def _show(self, *_a):
         s = self.source()
@@ -1111,92 +1132,21 @@ class DesignerDialog(QDialog):
         v.remove.connect(self._drop_layer)
         v.placed.connect(self._placed)
         v.sized.connect(lambda k: self.width_box.setValue(self.width_box.value() * k))
+        v.pen = self._pen_on_item
         v.settled.connect(self.slow.start)
 
     def _draw_panel(self) -> QWidget:
-        b, side = self.board, QWidget()
-        s = QVBoxLayout(side)
-        box = QGroupBox("Draw")
-        g = QVBoxLayout(box)
-        row = QHBoxLayout()
-        self.tool_btns = QButtonGroup(self)
-        for i, (name, key) in enumerate((("Brush", "brush"), ("Eraser", "erase"), ("Shape", "shape"), ("Select", "select"))):
-            t = QPushButton(name, checkable=True, checked=i == 0)
-            t.setProperty("tool", key)
-            t.setStyleSheet("QPushButton{padding:4px 3px; min-width:30px}")
-            self.tool_btns.addButton(t, i)
-            row.addWidget(t)
-        g.addLayout(row)
-        row = QHBoxLayout()
-        row.setSpacing(3)
-        for c in SWATCHES:
-            t = QPushButton()
-            t.setFixedSize(26, 24)
-            t.setStyleSheet("background:%s; border:1px solid #555" % c)
-            t.setToolTip(c)
-            t.clicked.connect(lambda _c=False, c=c: (self.ink.set_color(c), self._inked()))
-            row.addWidget(t)
-        row.addStretch(1)
-        g.addLayout(row)
-        f = QFormLayout()
-        self.ink, self.edge_ink = ColorButton(b.color), ColorButton(b.line_color)
-        self.pen_size = QSlider(Qt.Horizontal, minimum=2, maximum=200, value=b.size)
-        self.shape_box = QComboBox()
-        self.shape_box.addItems(draw.SHAPES)
-        self.shape_box.setCurrentText(b.shape)
-        self.filled = QCheckBox("Filled", checked=True)
-        self.edge = QSlider(Qt.Horizontal, minimum=0, maximum=60, value=0)
-        f.addRow("Color", self.ink)
-        f.addRow("Brush size", self.pen_size)
-        row = QHBoxLayout()
-        row.addWidget(self.shape_box, 1)
-        row.addWidget(self.filled)
-        f.addRow("Shape", row)
-        row = QHBoxLayout()
-        row.addWidget(self.edge, 1)
-        row.addWidget(self.edge_ink)
-        f.addRow("Outline", row)
-        g.addLayout(f)
-        s.addWidget(box)
-        box = QGroupBox("Add to the drawing")
-        row = QHBoxLayout(box)
-        for name, fn in (("Text...", lambda: self._board_text()), ("Picture...", lambda: self._board_picture()),
-                         ("Examples...", lambda: self._board_example())):
-            t = QPushButton(name)
-            t.setStyleSheet("QPushButton{padding:4px 3px; min-width:30px}")
-            t.clicked.connect(lambda _c=False, fn=fn: fn())
-            row.addWidget(t)
-        s.addWidget(box)
-        self.object_box = QGroupBox("The chosen part")
-        grid = QGridLayout(self.object_box)
-        for i, (name, fn) in enumerate((("Copy", b.double), ("To the front", lambda: b.shift(1)), ("To the back", lambda: b.shift(-1)),
-                                        ("Delete", b.remove))):
-            t = QPushButton(name)
-            t.clicked.connect(lambda _c=False, fn=fn: fn())
-            grid.addWidget(t, i // 2, i % 2)
-        s.addWidget(self.object_box)
-        row = QHBoxLayout()
-        for name, fn in (("Clear all", b.clear), ("New design", self.draw_new)):
-            t = QPushButton(name)
-            t.clicked.connect(lambda _c=False, fn=fn: fn())
-            row.addWidget(t)
-        s.addLayout(row)
-        self.draw_done = QPushButton("Done")
-        self.draw_done.clicked.connect(lambda: self.set_mode("3d"))
-        s.addWidget(self.draw_done)
-        s.addStretch(1)
-        self.tool_btns.idClicked.connect(lambda _i: self._tool(self.tool_btns.checkedButton().property("tool")))
-        self.ink.changed.connect(self._inked)
-        self.edge_ink.changed.connect(self._inked)
-        self.pen_size.valueChanged.connect(lambda n: (setattr(b, "size", n), b.update()))
-        self.edge.valueChanged.connect(lambda _n: self._inked())
-        self.filled.toggled.connect(lambda _c: self._inked())
-        self.shape_box.activated.connect(lambda _i: (setattr(b, "shape", self.shape_box.currentText()), self._tool("shape")))
-        b.edited.connect(self._board_edited)
-        b.picked.connect(self._board_picked)
-        b.wants_text.connect(self._board_text)
-        self._board_picked()
-        return side
+        p = self.draw_panel = DrawPanel(self.board)
+        p.text.connect(self._board_text)
+        p.picture.connect(self._board_picture)
+        p.example.connect(self._board_example)
+        p.new.connect(self.draw_new)
+        p.keep.connect(self._keep_drawing)
+        p.finished.connect(lambda: self.set_mode("3d"))
+        self.board.edited.connect(self._board_edited)
+        self.board.wants_text.connect(self._board_text)
+        self.board.dropped.connect(self._board_file)
+        return p
 
     @staticmethod
     def _note(text):
@@ -1258,10 +1208,20 @@ class DesignerDialog(QDialog):
         if e.type() == QEvent.ShortcutOverride and (e.matches(QKeySequence.Undo) or e.matches(QKeySequence.Redo) or _redo(e)):
             e.accept()
             return True
+        if e.type() == QEvent.ShortcutOverride and self._for_board(e):
+            e.accept()
+            return True
         return super().event(e)
 
+    def _for_board(self, e) -> bool:
+        """The keys of the drawing tools also work while the mouse was last used beside the board."""
+        return self.mode == "draw" and not self.busy and not self.board.hasFocus() and self.board.wants(e)
+
     def keyPressEvent(self, e):
-        if e.matches(QKeySequence.Redo) or _redo(e):
+        if self._for_board(e):
+            self.board.setFocus()
+            self.board.keyPressEvent(e)
+        elif e.matches(QKeySequence.Redo) or _redo(e):
             self.redo()
         elif e.matches(QKeySequence.Undo):
             self.undo()
@@ -1387,7 +1347,7 @@ class DesignerDialog(QDialog):
         self._history_buttons()
 
     def _history_buttons(self) -> None:
-        a, b = (self.board.done, self.board.undone) if self.mode == "draw" else (self.past, self.next)
+        a, b = (self.board.done or self.board.nodes, self.board.undone) if self.mode == "draw" else (self.past, self.next)
         self.undo_btn.setEnabled(bool(a))
         self.redo_btn.setEnabled(bool(b))
 
@@ -1848,7 +1808,7 @@ class DesignerDialog(QDialog):
     def _board_edited(self, still: bool) -> None:
         if self.work is None or self.busy:
             return
-        got = draw.to_art(self.board.objects, 2000 if still else 700)
+        got = draw.to_art(self.board.live(), 2000 if still else 700)
         la = self._drawing
         if la is not None and not any(x is la for x in self.work.layers):
             la = self._drawing = None                   # it was deleted, or an Undo has brought a copy of it
@@ -1867,11 +1827,13 @@ class DesignerDialog(QDialog):
             self.work.layers.append(la)
         elif self._put != (la.at, la.width, la.angle, la.mirror):       # moved or sized on the clothing since
             dx, dy = self._offset(la, self._box)
-            at, facing = self.work.slide(la.at, la.facing, -dx, -dy)
-            self._anchor = {"at": at, "facing": facing, "unit": la.width / max(1e-6, self._box[2] - self._box[0])}
+            at, _facing = self.work.slide(la.at, la.facing, -dx, -dy)
+            self._anchor = {"at": at, "facing": la.facing, "unit": la.width / max(1e-6, self._box[2] - self._box[0])}
         new = la.art.size != art.size or "drawing" not in la.source
         la.art, la.gone, la.width = art, None, self._anchor["unit"] * (box[2] - box[0])
-        la.at, la.facing = self.work.slide(self._anchor["at"], self._anchor["facing"], *self._offset(la, box))
+        # it is printed from one direction however large it gets: what is drawn stays where it was drawn
+        la.facing = self._anchor["facing"]
+        la.at = self.work.slide(self._anchor["at"], la.facing, *self._offset(la, box))[0]
         self._box = list(box)
         self._put = la.at, la.width, la.angle, la.mirror
         if still:
@@ -1883,54 +1845,76 @@ class DesignerDialog(QDialog):
         self._changed()
 
     def _tool(self, key: str) -> None:
-        self.board.tool = key
-        for t in self.tool_btns.buttons():
-            t.setChecked(t.property("tool") == key)
-        if key != "select":
-            self.board.choose(None)
-        self.board.setCursor(Qt.ArrowCursor if key == "select" else Qt.CrossCursor)
-        self.board.update()
+        self.draw_panel.tool(key)
 
-    def _inked(self) -> None:
-        """Another color or outline: for what is drawn next, and for what is chosen."""
-        b, o = self.board, self.board.chosen()
-        b.color, b.line_color = self.ink.color, self.edge_ink.color
-        b.line, b.filled = self.edge.value(), self.filled.isChecked()
-        if o is None or self._quiet:
-            return
-        if o["k"] == "stroke":
-            b.change(c=b.color)
-        elif o["k"] == "shape":
-            b.change(c=b.color, line=b.line, lc=b.line_color, filled=b.filled or not b.line)
-        elif o["k"] == "text":
-            b.set_text({**o["text"], "color": b.color}, o)
+    def _pen_on_item(self, phase: str, pos, got) -> bool:
+        """The brush or eraser on the clothing itself. ``got``: (place, triangle) under it. True when it draws."""
+        b = self.board
+        if self.mode != "draw" or b.tool not in ("brush", "erase") or self.busy or self.work is None:
+            return False
+        if phase == "end":
+            b.end()
+            return True
+        if got is None:
+            return phase != "start"
+        out = self.work.mesh.face[got[1]]
+        if phase == "start":
+            la = self._drawing if any(x is self._drawing for x in self.work.layers) else None
+            if la is None and not b.objects and (not b.symmetry or out @ np.asarray(self._anchor["facing"]) < .5):
+                at, facing = self.work.facing_at(got[0], got[1])
+                self._anchor = {**self._anchor, "at": at, "facing": facing}     # the drawing starts where the pen is
+            if la is not None:
+                box = self._box
+                self._pen = (la.at, la.facing, la.angle, la.width / max(1e-6, box[2] - box[0]), la.mirror,
+                             (box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+            else:
+                self._pen = self._anchor["at"], self._anchor["facing"], 0.0, self._anchor["unit"], False, 500.0, 500.0
+            if out @ np.asarray(self._pen[1]) < .15:
+                self.status.setText('This side of the item is not part of this drawing. "New design" starts another one here.')
+                return True
+            self.status.setText("")
+        elif out @ np.asarray(self._pen[1]) < .15:
+            return True                                 # over the edge
+        at, facing, angle, unit, mirror, mx, my = self._pen
+        right, up, _out = design.up_and_right(facing)
+        d, t = np.asarray(got[0], float) - at, np.radians(angle)
+        x, y = d @ (right * np.cos(t) + up * np.sin(t)), d @ (up * np.cos(t) - right * np.sin(t))
+        q = QPointF(mx + x / unit * (-1 if mirror else 1), my - y / unit)
+        shift = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
+        b.begin(q, shift) if phase == "start" else b.go(q, shift)
+        return True
 
-    def _board_picked(self) -> None:
-        o = self.board.chosen()
-        self.object_box.setEnabled(o is not None)
-        if o is None:
+    def _keep_drawing(self) -> None:
+        """The drawing as a picture in the user's designs folder, with its parts beside it."""
+        got = draw.to_art(self.board.objects, 2400)
+        if got is None:
+            self.status.setText("There is nothing on the board yet.")
             return
-        if self.board.tool != "select" and not self.board.holds:       # what was added can be moved at once
-            self.board.tool = "select"
-            for t in self.tool_btns.buttons():
-                t.setChecked(t.property("tool") == "select")
-            self.board.setCursor(Qt.ArrowCursor)
-        self._quiet = True
-        if o["k"] in ("stroke", "shape"):
-            self.ink.set_color(o["c"])
-        if o["k"] == "shape":
-            self.edge.setValue(int(o.get("line") or 0))
-            self.filled.setChecked(bool(o.get("filled", True)))
-            self.edge_ink.set_color(o.get("lc") or "#000000")
-        elif o["k"] == "text":
-            self.ink.set_color(o["text"].get("color") or "#ffffff")
-        self._quiet = False
+        name, ok = QInputDialog.getText(self, "Keep this design", "Name", text="My design")
+        name = "".join(c for c in name if c not in '<>:"/\\|?*').strip(" .")
+        if not ok or not name:
+            return
+        d, n, stem = self.designs_dir(), 2, name
+        while os.path.exists(os.path.join(d, stem + ".png")) or os.path.exists(os.path.join(d, stem + PARTS)):
+            stem, n = "%s %d" % (name, n), n + 1
+        try:
+            os.makedirs(d, exist_ok=True)
+            got[0].save(os.path.join(d, stem + ".png"))
+            with open(os.path.join(d, stem + PARTS), "w", encoding="utf-8") as f:
+                json.dump({"drawing": self.board.objects}, f)
+        except OSError as e:
+            QMessageBox.warning(self, "Keep this design", "It could not be saved: %s" % e)
+            return
+        self.status.setText('Kept as "%s". You find it under Examples, for every item.' % stem)
 
     def _board_text(self, o=None) -> None:
-        dlg = TextDialog(o["text"] if o else self.settings.get("design_text"), self)
+        at = self.board.text_at
+        dlg = TextDialog(o["text"] if o else {**(self.settings.get("design_text") or {}), "color": self.board.color}, self)
         if dlg.exec() == QDialog.Accepted:
             self.settings["design_text"] = {k: v for k, v in dlg.source().items() if k != "text"}
+            self.board.text_at = at
             self.board.set_text(dlg.source(), o)
+        self.board.text_at = None
 
     def _board_picture(self) -> None:
         path = self._ask_picture()
@@ -1949,6 +1933,14 @@ class DesignerDialog(QDialog):
         dlg = GalleryDialog(self.designs_dir(), self)
         if dlg.exec() == QDialog.Accepted and dlg.chosen:
             kind, what = dlg.chosen
+            parts = kind == "file" and os.path.splitext(what)[0] + PARTS
+            if parts and os.path.isfile(parts):
+                try:
+                    with open(parts, encoding="utf-8") as f:
+                        self.draw_panel.add_objects(json.load(f)["drawing"])
+                    return
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    applog.log("designer: %s: %r" % (parts, e))         # the picture of it is still there
             self._board_file(what) if kind == "file" else self.board.add_picture({"example": what})
 
     def designs_dir(self) -> str:
