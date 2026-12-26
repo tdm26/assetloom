@@ -838,7 +838,8 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
             sku = dazpages.sku(first)
         base = {"name": first, "sku": sku, "store": store or meta.get("store", ""), "why": "base", "have": have}
     # an add-on brings its own textures; geometry and UV sets come from the product it is made for
-    order = (own, base) if group.get("kind") == "textures" else (base, own)
+    order = (own, base) if group.get("kind") == "textures" and not (
+        own and base and not base["have"] and _of_the_base(index, group, base["name"], cache)) else (base, own)
     if group.get("kind") == "product files" and all(map(_IN_FIGURE.match, group.get("files") or [""])):
         # a character that uses the morphs of another product: "Minami HD" and "200 Plus"
         said = _telling(group.get("product", ""))
@@ -846,6 +847,21 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
     return [x for x in order if x]
 
 
+def _of_the_base(index, group: dict, name: str, cache: dict) -> bool:
+    """An installed add-on needs textures, and the product ``name`` it is made for is not in the library. Do they come
+    with that product? Yes when their folder is named like it, or is not on the drive at all: the add-on would have
+    brought its own folder. Once the product is there and they are still missing, the add-on comes first again."""
+    folder = _letters(group.get("product") or "")
+    if len(folder) > 3 and folder in _letters(name):
+        return True
+    if _ROOTS not in cache:
+        from . import services
+        cache[_ROOTS] = services.daz_roots(index)
+    dirs = {f.rsplit("/", 1)[0] for f in group.get("files") or () if "/" in f}
+    return bool(dirs) and not any(os.path.isdir(os.path.join(r, *d.split("/"))) for r in cache[_ROOTS] for d in dirs)
+
+
+_ROOTS = object()
 _IN_FIGURE = re.compile(r"(?i)data/daz 3d/genesis[^/]*/.+/morphs/[^/]+/[^/]+/")
 
 

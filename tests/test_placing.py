@@ -115,8 +115,15 @@ def test_product_page_from_the_items_product_data(tmp_path):
     base, own = missing.product_leads(ix, aid, geo)
     assert (base["name"], base["why"], missing.product_page(base)) == ("Winterclad", "base", "")
     assert missing.product_page(own) == "https://www.daz3d.com/catalog/product/view/id/115776"
+    # the add-on is installed, and the folder of these textures is nowhere: they come with the base product
+    assert [x["why"] for x in missing.product_leads(ix, aid, tex)] == ["base", "own"]
+    assert [e["name"] for e in missing.wanted_products(ix)] == ["Winterclad"]
+    # its folder is there, with only some of its files: the add-on itself is not complete
+    put(root / "Runtime/Textures/V/Dishes/bowl.jpg")
     assert [x["why"] for x in missing.product_leads(ix, aid, tex)] == ["own", "base"]
     assert {e["name"] for e in missing.wanted_products(ix)} == {"Winterclad", "Gotika for Winterclad"}
+    # unless that folder is named like the base product
+    assert [x["why"] for x in missing.product_leads(ix, aid, dict(tex, product="Winter Clad"))] == ["base", "own"]
     assert missing.product_page({"sku": "12-3", "store": "DAZ 3D"}) == ""
     assert missing.product_page({"sku": "123", "store": "Renderosity"}) == ""
     meta = {"product": "Royal for Fantasy Crowns for Genesis 9", "sku": "91541", "store": "DAZ 3D"}
