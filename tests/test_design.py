@@ -757,3 +757,238 @@ def test_the_tab_lists_clothing_and_guards_what_is_not_saved(win, lib, monkeypat
     assert not w.close()
     w.studio.close_design()
     assert w.studio.dlg is None and w.studio.stack.currentIndex() == 0 and not w.busy_with()
+
+
+# ------------------------------------------------------------------ the tools of the drawing board
+def _round(n=40, x=500, y=500, r=200):
+    t = np.linspace(0, 2 * np.pi, n)
+    return np.stack([x + r * np.cos(t), y + r * np.sin(t)], 1)
+
+
+def _corners(*p, n=20):
+    p = np.array(p + p[:1], float)
+    return np.concatenate([np.linspace(a, b, n) for a, b in zip(p, p[1:])])
+
+
+def test_a_rough_line_becomes_the_shape_that_was_meant():
+    from assetloom.ui import draw
+    shake = np.random.default_rng(1).normal(0, 3, (400, 2))
+
+    def shape(p):
+        return draw.clean_shape(p + shake[:len(p)], 10, "#fff")
+    o = shape(_round())
+    assert o["shape"] == "Ellipse" and o["w"] == o["h"] == pytest.approx(400, abs=20) and o["x"] == pytest.approx(500, abs=8)
+    o = shape(_corners((200, 200), (700, 210), (690, 500), (205, 490)))
+    assert o["shape"] == "Rectangle" and o["a"] == 0 and o["w"] == pytest.approx(500, abs=25)
+    o = shape(_corners((200, 600), (500, 200), (800, 600)))
+    assert o["k"] == "path" and len(o["nodes"]) == 3 and o["closed"]
+    o = shape(np.linspace([100, 100], [600, 115], 30))
+    assert o["shape"] == "Line" and o["a"] == 0
+    t = np.linspace(0, 6.3, 60)
+    assert shape(np.stack([100 + 120 * t, 500 + 200 * np.sin(t)], 1)) is None      # a wave stays a wave
+
+
+@pytest.fixture
+def board():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from assetloom.ui import draw
+    app = QApplication.instance() or QApplication([])
+    b = draw.Board()
+    b.resize(624, 624)                                          # 600 pixels for the 1000 units
+    b.show()
+    yield app, b
+    b.close()
+
+
+def _box(b, x, y, w=100, h=100, **more):
+    b.objects.append({"k": "shape", "shape": "Rectangle", "x": x, "y": y, "w": w, "h": h, "a": 0, "c": "#d8262c", "filled": True, **more})
+
+
+def _on(b, x, y):
+    from PySide6.QtCore import QPointF
+    q = b._on(QPointF(x, y))
+    return q.x(), q.y()
+
+
+def test_parts_are_lined_up_grouped_and_repeated(board):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    app, b = board
+    for x, y in ((200, 200), (330, 500), (800, 620)):
+        _box(b, x, y)
+    b.choose_all()
+    b.distribute(True)
+    assert [o["x"] for o in b.objects] == pytest.approx([200, 500, 800])
+    b.align("top")
+    assert {round(o["y"]) for o in b.objects} == {200}
+    QTest.keyClick(b, Qt.Key_G, Qt.ControlModifier)
+    b.choose(1)
+    assert sorted(b.sel) == [0, 1, 2]                           # one of a group is all of it
+    b.tool = "select"
+    _drag(app, b, _on(b, 500, 200), _on(b, 520, 300), _on(b, 507, 502))
+    assert [o["x"] for o in b.objects] == pytest.approx([200, 500, 800], abs=.01) and b.objects[0]["y"] == pytest.approx(500)       # it snaps
+    b.align("bottom")                                           # one thing: with the board
+    assert b.objects[0]["y"] == pytest.approx(950)
+    b.double()
+    assert len(b.objects) == 6 and len({o["g"] for o in b.objects}) == 2
+    b.remove()
+    b.group(False)
+    b.choose([0])
+    b.repeat("circle", 6)
+    assert len(b.objects) == 8
+    b.choose([0])
+    b.repeat("brick", 4, 3)
+    x0, y0, x1, y1 = __import__("assetloom.ui.draw", fromlist=["x"]).bounds(b.objects[-12:])
+    assert len(b.objects) == 19 and x0 >= 19 and x1 <= 981
+    n = len(b.done)
+    while b.done:
+        b.undo()
+    assert len(b.objects) == 3 and n > 8 and b.objects[1]["x"] == 330
+
+
+def test_order_locks_and_colors_of_parts(board):
+    app, b = board
+    for i, c in enumerate(("#ff0000", "#00ff00", "#0000ff")):
+        _box(b, 300 + 60 * i, 500, 200, 200, name=i)
+        b.objects[-1]["c"] = c
+    b.choose(0)
+    b.shift(1)
+    assert [o["name"] for o in b.objects] == [1, 0, 2]
+    b.shift(2)
+    assert [o["name"] for o in b.objects] == [1, 2, 0] and b.chosen()["name"] == 0
+    b.shift(-2)
+    b.shift(-1)
+    assert [o["name"] for o in b.objects] == [0, 1, 2]
+    b.order([2, 1, 0])
+    assert b.chosen()["name"] == 0 and b.current == 2
+    b.recolor("#00ff00", "#123456")
+    assert b.colors()[:3] and "#123456" in b.colors() and "#00ff00" not in b.colors()
+    b.set_flag(2, "lock", True)
+    b.choose_all()
+    b.remove()
+    assert [o["name"] for o in b.objects] == [0]
+
+
+def test_symmetry_smoothing_and_the_pen(board):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+    from assetloom.ui import draw
+    app, b = board
+    b.symmetry, b.color = "v", "#ffffff"
+    _drag(app, b, *[_on(b, x, 200 + x / 4) for x in range(100, 420, 20)])
+    assert len(b.objects) == 2 and b.objects[0]["x"] + b.objects[1]["x"] == pytest.approx(1000)
+    a = np.asarray(draw.from_qimage(draw.draw_all(b.objects, 400)))[..., 3].astype(int)
+    assert np.abs(a - a[:, ::-1]).mean() < 1.5
+    b.symmetry = "r6"
+    _drag(app, b, _on(b, 500, 100), _on(b, 500, 200))
+    assert len(b.objects) == 8
+    b.symmetry = ""
+    b.clear()
+    zig = [(100 + 10 * i, 500 + 25 * (-1) ** i) for i in range(60)]
+
+    def rough(smooth):
+        b.smooth = smooth
+        b.begin(QPointF(*zig[0]))
+        for q in zig[1:]:
+            b.go(QPointF(*q))
+        b.end()
+        return np.abs(np.diff(np.array(b.objects[-1]["pts"])[5:-2, 1])).mean()
+    assert rough(.9) < rough(0) * .3
+    o = b.objects[-2]
+    assert o["x"] + o["w"] / 2 == pytest.approx(zig[-1][0], abs=1)          # it still ends where the hand did
+    b.clear()
+    b.tool = "pen"
+    for q in ((300, 700), (500, 300), (700, 700)):
+        _drag(app, b, _on(b, *q), _on(b, q[0] + 40, q[1]))
+    QTest.keyClick(b, Qt.Key_Z)                                 # not a key of the board
+    QTest.mouseClick(b, Qt.LeftButton, pos=draw.QPointF(*_on(b, 300, 700)).toPoint())
+    assert [o["k"] for o in b.objects] == ["path"] and b.objects[0]["closed"] and not b.nodes
+    b.choose(0)
+    n = draw.board_nodes(b.objects[0])
+    assert np.allclose([x[:2] for x in n], [(300, 700), (500, 300), (700, 700)], atol=2)
+    _drag(app, b, _on(b, n[1][0], n[1][1]), _on(b, 500, 400))
+    assert draw.board_nodes(b.objects[0])[1][1] == pytest.approx(400, abs=2)
+
+
+def test_effects_change_only_what_they_should():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from assetloom.ui import draw
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    disc = {"k": "shape", "shape": "Ellipse", "x": 500, "y": 500, "w": 400, "h": 400, "a": 0, "c": "#ffffff", "filled": True}
+    bar = dict(disc, shape="Rectangle", w=900, h=100, c="#ff0000")
+
+    def alpha(*o):
+        return np.asarray(draw.from_qimage(draw.draw_all(list(o), 200)))
+    plain = alpha(disc)[..., 3]
+    inside = alpha(disc, dict(bar, clip=True))
+    assert np.abs(inside[..., 3].astype(int) - plain).max() <= 2 and tuple(inside[100, 100]) == (255, 0, 0, 255)
+    assert alpha(dict(disc, o=.5))[100, 100, 3] == pytest.approx(128, abs=2)
+    worn = alpha(dict(disc, worn=.6))[..., 3]
+    assert .2 < worn.sum() / plain.sum() < .8 and not worn[plain == 0].any()
+    assert np.array_equal(worn, alpha(dict(disc, worn=.6))[..., 3])
+    assert alpha(dict(disc, shadow=.8))[..., 3].astype(int).sum() > plain.astype(int).sum() * 1.05
+    fade = alpha(dict(disc, c2="#000000", grad="down"))
+    assert fade[65, 100, 0] > 200 > 60 > fade[135, 100, 0]
+    assert not alpha(dict(disc, hide=True)).any()
+    soft = {"k": "stroke", "pts": [[-200, 0], [200, 0]], "x": 500, "y": 500, "a": 0, "w": 400, "h": 1, "w0": 400, "h0": 1, "size": 80,
+            "c": "#ffffff"}
+    assert len(np.unique(alpha(dict(soft, soft=1.0))[60:140, 100, 3])) > len(np.unique(alpha(soft)[60:140, 100, 3])) + 5
+    # drawings of 0.11.42 look as they did
+    assert draw.to_art([soft])[1] == pytest.approx((260, 460, 740, 540), abs=2)
+
+
+def test_the_brush_draws_on_the_shirt_itself(studio):
+    app, w, d = studio
+    d.draw_new()
+    app.processEvents()
+    b, v = d.board, d.item_view
+    b.smooth = 0
+    mid = v.on_screen([d._anchor["at"]])[0]
+    _drag(app, v, *[mid + [x, 10] for x in range(-20, 21, 4)])
+    assert [o["k"] for o in b.objects] == ["stroke"] and len(d.work.layers) == 1
+    la = d.work.layers[0]
+    ends = v.on_screen(la.corners())
+    assert ends[:2, 0].min() == pytest.approx(mid[0] - 20, abs=5) and la.holds(v.under(draw_point(mid + [0, 10]))[0])
+    at = np.array(la.at)
+    _drag(app, v, mid + [0, -30], mid + [0, -20])               # what was there stays where it was
+    assert len(b.objects) == 2 and la.at[1] > at[1]
+    assert v.on_screen(la.corners())[:, 1].max() == pytest.approx(ends[:, 1].max(), abs=1.5)
+    v.look_from("Back")
+    _drag(app, v, mid, mid + [10, 0])
+    assert len(b.objects) == 2 and "New design" in d.status.text()
+
+
+def draw_point(q):
+    from PySide6.QtCore import QPointF
+    return QPointF(*q)
+
+
+def test_a_drawing_is_kept_for_other_items_and_layouts_open(studio, tmp_path, monkeypatch):
+    from assetloom.ui import designer, drawpanel
+    app, w, d = studio
+    d.settings["created_dir"] = str(tmp_path)
+    d.draw_new()
+    p = d.draw_panel
+    p.add_template(drawpanel.templates()["Round badge"])
+    n = len(d.board.objects)
+    assert n == 5 and p.parts.count() == n and len(d.work.layers) == 1
+    monkeypatch.setattr(designer.QInputDialog, "getText", lambda *a, **k: ("Badge: 1", True))
+    d._keep_drawing()
+    d._keep_drawing()
+    assert sorted(os.listdir(tmp_path / "Designs")) == ["Badge 1 2.design.json", "Badge 1 2.png", "Badge 1.design.json", "Badge 1.png"]
+    d.board.clear()
+
+    def pick(dlg):
+        dlg.chosen = "file", str(tmp_path / "Designs" / "Badge 1.png")
+        return designer.QDialog.Accepted
+    monkeypatch.setattr(designer.GalleryDialog, "exec", pick)
+    d._board_example()
+    assert len(d.board.objects) == n and d.board.objects[3]["text"]["text"] == "BRAND"
+    p.parts.item(0).setSelected(True)
+    d.board.sel = [n - 1]
+    p.opacity.setValue(40)
+    assert d.board.objects[-1]["o"] == .4 and "o" not in d.board.objects[0]
+    for make in drawpanel.templates().values():
+        assert make()
