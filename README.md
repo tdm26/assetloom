@@ -1,8 +1,12 @@
-# AssetLoom 0.11.34
+# AssetLoom 0.11.35
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.35
+
+- **Move, resize and partly remove logos and designs.** Drag a design on the 3D item, drag a corner of its frame to change its size, or turn it with the round handle. *Move or resize this logo* does the same for the maker's own logo, and *Remove parts...* erases what you don't want.
 
 ## New in 0.11.34
 
