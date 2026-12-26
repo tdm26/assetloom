@@ -79,7 +79,7 @@ def look(win, query: str, args: dict, q, found: int) -> None:
 def prepare(win) -> None:
     """After an update no scan may follow, and only a scan works out which other categories an item belongs to."""
     if (getattr(getattr(win, "_kinds_task", None), "running", False) or (win.scan_worker and win.scan_worker.isRunning())
-            or not kinds.missing(win.index)):
+            or not (kinds.missing(win.index) or not win.index.sped_up())):
         return
     from . import viewstate
     from .tools import _Task
@@ -89,6 +89,8 @@ def prepare(win) -> None:
         index = Index(config.DB_PATH)
         index.hide_copies = hide
         try:
+            index.speed_up()
+            index._newest_first()
             return len(kinds.all_ids(index))
         finally:
             index.conn.close()

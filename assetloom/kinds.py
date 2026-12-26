@@ -48,7 +48,7 @@ HINTS = {"Properties Preset": "saved slider settings of an item", "Material Pres
          "Visibility Preset": "shows or hides parts of an item", "Scene Subset": "several objects that load together",
          "dForce": "settings for cloth simulation", "Simulation": "settings for cloth simulation",
          "Wardrobe": "clothing and shoes", "Anatomy": "body parts and what goes on them", "Support": "help files of a product"}
-_NAMES = frozenset(k.lower() for k in {*(r[0] for r in RULES), *HINTS, "Figure", "Script", "Preset"})
+_NAMES = {k.lower(): k for k in {*(r[0] for r in RULES), *HINTS, "Figure", "Script", "Preset"}}
 _IN_NAME = ("Animation",)               # clear enough to count in the item's own name: "Walk Animation"
 
 
@@ -95,9 +95,10 @@ def forget(index) -> None:
         index.conn.execute("DELETE FROM count_cache WHERE key LIKE ?", (_KEY + "|%",))
 
 
-def is_name(kind: str) -> bool:
-    """Is this the whole name of a category, not a part of one or a place below one ("Wardrobe/Shirts")?"""
-    return kind.strip().lower() in _NAMES
+def full_name(kind: str) -> str | None:
+    """The category with exactly this name, as it is written in the library. None: a part of one ("prop") or a place
+    below one ("Wardrobe/Shirts")."""
+    return _NAMES.get(kind.strip().lower())
 
 
 def _ready(index) -> dict[str, list[str]]:

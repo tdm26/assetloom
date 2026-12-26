@@ -754,6 +754,8 @@ class Index:
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
+        sets = []           # for conditions that are a plain list of ids: what makes it. With only such conditions
+        #                     the lists are laid over each other, which is much faster than looking up each item
         words = spelling.expand(q.words, self.fuzzy)
         terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         for group in q.either:                  # "bikini or swimsuit"
@@ -772,22 +774,24 @@ class Index:
         if types:
             where.append("a.type IN (%s)" % ",".join("?" * len(types)))
             args += types
+            sets.append(lambda: self._ids_where("type", types))
         subs = ([subtype] if subtype else []) + q.subtypes
         if subs:
             from . import kinds
             some = []
             for x in subs:              # with what other makers filed elsewhere: an animation saved as "properties"
-                if kinds.is_name(x):    # exactly that one: "Prop" is not "Properties Preset"
-                    some.append("a.subtype = ? COLLATE NOCASE")
-                    args.append(x.strip())
+                name, more = kinds.full_name(x), json.dumps(kinds.ids_for(self, x))
+                if name:                # exactly that one: "Prop" is not "Properties Preset"
+                    some.append("a.id IN (SELECT id FROM assets WHERE subtype = ? UNION ALL SELECT value FROM json_each(?))")
+                    args += [name, more]
                 else:
-                    some.append("a.subtype LIKE ? OR json_extract(a.meta, '$.category') LIKE ?")
-                    args += ["%" + x + "%"] * 2
-                more = kinds.ids_for(self, x)
-                if more:
-                    some.append("a.id IN (SELECT value FROM json_each(?))")
-                    args.append(json.dumps(more))
+                    some.append("a.subtype LIKE ? OR json_extract(a.meta, '$.category') LIKE ? "
+                                "OR a.id IN (SELECT value FROM json_each(?))")
+                    args += ["%" + x + "%"] * 2 + [more]
             where.append("(" + " OR ".join(some) + ")")
+            names = [kinds.full_name(x) for x in subs]
+            if all(names):
+                sets.append(lambda: self._ids_where("subtype", names).union(*(kinds.ids_for(self, x) for x in names)))
         exts = ([ext] if ext else []) + q.exts
         if exts:
             where.append("(" + " OR ".join("(' ' || a.exts || ' ') LIKE ?" for _ in exts) + ")")
@@ -801,7 +805,11 @@ class Index:
         if ww:
             where.append(WORKS_WITH_SQL[ww])
         if adult in ("hide", "only"):     # None shows everything
-            where.append("COALESCE(u.adult, a.adult, 0) = %d" % (adult == "only"))
+            # the user's own mark counts first. By id, so no item has to be read for it
+            where.append("a.id %s (SELECT asset_id FROM user_data WHERE adult = 1 UNION ALL SELECT id FROM assets WHERE "
+                         "adult = 1 AND id NOT IN (SELECT asset_id FROM user_data WHERE adult = 0))"
+                         % ("IN" if adult == "only" else "NOT IN"))
+            sets.append(None)           # done below: it can leave items out as well
         tile = q.tileable if q.tileable is not None else tileable
         if tile is not None:
             where.append("a.id IN (SELECT asset_id FROM asset_props WHERE tileable = ?)")
@@ -971,11 +979,31 @@ class Index:
                 rows = LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
                 rows.everything = not by_adult
                 return rows
-            ids = self._in_known_order(sort, where, args[:-1], limit)
+            ids = None
+            copies = int(hide_copies and q.copies is None and not q.picked)     # the list is without them already
+            if sort != "like" and limit >= 1000000 and len(where) == len(sets) + copies and hide_copies == self.hide_copies \
+                    and not self._stamp_now:
+                full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (sort, bool(hide_copies)))
+                if full is not None:
+                    keep = [make() for make in sets if make]
+                    ids = [i for i in full if i in keep[0]] if keep else full
+                    for more in keep[1:]:
+                        ids = [i for i in ids if i in more]
+                    if by_adult:
+                        marked = self.adult_ids()
+                        ids = [i for i in ids if (i in marked) == (adult == "only")]
+            if ids is None:
+                ids = self._in_known_order(sort, where, args[:-1], limit)
             if ids is None:
                 ids = run()
             return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
+
+    def _ids_where(self, column: str, values: list) -> set[str]:
+        """Read from an index alone (speed_up)."""
+        got = self.conn.execute("SELECT group_concat(id, ' ') FROM assets WHERE %s IN (%s)"
+                                % (column, ",".join("?" * len(values))), values).fetchone()[0]
+        return set(got.split(" ")) if got else set()
 
     def _in_known_order(self, sort: str, where: list, args: list, limit: int) -> list[str] | None:
         """A filtered list, put in order by a list of the whole library that is known already:
@@ -984,34 +1012,51 @@ class Index:
         base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
         if limit < 1000000 or sort not in (base, "recent", "rating", "added"):
             return None
-        full = self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
-        if full is None and sort == "added" and not self._stamp_now:
-            # putting everything in order by date and name takes far longer than by name alone
-            full = self.search(lazy=True, hide_copies=self.hide_copies, with_hidden=True).ids
+        full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
         if full is None:
             return None
         if where:
+            cond = " AND ".join(where)
             got = self.conn.execute(
-                "SELECT group_concat(a.id, ' ') FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-                "WHERE " + " AND ".join(where), args).fetchone()[0]
+                "SELECT group_concat(a.id, ' ') FROM assets a %s WHERE %s"
+                % ("LEFT JOIN user_data u ON u.asset_id = a.id" if "u." in cond else "", cond), args).fetchone()[0]
             keep = set(got.split(" ")) if got else set()
             out = [i for i in full if i in keep]
             if len(out) != len(keep):        # "Name (2)" copies are not in the whole list
                 return None
         else:
             out = full
-        if sort == "added":                  # few different dates: a whole library arrives at once
-            when = {i: t or 0 for i, t in self.conn.execute(
-                "SELECT a.id, a.added FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id" +
-                (" WHERE " + " AND ".join(where) if where else ""), args)}
-            return sorted(out, key=lambda i: -when.get(i, 0))
-        if sort != base:                     # the few items that were used or rated go first
+        if sort not in (base, "added"):      # the few items that were used or rated go first
             rank = {"recent": "last_used", "rating": "rating"}[sort]
             marks = dict(self.conn.execute(
                 "SELECT asset_id, %s FROM user_data WHERE COALESCE(%s, 0) > 0" % (rank, rank)))
             first = sorted((i for i in out if i in marks), key=lambda i: -marks[i])
             out = first + [i for i in out if i not in marks]
         return out
+
+    def _newest_first(self) -> list[str] | None:
+        """The whole library, what was added last first and then by name. Made from the list by name: letting the
+        database put everything in order by both takes far longer."""
+        if self._stamp_now:
+            return self._known("ids|added|%d" % bool(self.hide_copies))
+
+        def make():
+            by_name = self.search(lazy=True, hide_copies=self.hide_copies, with_hidden=True).ids
+            got = self.conn.execute("SELECT group_concat(id || ' ' || COALESCE(added, 0), ' ') FROM assets").fetchone()[0]
+            got = got.split(" ") if got else []
+            when = dict(zip(got[::2], map(float, got[1::2])))
+            return sorted(by_name, key=lambda i: -when.get(i, 0))
+        return self._cached("ids|added|%d" % bool(self.hide_copies), make)
+
+    def speed_up(self) -> None:
+        """Indexes that a list needs; without them every item is read from the drive. Takes seconds on a big library."""
+        with self.conn:
+            for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
+                               ("type_id", "type, id")):
+                self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
+
+    def sped_up(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""
@@ -1168,9 +1213,7 @@ class Index:
         """Work out everything the sidebar shows, called in a thread so the window never waits for it.
         ``rest`` False: what the window shows now, with the present setting of "hide copies". True: what it
         may need later, with the other setting and the words for corrections. None: both."""
-        with self.conn:      # these hold all that the two orders need; without them every row is read from the drive
-            self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_newest ON assets(mtime DESC, id)")
-            self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_bysize ON assets(size DESC, id)")
+        self.speed_up()
         from . import kinds
         keep = self.hide_copies
         try:
@@ -1193,6 +1236,8 @@ class Index:
                     self.dir_counts(lib["id"])
         finally:
             self.hide_copies = keep
+        if rest is not True:
+            self._newest_first()
         if rest is not False:               # the first look at these orders after a scan takes seconds
             for order in ("newest", "size", "type", "product"):
                 self.search(lazy=True, sort=order, hide_copies=keep)
