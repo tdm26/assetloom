@@ -6,14 +6,14 @@ from __future__ import annotations
 import os
 import re
 
-from . import bases
+from . import addons, bases
 
 STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
 POSES = ("Pose", "Expression", "Animation")
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
-_KEY = "parts2"             # another number when the rules below change
+_KEY = "parts3"             # another number when the rules below change
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
@@ -35,6 +35,15 @@ def part_ids(index) -> set[str]:
 def known(index):
     """The same when it is worked out already, else None (it takes seconds on a big library)."""
     return index._known(_KEY)
+
+
+def forget(index, saved: bool = True) -> None:
+    """Something the parts depend on was found without a scan. ``saved`` False: another connection saved the new ones."""
+    index._count_mem.pop(_KEY, None)
+    if not saved:
+        return
+    with index.conn:
+        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ?", (_KEY + "|%",))
 
 
 def _work_out(index) -> set[str]:
@@ -65,7 +74,7 @@ def _work_out(index) -> set[str]:
             below[key] = (lib, d) in which or bool(up) and inside(lib, up, which, name)
         return below[key]
 
-    out = set()
+    out = addons.with_item(index)           # colors sold separately: their item's page has them
     for aid, lib, d, sub, product, name, fits, _item in rows:
         d = d.rstrip("\\/")
         if sub in STYLES:

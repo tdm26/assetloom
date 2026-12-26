@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .. import bases, config, missing, thumbs
+from . import itempage
 
 GREEN, AMBER, RED, GREY = "#7fc98b", "#e0a84e", "#e57373", "#999999"
 
@@ -63,6 +64,7 @@ class TransferDialog(QDialog):
         v.addWidget(bb)
         self._ticks: list = []          # (group or None, variation or row, tree item)
         self._heads: list = []          # (group, tree item)
+        self._wanted: dict = {}         # products to get, by group
         for g in groups:
             self._add_group(g)
         if plain:
@@ -107,11 +109,14 @@ class TransferDialog(QDialog):
             self._ticks.append((g, v, c))
         self._fill_head(g, it)
         # the item was worked out from the files; another version can be picked instead
-        choices = [b for b in g.bases[:1]] + [o for o in g.options if o.id not in {b.id for b in g.bases}]
-        if len(g.bases) <= 1 and g.status != "missing" and g.options:
+        have = g.bases + g.other
+        choices = (have if g.sides or g.other else g.bases[:1]) + [o for o in g.options if o.id not in {b.id for b in have}]
+        if (len(g.bases) <= 1 or g.sides) and g.status != "missing" and (g.options or g.sides or g.other):
             box = QComboBox()
             if not g.bases:
                 box.addItem("Choose the item...", None)
+            if g.sides:
+                box.addItem("Both sides", tuple(g.bases))
             for r in choices:
                 box.addItem(r.name, r)
                 box.setItemData(box.count() - 1, r.primary_path, Qt.ToolTipRole)
@@ -122,13 +127,13 @@ class TransferDialog(QDialog):
 
     def _fill_head(self, g, it):
         if g.status == "missing":
-            name = g.bases[0].name if g.bases else (missing.lookup(g.products[0]) or ("Unknown item",))[0] \
-                if g.products else "Unknown item"
+            name = g.bases[0].name if g.bases else next((e["name"] for e in self._to_get(g)), "Unknown item")
             kind, why, col = "Not installed: held back", g.why or "The item these belong to is not in your library", RED
         elif g.status == "unknown":
-            name = "Item not recognised"
+            name = next((e["name"] for e in self._to_get(g)), "Item not recognised")
             kind = "Only used if selected in DAZ"
-            why = "Made for: " + ", ".join(g.hints) if g.hints else ""
+            why = "This is made for it, but it is not in your library" if name != "Item not recognised" else \
+                "Made for: " + ", ".join(g.hints) if g.hints else ""
             col = AMBER
         else:
             name = " + ".join(b.name for b in g.bases)
@@ -156,8 +161,9 @@ class TransferDialog(QDialog):
             bases.set_base(self.finder, g, [])
             g.status = "unknown"
         else:
-            bases.set_base(self.finder, g, [row])
-            g.why = "You chose this item"
+            both = isinstance(row, tuple)
+            bases.set_base(self.finder, g, row if both else [row], both)
+            g.why = "You chose both sides" if both else "You chose this item"
             bases.incomplete(self.finder, g, self.resolver)
         self._fill_head(g, it)
         self._update()
@@ -185,23 +191,31 @@ class TransferDialog(QDialog):
         self.b_send.setText("Send %d item%s to DAZ Studio" % (n, "" if n == 1 else "s") if n else "Nothing to send")
         self.b_send.setEnabled(n > 0)
 
+    def _to_get(self, g) -> list[dict]:
+        """The products this group waits for, see missing.to_get()."""
+        if id(g) not in self._wanted:
+            row = g.bases[0] if g.bases else g.variations[0].row if g.variations else None
+            groups = g.products[:3] if g.status == "missing" else [None] if g.status == "unknown" and not g.options else []
+            self._wanted[id(g)] = [e for e in (missing.to_get(self.win.index, row.id, p) for p in groups) if e] if row else []
+        return self._wanted[id(g)]
+
     def _missing_html(self) -> str:
         parts, seen = [], set()
         st = missing.stores(self.win.settings)
         for g in self.groups:
-            if g.status != "missing":
+            if g.status not in ("missing", "unknown"):
                 continue
-            for p in g.products[:3]:
-                look = missing.lookup(p)
-                if not look or look in seen:
+            for e in self._to_get(g):
+                if (e["name"], e["vendor"]) in seen:
                     continue
-                seen.add(look)
-                links = " \u00b7 ".join('<a href="%s">%s</a>' % (
-                    html.escape(missing.search_url(site, look[0], look[1])), html.escape(label))
-                    for label, site in st[:5])
-                parts.append("<b>%s</b>%s is not installed, so its materials are held back. %s" % (
-                    html.escape(look[0]), " by " + html.escape(look[1]) if look[1] else "",
-                    "Look for it: " + links if links else ""))
+                seen.add((e["name"], e["vendor"]))
+                links = " \u00b7 ".join('<a href="%s">%s</a>' % (html.escape(url), html.escape(label)) for label, url in
+                                        [(label, missing.search_url(site, e["name"], e["vendor"])) for label, site in st[:5]])
+                parts.append("<b>%s</b>%s is not installed%s. %s%s" % (
+                    html.escape(e["name"]), " by " + html.escape(e["vendor"]) if e["vendor"] else "",
+                    ", so its materials are held back" if g.status == "missing" else "",
+                    '<a href="%s"><b>Open the product page</b></a>' % html.escape(e["page"]) if e["page"] else "",
+                    ("%s: " % (" \u00b7 Or look for it" if e["page"] else "Look for it") + links) if links else ""))
         return "<br>".join(parts[:6])
 
 
@@ -214,7 +228,7 @@ def confirm(win, rows, resolver) -> tuple | None:
     """Works out what ``rows`` need. Returns (groups with variations, plain rows, copies), or
     None when the user cancelled. No window when nothing needs a base item, or when the user
     switched it off and every item was found."""
-    groups, plain, finder = bases.plan_with_finder(win.index, rows, resolver)
+    groups, plain, finder = bases.plan_with_finder(win.index, rows, resolver, itempage.shown(win))
     if not groups:
         return [], plain, False
     if not win.settings.get("daz_transfer_window", True) and all(g.status == "ready" for g in groups):

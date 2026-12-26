@@ -1031,7 +1031,7 @@ class OwnedDialog(_Window):
 def wanted_names() -> list[str]:
     index = Index(config.DB_PATH)
     try:
-        return [e.get("full") or e["name"] for e in missing.wanted_products(index) if e["name"]]
+        return [n for e in missing.wanted_products(index) for n in (e.get("full") or e["name"], *e.get("also", ())) if n]
     finally:
         index.conn.close()
 

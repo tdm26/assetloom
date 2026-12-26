@@ -779,7 +779,8 @@ function alSetInScene(set, looks, sel) {
 		if (byLabel) { return [[byLabel]]; }
 	}
 	for (i = 0; i < found.length; i++) { have["k" + alKeyOf(found[i])] = have["k" + alNodeKey(found[i].name)] = 1; }
-	for (i = 0; i < names.length; i++) {
+	// one earring of a pair is worn: that one changes, and the other is not added
+	for (i = 0; i < names.length && !(set.any && found.length); i++) {
 		if (!have["k" + alNodeKey(names[i])]) { return alOtherVersionInScene(set, looks, sel); }
 	}
 	return alCopiesFor(found, sel);
@@ -924,11 +925,11 @@ function alLoadSet(set) {
 				var whole = look[p].root && looks.length == 1 && person;
 				if (whole) { on = [person]; }
 				alSelectOnly(on);
-				var was = alLookOf(copies[c]);
+				var seen = whole ? copies[c].concat([person]) : copies[c], was = alLookOf(seen);
 				if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
 					opened = true;
 					if (!was.known) { known = false; }
-					else if (alLookOf(copies[c]).text != was.text) { changed = true; }
+					else if (alLookOf(seen).text != was.text) { changed = true; }
 				}
 				if (whole) { break; }
 			}

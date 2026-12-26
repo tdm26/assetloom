@@ -55,14 +55,31 @@ def installed_version(blender_version: str) -> str:
 
 def outdated(source: str) -> tuple[str, str] | None:
     """(Blender version, add-on version) when the newest Blender that has the AssetLoom add-on has an older one
-    than ``source``, the add-on's folder in this AssetLoom. Reads a few small files, starts nothing."""
+    than ``source``, the add-on's folder in this AssetLoom, or other files under the same number. Reads a few small files, starts nothing."""
     have = [(_numbers(os.path.basename(d)), os.path.basename(d), hostenv.find_addon(d, MODULE)[1])
             for d in hostenv.blender_config_dirs()]
     have = [x for x in have if x[2] and x[0][:2] >= MIN_BLENDER]
     if not have:
         return None
     _n, blender, version = max(have)
-    return (blender, version) if _numbers(version) < _numbers(hostenv._manifest_version(source)) else None
+    mine, theirs = _numbers(hostenv._manifest_version(source)), _numbers(version)
+    old = theirs < mine or theirs == mine and _differs(source, hostenv.find_addon(_config_dir(blender), MODULE)[0])
+    return (blender, version) if old else None
+
+
+def _files(source: str) -> list[str]:
+    return [n for n in os.listdir(source) if n.endswith((".py", ".toml"))]
+
+
+def _differs(source: str, folder: str) -> bool:
+    def text(path):
+        with open(path, "rb") as fh:
+            return fh.read().replace(b"\r\n", b"\n")
+    try:
+        return any(not os.path.isfile(os.path.join(folder, n)) or
+                   text(os.path.join(source, n)) != text(os.path.join(folder, n)) for n in _files(source))
+    except OSError:
+        return False
 
 
 def refresh(source: str) -> str | None:
@@ -74,7 +91,7 @@ def refresh(source: str) -> str | None:
     if _numbers(old[1]) < RENEWS and is_running():
         return "open"
     folder = hostenv.find_addon(_config_dir(old[0]), MODULE)[0]
-    names = sorted((n for n in os.listdir(source) if n.endswith((".py", ".toml"))),
+    names = sorted(_files(source),
                    key=lambda n: (n == "blender_manifest.toml", n))         # the version last: it says all is there
     new = [os.path.join(folder, n + ".new") for n in names]
     try:

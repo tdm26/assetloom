@@ -1,8 +1,65 @@
-# AssetLoom 0.11.44
+# AssetLoom 0.11.57
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.57
+
+- **A color dragged from an item's page into Blender** goes to that item too, as it does when you send it.
+
+## New in 0.11.56
+
+- **A color picked on an item's page goes to that item.** Many colors only say "Cloth 2" and fit several things of a product; AssetLoom then chose one itself, such as another top of the same wardrobe. Now the item whose page is open comes first. On the page of a whole outfit, a color goes on the piece it is named after, or on all pieces with that fabric. A color for a whole set still goes on the set.
+
+## New in 0.11.55
+
+- **A whole outfit's page shows the colors of all its pieces.** Outfits and hair styles saved as one file often showed no colors, because each color was counted for one of the pieces only. The same goes for a thing that comes in several places, such as a towel on the head or on the floor.
+
+## New in 0.11.54
+
+- **The main list leaves out colors sold separately**, once the item they are for is in your library: they are on that item's page. Searching for their own name still finds them.
+
+## New in 0.11.53
+
+- **An item's page also shows colors sold separately for it.** Add-ons such as "Trendy for dForce Lounge Tee and Panty" lie in a folder of their own, and only their files say which item they are for. AssetLoom now reads those files once in the background after a scan, and lists the colors with the item. Skins are left out.
+
+## New in 0.11.52
+
+- **The search knows other words for the same thing.** "Sofa" also finds couches, "gray" finds "Grey", "purse" finds handbags, "phone" finds smartphones and "tshirt" finds "T-Shirt". A general word finds its kinds: "footwear" finds shoes and boots, "necklace" finds chokers. The line above the list says which words were added, with a link to search for only yours.
+- **A word in quotes** finds exactly that word: "sofa" with quotes leaves the couches out.
+- The search in Blender does the same.
+
+## New in 0.11.51
+
+- **Shapes for a pair find both items.** A shape for earrings ("Faidra Earrings Style 07") was left to whatever you had selected, because the left and the right earring have the same sliders. It now brings both, or changes the ones you wear.
+
+## New in 0.11.50
+
+- **A color for a pair goes on both sides.** Earrings, shoes, socks and gloves that come as a left and a right item: a color that says no side used to change only one of them. When just one is in your scene, that one changes and nothing is added. You can still pick one side in the window before sending.
+- **Things made for either hand** (bracelets, rings, cups): AssetLoom still brings one, and now recognizes the other one when that is already in your scene.
+
+## New in 0.11.49
+
+- **The add-on in Blender is always kept up to date.** AssetLoom now compares its files, not only its version number. Because of that number, Blender had missed the last two changes: searching by length (`length>10s`) and colors for joined body parts.
+
+## New in 0.11.48
+
+- **Colors for body parts that are joined to a person work in Blender too.** The add-on now knows which part such a color is for, instead of refusing it.
+
+## New in 0.11.47
+
+- **Colors for body parts that are joined to a person work.** Some makers save them from the person, with the name of the part in front of the surface. AssetLoom now brings the part along and puts the color on the person.
+
+## New in 0.11.46
+
+- **The window before sending says what to get.** When a color or style belongs to an outfit that is not installed, it names that outfit and has a link to its product page, not only searches.
+- **The missing list shows a product once**, also when its files use two spellings, such as *Victoria9* and *Victoria 9*.
+
+## New in 0.11.45
+
+- **The missing list names the right product.** When an add-on is installed but the outfit it is made for is not, the list now names that outfit, and presets that use the skin of a DAZ character name that character instead of the set the presets came with.
+- **More direct store links**: all Genesis 8.1 characters, and more hair, outfits and sets.
 
 ## New in 0.11.44
 

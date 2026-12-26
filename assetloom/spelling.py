@@ -1,5 +1,6 @@
 """Forgiving search: product names are spelled in many ways ("Sci-Fi", "SciFi", "Sci Fi",
-"swimsuit" and "swim suit", "boot" and "boots"), and people mistype.
+"swimsuit" and "swim suit", "boot" and "boots"), and people mistype. Makers also use other words for
+the same thing ("sofa" and "couch").
 
 ``expand`` turns typed words into a search that accepts the usual spellings. ``correct`` is
 only asked when nothing was found: it looks for the closest words the library really has."""
@@ -26,6 +27,37 @@ def singular(word: str) -> str:
     return w[:-1]
 
 
+# Words for the same thing: each finds all of its group
+_SAME = [g.split(",") for g in (
+    "gray,grey", "armor,armour", "jewelry,jewellery", "color,colour", "sofa,couch", "purse,handbag", "trousers,pants",
+    "phone,smartphone,cellphone,cell phone,mobile phone", "glasses,eyeglasses,spectacles", "lashes,eyelashes",
+    "hoodie,hoody", "automobile,car", "theater,theatre", "axe,ax", "mustache,moustache",
+    "pajamas,pyjamas", "panties,knickers", "tshirt,t shirt,tee shirt", "pantyhose,tights",
+    "seated,sitting", "makeup,make up", "airplane,aeroplane", "motorcycle,motorbike", "refrigerator,fridge",
+    "television,tv", "restroom,toilet")]
+# Kinds of something: "gun" finds pistols, but "pistol" does not find every gun
+_KINDS = {k: v.split(",") for k, v in {
+    "gun": "pistol,revolver,rifle,shotgun,handgun", "necklace": "choker,pendant", "swimwear": "swimsuit,bikini",
+    "underwear": "panties,bra,thong", "bag": "handbag,backpack,purse", "dress": "gown,sundress,minidress",
+    "vehicle": "car,truck,motorcycle,motorbike", "headwear": "hat,cap,helmet", "footwear": "shoes,boots,heels,sandals,sneakers",
+    "pants": "jeans,leggings", "sword": "katana", "plane": "airplane"}.items()}
+_OTHER: dict[str, list[str]] = {}
+for _g in _SAME:
+    for _w in _g:
+        _OTHER.setdefault(_w, []).extend(x for x in _g if x != _w)
+for _w, _g in _KINDS.items():
+    _OTHER.setdefault(_w, []).extend(x for x in _g if x not in _OTHER[_w])
+
+
+def other_words(word: str) -> list[str]:
+    """What else to look for with a typed word: "couch" for "sofa" and "sofas"."""
+    w = word.lower()
+    for k in (w, singular(w), w + "s"):
+        if k in _OTHER:
+            return _OTHER[k]
+    return []
+
+
 def _one(word: str) -> str:
     """The search for one typed word without separators in it."""
     alts = ['"%s"*' % word]
@@ -40,6 +72,8 @@ def _one(word: str) -> str:
             alts.append('"%s %s"%s' % (word[:i], word[i:], "*" if len(word) - i > 2 else ""))
             if s and len(tail) - i >= 2:
                 alts.append('"%s %s"' % (tail[:i], tail[i:]))
+    for w in other_words(word):
+        alts += ['"%s"' % x for x in (w, singular(w) or w + "s")]
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 
 

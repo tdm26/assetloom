@@ -229,6 +229,34 @@ def test_window_shows_and_returns_the_choice(lib, monkeypatch):
     app.processEvents()
 
 
+def test_window_names_the_product_to_get(lib):
+    """Styles of an outfit that is not in the library: its name and its page, not only searches by folder name."""
+    pytest.importorskip("PySide6.QtWidgets")
+    from types import SimpleNamespace
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QWidget
+    from assetloom import missing
+    from assetloom.ui import transfer
+    app = QApplication.instance() or QApplication([])
+    ix, res, _ = lib
+    silk = rows(ix, "Silk")[0]
+    meta = dict(silk.meta, product="Silks for Winterclad", sku="115776", store="DAZ 3D", fits_item="/dForce Winterclad for Genesis 9/Shoes")
+    ix.conn.execute("UPDATE assets SET meta=? WHERE id=?", (json.dumps(meta), silk.id))
+    page = missing.product_page({"name": "", "sku": "115775", "store": "DAZ 3D"})
+    win = QWidget()
+    win.model, win.settings, win.index = SimpleNamespace(icons={silk.id: QIcon()}, blank=QIcon()), {}, ix
+    groups, plain, finder = bases.plan_with_finder(ix, rows(ix, "Silk"), res)
+    d = transfer.TransferDialog(win, finder, groups, plain, res)
+    assert groups[0].status == "missing" and d._heads[0][1].text(0) == "dForce Winterclad for Genesis 9"
+    assert 'href="%s"' % page in d.need.text() and "held back" in d.need.text() and not d.b_send.isEnabled()
+    # nothing says which files it needs: it can still go on what is selected in DAZ Studio
+    groups[0].status, groups[0].products, groups[0].options = "unknown", [], []
+    d = transfer.TransferDialog(win, finder, groups, plain, res)
+    assert d._heads[0][1].text(0) == "dForce Winterclad for Genesis 9" and page in d.need.text()
+    assert "held back" not in d.need.text() and d.b_send.isEnabled()
+    app.processEvents()
+
+
 def test_window_can_be_switched_off(lib, monkeypatch):
     pytest.importorskip("PySide6.QtWidgets")
     from types import SimpleNamespace
@@ -239,7 +267,7 @@ def test_window_can_be_switched_off(lib, monkeypatch):
     class Dialog:
         def __init__(self, win, finder, groups, plain, resolver):
             shown.append([g.status for g in groups])
-            self.skip = SimpleNamespace(isChecked=lambda: True)
+            self.skip = SimpleNamespace(filter={}, isChecked=lambda: True)
 
         def exec(self):
             return transfer.QDialog.Accepted
@@ -250,7 +278,7 @@ def test_window_can_be_switched_off(lib, monkeypatch):
         def want_copies(self):
             return False
     monkeypatch.setattr(transfer, "TransferDialog", Dialog)
-    win = SimpleNamespace(settings={}, index=ix)
+    win = SimpleNamespace(filter={}, settings={}, index=ix)
     win.set_transfer_window = lambda on: win.settings.update(daz_transfer_window=on)
     transfer.confirm(win, rows(ix, "Dress Red"), res)
     assert len(shown) == 1 and win.settings["daz_transfer_window"] is False
@@ -323,6 +351,24 @@ def test_colours_whose_surfaces_the_hair_lists_under_another_name(lib):
     assert _base(ix, "Root Odd") == [("ready", ["Bun Hair.duf"])]           # the only hair there
 
 
+def test_surfaces_with_the_name_of_the_body_part_in_front(lib):
+    ix, _res, root = lib
+    part = "People/Genesis 9/Anatomy/D/Real Ears"
+    _more(root, ix, {
+        part + "/Real Ears.duf": _loader("Ears", "Real Ears_1026", ["Skin"], "D", "Real Ears"),
+        part + "/Tail.duf": _loader("Tail", "Tail_1", ["Skin"], "D", "Real Ears"),
+        part + "/Mats/Pale.duf": _mat("Real Ears_Skin", FULL),
+        part + "/Mats/Dark.duf": {**_mat("Arms", FULL), "scene": {
+            "materials": [{"groups": ["Arms"]}, {"groups": ["Real Ears_Skin"]}]}},
+        part + "/Mats/Other.duf": _mat("Long Ears_Skin", FULL)})
+    assert _base(ix, "Pale") == _base(ix, "Dark") == [("ready", ["Real Ears.duf"])]
+    g = bases.plan(ix, rows(ix, "Pale", "Dark"))[0][0]
+    looks = bases.job_set(g, g.variations, True)["looks"]          # no copies of a part that is joined to the person
+    assert len(looks) == 1 and [x["root"] for x in looks[0]] == [True, True]
+    assert not bases.plan(ix, rows(ix, "Panties Red"))[0][0].variations[0].root
+    assert _base(ix, "Other") == [("unknown", [])]
+
+
 def test_makeup_goes_on_the_plain_figure(lib):
     ix, _res, root = lib
     body = {"asset_info": {"type": "character"}, "scene": {
@@ -374,6 +420,47 @@ def test_styles_in_another_folder_of_the_product(lib):
     assert [stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, "Look 2")[0])] == ["Knit Red"]
 
 
+def test_a_whole_outfit_has_the_colors_of_its_pieces(lib):
+    ix, _res, root = lib
+    prod = "People/Genesis 9/Clothing/O/Beach Set/"
+    top, skirt = (_loader(n, n + "_1", ["cloth"], "O", "Beach Set") for n in ("Top", "Skirt"))
+    both = json.loads(json.dumps(top))
+    for part in ("nodes", "materials"):
+        both["scene"][part] += json.loads(json.dumps(skirt["scene"][part]).replace("#geo", "#geo2").replace('"geo"', '"geo2"'))
+    both["scene"]["materials"][-1]["geometry"] = "#geo2"
+    _more(root, ix, {
+        prod + "Pieces/Beach Top.duf": top, prod + "Pieces/Beach Skirt.duf": skirt,
+        prod + "Pieces/Beach Bag.duf": _loader("Bag", "Bag_1", ["cloth"], "O", "Beach Set"),
+        prod + "Outfits/Outfit 7.duf": both,
+        prod + "MATS/Beach Top Red.duf": _mat("cloth", FULL), prod + "MATS/Beach Skirt Red.duf": _mat("cloth", FULL),
+        prod + "MATS/Beach Bag Red.duf": _mat("cloth", FULL)})
+
+    def colors(name):
+        return sorted(stem(ix.get(i)) for i in bases.styles_of(ix, rows(ix, name)[0]))
+    assert colors("Beach Top") == ["Beach Top Red"]
+    assert colors("Outfit 7") == ["Beach Skirt Red", "Beach Top Red"]
+
+    # sent from the outfit's page, a color goes on the outfit and there on the right pieces
+    _more(root, ix, {prod + "MATS/Cloth Color Blue.duf": _mat("cloth", FULL)})
+    page, blue, red = rows(ix, "Outfit 7", "Cloth Color Blue", "Beach Skirt Red")
+    g, = bases.plan(ix, [blue], None, page)[0]
+    assert [b.id for b in g.bases] == [page.id] and g.variations[0].nodes == ["Top_1", "Skirt_1"]
+    assert bases.job_set(g, g.variations)["any"] and page.id not in {o.id for o in g.options} and g.options
+    g, = bases.plan(ix, [red], None, page)[0]
+    assert [b.id for b in g.bases] == [page.id] and g.variations[0].nodes == ["Skirt_1"]
+    # a color for both pieces, picked on the page of one of them, still goes on both
+    _more(root, ix, {prod + "MATS/Whole Set Gold.duf": _mat("cloth", FULL)})
+    both = bases.Need("preset_material", surfaces={"cloth"}, dirs={i["dir"] for i in bases.Finder(ix).items(page)})
+    gold, skirt = rows(ix, "Whole Set Gold", "Beach Skirt")
+    f = bases.Finder(ix)
+    assert not f.goes_on(skirt, gold, both, [page]) and f.goes_on(page, gold, both, [skirt])
+    # a color of something else stays with that, and without the page all is as before
+    bag = rows(ix, "Beach Bag Red")[0]
+    for r, at in ((red, None), (bag, rows(ix, "Beach Skirt")[0])):
+        g, = bases.plan(ix, [r], None, at)[0]
+        assert page.id not in {b.id for b in g.bases} and not bases.job_set(g, g.variations)["any"], r.name
+
+
 def test_blender_gets_the_item_of_a_style(lib):
     ix, _res, _ = lib
     red, gold, silk, leather, dress = rows(ix, "Dress Red", "Gold", "Silk", "Leather", "Dress")
@@ -411,3 +498,52 @@ def test_color_for_a_piece_the_product_entry_does_not_name(lib):
     assert (status, [b.id for b in got]) == ("ready", [dress.id])
     need.surfaces = {"Panties 1"}
     assert [b.id for b in bases.Finder(ix, None, [red]).find(red, need)[1]] == [panties.id]
+
+
+def test_a_color_for_a_pair_goes_on_both_sides(lib):
+    ix, _res, root = lib
+    d = "People/Genesis 9/Accessories/P/Pearls"
+
+    def uv(item):
+        return "/data/P/Pearls/%s/UV%%20Sets/P/Base/default.dsf#default" % item
+    files = {}
+    for thing, last in (("Earring", ""), ("Bracelet", ""), ("Glove", " Inside")):
+        for side in "LR":
+            files["%s/%s %s.duf" % (d, thing, side)] = _loader(
+                thing + side, "%s_%s_1" % (thing, side), ["Metal", "Gem" + (last if side == "R" else "")], "P", "Pearls")
+    files.update({d + "/Materials/Earring Gold.duf": _mat("Metal", FULL, uv("EarringL")),
+                  d + "/Materials/Earring Silver R.duf": _mat("Metal", FULL, uv("EarringR")),
+                  d + "/Materials/Bracelet Gold.duf": _mat("Metal", FULL, uv("BraceletL")),
+                  d + "/Materials/Glove Gem.duf": _mat("Gem", FULL, uv("GloveL"))})
+    _more(root, ix, files)
+    assert _base(ix, "Earring Gold") == [("ready", ["Earring L.duf", "Earring R.duf"])]
+    assert _base(ix, "Earring Silver R") == [("ready", ["Earring R.duf"])]
+    assert _base(ix, "Glove Gem") == [("ready", ["Glove L.duf"])]                 # the right one has no such surface
+    (g,), _ = bases.plan(ix, rows(ix, "Earring Gold"))
+    job = bases.job_set(g, g.variations)
+    assert job["any"] and job["looks"][0][0]["nodes"] == ["Earring_L_1", "Earring_R_1"] == job["nodes"]
+    # a bracelet for either arm: one is brought, but the color finds the other when that is the one in the scene
+    (g,), _ = bases.plan(ix, rows(ix, "Bracelet Gold"))
+    job = bases.job_set(g, g.variations)
+    assert [b["name"] for b in job["bases"]] == [rows(ix, "Bracelet L")[0].name] and job["any"]
+    assert job["looks"][0][0]["nodes"] == ["Bracelet_L_1", "Bracelet_R_1"]
+    r = rows(ix, "Bracelet Gold")[0]
+    assert os.path.basename(bases.for_blender(ix, [r])[r.id]["others"][0]) == "Bracelet R.duf"
+    # what was selected with it counts
+    (g,), plain = bases.plan(ix, rows(ix, "Earring L", "Earring Gold"))
+    assert [stem(b) for b in g.bases] == ["Earring L"] and not bases.job_set(g, g.variations)["any"] and not plain
+    (g,), plain = bases.plan(ix, rows(ix, "Earring L", "Earring R", "Earring Gold"))
+    assert len(g.bases) == 2 and g.chosen and not plain
+    # the other side's files are gone: the one that works is sent
+    os.makedirs(root / "data/P/Pearls/EarringL")
+    (root / "data/P/Pearls/EarringL/Earring_L_1.dsf").write_text("{}")
+    (g,), _ = bases.plan(ix, rows(ix, "Earring Gold"), missing.Resolver([str(root)]))
+    assert g.status == "ready" and [stem(b) for b in g.bases] == ["Earring L"]
+
+
+@pytest.mark.parametrize("name,out", [
+    ("Earring L G9", ("earring # g9", "l")), ("AppleWatchRight", ("applewatch#", "r")), ("LeftBoot", ("#boot", "l")),
+    ("Shoe_R", ("shoe_#", "r")), ("Leftover Rolls", ("leftover rolls", "")), ("Left and Right", ("# and #", "")),
+    ("Bright Copyright", ("bright copyright", ""))])
+def test_the_side_in_a_name(name, out):
+    assert bases._sideless(name) == out

@@ -704,7 +704,9 @@ class MCPDialog(QDialog):
 SEARCH_HELP = """
 <h3>Pro Search</h3>
 <p>Type words to search names, folders and tags. Other spellings are found too: "scifi" finds "Sci-Fi",
-"swim suit" finds "Swimsuit", "boots" finds "Boot". Combine with filters:</p>
+"swim suit" finds "Swimsuit", "boots" finds "Boot".
+Other words for the same thing are found as well: "sofa" finds couches. Put a word in quotes to find only that one: "sofa".
+Combine with filters:</p>
 <table cellspacing=6>
 <tr><td><b>bikini or swimsuit</b></td><td>has one of the two words (also "bikini|swimsuit")</td></tr>
 <tr><td><b>type:material</b> model hdri daz poser</td><td>asset type</td></tr>

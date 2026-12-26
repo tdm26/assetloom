@@ -85,7 +85,8 @@ spin(10, lambda: "faces" in w.d_size.text())
 assert "about 300,000 faces, heavy" in w.d_size.text(), w.d_size.text()
 w._count_faces(rows["Long Hair.duf"])
 w.current, before = rows["Red.duf"], w.d_size.setText("1 KB")       # went on before it was counted
-spin(1)
+spin(10, lambda: not w._face_tasks)
+spin(.3)
 assert w.d_size.text() == "1 KB" and not w._face_tasks
 print("fine"); sys.stdout.flush()
 import os; os._exit(0)

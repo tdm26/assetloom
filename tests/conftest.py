@@ -13,3 +13,21 @@ def _no_old_copies_journal():
     if os.path.exists(placing.journal_path()):
         os.remove(placing.journal_path())
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_windows_left():
+    """A closed main window still has jobs planned for seconds later, such as a rescan. In a later
+    test that scan wrote to the later test's library."""
+    yield
+    import sys
+    M = sys.modules.get("assetloom.ui.main_window")
+    if M is None:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, M.MainWindow):
+            w.close()
+            w.deleteLater()
+            QCoreApplication.sendPostedEvents(w, QEvent.DeferredDelete)

@@ -71,6 +71,12 @@ def double(name):
 w.search.setText("night"); w.refresh()
 double("Night Dress"); wait(page_ready)
 assert names() == family and not sent
+# a color dragged from the page is for the item of the page
+real, pages = M.bases.for_blender, []
+M.bases.for_blender = lambda index, rows, page=None: pages.append(page and stem(page)) or real(index, rows, page)
+w.model.mimeData([w.model.index(names().index("Dress Red"), 0)])
+assert pages == ["Night Dress"], pages
+M.bases.for_blender = real
 chips = [b.text() for b in w.item_chips]
 assert chips == ["All (4)", "Materials (2)", "Poses (1)", "Rest of its product (1)"], chips
 w.item_chips[3].click(); assert names() == ["Shoe Gold"], names()
@@ -91,6 +97,9 @@ w.search.setText("category:material"); w.refresh()
 assert names() == ["Dress Blue", "Dress Red", "Shoe Gold"], names()    # materials were asked for
 w.search.clear(); w.refresh()
 w._crumb_clicked("everything"); assert names() == everything
+M.bases.for_blender = lambda index, rows, page=None: pages.append(page) or {}
+w.model.mimeData([w.model.index(0, 0)]); assert pages[-1] is None
+M.bases.for_blender = real
 menu = w._items_menu([next(r for r in w.model.rows if stem(r) == "Night Dress")])
 find = next(a.menu() for a in menu.actions() if a.menu() and a.text() == "Find")
 assert "All styles for this item" in [a.text() for a in find.actions()]

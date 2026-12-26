@@ -46,6 +46,12 @@ def lib(tmp_path):
     put("data/daz 3d/genesis 9/base/morphs/v/night set/Top Pressure.dhdm", {})
     put(C + "Shapes/Top Pressure ON.duf", _shape("Top%20Pressure"))
     put(C + "Shapes/Tight Skin.duf", _shape("body_bs_Pressure"))    # a slider of the person
+    # a pair shares its sliders
+    for thing in ("Hoop Earring G9 L", "Hoop Earring G9 R", "Bangle Left", "Bangle Right"):
+        put(C + thing + ".duf", {"asset_info": {"type": "wearable"}, "scene": {"nodes": [piece(thing, thing[:4] + " Bigger")]}})
+    put(C + "Shapes/Big Hoops.duf", _shape("Hoop%20Bigger"))
+    put(C + "Shapes/Big Hoop R.duf", _shape("Hoop%20Bigger"))
+    put(C + "Shapes/Big Bangle.duf", _shape("Bang%20Bigger"))
     ix = Index(str(tmp_path / "db.sqlite"))
     ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
     return ix, missing.Resolver([str(root)])
@@ -158,3 +164,14 @@ def test_properties_go_by_the_sliders_they_move(lib, tmp_path):
     assert base("Reset") == "!Night Set"
     listed = {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, "Skirt")[0])}
     assert "Storm" in listed and "Shoulder Free" not in listed
+
+
+def test_a_shape_for_a_pair_goes_on_both_sides(lib):
+    ix, res = lib
+    (g,), plain = bases.plan(ix, _rows(ix, "Big Hoops"), res)
+    assert [_file(b) for b in g.bases] == ["Hoop Earring G9 L", "Hoop Earring G9 R"] == g.variations[0].nodes and not plain
+    assert bases.job_set(g, g.variations)["any"]
+    (g,), _ = bases.plan(ix, _rows(ix, "Big Bangle"), res)
+    assert [_file(b) for b in g.bases + g.other] == ["Bangle Left", "Bangle Right"] and len(g.bases) == 1
+    (g,), _ = bases.plan(ix, _rows(ix, "Big Hoop R"), res)
+    assert [_file(b) for b in g.bases] == ["Hoop Earring G9 R"] and not g.other          # it says its side

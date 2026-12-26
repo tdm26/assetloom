@@ -3,11 +3,13 @@ that is still set, or an item its maker filed elsewhere, looks as if the library
 from __future__ import annotations
 
 import html
+import re
 
 from PySide6.QtCore import QThreadPool
 
-from .. import applog, config, kinds
+from .. import applog, config, kinds, spelling
 from ..db import Index
+from ..query import parse as parse_query
 
 # (combo box of the window, what the search calls it, what to say)
 FILTERS = (("cat_combo", ("subtype", "types"), "in other categories"), ("type_combo", ("types",), "of other types"),
@@ -117,7 +119,20 @@ def _links(win) -> list[str]:
 def note(win) -> str:
     """Above the items that were found."""
     got = _links(win) if win.model.rowCount() else []
-    return " &nbsp; ".join('<span style="color:#e0b050">+ %s</span>' % x for x in got)
+    return " &nbsp; ".join(['<span style="color:#e0b050">+ %s</span>' % x for x in got] + _other_words(win))
+
+
+def _other_words(win) -> list[str]:
+    """Which other words the search looked for, and a way to have only the typed one."""
+    if not win.index.fuzzy:
+        return []
+    out = []
+    for w in parse_query(win.search.text()).words:
+        more = spelling.other_words(w)
+        if more:
+            out.append('<span style="color:#999">Also looked for %s &nbsp;<a style="color:#d9822b" href="only:%s">Only '
+                       '&quot;%s&quot;</a></span>' % (html.escape(", ".join(more)), html.escape(w), html.escape(w)))
+    return out
 
 
 def empty(win) -> str:
@@ -127,6 +142,10 @@ def empty(win) -> str:
 
 
 def clicked(win, href: str) -> bool:
+    if href.startswith("only:"):
+        w = href[5:]
+        win.search.setText(re.sub(r"(?<![\w\":-])%s(?![\w\":-])" % re.escape(w), '"%s"' % w, win.search.text(), flags=re.I))
+        return True
     if not href.startswith("free:"):
         return False
     which = href[5:]

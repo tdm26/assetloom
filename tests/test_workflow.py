@@ -54,6 +54,19 @@ def test_other_spellings_are_found(tmp_path):
     assert _names(idx.search("summer leather")) == []
 
 
+def test_other_words_for_the_same_thing_are_found(tmp_path):
+    idx, _ = _lib(tmp_path, ["Old Couch", "Red Sofas", "Sofa Pillow", "Grey Coat", "Gray Hat", "Big Gun", "Small Pistol",
+                             "Plain T-Shirt", "Blue Tshirt", "Brave Knight", "Lace Bras"])
+    assert _names(idx.search("sofa")) == _names(idx.search("couches")) == ["Old Couch", "Red Sofas", "Sofa Pillow"]
+    assert _names(idx.search("GRAY")) == ["Gray Hat", "Grey Coat"] and _names(idx.search("gray coat")) == ["Grey Coat"]
+    assert _names(idx.search("guns")) == ["Big Gun", "Small Pistol"] and _names(idx.search("pistol")) == ["Small Pistol"]
+    assert len(idx.search("tshirt")) == len(idx.search("t-shirt")) == len(idx.search("t shirt")) == 2
+    assert _names(idx.search("underwear")) == ["Lace Bras"]              # whole words only
+    assert _names(idx.search('"sofa"')) == ["Sofa Pillow"]               # quotes: only that word
+    assert _names(idx.search("coat -gray")) == ["Grey Coat"]
+    assert spelling.other_words("glass") == [] and "eyeglasses" in spelling.other_words("Glasses")
+
+
 @pytest.mark.parametrize("q", ["a", "-", "'", "it's", "(", "x*", "AND", "OR NOT", "near(a b)", "__", "8.1", "\u00e9t\u00e9", 'a"b'])
 def test_odd_searches_do_not_fail(tmp_path, q):
     idx, _ = _lib(tmp_path, ["Coat"])

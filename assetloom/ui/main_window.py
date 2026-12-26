@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -350,6 +350,14 @@ class AnalyzeWorker(QThread):
                 kinds.forget(idx)
         except Exception as exc:
             applog.log("movement: %r" % exc)
+        try:
+            if not self._stop:
+                self.new_addons = addons.look(idx, lambda: self._stop)
+                if self.new_addons:     # they leave the main list
+                    parts.forget(idx)
+                    parts.part_ids(idx)
+        except Exception as exc:
+            applog.log("add-ons: %r" % exc)
         idx.conn.close()
 
 
@@ -1136,7 +1144,9 @@ class AssetModel(QAbstractListModel):
         made_for = {}
         if self.library is not None and not raw and not daz:
             try:
-                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12])
+                win = self.parent()
+                page = itempage.shown(win) if isinstance(win, MainWindow) else None
+                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
         for ix in indexes:
@@ -3760,7 +3770,7 @@ class MainWindow(QMainWindow):
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
                                                 for label, u in links)),
                 "this item" if e["items"] == 1 else "these items", i, i))
-        names = [("%s %s %s" % (e["name"], e.get("full", ""), e["vendor"])).lower() for e in want]
+        names = [" ".join((e["name"], e.get("full", ""), e["vendor"], *e.get("also", ()))).lower() for e in want]
 
         def fill(typed=""):
             words = typed.lower().split()
@@ -5407,7 +5417,7 @@ class MainWindow(QMainWindow):
         if host == "blender" and any(bases.is_variation(r) for r in ok):
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                made_for = bases.for_blender(self.index, ok)
+                made_for = bases.for_blender(self.index, ok, itempage.shown(self))
             finally:
                 QApplication.restoreOverrideCursor()
         first, rest = bridge.send_order(ok, host)
@@ -5845,7 +5855,7 @@ class MainWindow(QMainWindow):
         left = self.index.conn.execute(
             "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
             "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
-        if left or motion.left(self.index):
+        if left or motion.left(self.index) or addons.left(self.index):
             applog.log("resuming library analysis")
             self.start_analyze()
 
@@ -5867,6 +5877,8 @@ class MainWindow(QMainWindow):
         self.analyze_worker.start()
 
     def _found_moving(self, worker):
+        if getattr(worker, "new_addons", 0):
+            parts.forget(self.index, saved=False)       # the next list uses them; this one stays as it is
         if worker.new_moving:
             kinds.forget(self.index)
             if kinds.missing(self.index):

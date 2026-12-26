@@ -1475,20 +1475,29 @@ def _surface(name):
     return re.sub(r"(-\d+|\.\d+)+$", "", unquote(name or "")).lower()
 
 
-def preset_surfaces(path):
+def _doc_surfaces(doc):
     """The surfaces a material preset changes; empty when the file doesn't say."""
     out = set()
     try:
-        scene = _read_duf(path).get("scene") or {}
+        scene = doc.get("scene") or {}
         for m in scene.get("materials") or ():
             out.update(_surface(g) for g in (m.get("groups") or [m.get("id")]) if g)
         for a in scene.get("animations") or ():
             m = re.search(r"#materials/([^:]+):", a.get("url") or "")
             if m:
                 out.add(_surface(m.group(1)))
-    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+    except (AttributeError, TypeError):
         return set()
     return out
+
+
+def _own_doc(ob, doc):
+    """The preset with this mesh's own surface names, see dazlook.own_surfaces."""
+    names = {ob.name, os.path.splitext(os.path.basename(_data_file(_figure_file(ob))))[0]}
+    if ob.parent is not None and ob.parent.type == "ARMATURE" and main_mesh(ob.parent) != ob:
+        names.add(ob.parent.name)               # not merged: a part can still have its own bones
+    parts = {re.sub(r"( mesh)?([_.-]\d+)*$", "", re.sub(r"([_.-]\d+)+$", "", n.lower())) for n in names}
+    return _dazlook().own_surfaces(doc, sorted(parts, key=len, reverse=True), set(_surfaces(ob)))
 
 
 def _surfaces(mesh):
@@ -1500,13 +1509,13 @@ def _surfaces(mesh):
         return {}
 
 
-def _meshes_for(meshes, names, active):
+def _meshes_for(meshes, names, active, doc):
     """The meshes a preset is made for. Clothing and body can share a surface name ("Body"): each
     surface goes to the mesh that has most of the preset's surfaces, or to the selected mesh."""
     has = {o: names & set(_surfaces(o)) for o in meshes}
-    if active in has and has[active]:
+    out = [o for o in meshes if _own_doc(o, doc) is not doc]       # it names a part joined to the person
+    if active in has and has[active] and not out:
         return [active]
-    out = []
     for n in names:
         most = max([len(v) for v in has.values() if n in v] or [0])
         out += [o for o in meshes if n in has[o] and len(has[o]) == most and o not in out]
@@ -1559,6 +1568,7 @@ def _on_top(ob, path, doc, bases, surfaces):
     """What Diffeomorphic has to load for ``path`` on this mesh: (a full material file or None for the
     file as it is, the files the look then comes from, [surfaces that had to stay as they are])."""
     dl = _dazlook()
+    given, doc = doc, _own_doc(ob, doc)
     shader = dl.is_shader(doc)
     own = {}
     try:
@@ -1572,19 +1582,19 @@ def _on_top(ob, path, doc, bases, surfaces):
         mine = [b for b in bases if _data_file(_figure_file(ob)) in _loads(b)]
         before = [(b, None) for b in mine[:1]]
     after = before + [(path, on)]
+    want = on if shader else _doc_surfaces(doc) & set(own)
     if not shader and not dl.partial(doc) & set(own):
-        return None, after, []
+        return None if doc is given else dl.merged([(doc, on)], {s: own[s][0] for s in want})[0], after, []
     layers = []
     for file, where in before:
         try:
-            layers.append((dl.for_mesh(_read_duf(file), _data_file(_figure_file(ob))), where))
+            layers.append((_own_doc(ob, dl.for_mesh(_read_duf(file), _data_file(_figure_file(ob)))), where))
         except (OSError, EOFError, ValueError, AttributeError, TypeError):
             continue                                                # moved or deleted since
-    want = on if shader else preset_surfaces(path) & set(own)
     full, unknown = dl.merged(layers + [(doc, on)], {s: own[s][0] for s in want})
     if not full["scene"]["materials"]:
         look = _old_look(ob) or {}
-        if not shader and not any(_has_pictures(look.get(own[s][1])) for s in want):
+        if doc is given and not shader and not any(_has_pictures(look.get(own[s][1])) for s in want):
             return None, after, []                                  # plain colors: nothing gets lost
         return full, before, unknown
     return full, after, unknown
@@ -1649,13 +1659,17 @@ def _apply_material(mod, context, rig, mesh, only=()):
     meshes = list(only) or [o for o in (rig.children if rig else ()) if o.type == "MESH"]
     if not meshes:
         return {"ok": False, "message": "The character has no meshes to put the material on."}
-    names = preset_surfaces(path)
+    try:
+        doc = _read_duf(path)
+    except (OSError, EOFError, ValueError):
+        doc = {}
+    names = _doc_surfaces(doc)
     if names:
         have = [set(_surfaces(o)) for o in meshes]
-        if not only and all(have) and not any(names & h for h in have):
+        if not only and all(have) and not any(_doc_surfaces(_own_doc(o, doc)) & h for o, h in zip(meshes, have)):
             return {"ok": False, "message": "Nothing on %s has the surfaces this material is for (%s): send the "
                     "clothing or hair it belongs to first." % (rig.name, ", ".join(sorted(names)[:3]))}
-        meshes = _meshes_for(meshes, names, context.object)
+        meshes = _meshes_for(meshes, names, context.object, doc)
     def sig(o):
         out = []
         for s in o.material_slots:
@@ -1669,10 +1683,6 @@ def _apply_material(mod, context, rig, mesh, only=()):
         return out
     names_before = {o.name: sig(o) for o in meshes}
     errors, left = [], []
-    try:
-        doc = _read_duf(path)
-    except (OSError, EOFError, ValueError):
-        doc = {}
     for ob in meshes:
         full, look, unknown = _on_top(ob, path, doc, mod.get("bases") or (), mod.get("surfaces"))
         left += unknown
