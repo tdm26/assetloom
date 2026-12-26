@@ -351,7 +351,10 @@ class AnalyzeWorker(QThread):
             applog.log("movement: %r" % exc)
         try:
             if not self._stop:
-                addons.look(idx, lambda: self._stop)
+                self.new_addons = addons.look(idx, lambda: self._stop)
+                if self.new_addons:     # they leave the main list
+                    parts.forget(idx)
+                    parts.part_ids(idx)
         except Exception as exc:
             applog.log("add-ons: %r" % exc)
         idx.conn.close()
@@ -5858,6 +5861,8 @@ class MainWindow(QMainWindow):
         self.analyze_worker.start()
 
     def _found_moving(self, worker):
+        if getattr(worker, "new_addons", 0):
+            parts.forget(self.index, saved=False)       # the next list uses them; this one stays as it is
         if worker.new_moving:
             kinds.forget(self.index)
             if kinds.missing(self.index):
