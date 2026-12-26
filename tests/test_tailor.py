@@ -252,8 +252,10 @@ def test_the_window(lib, monkeypatch):
     w.index.replace_library_assets(w.index.add_library(root), scan_root(root))
     w.refresh()
     w.show_page(4)
-    _until(app, lambda: w.tailor.list.count() == 4)
-    row = next(r for r in w.index.search() if r.name == "Loom Shirt")
+    # the tests share one database, so clothing of other tests can be in the list too
+    ours = lambda: [r for r in w.index.search() if r.primary_path.startswith(root)]
+    _until(app, lambda: sum(r.primary_path.startswith(root) for r in getattr(w.tailor, "_rows", [])) == 4)
+    row = next(r for r in ours() if r.name == "Loom Shirt")
     assert M.can_tailor(row)
     w.open_tailor(row)
     d = w.tailor.dlg
@@ -279,7 +281,7 @@ def test_the_window(lib, monkeypatch):
     assert [(n.lower(), h) for n, h in sent] == [("zip tee", "daz")]
     _until(app, lambda: not d.busy)
     assert not d.unsaved()
-    new = next(r for r in w.index.search() if r.name.lower() == "zip tee")
+    new = next(r for r in ours() if r.name.lower() == "zip tee")
     w.open_tailor(new)                                          # goes on with it
     d = w.tailor.dlg
     _until(app, idle)
