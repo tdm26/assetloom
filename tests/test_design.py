@@ -486,3 +486,111 @@ def test_the_window_from_print_to_daz(win, lib, monkeypatch):
     assert again.name.text() != "" and len(again.work.cleans) == 1
     again._kept = True
     again.close()
+
+
+# ------------------------------------------------------------------ moving, resizing and erasing
+def _white(im):
+    """Where the print is: the letters are the only thing on the shirt that is near white."""
+    return np.asarray(im.convert("L"), int) > 215
+
+
+def test_the_makers_logo_becomes_a_design_that_prints_the_same(lib):
+    w = _work(lib)
+    w.cleans = w.find_prints()
+    la = w.lift(w.cleans[0])
+    w.layers.append(la)
+    now = _white(w.picture_with(w.sheets[0], SIZE)[0])
+    was = _white(Image.open(os.path.join(lib, "Runtime/Textures/Loom/Shirt/shirt.png")))
+    assert was.sum() > 100
+    near = fabric.grow(was, 2)
+    assert not (now & ~near).any()                             # just where it was
+    assert (fabric.grow(now, 2) & was).sum() > was.sum() * .9
+
+
+def test_the_makers_logo_moves_shrinks_and_loses_parts(lib):
+    w = _work(lib)
+    w.cleans = w.find_prints()
+    la = w.lift(w.cleans[0])
+    w.layers.append(la)
+    a = np.nonzero(_white(w.picture_with(w.sheets[0], SIZE)[0]))
+    la.at = (la.at[0], la.at[1] + 8, la.at[2])
+    b = np.nonzero(_white(w.picture_with(w.sheets[0], SIZE)[0]))
+    assert a[0].mean() - b[0].mean() > 40                      # higher up, and none left at the old place
+    assert b[0].max() < a[0].min()
+    la.width *= .6
+    c = np.nonzero(_white(w.picture_with(w.sheets[0], SIZE)[0]))
+    assert .45 < np.ptp(c[1]) / np.ptp(b[1]) < .75
+    la.width /= .6
+    la.gone = Image.new("L", la.art.size, 0)                   # the right half goes
+    la.gone.paste(255, (la.art.width // 2, 0) + la.art.size)
+    d = np.nonzero(_white(w.picture_with(w.sheets[0], SIZE)[0]))
+    assert len(d[0]) and np.ptp(d[1]) < np.ptp(b[1]) * .6
+    r = design.reopen(design.save(w, "Half"), [lib])
+    assert r.layers[0].source == la.source
+    assert np.array_equal(np.asarray(r.layers[0].gone), np.asarray(la.gone))       # so that it can still come back
+    assert np.array_equal(np.asarray(r.layers[0].art), np.asarray(la.art))
+
+
+def test_a_click_takes_one_color_or_a_whole_shape():
+    im = Image.new("RGBA", (120, 60), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rectangle((5, 5, 50, 50), fill=(200, 30, 30, 255))
+    d.rectangle((20, 20, 35, 35), fill=(255, 255, 255, 255))
+    d.rectangle((70, 5, 110, 50), fill=(200, 30, 30, 255))
+    one = np.asarray(design_art.part_at(im, 27, 27, True)) > 0
+    assert one[27, 27] and not one[10, 10] and not one[27, 90]
+    whole = np.asarray(design_art.part_at(im, 27, 27, False)) > 0
+    assert whole[27, 27] and whole[10, 10] and not whole[27, 90]
+    assert design_art.part_at(im, 60, 30, True) is None
+
+
+def test_the_window_moves_resizes_turns_and_erases(win, lib, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from assetloom.ui import designer
+    app, w = win
+    d = designer.open_designer(w, next(r for r in w.index.search() if r.name.startswith("Loom Shirt")))
+    _until(app, lambda: d.work and not d.busy)
+    d.find_prints()
+    _until(app, lambda: not d.busy)
+    d.lift_logo()
+    _until(app, lambda: not d.busy)
+    assert len(d.work.layers) == 1 and d.layer_list.item(0).text().startswith("Logo from")
+    d.lift_logo()                                              # again: the same one, not a second
+    assert len(d.work.layers) == 1 and not d.busy
+    v, la = d.item_view, d.work.layers[0]
+
+    def drag(a, b):
+        a, b = QPoint(*map(round, a)), QPoint(*map(round, b))
+        QTest.mousePress(v, Qt.LeftButton, pos=a)
+        QTest.mouseMove(v, b)
+        QTest.mouseRelease(v, Qt.LeftButton, pos=b)
+        app.processEvents()
+
+    mid, at, width = v.on_screen([la.at])[0], la.at, la.width
+    drag(mid + [6, 0], mid + [6, 0])
+    assert np.allclose(la.at, at, atol=1)                      # a click on it does not move it
+    drag(mid, mid + [0, -40])
+    assert la.at[1] > at[1] + 1 and la.width == width
+    mid, corner = v.on_screen([la.at])[0], v.handles()[0][1]
+    drag(corner, mid + (corner - mid) * .5)
+    assert la.width == pytest.approx(width * .5, rel=.15) and d.width_box.value() == pytest.approx(la.width, abs=.1)
+    knob = v.handles()[2]
+    drag(knob, v.on_screen([la.at])[0] + [40, 40])
+    assert abs(la.angle) > 20
+    x = la.width
+    QTest.keyClick(v, Qt.Key_Plus)
+    d.more_btn.click()
+    assert la.width > x * 1.1
+
+    def erase(dlg):
+        dlg.view.box(0, 0, la.art.width / 2, la.art.height)
+        return designer.QDialog.Accepted
+    monkeypatch.setattr(designer.EraseDialog, "exec", erase)
+    d.erase_parts()
+    assert np.asarray(la.shown())[:, : la.art.width // 2 - 1, 3].max() == 0 and np.asarray(la.shown())[..., 3].max() > 0
+    d.clean_list.setCurrentRow(0)
+    d._drop_clean()                                            # the print is back in its place: not twice on the shirt
+    assert not d.work.layers and not d.work.cleans
+    d._kept = True
+    d.close()

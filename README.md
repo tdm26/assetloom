@@ -1149,7 +1149,10 @@ Checked again on a real 238,000-item DAZ library:
 ### Text and designs on clothing
 - Take a printed text or logo off a shirt or another item, and put your own design on it. Right-click an item and choose *Remove text or add a design...*, press **Design...** on its page, or use *Create > Text and designs on clothing*.
 - **Find it for me** looks for prints and fills the place with matching fabric. You can also draw a box around one yourself.
-- Add a picture of your own (a plain background can be cut out), text in any font with outline and curve, or one of the ten examples. Click on the clothing to place a design; drag it, size it, turn it. It goes over seams, and the fabric shows through it.
+- Add a picture of your own (a plain background can be cut out), text in any font with outline and curve, or one of the ten examples. It goes over seams, and the fabric shows through it.
+- **Move, resize and turn** a design right on the 3D item: drag it, drag a corner of its frame, or drag the round handle. The arrow keys move it a little; + and - change its size.
+- **Move or resize this logo** does the same for the maker's own logo: it becomes a design you can move, make smaller or bigger, or turn.
+- **Remove parts...** erases parts of a design or logo with a brush or a box, or by clicking on a color or a whole letter or shape. Everything can be brought back, also after saving.
 - The result is saved as a new style of the item in its *Custom Designs* folder. The maker's files are never changed. It is on the item's page and goes to DAZ Studio like any other style, together with the item. Open it again with *Design...* to go on with it.
 
 ### Online libraries
