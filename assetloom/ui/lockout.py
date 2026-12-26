@@ -6,7 +6,7 @@ import html
 
 from PySide6.QtCore import QThreadPool
 
-from .. import applog, config
+from .. import applog, config, kinds
 from ..db import Index
 
 # (combo box of the window, what the search calls it, what to say)
@@ -74,6 +74,36 @@ def look(win, query: str, args: dict, q, found: int) -> None:
     task = win._lockout_task = _Task(work)
     task.sig.done.connect(done)
     QThreadPool.globalInstance().start(task)
+
+
+def prepare(win) -> None:
+    """After an update no scan may follow, and only a scan works out which other categories an item belongs to."""
+    if (getattr(getattr(win, "_kinds_task", None), "running", False) or (win.scan_worker and win.scan_worker.isRunning())
+            or not kinds.missing(win.index)):
+        return
+    from . import viewstate
+    from .tools import _Task
+    hide = win.index.hide_copies
+
+    def work(task):
+        index = Index(config.DB_PATH)
+        index.hide_copies = hide
+        try:
+            return len(kinds.all_ids(index))
+        finally:
+            index.conn.close()
+
+    def done(res):
+        if isinstance(res, Exception):
+            applog.log("categories: %r" % res)
+        elif not kinds.missing(win.index):          # else something changed meanwhile, and the next look does it
+            applog.log("categories: ready")
+            win.reload_sidebar()
+            if win.cat_combo.currentData() or win.search.text().strip():
+                viewstate.refresh_in_place(win)
+    win._kinds_task = _Task(work)
+    win._kinds_task.sig.done.connect(done)
+    QThreadPool.globalInstance().start(win._kinds_task)
 
 
 def _links(win) -> list[str]:

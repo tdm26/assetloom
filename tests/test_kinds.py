@@ -76,8 +76,12 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
             time.sleep(.01)
     try:
         w.index.replace_library_assets(w.index.add_library(lib), scan_root(lib))
+        monkeypatch.setattr(kinds, "BIG", 5)        # a big library after an update: no scan follows that works it out
         w.reload_sidebar()
         box = w.cat_combo
+        assert "Animation" not in [box.itemData(i) for i in range(box.count())]
+        until(lambda: box.findData("Animation") > 0)
+        assert "(2)" in box.itemText(box.findData("Animation"))
         assert "saved slider settings" in box.itemText(box.findData("Properties Preset"))
         box.setCurrentIndex(box.findData("Animation"))
         w.search.setText("gala")

@@ -7,6 +7,7 @@ import functools
 import os
 import re
 
+BIG = 20000                 # a library with more items than this takes seconds
 _KEY = "also1"              # another number when the rules below change
 
 _MOTION = {"Pose", "Expression", "Animation", "Properties Preset", "Shape Preset", "Morph", "Preset"}
@@ -89,11 +90,17 @@ def is_name(kind: str) -> bool:
 
 
 def _ready(index) -> dict[str, list[str]]:
-    """A big library is worked out in the background; until then nothing is added."""
+    """A big library is worked out in the background; until then it is as it was before the last change."""
     got = index._known(_KEY)
     if got is None:
-        got = {} if sum(index.counts().values()) > 20000 else all_ids(index)
+        got = getattr(index, "_kinds_last", {}) if sum(index.counts().values()) > BIG else all_ids(index)
+    index._kinds_last = got
     return got
+
+
+def missing(index) -> bool:
+    """Is there something to work out in the background?"""
+    return index._known(_KEY) is None and sum(index.counts().values()) > BIG
 
 
 def counts(index) -> dict[str, int]:

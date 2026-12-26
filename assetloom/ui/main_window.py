@@ -4267,6 +4267,7 @@ class MainWindow(QMainWindow):
         self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findData(cur)))
         self.cat_combo.setVisible(self.cat_combo.count() > 1)
         self.cat_combo.blockSignals(False)
+        lockout.prepare(self)
 
     def _section(self, title):
         it = QTreeWidgetItem(self.tree, [title])
