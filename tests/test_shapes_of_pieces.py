@@ -97,7 +97,7 @@ def test_an_item_lists_the_shapes_it_has_sliders_for(lib):
 def test_shapes_in_another_folder_of_the_product(lib):
     ix, _res = lib
     ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.product', 'Night Set')")
-    ix.conn.execute("UPDATE assets SET dir = replace(dir, 'Night Set/Shapes', 'Night Set Shapes') WHERE dir LIKE '%Shapes'")
+    ix.conn.execute("UPDATE assets SET dir = replace(replace(dir, 'Night Set/Shapes', 'Night Set Shapes'), 'Night Set\\Shapes', 'Night Set Shapes') WHERE dir LIKE '%Shapes'")
     ix._json_cache.clear()
     got = {_file(ix.get(i)) for i in bases.styles_of(ix, _rows(ix, "Skirt")[0])}
     assert got == {"Breeze", "Larger Bow", "Skirt Bow Larger"}

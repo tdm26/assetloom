@@ -38,6 +38,7 @@ class Fake:
 import ctypes, types
 ctypes.windll = types.SimpleNamespace(dwmapi=Fake())
 win = QWindow(); win.create()
+sys.platform = "linux"
 look.dark_title_bar(win)
 assert calls == []
 sys.platform = "win32"

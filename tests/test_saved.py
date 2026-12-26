@@ -272,13 +272,14 @@ def test_it_looks_by_itself_once_a_day(server, tmp_path, monkeypatch):
 
 WINDOW = r'''
 import faulthandler, os, sys, time
-faulthandler.dump_traceback_later(60, exit=True)        # it hung once, for no known reason: say where
+faulthandler.dump_traceback_later(60, exit=True)        # if it hangs, say where
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 from assetloom import config, missing
 config.ensure_dirs()
 app = QApplication([])
 from assetloom.ui import main_window as M
+M.MainWindow.first_run = lambda s: None     # the welcome window would wait for a click
 w = M.MainWindow()
 w.missing_file_paths = lambda: {"data/v/coat/a.dsf"}
 w.settings["saved_dirs"] = [sys.argv[1]]

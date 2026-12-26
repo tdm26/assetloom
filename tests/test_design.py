@@ -188,7 +188,7 @@ def test_the_style_belongs_to_its_item(lib):
     w = _work(lib)
     _add(w)
     p = design.save(w, "Bolt")
-    assert design.item_of(p) == w.item_path
+    assert os.path.normpath(design.item_of(p)) == os.path.normpath(w.item_path)
     need = bases.read_need(p)
     assert need.type in bases.MATERIAL_TYPES and [str(s).lower() for s in need.surfaces] == ["cloth"]
 
