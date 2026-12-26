@@ -202,6 +202,9 @@ def test_the_new_item_is_complete(lib):
     assert ups["l_shin"] == "#l_thigh"
     ids = {x["id"] for x in doc["scene"]["nodes"]}
     assert all(x.get("parent", "#Genesis9").lstrip("#") in ids for x in doc["scene"]["nodes"][1:])
+    # DAZ Studio refuses a mesh with an empty list in its regions
+    region = dsf["geometry_library"][0]["root_region"]
+    assert "map" not in region and region["children"][0]["map"]["count"] == len(region["children"][0]["map"]["values"]) > 0
     # its morph was carried over and names the new file
     m = dazfile.load_json(os.path.join(os.path.dirname(n.dsf_path), "Morphs", "Loom", "Base", "Puffy.dsf"))["modifier_library"][0]
     assert m["morph"]["vertex_count"] == len(b.cloth.pos) and "/AssetLoom/" in m["parent"] and "/AssetLoom/" in m["formulas"][0]["output"]

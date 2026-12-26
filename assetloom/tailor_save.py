@@ -146,14 +146,18 @@ def _geometry(g: tailor.Garment, b: tailor.Built, maps: _Maps, uv_url: str) -> d
         v = (old.get(k) or {}).get("values")
         if v:
             v = [[*(to[p] for p in x[:n]), *x[n:]] for x in v if all(p in to for p in x[:n])]
-            geo[k] = {"count": len(v), "values": v}
+            if v:
+                geo[k] = {"count": len(v), "values": v}
 
+    # DAZ Studio refuses the whole mesh when one of these lists is there and empty: leave an empty one out
     def regions(r):
         if isinstance(r, dict):
             m = r.get("map")
             if isinstance(m, dict) and isinstance(m.get("values"), list):
                 m["values"] = maps.faces(m["values"])
                 m["count"] = len(m["values"])
+                if not m["values"]:
+                    del r["map"]
             for ch in r.get("children") or []:
                 regions(ch)
     for k in ("root_region", "region"):
@@ -163,11 +167,19 @@ def _geometry(g: tailor.Garment, b: tailor.Built, maps: _Maps, uv_url: str) -> d
         if _is_map(rig.get("weights") or {}):
             rig["weights"]["values"] = maps.values(rig["weights"]["values"])
             rig["weights"]["count"] = len(rig["weights"]["values"])
+            if not rig["weights"]["values"]:
+                del rig["weights"]
         for gr in rig.get("groups") or []:
             for k in ("reference_vertices", "mask_vertices"):
                 if isinstance(gr.get(k), dict) and isinstance(gr[k].get("values"), list):
                     gr[k]["values"] = maps.points(gr[k]["values"])
                     gr[k]["count"] = len(gr[k]["values"])
+                    if not gr[k]["values"]:
+                        del gr[k]
+        if rig.get("groups"):            # a stiff part that was cut off has nothing left to keep stiff
+            rig["groups"] = [gr for gr in rig["groups"] if "reference_vertices" in gr]
+        if not rig.get("groups") and not rig.get("weights"):
+            geo.pop("rigidity")
     return geo
 
 

@@ -1339,7 +1339,8 @@ def _new_cloth(b: Built, e: End, f, on, more: float) -> bool:
     weave = _Weave(b, e, _faces_on(c, near) & (c.mean_of(f) < e.length - trim) & (c.mean_of(f) > e.length - (12 if hem else 60)))
     if not weave.ok:
         return False
-    mine |= np.isin(c.face, ring).any(1)                                # the crotch can hang on both legs
+    if e.key.startswith("leg"):                                         # the crotch hangs on both legs
+        mine |= (np.abs(c.middle()[:, 0] - b.g.hip[0]) < 2) & (c.middle()[:, 1] < b.g.level["crotch"])
     tip = np.flatnonzero(mine & (c.mean_of(f) > e.length - 4) & (c.part == 0))
     old = tip[:0] if hem else tip[c.mat[tip] != weave.mat]
     if e.band != 2.5:

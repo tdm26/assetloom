@@ -187,6 +187,9 @@ def item(root, name, limbs, away, keep, cuff=None, skeleton=None, label=None, pl
         "file_version": "0.6.0.0", "asset_info": {"id": enc, "type": "figure", "contributor": {"author": "Loom"}},
         "geometry_library": [{"id": "geo", "name": "geo", "type": "subdivision_surface", "edge_interpolation_mode": "edges_only",
                               "vertices": {"count": n, "values": pos.round(5).tolist()}, "polygon_groups": {"count": 1, "values": ["all"]},
+                              # as in G9 Base Shorts: the outer region names only faces that are not there
+                              "root_region": {"id": "Actor", "label": "Actor", "display_hint": "cards_on", "map": {"count": 1, "values": [9999999]},
+                                              "children": [{"id": "Hip", "label": "Hip", "display_hint": "cards_off", "map": {"count": 2, "values": [0, 1]}}]},
                               "polygon_material_groups": {"count": len(surf), "values": surf}, "polylist": {"count": len(poly), "values": poly},
                               "default_uv_set": "/data/Loom/%s/UV%%20Sets/Loom/Base/default.dsf#default" % u, "extra": []}],
         "node_library": _nodes(name.replace(" ", ""), names, "/Genesis 9"),
