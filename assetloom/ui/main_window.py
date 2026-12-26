@@ -1143,7 +1143,9 @@ class AssetModel(QAbstractListModel):
         made_for = {}
         if self.library is not None and not raw and not daz:
             try:
-                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12])
+                win = self.parent()
+                page = itempage.shown(win) if isinstance(win, MainWindow) else None
+                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
         for ix in indexes:
