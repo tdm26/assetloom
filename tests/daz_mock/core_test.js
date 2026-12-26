@@ -80,6 +80,11 @@ M.scene.sel = fig;
   // there already: not loaded again, even when the figure is what is selected
   applied = []; M.scene.sel = g9; m = alLoadSet(set([[mat('Blue')]])); console.log(m);
   assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Blue.duf', 'Pants_6076']]); assert.equal(M.scene.nodes.length, 2);
+  // colours of a part that is joined to the person: the part is loaded, the colour goes on the person
+  M.scene.nodes = [g9]; M.scene.sel = null; applied = [];
+  alLoadSet(set([[Object.assign(mat('Pale'), { root: true, nodes: [], surfaces: ['Pants_Skin'] })]]));
+  assert.deepEqual(applied.map(a => a.slice(0, 2)), [['/l/Pants.duf', 'Genesis9'], ['/l/Pale.duf', 'Genesis9']]);
+  M.scene.sel = g9;
   // an item of the same name from another product is not it
   M.scene.nodes[1].getAssetUri = () => '/data/other/x/pants/p.dsf#a';
   applied = []; alLoadSet(set([[mat('Blue')]])); assert.equal(applied[0][0], '/l/Pants.duf');

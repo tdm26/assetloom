@@ -355,6 +355,7 @@ class Variation:
     need: Need
     nodes: list = field(default_factory=list)      # names of the scene item it goes on
     root: bool = False                             # saved from the whole figure: select that
+    joined: bool = False                           # changes a body part through the person that wears it
 
 
 @dataclass
@@ -583,6 +584,7 @@ class Finder:
         near = sorted(pool(near, chosen), key=rank)
         if need.surfaces and need.type != "preset_shader":
             hit = [c for c in near if self._covers(c, need)]
+            hit = hit or [c for c in near if _joined(need, self.items(c))]
             if hit:
                 return "ready", hit[:1], "It changes surfaces this item has", hit[1:12]
         # a product with a single thing to wear or place: its presets can only be for that,
@@ -918,6 +920,13 @@ def pose_of_a_thing(row) -> bool:
     return row.type == "daz" and row.subtype == "Pose" and read_pose(row.primary_path) is not None
 
 
+def _joined(need: Need, items) -> bool:
+    """A preset saved from a person with a body part joined on calls that part's surfaces "Real Ears_Skin": the part's
+    name in the scene, then its own surface. It needs the part, and goes on the person."""
+    parts = {(node_key(i["node"]) + "_" + s).lower() for i in items for s in i["surfaces"]}
+    return any(s.lower() in parts for s in need.surfaces)
+
+
 def _targets(need: Need, base_items) -> list[str]:
     """Names of the scene items (among those the base loads) a preset goes on."""
     out = []
@@ -1013,8 +1022,10 @@ def set_base(finder: Finder, g: Group, bases) -> None:
 
 
 def aim(finder: Finder, g: Group, v: Variation) -> None:
-    v.root = bool(v.need.figures) and "hierarchical" in v.need.type
-    v.nodes = _targets(v.need, [i for b in g.bases for i in finder.items(b)]) or \
+    items = [i for b in g.bases for i in finder.items(b)]
+    v.joined = not g.figure and _joined(v.need, items)
+    v.root = v.joined or bool(v.need.figures) and "hierarchical" in v.need.type
+    v.nodes = _targets(v.need, items) or \
         (list(v.need.names) if not g.bases else [])
 
 
@@ -1056,6 +1067,8 @@ def _clash(a: Need, b: Need) -> bool:
 def alternatives(variations) -> list:
     """The variations that replace each other, so they can't all be seen on one item."""
     best: list = []
+    if any(v.joined for v in variations):          # a person has one of each part, so no copies
+        return best
     for v in variations:
         same = [w for w in variations if w is v or _clash(v.need, w.need)]
         if len(same) > len(best):
