@@ -97,7 +97,10 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
         w.search.setText("bob")
         w._refresh()
         until(lambda: w._kept_out)
-        assert w.model.rowCount() == 1 and "+ 1 in other categories" in w.crumbs.text()
+        assert w.model.rowCount() == 1 and "+ 1 in other categories" in w.left_out.text()
+        # all of it can be read and clicked in a narrow window
+        w.left_out.resize(230, 10)
+        assert w.left_out.wordWrap() and w.left_out.heightForWidth(100) > w.left_out.heightForWidth(600)
         # adult content that was switched off is not mentioned
         box.setCurrentIndex(0)
         w.adult_combo.setCurrentIndex(w.adult_combo.findData("hide"))
