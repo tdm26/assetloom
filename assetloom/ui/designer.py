@@ -878,8 +878,12 @@ class DesignerDialog(QDialog):
             s = work.sheet_of(new[0].sheet)
             self.sheet_box.setCurrentIndex(work.sheets.index(s))
             self.sheet_view.look_at(new[0].box if len(new) == 1 else None)
-            self._clean("%d %s taken off. If something is wrong, choose it in the list and press Bring back."
-                        % (len(new), "place was" if len(new) == 1 else "places were"))
+            said = "%d %s taken off. If something is wrong, choose it in the list and press Bring back." % (
+                len(new), "place was" if len(new) == 1 else "places were")
+            if len(new) > 4:                # shoes and the like: parts in another colour look like logos
+                said = ("%d places were taken off. That is a lot: colored parts can look like logos. Check the list and "
+                        "press Bring back for those that should stay, or mark only the logo yourself." % len(new))
+            self._clean(said)
         self._run(lambda _t: work.find_prints(), done)
 
     # -------------------------------------------------------------- own designs

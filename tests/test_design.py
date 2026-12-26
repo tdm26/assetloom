@@ -350,6 +350,66 @@ def test_a_picture_with_a_plain_background_can_be_cut_out():
     assert not design_art.has_ground(design_art.example("Star"))
 
 
+# ------------------------------------------------------------------ logos of all kinds
+def _cloth(color, rough=12, size=1024):
+    rng = np.random.default_rng(5)
+    a = np.array(color, float) + fabric.blur(rng.normal(0, rough * 3, (size, size)), 1)[..., None]
+    return np.clip(a, 0, 255).astype(np.uint8)
+
+
+def _take_off(a):
+    """(the boxes found, the picture without them)"""
+    cloth = np.ones(a.shape[:2], bool)
+    cloth[:40], cloth[-40:], cloth[:, :40], cloth[:, -40:] = False, False, False, False
+    boxes = fabric.find_prints(Image.fromarray(a), cloth)
+    mask = np.zeros(cloth.shape, bool)
+    for b in boxes:
+        win, m = fabric.print_mask(a, cloth, [v * len(a) for v in b])
+        mask[win] |= m
+    return boxes, fabric.fill(a, mask, cloth)
+
+
+def test_a_worn_logo_goes_with_all_its_splashes():
+    plain = _cloth((200, 140, 10))
+    im = Image.fromarray(plain)
+    d = ImageDraw.Draw(im)
+    d.ellipse((380, 380, 640, 640), fill=(200, 50, 10))
+    d.rectangle((400, 500, 620, 540), fill=(20, 140, 20))
+    for i in range(24):                                     # bits all around it
+        x, y = 510 + 145 * np.cos(i * .26), 510 + 145 * np.sin(i * .26)
+        d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(200, 40, 10))
+    boxes, out = _take_off(np.asarray(im))
+    assert len(boxes) == 1
+    smooth = np.abs(fabric.blur(out.astype(np.float32), 3) - fabric.blur(plain.astype(np.float32), 3)).max(-1)
+    assert smooth[340:680, 340:680].max() < 30 and smooth[340:680, 340:680].mean() < 8
+
+
+def test_a_print_over_the_whole_front_is_found():
+    im = Image.fromarray(_cloth((230, 80, 110), 4))
+    d = ImageDraw.Draw(im)
+    for i in range(9):
+        for j in range(13):
+            if (i + j) % 7:
+                d.ellipse((70 + i * 48, 130 + j * 48, 122 + i * 48, 182 + j * 48), fill=(20 + 20 * i, 60 + 10 * j, 90))
+    boxes, out = _take_off(np.asarray(im))
+    assert len(boxes) == 1 and boxes[0][2] - boxes[0][0] > .4 and boxes[0][3] - boxes[0][1] > .55
+    assert (np.abs(out[100:800, 60:560].astype(int) - [230, 80, 110]).max(-1) > 60).mean() < .01
+
+
+def test_splashes_all_over_the_cloth_are_no_logo():
+    rng = np.random.default_rng(2)
+    im = Image.fromarray(_cloth((15, 15, 18), 5))
+    d = ImageDraw.Draw(im)
+    for x, y in rng.integers(60, 960, (500, 2)):
+        d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(110, 30, 10))
+    plain = np.asarray(im).copy()
+    assert _take_off(plain)[0] == []
+    d.text((330, 480), "REBEL", (235, 235, 225), ImageFont.load_default(110))
+    boxes, out = _take_off(np.asarray(im))
+    assert len(boxes) == 1 and .28 < boxes[0][0] < .36
+    assert out[470:620, 320:720].min(-1).max() < 100            # nothing of the letters is left
+
+
 # ------------------------------------------------------------------ the window, and AssetLoom around it
 @pytest.fixture
 def win(lib, tmp_path, monkeypatch):
