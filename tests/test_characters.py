@@ -52,3 +52,19 @@ def test_simulation_settings_and_tips_are_on_the_page_of_their_item(lib):
     assert sim.id in out and other.id not in out and robe.id not in out
     ids = parts.of_item(ix, robe)
     assert sim.id in ids and ("Simulation", "Simulation settings", 1) in parts.groups(ix, ids)
+
+
+def test_a_room_has_its_cameras_and_a_character_its_render_settings(lib):
+    ix, _res, root = lib
+    room = _loader("Den", "Den_1", ["Wall"], "Z", "Den")
+    _more(root, ix, {"Environments/Z/Den/Den.duf": room, "Environments/Z/Den/Cameras/Den Cam.duf": _mat("Wall", FULL),
+                     C + "V3D Nova 8.1.duf": _person("V3D Nova"),
+                     C + "Vicey/V3D Nova/Utilities/Portrait 4K.duf": _mat("Face", FULL),
+                     "Render Settings/Plain 4K.duf": _mat("Face", FULL)})
+    den, cam, nova, own, plain = rows(ix, "Den", "Den Cam", "V3D Nova 8.1", "Portrait 4K", "Plain 4K")
+    ix.conn.execute("UPDATE assets SET subtype = 'Camera' WHERE id = ?", (cam.id,))
+    ix.conn.execute("UPDATE assets SET subtype = 'Render Settings' WHERE id IN (?, ?)", (own.id, plain.id))
+    parts.forget(ix)
+    assert cam.id in parts.of_item(ix, den) and own.id in parts.of_item(ix, nova)
+    out = parts.part_ids(ix)
+    assert own.id in out and cam.id not in out and plain.id not in out      # cameras stay in the list too
