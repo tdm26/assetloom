@@ -1,8 +1,14 @@
-# AssetLoom 0.11.57
+# AssetLoom 0.11.58
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.58
+
+- **Change the shape and fit of clothing: a new Tailor tab.** Make long sleeves short, shorts into long pants, a long shirt end at the belly button, or a tight top loose. Drag the orange rings on the item or use the sliders.
+- **Add a zipper, buttons, pockets or cords** to clothing that has none. A zipper can stand open.
+- **It stays with the person.** The new item keeps its design, bones and body shapes, and is saved in a *Custom Fits* folder beside the original.
 
 ## New in 0.11.57
 
