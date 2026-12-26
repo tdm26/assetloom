@@ -157,3 +157,31 @@ def test_an_animation_is_known_by_its_movement(tmp_path):
     ix.conn.execute("DELETE FROM asset_motion")
     os.rename(d, str(d) + " away")
     assert motion.look(ix) == 0 and motion.left(ix)
+
+
+def test_lists_laid_over_each_other_are_the_same_lists(lib, tmp_path):
+    """The quick way (ids read from an index) and the search that looks at each item must agree."""
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(lib), scan_root(lib))
+    rows = ix.search("")
+    with ix.conn:
+        ix.conn.executemany("UPDATE assets SET added = ? WHERE id = ?", [(100 + i % 3, r.id) for i, r in enumerate(rows)])
+        ix.conn.execute("UPDATE assets SET adult = 1 WHERE name IN ('Smile', 'Stool', 'Gala Dress')")
+        ix.conn.execute("INSERT INTO asset_copies VALUES (?, 1)", (ix.search("standing")[0].id,))
+    ix.set_adult([r.id for r in ix.search("stool")], False)
+    ix.set_adult([r.id for r in ix.search("bent knee")], True)
+    ix._count_mem.clear()
+    ix.conn.execute("DELETE FROM count_cache")
+    ix.hide_copies = True
+    assert not ix.sped_up()
+    ix.speed_up()
+    assert ix.sped_up()
+    for sort in ("name", "added", "newest"):
+        for adult in (None, "hide", "only"):
+            for f in ({}, {"subtype": "Prop"}, {"subtype": "Pose"}, {"types": ["daz"]}, {"types": ["daz"], "subtype": "Hair"}):
+                ask = dict(sort=sort, adult=adult, hide_copies=True, **f)
+                slow = [r.id for r in ix.search(**ask)]
+                ix.search(lazy=True, sort=sort, hide_copies=True)       # the whole list is known now
+                assert ix.search(lazy=True, **ask).ids == slow, ask
+    names = [r.name for r in ix.search(lazy=True, adult="only", hide_copies=True)]
+    assert names == ["Bent Knee Fix", "Gala Dress", "Smile", "Wide"]       # "Wide": from its folder
