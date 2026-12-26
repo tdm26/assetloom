@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QAbstractItemView
 
 from .. import applog, config
 
-COMBOS = ("app_combo", "type_combo", "ext_combo", "tile_combo", "fit_combo", "cat_combo", "missing_combo",
+COMBOS = ("app_combo", "type_combo", "ext_combo", "tile_combo", "fit_combo", "cat_combo", "length_combo", "missing_combo",
           "group_combo", "sort_combo")
 
 

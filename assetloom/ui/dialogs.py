@@ -719,6 +719,7 @@ SEARCH_HELP = """
 <tr><td><b>color:red</b> or color:#a05030</td><td>dominant colour</td></tr>
 <tr><td><b>like:"Red Dress"</b></td><td>what "Find items that look like this" (right-click an item) found</td></tr>
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
+<tr><td><b>length&gt;10s</b> length&lt;1m</td><td>how long an animation lasts</td></tr>
 <tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
 <tr><td><b>added:7d</b></td><td>new in the library in the last 7 days</td></tr>
 <tr><td><b>used:30d</b> / <b>is:unused</b></td><td>sent to Blender or DAZ lately / never</td></tr>

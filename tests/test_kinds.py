@@ -92,6 +92,17 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
         w._empty_link("free:cat_combo")
         w._refresh()
         assert box.currentData() is None and w.model.rowCount() == 2 and not w._kept_out
+        # the length is asked for with animations only, and never stays on unseen
+        w.search.setText("")
+        assert w.length_combo.isHidden()
+        box.setCurrentIndex(box.findData("Animation"))
+        w.index.conn.execute("INSERT OR REPLACE INTO asset_motion VALUES (?,0,14.7)", (w.model.rows[0].id,))
+        w.length_combo.setCurrentIndex(w.length_combo.findData("10-"))
+        w._refresh()
+        assert not w.length_combo.isHidden() and w.model.rowCount() == 1 and "1 item<" in w.crumbs.text()
+        box.setCurrentIndex(0)
+        w._refresh()
+        assert w.length_combo.isHidden() and w.length_combo.currentData() is None and w.model.rowCount() > 2
         # next to results
         box.setCurrentIndex(box.findData("Hair"))
         w.search.setText("bob")
@@ -146,6 +157,12 @@ def test_an_animation_is_known_by_its_movement(tmp_path):
     assert find() == ["Idle", "Wave"] and dict(ix.subtypes("daz"))["Animation"] == 2
     row = ix.search("idle")[0]
     assert kinds.of_row(ix, row) == ["Animation"] and motion.words(motion.of_item(ix, row.id)) == "15 s"
+    # by how long it lasts
+    some = lambda text="", **kw: _names(ix.search(text, **kw))     # noqa: E731
+    assert some("length>10s") == some(subtype="Animation", length="10-") == ["Idle"]
+    assert some("length<1m") == ["Idle", "Wave"] and some("animation length<2") == some(length="-2") == ["Wave"]
+    assert some("length>10s", length="-2") == [] == some(length="2-10")
+    assert some("idle or wave length>=0.5m") == []
     # read once, and again when the file changed
     assert motion.look(ix) == 0
     save("Still.duf", [[0, 1], [3, 2]])

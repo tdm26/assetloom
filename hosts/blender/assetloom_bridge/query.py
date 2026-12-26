@@ -5,6 +5,7 @@ Examples
     type:daz cat:pose author:"DAZ 3D" -sitting
     has:normal has:height ext:exr size>50mb
     tag:hero is:fav newer:7d added:1d used:30d is:unused note:lamp color:#a05030 rating>=4
+    cat:animation length>10s length<1m
     figure:"genesis 9" product:"Toon Dino"
     coll:"Client X" in:Downloads
     like:"Red Dress"          (after "Find items that look like this")
@@ -41,6 +42,7 @@ NAMED_COLORS = {
 }
 _SIZE_RE = re.compile(r"^size([<>]=?)(\d+(?:\.\d+)?)(b|kb|mb|gb|tb)?$", re.I)
 _UNITS = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
+_LENGTH_RE = re.compile(r"^(?:length|duration)([<>])=?(\d+(?:\.\d+)?)(s|sec|m|min)?$")
 _AGE_RE = re.compile(r"^(\d+)([hdwmy])$")
 _AGE_S = {"h": 3600, "d": 86400, "w": 7 * 86400, "m": 30 * 86400, "y": 365 * 86400}
 
@@ -62,6 +64,8 @@ class Query:
     collections: list[str] = field(default_factory=list)
     min_size: int | None = None
     max_size: int | None = None
+    min_length: float | None = None    # seconds that an animation lasts
+    max_length: float | None = None
     newer_than: int | None = None      # seconds
     older_than: int | None = None
     added_within: int | None = None    # seconds since it was first seen in the library
@@ -105,7 +109,7 @@ def parse_color(v: str) -> tuple[int, int, int] | None:
 def _alternatives(parts: list[str], quoted: set[str], q: Query) -> list[str]:
     """Moves "a or b" and "a|b" to q.either; returns the parts that are left."""
     def plain(p):
-        return p in quoted or not (p.startswith("-") or ":" in p or _SIZE_RE.match(p) or
+        return p in quoted or not (p.startswith("-") or ":" in p or _SIZE_RE.match(p) or _LENGTH_RE.match(p.lower()) or
                                    re.match(r"^(?:rating|stars?)>", p, re.I))
 
     out: list[str] = []
@@ -197,6 +201,14 @@ def parse(text: str) -> Query:
                 q.min_size = int(n)
             else:
                 q.max_size = int(n)
+            continue
+        m = _LENGTH_RE.match(low)
+        if m:
+            n = float(m.group(2)) * (60 if (m.group(3) or "s").startswith("m") else 1)
+            if m.group(1) == ">":
+                q.min_length = n
+            else:
+                q.max_length = n
             continue
         if low.startswith("-") and len(low) > 1:
             q.exclude.append(tok[1:])

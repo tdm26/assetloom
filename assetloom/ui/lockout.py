@@ -13,6 +13,7 @@ from ..db import Index
 FILTERS = (("cat_combo", ("subtype", "types"), "in other categories"), ("type_combo", ("types",), "of other types"),
            ("fit_combo", ("figure",), "for other figures"), ("ext_combo", ("ext",), "with another extension"),
            ("tile_combo", ("tileable",), "without the tiling filter"), ("app_combo", ("works_with",), "for other programs"),
+           ("length_combo", ("length",), "of another length"),
            ("adult_combo", ("adult",), "that are not adult content"),
            ("missing_combo", ("missing",), "without the filter for missing files"))
 ALWAYS = ("cat_combo", "type_combo")        # said next to results too; the others only when nothing was found
