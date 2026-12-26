@@ -814,6 +814,23 @@ def product_leads(index, asset_id: str, group: dict) -> list[dict]:
     return _leads(index, json.loads(r[0] or "{}") if r else {}, group, {})
 
 
+def to_get(index, asset_id: str, group: dict | None = None) -> dict | None:
+    """The product to get before this item can be used, with its store 'page' ('' when not known): for the missing files
+    in ``group``, or without one the product that the item's own product data says it is made for, when the library has
+    nothing of that. None when nothing is known."""
+    leads = product_leads(index, asset_id, group or {"kind": "product files", "files": []})
+    if group is None:
+        leads = [x for x in leads if x["why"] == "base" and not x.get("have")]
+    look = lookup(group) if group else None
+    if leads:
+        e = dict(leads[0], vendor="")
+    elif look:
+        e = {"name": look[0], "vendor": look[1], "sku": "", "store": "", "why": "folder"}
+    else:
+        return None
+    return dict(e, page=product_page(e))
+
+
 def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
     own = None
     if meta.get("product") and not meta.get("product_guess") and meta.get("sku"):

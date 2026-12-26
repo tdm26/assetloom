@@ -229,6 +229,34 @@ def test_window_shows_and_returns_the_choice(lib, monkeypatch):
     app.processEvents()
 
 
+def test_window_names_the_product_to_get(lib):
+    """Styles of an outfit that is not in the library: its name and its page, not only searches by folder name."""
+    pytest.importorskip("PySide6.QtWidgets")
+    from types import SimpleNamespace
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QWidget
+    from assetloom import missing
+    from assetloom.ui import transfer
+    app = QApplication.instance() or QApplication([])
+    ix, res, _ = lib
+    silk = rows(ix, "Silk")[0]
+    meta = dict(silk.meta, product="Silks for Winterclad", sku="115776", store="DAZ 3D", fits_item="/dForce Winterclad for Genesis 9/Shoes")
+    ix.conn.execute("UPDATE assets SET meta=? WHERE id=?", (json.dumps(meta), silk.id))
+    page = missing.product_page({"name": "", "sku": "115775", "store": "DAZ 3D"})
+    win = QWidget()
+    win.model, win.settings, win.index = SimpleNamespace(icons={silk.id: QIcon()}, blank=QIcon()), {}, ix
+    groups, plain, finder = bases.plan_with_finder(ix, rows(ix, "Silk"), res)
+    d = transfer.TransferDialog(win, finder, groups, plain, res)
+    assert groups[0].status == "missing" and d._heads[0][1].text(0) == "dForce Winterclad for Genesis 9"
+    assert 'href="%s"' % page in d.need.text() and "held back" in d.need.text() and not d.b_send.isEnabled()
+    # nothing says which files it needs: it can still go on what is selected in DAZ Studio
+    groups[0].status, groups[0].products, groups[0].options = "unknown", [], []
+    d = transfer.TransferDialog(win, finder, groups, plain, res)
+    assert d._heads[0][1].text(0) == "dForce Winterclad for Genesis 9" and page in d.need.text()
+    assert "held back" not in d.need.text() and d.b_send.isEnabled()
+    app.processEvents()
+
+
 def test_window_can_be_switched_off(lib, monkeypatch):
     pytest.importorskip("PySide6.QtWidgets")
     from types import SimpleNamespace
