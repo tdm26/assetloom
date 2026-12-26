@@ -1,6 +1,8 @@
 import json
 import os
 
+import pytest
+
 from assetloom import config, missing, placing, services
 from assetloom.db import Index
 from assetloom.scanner import scan_root
@@ -144,7 +146,14 @@ def test_product_page_from_the_items_product_data(tmp_path):
     assert missing.product_leads(ix, aid, morph) == []
     leona = dict(morph, product="Leona9", files=["data/DAZ 3D/Genesis 9/Base/Morphs/DAZ 3D/Leona9/x.dsf"])
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "Leona 9 Shape Add-On", "sku": "1", "store": "DAZ 3D"}),))
+    # its name says what it is for; with that folder on the drive, the add-on itself is not complete
+    assert [(x["name"], x["why"]) for x in missing.product_leads(ix, aid, leona)] == [("Leona 9", "base"), ("Leona 9 Shape Add-On", "own")]
+    put(root / "data/DAZ 3D/Genesis 9/Base/Morphs/DAZ 3D/Leona9/y.dsf")
     assert [x["why"] for x in missing.product_leads(ix, aid, leona)] == ["own"]
+    # presets of another product that use the skin of a DAZ character
+    skin = {"kind": "textures", "product": "Aiko8", "vendor": "DAZ", "files": ["Runtime/Textures/DAZ/Characters/Genesis8/Aiko8/arms.jpg"]}
+    ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "Anatomy Set", "sku": "7", "store": "Local user"}),))
+    assert missing.product_leads(ix, aid, skin) == []
     # add-ons for something the library has nothing of
     want = [{"name": "Coat", "why": "base", "have": False, "ids": ["a", "b"]}, {"name": "Hat", "why": "base", "have": True, "ids": ["c"]},
             {"name": "Bag", "why": "base", "have": False, "ids": ["b", "d"]}, {"name": "V", "why": "folder", "ids": ["e"]}]
@@ -152,6 +161,15 @@ def test_product_page_from_the_items_product_data(tmp_path):
     # a product name guessed from folders proves nothing
     ix.conn.execute("UPDATE assets SET meta=?", (json.dumps({"product": "V", "product_guess": True, "sku": "1"}),))
     assert missing.product_leads(ix, aid, geo) == []
+
+
+@pytest.mark.parametrize("name, made_for", [
+    ("InStyle - dForce Dark Magik Outfit for Genesis 9 Add-On", "dForce Dark Magik Outfit for Genesis 9"),
+    ("VERSUS - dForce Vulkhara Texture Add-On", "dForce Vulkhara"), ("Tensai School Uniform Texture Add-On Iray", "Tensai School Uniform"),
+    ("Addon Swimwear for Omnisuit for Genesis 8 Female and 9", "Omnisuit for Genesis 8 Female and 9"),
+    ("Leona 9 Hourglass HD Shape Add-On", "Leona 9"), ("White Wedding Add-On for Genesis 8 Female(s)", ""), ("Winterclad", "")])
+def test_what_an_add_on_is_made_for(name, made_for):
+    assert missing._addon_for(name) == made_for
 
 
 def test_a_folder_inside_a_library_is_no_library(tmp_path):

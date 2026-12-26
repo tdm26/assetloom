@@ -1,7 +1,7 @@
 """Product pages of DAZ's own characters and morph sets in the DAZ store, by name.
 
 Only addresses that were seen, on DAZ's own lists of core figures (forum threads "Genesis 8 Core Figure
-List" and "List of G9 Core Figures") or in the store itself. They can't be made from the name: it is
+List", "List of G8.1 Core Figures" and "List of G9 Core Figures") or in the store itself. They can't be made from the name: it is
 victoria-8-1 but kiko-81, leona-9 but michael-9-hd."""
 from __future__ import annotations
 
@@ -26,7 +26,12 @@ victoria michael minerva nikolai ivar freja angela thimor joan genghis-khan xiu-
 kala olympia olivia van-helsing julius mira amelia karmen zack dain death wang maryam chert-the-troll
 gren-the-troll snow-queen jennie walter xola tara kai koa
 """.split()
-_OTHER = ("victoria-7", "victoria-8-1", "kiko-81", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
+_G81 = """
+white-priestess cleopatra august jacqueline jazz jada fred kiko kota catty zale wolfgang coral jinx-jones bonnie
+alex-capital noska kayden pablo rosa-maria ebenezer clara hans senator-greaves teen-kola kola leanne kento merlin
+arcadia necromancer hailey noa arianna assassin torian crow
+""".split()
+_OTHER = ("victoria-7", "victoria-8-1", "michael-8-1", "torment-8-1", "brooke-8-1", "genesis-3-female-body-morphs", "genesis-8-female-body-morphs", "genesis-8-female-head-morphs",
           "genesis-8-male-body-morphs", "genesis-8-male-head-morphs") + tuple("touchable-" + n for n in (
               "lynna pina adeline kinley savanna heidi reine nomi lana skyla nyo lyall alma cutie wild-wind "
               "wind-warrior short-hair classic-long classic-long-curly").split()) + (
@@ -69,6 +74,9 @@ _SKUS = """
 98156 dForce Niuu Outfit for Genesis 9
 104367 Synthesis Bodysuit for Genesis 9
 91507 Fantasy Crowns for Genesis 9
+114427 Invicta Couture Black Rose
+92447 Medium Long Curly Style Hair for Genesis 9
+33443 TerraDome 3 Iray
 """
 
 
@@ -78,6 +86,7 @@ def _key(name: str) -> str:
 
 _PAGES = {_key(s): s for s in [n + "-8" for n in _G8] + [n + "-9" for n in _G9] + list(_OTHER)}
 _PAGES.update({_key(n) + "9": n + "-9-hd" for n in _G9_HD})
+_PAGES.update({_key(n) + "81": n + ("-81-hd" if n == "white-priestess" else "-81") for n in _G81})
 _PAGES.update({_key("Summertide Swimwear for Genesis 9"): "summertide-swimwear-outfit-for-genesis-9",    # sold under
                _key("dForce SU Spicy Girl Dress for Genesis 9"): "dforce-su-spicy-girl-outfit-for-genesis-9"})  # these names
 _PAGES.update({_key(s[4:]): s for s in list(_PAGES.values()) if s.startswith("the-")})     # folder "Girl8"
@@ -161,6 +170,10 @@ _FOLDERS = (
     ("Elena_Shvets", "Long_Sleeve_Top", "https://www.renderhub.com/elena-sh/long-sleeve-top-g8-female"),
     ("powerage", "DieselPunk World", _R + "170993/dieselpunk-world-set-2-for-daz-studio"),
     ("FeSoul", "FE Modern Long Hair", _D + "catalog/product/view/id/92732"),
+    ("Lully", "OmniSuitG8F", _D + "omni-suit-for-genesis-8-and-81-females"),
+    ("Lully", "OmniSuitG9", _D + "dforce-omnisuit-for-g9"),
+    ("Nelmi", "Dolly Dress", _D + "dforce-dolly-dress-for-genesis-9"),
+    ("Mada", "TensaiOutfit", _D + "dforce-tensai-school-uniform-for-genesis-9-toons"),
     ("Rarestone", "Genesis 8.1 Female Skin Merchant Resrouce Vol01", _D + "catalog/product/view/id/82033"),
 )
 
@@ -170,6 +183,9 @@ _NAMED = (
     ("Faertara for Genesis 2 Female(s)", _D + "faertara-for-genesis-2-female-s"),
     ("MbM dForce Criss Cross Dress", _D + "mbm-dforce-criss-cross-dress"),
     ("dForce SU Sexy Nurse Uniform for Genesis 9", _D + "dforce-su-sexy-nurse-uniform-for-genesis-9"),
+    ("dForce Dark Magik Outfit for Genesis 9 and Genesis 8 Female",
+     _D + "dforce-dark-magik-outfit-for-genesis-9-and-genesis-8-female"),
+    ("dForce Vulkhara", _D + "dforce-vulkhara-for-genesis-9-and-8-female"),
     ("Kimberly for Genesis Accessories", _D + "kimberly-for-genesis-accessories"),
     ("X-Fashion dForce Sheer Lace Babydoll", _D + "x-fashion-dforce-sheer-lace-babydoll-for-genesis-8-and-81-females"),
     ("X-Fashion Sleeveless Outfit Bottoms for Genesis 8 and 8.1 Females",

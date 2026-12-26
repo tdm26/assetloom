@@ -826,6 +826,13 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
         # "Royal for Fantasy Crowns for Genesis 9" needs data/.../Fantasy Crowns/...
         m = re.search(r"\bfor\s+(%s\b.*)$" % re.escape(group["product"]), own["name"], re.I)
         first = m.group(1).strip() if m else ""
+    files = group.get("files") or [""]
+    if not first and own and group.get("product"):
+        first = _addon_for(own["name"])
+        if first and _on_the_drive(index, set(map(_product_folder, files)), cache):
+            first = ""                  # the folder is there: it is the add-on that is not complete
+        elif first and dazpages.folder_page(group.get("vendor", ""), group["product"]):
+            return []                   # the folder says it better than a name made from the add-on's
     if first:
         if first not in cache:
             r = index.conn.execute(
@@ -840,8 +847,9 @@ def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
     # an add-on brings its own textures; geometry and UV sets come from the product it is made for
     order = (own, base) if group.get("kind") == "textures" and not (
         own and base and not base["have"] and _of_the_base(index, group, base["name"], cache)) else (base, own)
-    if group.get("kind") == "product files" and all(map(_IN_FIGURE.match, group.get("files") or [""])):
-        # a character that uses the morphs of another product: "Minami HD" and "200 Plus"
+    if group.get("kind") == "product files" and all(map(_IN_FIGURE.match, files)) or all(map(_OF_A_CHARACTER.match, files)):
+        # a character that uses the morphs of another product: "Minami HD" and "200 Plus"; an anatomy set with
+        # presets that use the skin of DAZ's own characters
         said = _telling(group.get("product", ""))
         order = tuple(x for x in order if x and said & _telling(x["name"]))
     return [x for x in order if x]
@@ -854,14 +862,38 @@ def _of_the_base(index, group: dict, name: str, cache: dict) -> bool:
     folder = _letters(group.get("product") or "")
     if len(folder) > 3 and folder in _letters(name):
         return True
+    dirs = {f.rsplit("/", 1)[0] for f in group.get("files") or () if "/" in f}
+    return bool(dirs) and not _on_the_drive(index, dirs, cache)
+
+
+def _product_folder(path: str) -> str:
+    """The folder of one product: data/<maker>/<product>, Runtime/Textures/<maker>/<product>, or its folder in a figure."""
+    m = _IN_FIGURE.match(path) or _OF_A_CHARACTER.match(path)
+    return m.group(0).rstrip("/") if m else "/".join(path.split("/")[:4 if path.lower().startswith("runtime") else 3])
+
+
+def _on_the_drive(index, dirs, cache: dict) -> bool:
     if _ROOTS not in cache:
         from . import services
         cache[_ROOTS] = services.daz_roots(index)
-    dirs = {f.rsplit("/", 1)[0] for f in group.get("files") or () if "/" in f}
-    return bool(dirs) and not any(os.path.isdir(os.path.join(r, *d.split("/"))) for r in cache[_ROOTS] for d in dirs)
+    return any(os.path.isdir(os.path.join(r, *d.split("/"))) for r in cache[_ROOTS] for d in dirs)
+
+
+def _addon_for(name: str) -> str:
+    """What an add-on is made for, when only its name says so: "InStyle - dForce Dark Magik Outfit Add-On", "Addon Swimwear
+    for Omnisuit for Genesis 9", "Leona 9 Hourglass HD Shape Add-On". Or ""."""
+    m = re.match(r"(?i)(?:textures?\s+)?add[\s-]?on\b.*?\bfor\s+(.+)$", name)
+    if m:
+        return "" if naming.names_a_figure(m.group(1)) else m.group(1).strip()
+    m = re.match(r"(?i)(?:[^-]{2,20} - )?(.+?)[\s,-]*(?:\biray\s+)?(?:\btextures?\s+)?\badd[\s-]?ons?(?:\s+iray)?$", name)
+    if not m:
+        return ""
+    shape = re.match(r"(?i)(.+? \d(?:\.\d)?) .*\bshape$", m.group(1))
+    return (shape or m).group(1).strip()
 
 
 _ROOTS = object()
+_OF_A_CHARACTER = re.compile(r"(?i)runtime/textures/daz/characters/genesis[^/]*/[^/]*\d(_\d)?/")
 _IN_FIGURE = re.compile(r"(?i)data/daz 3d/genesis[^/]*/.+/morphs/[^/]+/[^/]+/")
 
 
