@@ -2,12 +2,14 @@
 // AssetLoom Listener (stay running): for DAZ Studio versions where the normal Listener stops
 // when its script ends (DAZ Studio 6). This script keeps running in the background and loads
 // whatever you send from AssetLoom. DAZ Studio stays usable. Run it again to stop it.
+// When AssetLoom has written a newer version of this file, that one takes over by itself.
 
 // %%ASSETLOOM_CORE%%
 
 (function () {
 	var beat = alHome() + "/queue/daz.listening";
 	var stop = alHome() + "/queue/daz.stop";
+	var owner = alHome() + "/queue/daz.owner";       // which run is the listener: there is never more than one
 	function writeFile(path, text) {
 		var f = new DzFile(path);
 		if (f.open(DzFile.WriteOnly | DzFile.Truncate)) { f.write(text); f.close(); return true; }
@@ -20,10 +22,20 @@
 		return String(t);
 	}
 	function removeFile(path) { try { new DzDir(alHome() + "/queue").remove(path.split("/").pop()); } catch (e) { } }
+	// started by the version before this one? then no questions and no messages
+	var args = [], file = "";
+	try { args = getArguments() || []; } catch (e) { args = []; }
+	var renewed = args.length > 1 && String(args[0]) == "assetloom-renewed";
+	if (renewed) { file = String(args[1]); } else { try { file = String(getScriptFileName()); } catch (e2) { file = ""; } }
+	function newVersion() {                          // of this file, once it is written completely
+		var text = file ? readFile(file) : "", m = /AL_VERSION = "([^"]*)"/.exec(text);
+		return m && m[1] != AL_VERSION && /\}\)\(\);\s*$/.test(text) ? m[1] : "";
+	}
 	var now = (new Date()).getTime();
+	var me = now + "-" + Math.floor(Math.random() * 1000000);
 	new DzDir(alHome()).mkpath("queue/daz");
 	var last = parseInt(readFile(beat), 10);
-	if (last && now - last < 6000) {
+	if (!renewed && last && now - last < 6000) {
 		// one is running already: this second run is the off switch
 		writeFile(stop, String(now));
 		alLog("Listener (stay running): asked the running one to stop");
@@ -38,18 +50,41 @@
 	}
 	removeFile(stop);
 	writeFile(beat, String(now));
+	writeFile(owner, me);
 	alLog("Listener (stay running) " + AL_VERSION + " started, watching " + alQueueDir());
-	MessageBox.information("AssetLoom is now listening.\nAssets you send with 'Send to DAZ' will load "
-		+ "into this scene while DAZ Studio is open.\n\nRun this script again to stop it.", "AssetLoom", "&OK");
-	var lastLook = 0, loaded = 0;
+	if (!renewed) {
+		MessageBox.information("AssetLoom is now listening.\nAssets you send with 'Send to DAZ' will load "
+			+ "into this scene while DAZ Studio is open.\n\nRun this script again to stop it.", "AssetLoom", "&OK");
+	}
+	var lastLook = 0, lastVersion = now, refused = "", loaded = 0;
 	while (true) {
 		processEvents();
 		sleep(40);
 		var t = (new Date()).getTime();
 		if (t - lastLook < 1500) { continue; }
 		lastLook = t;
+		// a window that blocks DAZ Studio also blocks this loop, and a second run then starts beside it
+		var other = readFile(owner);
+		if (other && other != me) {
+			alLog("Listener (stay running): a newer one took over, after loading " + loaded + " item(s)");
+			return;
+		}
 		if (new DzFile(stop).exists()) { break; }
 		writeFile(beat, String(t));
+		if (t - lastVersion > 20000) {
+			lastVersion = t;
+			var v = newVersion();
+			if (v && v != refused) {
+				alLog("Listener (stay running): changing from " + AL_VERSION + " to " + v);
+				try {
+					var next = new DzScript();
+					if (next.loadFromFile(file)) { next.execute(["assetloom-renewed", file]); }     // comes back when that one ends
+				} catch (e3) { alErr("listener (stay running), new version", e3); }
+				if (readFile(owner) != me) { return; }
+				refused = v;
+				alLog("Listener (stay running): " + v + " did not start, " + AL_VERSION + " goes on");
+			}
+		}
 		try { loaded += alProcessQueue(); } catch (e) { alErr("listener (stay running)", e); }
 	}
 	removeFile(stop);

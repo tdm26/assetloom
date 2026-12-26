@@ -35,6 +35,15 @@ def test_core_apply_and_queue(tmp_path):
     assert "ALL DAZ MOCK CHECKS PASSED" in r.stdout, r.stdout + r.stderr
 
 
+def test_the_listener_renews_itself_and_never_runs_twice(tmp_path):
+    home = tmp_path / "home"
+    for d in ("queue/daz", "logs"):
+        (home / d).mkdir(parents=True)
+    _build("AssetLoom Listener (stay running).dsa", str(home), str(tmp_path / "listener.js"))
+    r = _node("listener_test.js", "listener.js", str(home), cwd=tmp_path)
+    assert "LISTENER MOCK PASSED" in r.stdout, r.stdout + r.stderr
+
+
 def test_browser_category_filter(tmp_path):
     from assetloom import services
     from assetloom.db import Index
