@@ -17,8 +17,9 @@ def _box(a: np.ndarray, r: int) -> np.ndarray:
         pad = [(0, 0)] * a.ndim
         pad[ax] = (r + 1, r)
         c = np.cumsum(np.pad(a, pad, mode="edge"), axis=ax, dtype=np.float64)
-        n = a.shape[ax]
-        a = ((np.take(c, range(2 * r + 1, 2 * r + 1 + n), ax) - np.take(c, range(n), ax)) / (2 * r + 1)).astype(np.float32)
+        hi, lo = (slice(2 * r + 1, None), slice(None, a.shape[ax]))
+        d = c[hi] - c[lo] if ax == 0 else c[:, hi] - c[:, lo]
+        a = (d / (2 * r + 1)).astype(np.float32)
     return a
 
 
@@ -30,7 +31,10 @@ def grow(mask: np.ndarray, r: int) -> np.ndarray:
     """The mask, r pixels wider all around."""
     if r < 1 or not mask.any():
         return mask.copy()
-    return _box(mask.astype(np.float32), r) > 1e-4
+    for _ in (0, 1):                                    # sideways, then up and down
+        c = np.cumsum(np.pad(mask, ((0, 0), (r + 1, r))), axis=1, dtype=np.int32)
+        mask = (c[:, 2 * r + 1:] > c[:, :mask.shape[1]]).T
+    return np.ascontiguousarray(mask)
 
 
 def _known_mean(a, known, r):
@@ -140,21 +144,26 @@ def _shrink(mask: np.ndarray, f: int) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ which pixels are the print
-def _apart(crop: np.ndarray, cloth: np.ndarray, reach: int) -> np.ndarray:
-    """How far each pixel is from the colour of the cloth there, in steps of the cloth's own unevenness."""
+def _apart(crop: np.ndarray, cloth: np.ndarray, reach: int, inside=None) -> np.ndarray:
+    """How far each pixel is from the colour of the cloth there, in steps of the cloth's own unevenness. ``inside``:
+    where the print is; what the cloth is like is then seen around it, as a print can hide most of the cloth."""
     a = crop.astype(np.float32)
     f = max(1, min(a.shape[:2]) // 160)
     small, sc = a[::f, ::f], cloth[::f, ::f]
     if sc.sum() < 20:
         return np.zeros(cloth.shape, np.float32)
-    mid = np.median(small[sc], 0)
+    plain = cloth
+    if inside is not None and (sc & ~inside[::f, ::f]).sum() > max(200, .1 * sc.sum()):
+        plain = cloth & ~inside
+    sp = plain[::f, ::f]
+    mid = np.median(small[sp], 0)
     # the cloth's colour may change from one side to the other: a plane through what looks like cloth
     yy, xx = np.mgrid[0:small.shape[0], 0:small.shape[1]]
     base = np.stack([np.ones(xx.shape), xx / max(1, xx.shape[1]) - .5, yy / max(1, xx.shape[0]) - .5], -1)
     fit = np.broadcast_to(mid, small.shape).astype(np.float32)
     for _ in range(4):
         d = np.abs(small - fit).max(-1)
-        lim = max(3.0, 3 * np.median(d[sc]))
+        lim = max(3.0, 3 * np.median(d[sp]))
         k = sc & (d <= lim)
         if k.sum() < 20:
             break
@@ -164,10 +173,14 @@ def _apart(crop: np.ndarray, cloth: np.ndarray, reach: int) -> np.ndarray:
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     ground = (co[0] + (xx / f / max(1, small.shape[1]) - .5)[..., None] * co[1]
               + (yy / f / max(1, small.shape[0]) - .5)[..., None] * co[2]) if k.sum() >= 20 else mid
-    d = np.abs(_box(a, reach) - ground).max(-1)
+    if crop.dtype == np.uint8:                          # the same, much quicker
+        a = np.asarray(Image.fromarray(crop).filter(ImageFilter.BoxBlur(reach)), np.float32)
+    else:
+        a = _box(a, reach)
+    d = np.abs(a - ground).max(-1)
     d[~cloth] = 0
-    usual = np.median(d[cloth])
-    return (d - usual) / max(1.0, 1.48 * float(np.median(np.abs(d[cloth] - usual))))
+    usual = np.median(d[plain])
+    return (d - usual) / max(1.0, 1.48 * float(np.median(np.abs(d[plain] - usual))))
 
 
 def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, whole: bool = False):
@@ -188,7 +201,7 @@ def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, wh
     if whole:
         return window, inside & c
     px = max(1, round(max(H, W) / 2048))
-    d = _apart(img[window], c, px)
+    d = _apart(img[window], c, px, inside)
     mask = d > 10 - 9 * strength                 # .5: 5.5 times as far off as the weave usually is
     # follow the soft edges of what was surely found, not every speck of the weave
     core = mask & inside
@@ -200,10 +213,19 @@ def print_mask(img: np.ndarray, cloth: np.ndarray, box, strength: float = .5, wh
     ins = np.pad(ins, ((0, lab.shape[0] - ins.shape[0]), (0, lab.shape[1] - ins.shape[1])))
     size = np.bincount(lab.ravel(), minlength=n + 1)
     mine = np.bincount(lab.ravel(), weights=ins.ravel(), minlength=n + 1)
-    keep = (mine >= .6 * size) & (size >= max(3, .02 * size[1:].max() if n else 0))
-    keep[0] = False
-    big = np.repeat(np.repeat(keep[lab], f, 0), f, 1)[:c.shape[0], :c.shape[1]]
-    return window, grow(mask & big, 2 * px + 1) & c
+    mostly = (mine >= .6 * size) & (np.arange(n + 1) > 0)
+    keep = mostly & (size >= max(3, .02 * size[1:].max() if n else 0))
+    # the splashes around a worn print belong to it, the specks of the weave further away do not
+    short = min(x1 - x0, y1 - y0)
+    near = grow(keep[lab], max(2, round(.12 * short / f)))
+    close = np.bincount(lab.ravel(), weights=near.ravel(), minlength=n + 1) >= .5 * size
+    found = (keep | mostly & close)[lab]
+    # narrow gaps between letters go along: the cloth in them is easier made anew than matched on all sides
+    r = max(1, round(.02 * short / f))
+    found |= ~grow(~grow(np.pad(found, r), r), r)[r:-r, r:-r] & ins
+    big = np.repeat(np.repeat(found, f, 0), f, 1)[:c.shape[0], :c.shape[1]]
+    big = np.pad(big, ((0, c.shape[0] - big.shape[0]), (0, c.shape[1] - big.shape[1])))
+    return window, grow(big, 2 * px + 1) & c
 
 
 # ------------------------------------------------------------------ filling
@@ -286,13 +308,15 @@ def fill(img: np.ndarray, mask: np.ndarray, cloth: np.ndarray, avoid=None) -> np
             continue
         hy, hx = np.nonzero(hole)
         r = int(max(3, min(14, .2 * min(np.ptp(hy), np.ptp(hx)) + 3)))
-        k = int(3 * max(np.ptp(hy), np.ptp(hx), 20)) + 60
-        q = (slice(max(0, hy.min() - k), hy.max() + k + 1), slice(max(0, hx.min() - k), hx.max() + k + 1))
+        ky, kx = int(2.5 * np.ptp(hy)) + 180, int(1.5 * np.ptp(hx)) + 180           # as far as _best_shift looks
+        q = (slice(max(0, hy.min() - ky), hy.max() + ky + 1), slice(max(0, hx.min() - kx), hx.max() + kx + 1))
         part, hol, no = img[win][q], hole[q], lb[q]
         ring = grow(hol, r) & ~no
         clothy = _apart(part, ~no, 2) if (~no).sum() > 50 else np.zeros(no.shape)
         plain = no | grow(clothy > 5, 1)
-        move = _best_shift(part, hol, plain, ring) or _best_shift(part, hol, no, ring)
+        move = _best_shift(part, hol, plain, ring)
+        if move is None and ring.any() and (clothy[ring] > 5).mean() > .08:     # cloth with a pattern: that goes on
+            move = _best_shift(part, hol, no, ring)
         near = grow(hol, r)
         a = part.astype(np.float32)
         if move is None:                     # nowhere enough cloth to copy: the colour goes on, with a little weave
@@ -344,6 +368,10 @@ def _one_line(a, b) -> bool:
         if same > .75 * max(ha, hb) and gap < .8 * min(ha, hb) and long > 1.2 * max(ha, hb):
             return True
     return False
+
+
+def _within(a, b) -> bool:
+    return a[0] >= b[0] and a[1] >= b[1] and a[2] <= b[2] and a[3] <= b[3] and tuple(a) != tuple(b)
 
 
 def _words_joined(found: list) -> list:
@@ -417,11 +445,22 @@ def find_prints(img: Image.Image, cloth: np.ndarray, most: int = 8) -> list[tupl
         full = len(ys) / area
         edge = (grow(k, 6) & ~c).sum() / max(1, k.sum())       # hems and seams run along the edge of the cloth
         parts = len(np.unique(fine[y0:y1, x0:x1])) - 1
-        if area > .45 * whole or max(w, h) < 14 or min(w, h) < 5 or edge > .3 or (
-                max(w, h) > 14 * min(w, h)) or (full < .05):
+        high = d[y0:y1, x0:x1][ink[y0:y1, x0:x1]].mean()
+        if area > .3 * whole and len(ys) < .8 * ink.sum():
+            continue                                            # all over the cloth: a pattern, not one large print
+        if full < .1 or high < 1.25 * limit:
+            continue                                            # splashes and specks of the fabric itself
+        if area > .6 * whole or max(w, h) < 14 or min(w, h) < 5 or edge > .3 or (
+                max(w, h) > 14 * min(w, h)):
             continue
-        score = min(len(ys), 6000) / 6000 + min(parts, 12) / 6 + d[y0:y1, x0:x1][ink[y0:y1, x0:x1]].mean() / 200 - 2 * edge
-        out.append((score, (max(0, x0 - 5) / size, max(0, y0 - 5) / size, min(size, x1 + 5) / size, min(size, y1 + 5) / size)))
-    if len(out) > 40:
-        return []                       # hundreds of flowers are a pattern
-    return [b for _s, b in sorted(_words_joined(out), key=lambda o: -o[0])[:most]]
+        score = min(len(ys), 6000) / 6000 + min(parts, 12) / 6 + high / 200 - 2 * edge
+        out.append((full, score, (max(0, x0 - 5) / size, max(0, y0 - 5) / size, min(size, x1 + 5) / size, min(size, y1 + 5) / size)))
+    if not out:
+        return []
+    scores = [o[1] for o in out]
+    if len(out) > 40:                   # hundreds of flowers are a pattern; only what stands far above them is a print
+        out = [o for o in out if o[1] > 4 * float(np.median(scores))]
+    out = [o[1:] for o in out if o[1] > .45 * max(scores) or (o[0] > .2 and len(out) <= 12)]
+    out = _words_joined(out)
+    out = [o for o in out if not any(b is not o[1] and _within(o[1], b) for _s, b in out)]
+    return [b for _s, b in sorted(out, key=lambda o: -o[0])[:most]]
