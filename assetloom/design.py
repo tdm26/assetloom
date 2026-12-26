@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 from . import bases, dazfile, fabric, meshview
 
@@ -217,6 +217,34 @@ class Layer:
     weave: float = .5               # how much of the cloth shows in the print
     mirror: bool = False
     source: dict = field(default_factory=dict)
+    gone: Image.Image | None = None  # as large as ``art``: white where the user has erased it
+
+    def shown(self) -> Image.Image:
+        """The design without its erased parts."""
+        if self.gone is None:
+            return self.art
+        key = id(self.art), id(self.gone)
+        if getattr(self, "_shown", (None,))[0] != key:
+            im = self.art.convert("RGBA")
+            im.putalpha(ImageChops.multiply(im.getchannel("A"), ImageChops.invert(self.gone)))
+            self._shown = key, im
+        return self._shown[1]
+
+    def corners(self) -> np.ndarray:
+        """Where its corners are in space, from the top left around, and the middle of its top."""
+        right, up, _out = up_and_right(self.facing)
+        t = np.radians(self.angle)
+        r = (right * np.cos(t) + up * np.sin(t)) * self.width / 2
+        u = (up * np.cos(t) - right * np.sin(t)) * self.width * self.art.height / max(1, self.art.width) / 2
+        at = np.asarray(self.at, float)
+        return np.stack([at - r + u, at + r + u, at + r - u, at - r - u, at + u])
+
+    def holds(self, point) -> bool:
+        """Is this place of the item under the design?"""
+        c = self.corners()
+        d = np.asarray(point, float) - self.at
+        r, u = (c[1] - c[0]) / 2, c[4] - self.at
+        return bool(abs(d @ r) <= r @ r and abs(d @ u) <= u @ u and np.linalg.norm(d) < 1.5 * np.linalg.norm(r + u) + 1)
 
 
 def _tint(v) -> tuple:
@@ -395,6 +423,76 @@ class Work:
         self._cleaned[sheet.surfaces[0]] = key, im, mask
         return im, mask
 
+    def lift(self, clean: Clean) -> Layer | None:
+        """The maker's print as a design of its own, just where it was: it can then be moved and sized like any other."""
+        sheet = self.sheet_of(clean.sheet)
+        if sheet is None or not sheet.file or sheet.tiles != (1.0, 1.0):
+            return None
+        a = np.asarray(open_rgb(sheet.file))
+        h, w = a.shape[:2]
+        x0, y0, x1, y1 = clean.box
+        win, m = fabric.print_mask(a, self.cloth(sheet, w, h), (x0 * w, y0 * h, x1 * w, y1 * h), clean.strength, clean.whole)
+        if win is None or not m.any():
+            return None
+        without = np.asarray(self.clean_picture(sheet)[0])[win].astype(np.float32)
+        rgba = fabric.print_alone(a[win].astype(np.float32), without, m)
+        rgba[..., :3] *= sheet.tint
+        # where that is on the item: the triangle under the middle of the print, and those near it
+        tris = self.triangles(sheet)
+        px = meshview.to_pixels(self.mesh.uv[tris], w, h) - [win[1].start, win[0].start]
+        ys, xs = np.nonzero(rgba[..., 3] > .3)
+        if not len(ys):
+            return None
+        mid = np.array([(xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2])
+        inner = px.mean(1)
+        i = int(np.argmin(np.hypot(*(inner - mid).T)))
+        p = self.mesh.pos[self.mesh.tri[tris]]
+        e1, e2 = px[i][1:] - px[i][0]
+        det = e1[0] * e2[1] - e1[1] * e2[0]
+        if abs(det) < 1e-9:
+            return None
+        per_cm = float((abs(det) / max(1e-9, self.mesh.area[tris[i]])) ** .5)
+        b, c = np.linalg.solve(np.stack([e1, e2], 1), mid - px[i][0])
+        b, c = np.clip([b, c], 0, 1)
+        at = p[i][0] + b * (p[i][1] - p[i][0]) + c * (p[i][2] - p[i][0])
+        reach = np.hypot(np.ptp(xs), np.ptp(ys)) / per_cm
+        near = np.linalg.norm(p.mean(1) - at, axis=1) < reach
+        on = near & (inner > [xs.min(), ys.min()]).all(1) & (inner < [xs.max(), ys.max()]).all(1)
+        on &= self.mesh.face[tris] @ self.mesh.face[tris[i]] > .2
+        n = (self.mesh.face[tris[on]] * self.mesh.area[tris[on]][:, None]).sum(0) if on.any() else self.mesh.face[tris[i]]
+        right, up, out = up_and_right(n)
+        # flattened as seen from the front, so that printing it there again gives the same
+        per_cm = min(per_cm, 4000 / max(1e-6, 2 * reach))
+        q = p - at
+        flat = np.stack([q @ right, -(q @ up)], -1) * per_cm
+        k = near & (self.mesh.face[tris] @ out > .12)
+        k &= (px.max(1) > 0).all(1) & (px.min(1) < [m.shape[1], m.shape[0]]).all(1)
+        if not k.any():
+            return None
+        flat, px = flat[k], px[k]
+        lo = np.floor(flat.min((0, 1))) - 2
+        gw, gh = (np.minimum(np.ceil(flat.max((0, 1))) + 3 - lo, 8000)).astype(int)
+        art = np.zeros((gh, gw, 4), np.float32)
+        for t, x, y, w3 in meshview.raster(flat - lo, 0, 0, gw, gh, .6):
+            sx, sy = (px[t] * w3[..., None]).sum(1).T
+            ok = (sx >= 0) & (sy >= 0) & (sx < m.shape[1] - 1) & (sy < m.shape[0] - 1)
+            sx, sy, x, y = sx[ok], sy[ok], x[ok], y[ok]
+            ix, iy = sx.astype(int), sy.astype(int)
+            fx, fy = (sx - ix)[:, None], (sy - iy)[:, None]
+            art[y, x] = ((rgba[iy, ix] * (1 - fx) + rgba[iy, ix + 1] * fx) * (1 - fy)
+                         + (rgba[iy + 1, ix] * (1 - fx) + rgba[iy + 1, ix + 1] * fx) * fy)
+        ys, xs = np.nonzero(art[..., 3] > .1)
+        if not len(ys):
+            return None
+        X0, X1, Y0, Y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        shift = (np.array([(X0 + X1 - 1) / 2, (Y0 + Y1 - 1) / 2]) + lo) / per_cm
+        art = art[Y0:Y1, X0:X1]
+        art[..., 3] *= 255
+        im = Image.fromarray(np.clip(art + .5, 0, 255).astype(np.uint8))
+        at = at + right * shift[0] - up * shift[1]
+        return Layer(im, tuple(float(v) for v in at), tuple(float(v) for v in out), round(float((X1 - X0) / per_cm), 2), weave=0.0,
+                     source={"lifted": os.path.basename(sheet.image), "sheet": clean.sheet, "box": list(clean.box)})
+
     # -------------------------------------------------------------- designs
     def base_picture(self, sheet: Sheet, size: int) -> Image.Image:
         """The clean sheet as a picture that is shown exactly once, in the item's own colour."""
@@ -465,7 +563,7 @@ class Work:
         per_cm = float(np.median(np.hypot(e[:, 0], e[:, 1]) / np.maximum(ds, 1e-6)))
         aw = int(np.clip(per_cm * layer.width * 1.15, 8, max(layer.art.width, 8)))
         ah = max(1, round(aw * layer.art.height / layer.art.width))
-        art = layer.art.convert("RGBA")
+        art = layer.shown().convert("RGBA")
         if layer.mirror:
             art = art.transpose(Image.FLIP_LEFT_RIGHT)
         pic = np.asarray(art.convert("RGBa").resize((aw, ah), Image.LANCZOS), np.float32)
@@ -901,7 +999,12 @@ def to_recipe(work: Work, name: str, folder: str, new: list) -> dict:
         p = os.path.join(folder, "layer %d.png" % i)
         new.append(p)
         la.art.save(p)
-        layers.append({"art": os.path.basename(p), "at": la.at, "facing": la.facing, "width": la.width, "angle": la.angle,
+        gone = ""
+        if la.gone is not None and la.gone.getbbox():
+            gone = "layer %d erased.png" % i
+            new.append(os.path.join(folder, gone))
+            la.gone.save(new[-1])
+        layers.append({"art": os.path.basename(p), "erased": gone, "at": la.at, "facing": la.facing, "width": la.width, "angle": la.angle,
                        "opacity": la.opacity, "weave": la.weave, "mirror": la.mirror, "source": la.source})
     return {"version": 1, "name": name, "item": os.path.basename(work.item_path), "piece": work.pieces.index(work.piece),
             "style": os.path.relpath(work.style_path, os.path.dirname(work.item_path)).replace("\\", "/") if work.style_path else "",
@@ -945,6 +1048,10 @@ def reopen(style_path: str, roots) -> Work:
     for la in r["layers"]:
         with Image.open(os.path.join(os.path.dirname(recipe), la["art"])) as im:
             art = im.convert("RGBA")
+        gone = None
+        if la.get("erased"):
+            with Image.open(os.path.join(os.path.dirname(recipe), la["erased"])) as im:
+                gone = im.convert("L")
         w.layers.append(Layer(art, tuple(la["at"]), tuple(la["facing"]), la["width"], la["angle"], la["opacity"],
-                              la["weave"], la["mirror"], la.get("source") or {}))
+                              la["weave"], la["mirror"], la.get("source") or {}, gone))
     return w

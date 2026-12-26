@@ -209,6 +209,22 @@ def without_ground(im: Image.Image) -> Image.Image:
     return out.crop(box) if box else out
 
 
+def part_at(im: Image.Image, x: int, y: int, same_color: bool) -> Image.Image | None:
+    """A mask of what hangs together with a place of a design: of the same colour, or all of a letter or shape."""
+    from . import fabric
+    k = max(1, round(max(im.size) / 900))
+    small = np.asarray(im.convert("RGBA").resize((-(-im.width // k), -(-im.height // k)), Image.BOX)).astype(int)
+    sx, sy = min(x // k, small.shape[1] - 1), min(y // k, small.shape[0] - 1)
+    solid = small[..., 3] > 40
+    if not solid[sy, sx]:
+        return None
+    if same_color:
+        solid &= np.abs(small[..., :3] - small[sy, sx, :3]).max(-1) < 48
+    lab, _n = fabric.pieces(solid)
+    m = fabric.grow(lab == lab[sy, sx], 1)                  # with its soft edge
+    return Image.fromarray(m).convert("L").resize((small.shape[1] * k, small.shape[0] * k), Image.NEAREST).crop((0, 0) + im.size)
+
+
 def own_designs(folder: str) -> list[str]:
     try:
         return sorted((os.path.join(folder, n) for n in os.listdir(folder) if n.lower().endswith(PICTURES)), key=str.lower)

@@ -353,6 +353,22 @@ def fill(img: np.ndarray, mask: np.ndarray, cloth: np.ndarray, avoid=None) -> np
     return out
 
 
+def print_alone(img: np.ndarray, without: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """The print by itself as (h, w, 4), colours 0 to 255 and how solid it is 0 to 1. ``without``: the same place after
+    the print was taken off."""
+    d = img - without
+    far = _box(np.abs(d), 1).max(-1)
+    edge = grow(mask, 6) & ~mask
+    noise = float(np.percentile(far[edge], 90)) if edge.any() else 4.0
+    sure = far[mask & (far > noise + 6)]
+    lo = min(noise, .25 * float(np.median(sure))) if len(sure) else noise
+    hi = max(lo + 8, .55 * float(np.median(sure))) if len(sure) else lo + 20
+    al = np.clip((far - lo) / (hi - lo), 0, 1) * mask
+    rgb = np.clip(without + d / np.maximum(al, .35)[..., None], 0, 255)
+    rgb[al >= .98] = img[al >= .98]
+    return np.concatenate([rgb, al[..., None]], -1).astype(np.float32)
+
+
 def shows(img: np.ndarray, mask: np.ndarray, cloth: np.ndarray) -> bool:
     """Is the print also in this picture (a bump or roughness map)?"""
     if not mask.any():
