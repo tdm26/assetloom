@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -349,6 +349,11 @@ class AnalyzeWorker(QThread):
                 kinds.forget(idx)
         except Exception as exc:
             applog.log("movement: %r" % exc)
+        try:
+            if not self._stop:
+                addons.look(idx, lambda: self._stop)
+        except Exception as exc:
+            applog.log("add-ons: %r" % exc)
         idx.conn.close()
 
 
@@ -5831,7 +5836,7 @@ class MainWindow(QMainWindow):
         left = self.index.conn.execute(
             "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
             "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
-        if left or motion.left(self.index):
+        if left or motion.left(self.index) or addons.left(self.index):
             applog.log("resuming library analysis")
             self.start_analyze()
 
