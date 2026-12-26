@@ -29,8 +29,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.14"}
-      - run: pip install -e .[dev] pytest
-      - run: pytest -q -rP tests/test_start.py tests/test_applog.py tests/test_restart.py tests/test_db_busy.py tests/test_kinds.py tests/test_characters.py
+      - run: pip install -e .[dev] pytest pytest-timeout
+      - run: pytest -q --durations=15 --timeout=180 tests
 
   windows:
     needs: test
