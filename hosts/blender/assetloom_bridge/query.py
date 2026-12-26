@@ -160,7 +160,7 @@ def parse(text: str) -> Query:
         if not tok:
             continue
         low = tok.lower()
-        if tok in quoted and " " in tok:
+        if tok in quoted and re.search(r"\w", tok):          # one word as well: "sofa" is not a couch
             q.phrases.append(tok)
             continue
         if low in ("is:fav", "is:favorite", "fav", "is:favourite"):

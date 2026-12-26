@@ -2,6 +2,7 @@
 keeps results out says so."""
 import json
 import os
+import re
 import time
 
 import pytest
@@ -58,6 +59,11 @@ def test_a_filter_finds_what_was_filed_elsewhere(lib, tmp_path):
     assert dict(ix.subtypes("daz"))["Animation"] == 1 == len(ix.search(subtype="Animation"))
 
 
+def lockout_words(w):
+    from assetloom.ui import lockout
+    return [re.sub(r"<[^>]+>", "", x).split(" &nbsp;")[0] for x in lockout._other_words(w)]
+
+
 def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
     from PySide6.QtWidgets import QApplication
@@ -109,6 +115,16 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
         w._refresh()
         until(lambda: w._kept_out)
         assert w.model.rowCount() == 1 and "+ 1 in other categories" in w.left_out.text()
+        # other words for the same thing, and only the typed one
+        box.setCurrentIndex(0)
+        w.search.setText("type:daz purse red-purse")
+        assert lockout_words(w) == ["Also looked for handbag"]
+        w._crumb_clicked("only:purse")
+        assert w.search.text() == 'type:daz "purse" red-purse'
+        box.setCurrentIndex(box.findData("Hair"))
+        w.search.setText("bob")
+        w._refresh()
+        until(lambda: w._kept_out)
         # all of it can be read and clicked in a narrow window
         w.left_out.resize(230, 10)
         assert w.left_out.wordWrap() and w.left_out.heightForWidth(100) > w.left_out.heightForWidth(600)
