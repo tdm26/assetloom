@@ -1039,8 +1039,8 @@ _NO_CLOTH_KINDS = re.compile(r"footwear|shoes|boots|jewel|accessor|makeup|make-u
 def _is_cloth(text: str):
     """True or False by the last word that says what a thing is ("Boot Socks" are socks), None when no word does."""
     said = None
-    for w in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).lower()):
-        if w in ("with", "for") and said is not None:           # "Dress with Belt"
+    for w in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text).lower()):
+        if w in ("with", "for"):                                # "Dress with Belt", "All Outfit With Collar"
             break
         said = True if _CLOTH.match(w) else False if _NO_CLOTH.match(w) else said
     return said
