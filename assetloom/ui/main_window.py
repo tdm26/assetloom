@@ -5401,7 +5401,7 @@ class MainWindow(QMainWindow):
         if host == "blender" and any(bases.is_variation(r) for r in ok):
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                made_for = bases.for_blender(self.index, ok)
+                made_for = bases.for_blender(self.index, ok, itempage.shown(self))
             finally:
                 QApplication.restoreOverrideCursor()
         first, rest = bridge.send_order(ok, host)

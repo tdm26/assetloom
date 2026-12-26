@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .. import bases, config, missing, thumbs
+from . import itempage
 
 GREEN, AMBER, RED, GREY = "#7fc98b", "#e0a84e", "#e57373", "#999999"
 
@@ -227,7 +228,7 @@ def confirm(win, rows, resolver) -> tuple | None:
     """Works out what ``rows`` need. Returns (groups with variations, plain rows, copies), or
     None when the user cancelled. No window when nothing needs a base item, or when the user
     switched it off and every item was found."""
-    groups, plain, finder = bases.plan_with_finder(win.index, rows, resolver)
+    groups, plain, finder = bases.plan_with_finder(win.index, rows, resolver, itempage.shown(win))
     if not groups:
         return [], plain, False
     if not win.settings.get("daz_transfer_window", True) and all(g.status == "ready" for g in groups):
