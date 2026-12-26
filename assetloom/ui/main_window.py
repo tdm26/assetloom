@@ -3753,7 +3753,7 @@ class MainWindow(QMainWindow):
                 self._gone_html(e, " \u00b7 ".join('<a href="%s">%s</a>' % (_h.escape(u), _h.escape(label))
                                                 for label, u in links)),
                 "this item" if e["items"] == 1 else "these items", i, i))
-        names = [("%s %s %s" % (e["name"], e.get("full", ""), e["vendor"])).lower() for e in want]
+        names = [" ".join((e["name"], e.get("full", ""), e["vendor"], *e.get("also", ()))).lower() for e in want]
 
         def fill(typed=""):
             words = typed.lower().split()

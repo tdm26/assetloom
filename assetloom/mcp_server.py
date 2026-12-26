@@ -137,7 +137,9 @@ def send_to_daz(asset_id: str, resolution: str = "", all_surfaces: bool = False,
             g = groups[0]
             if g.status == "missing":
                 need = ", ".join(missing.describe(p) for p in g.products)
-                return "Not sent: %s belongs to an item that is not installed. Needed: %s." % (r.name, need)
+                get = next((e for p in g.products for e in [missing.to_get(idx(), (g.bases[0] if g.bases else r).id, p)] if e), None)
+                return "Not sent: %s belongs to an item that is not installed. Needed: %s.%s" % (
+                    r.name, need, " It comes with %s%s." % (get["name"], " (%s)" % get["page"] if get["page"] else "") if get else "")
             bases.send(g, g.variations, False, opts)
             idx().touch(r.id)
             if g.status == "unknown":

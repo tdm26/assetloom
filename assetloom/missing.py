@@ -814,6 +814,23 @@ def product_leads(index, asset_id: str, group: dict) -> list[dict]:
     return _leads(index, json.loads(r[0] or "{}") if r else {}, group, {})
 
 
+def to_get(index, asset_id: str, group: dict | None = None) -> dict | None:
+    """The product to get before this item can be used, with its store 'page' ('' when not known): for the missing files
+    in ``group``, or without one the product that the item's own product data says it is made for, when the library has
+    nothing of that. None when nothing is known."""
+    leads = product_leads(index, asset_id, group or {"kind": "product files", "files": []})
+    if group is None:
+        leads = [x for x in leads if x["why"] == "base" and not x.get("have")]
+    look = lookup(group) if group else None
+    if leads:
+        e = dict(leads[0], vendor="")
+    elif look:
+        e = {"name": look[0], "vendor": look[1], "sku": "", "store": "", "why": "folder"}
+    else:
+        return None
+    return dict(e, page=product_page(e))
+
+
 def _leads(index, meta: dict, group: dict, cache: dict) -> list[dict]:
     own = None
     if meta.get("product") and not meta.get("product_guess") and meta.get("sku"):
@@ -998,7 +1015,25 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
         best = max(names, key=lambda x: (names[x], x))
         if best and names[best] * 2 > sum(names.values()):
             tally[key]["full"] = best
-    return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+    return sorted(_one_per_page(tally.values()), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+
+
+def _one_per_page(products) -> list[dict]:
+    """Products with the same store page are one: "Victoria9" in the textures and "Victoria 9" in the morphs, or the
+    Genesis 8 and Genesis 9 folders of one outfit. The name that most items ask for stays, the others go in its 'also'."""
+    out, by_page = [], {}
+    for e in sorted(products, key=lambda e: (-e["items"], e["name"].lower())):
+        page = product_page(e)
+        first = by_page.setdefault(page, e) if page else e
+        if first is e:
+            out.append(e)
+            continue
+        first["ids"] = list(dict.fromkeys(first["ids"] + e["ids"]))
+        first["items"] = len(first["ids"])
+        first.setdefault("also", []).append(e.get("full") or e["name"])
+        first["dirs"] |= e["dirs"]
+        first["files"] |= e["files"]
+    return out
 
 
 def addons_only(want: list[dict]) -> tuple[list[str], list[str]]:
