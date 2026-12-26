@@ -163,6 +163,15 @@ def test_product_page_from_the_items_product_data(tmp_path):
     assert missing.product_leads(ix, aid, geo) == []
 
 
+def test_products_with_one_store_page_are_one():
+    def e(name, vendor, ids, d):
+        return {"name": name, "vendor": vendor, "sku": "", "store": "", "why": "folder", "items": len(ids), "ids": ids, "dirs": {d}, "files": {d + "/f"}}
+    got = missing._one_per_page([e("Victoria 9", "DAZ 3D", ["a", "d"], "m"), e("Victoria9", "Daz", ["a", "b", "c"], "t"),
+                                 e("Sundress", "X", ["a"], "s"), e("Sundress 2", "X", ["b"], "s2")])
+    assert [(x["name"], x["items"], sorted(x["dirs"])) for x in got] == [("Victoria9", 4, ["m", "t"]), ("Sundress", 1, ["s"]), ("Sundress 2", 1, ["s2"])]
+    assert got[0]["files"] == {"m/f", "t/f"} and got[0]["also"] == ["Victoria 9"]
+
+
 @pytest.mark.parametrize("name, made_for", [
     ("InStyle - dForce Dark Magik Outfit for Genesis 9 Add-On", "dForce Dark Magik Outfit for Genesis 9"),
     ("VERSUS - dForce Vulkhara Texture Add-On", "dForce Vulkhara"), ("Tensai School Uniform Texture Add-On Iray", "Tensai School Uniform"),

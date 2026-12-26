@@ -998,7 +998,25 @@ def wanted_products(index, limit: int | None = None) -> list[dict]:
         best = max(names, key=lambda x: (names[x], x))
         if best and names[best] * 2 > sum(names.values()):
             tally[key]["full"] = best
-    return sorted(tally.values(), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+    return sorted(_one_per_page(tally.values()), key=lambda e: (-e["items"], e["name"].lower()))[:limit]
+
+
+def _one_per_page(products) -> list[dict]:
+    """Products with the same store page are one: "Victoria9" in the textures and "Victoria 9" in the morphs, or the
+    Genesis 8 and Genesis 9 folders of one outfit. The name that most items ask for stays, the others go in its 'also'."""
+    out, by_page = [], {}
+    for e in sorted(products, key=lambda e: (-e["items"], e["name"].lower())):
+        page = product_page(e)
+        first = by_page.setdefault(page, e) if page else e
+        if first is e:
+            out.append(e)
+            continue
+        first["ids"] = list(dict.fromkeys(first["ids"] + e["ids"]))
+        first["items"] = len(first["ids"])
+        first.setdefault("also", []).append(e.get("full") or e["name"])
+        first["dirs"] |= e["dirs"]
+        first["files"] |= e["files"]
+    return out
 
 
 def addons_only(want: list[dict]) -> tuple[list[str], list[str]]:
