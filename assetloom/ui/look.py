@@ -115,8 +115,16 @@ def _design(p):
                                          (10.2, 14.5), (8, 12.6), (10.8, 12.3))])
 
 
+def _tailor(p):
+    """Scissors"""
+    p.drawEllipse(QRectF(3.5, 14.5, 5.6, 5.6))
+    p.drawEllipse(QRectF(14.9, 14.5, 5.6, 5.6))
+    p.drawLine(QPointF(8, 15), QPointF(16.5, 3.5))
+    p.drawLine(QPointF(16, 15), QPointF(7.5, 3.5))
+
+
 _DRAW = {"folder": _folder, "add-folder": _add_folder, "rescan": _rescan, "library": _library, "online": _online, "create": _create,
-         "design": _design}
+         "design": _design, "tailor": _tailor}
 
 
 def line_icon(name: str) -> QIcon:

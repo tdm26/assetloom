@@ -33,6 +33,7 @@ from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
 from .designer import can_design, open_designer
+from .tailor import can_tailor, open_tailor
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
@@ -2123,6 +2124,7 @@ class MainWindow(QMainWindow):
         self._act(c, "3D model...", self.create_model,
                   QKeySequence("Ctrl+M"))
         self._act(c, "Text and designs on clothing...", lambda: self.open_designer())
+        self._act(c, "Shape and fit of clothing...", lambda: self.open_tailor())
         o = self.menuBar().addMenu("&Online")
         self._act(o, "Browse online libraries...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
@@ -2241,7 +2243,7 @@ class MainWindow(QMainWindow):
         self.page_actions = []
         for i, (label, icon) in enumerate((("Local", "library"),
                                            ("Online", "online"),
-                                           ("Create", "create"), ("Design", "design"))):
+                                           ("Create", "create"), ("Design", "design"), ("Tailor", "tailor"))):
             act = QAction(look.line_icon(icon), label, self, checkable=True)
             act.setChecked(i == 0)
             act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
@@ -2657,6 +2659,9 @@ class MainWindow(QMainWindow):
         from .studio import StudioPage
         self.studio = StudioPage(self)                    # 3 Design
         self.stack.addWidget(self.studio)
+        from .tailor import TailorPage
+        self.tailor = TailorPage(self)                    # 4 Tailor
+        self.stack.addWidget(self.tailor)
         self.setCentralWidget(self._with_restart_bar(self.stack))
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
@@ -2821,6 +2826,8 @@ class MainWindow(QMainWindow):
             self._fill_created()
         if i == 3:
             self.studio.entered()
+        if i == 4:
+            self.tailor.entered()
         self.stack.setCurrentIndex(i)
         self.page_actions[i].setChecked(True)
 
@@ -4040,6 +4047,10 @@ class MainWindow(QMainWindow):
         self.d_design.setToolTip("Takes a printed text or logo off the clothing and puts your own picture or text on it")
         self.d_design.linkActivated.connect(lambda _href: self.open_designer())
         lay.addWidget(self.d_design)
+        self.d_tailor = QLabel("<a style='color:#d9822b' href='tailor'>Change its shape and fit</a>")
+        self.d_tailor.setToolTip("Shorter or longer sleeves, legs and hems, tighter or looser, with a zipper, buttons or pockets")
+        self.d_tailor.linkActivated.connect(lambda _href: self.open_tailor())
+        lay.addWidget(self.d_tailor)
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4769,6 +4780,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
         if len(rows) == 1 and can_design(r):
             menu.addAction("Remove text or add a design...", lambda: self.open_designer(r))
+        if len(rows) == 1 and can_tailor(r):
+            menu.addAction("Change shape and fit...", lambda: self.open_tailor(r))
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))
@@ -5141,6 +5154,7 @@ class MainWindow(QMainWindow):
 
     def _styles_link(self, r, busy=False):
         self.d_design.setVisible(can_design(r))
+        self.d_tailor.setVisible(can_tailor(r))
         ok = r is not None and bases.may_have_styles(self.index, r)
         self.d_styles.setVisible(ok)
         if ok:
@@ -5899,6 +5913,14 @@ class MainWindow(QMainWindow):
             open_designer(self, row)
         else:
             self.show_page(3)                             # pick an item there
+
+    def open_tailor(self, row=None):
+        """Changes the shape of a piece of clothing: its lengths, how tight it is, zipper, buttons and pockets."""
+        row = row or self.current
+        if can_tailor(row) and self.tailor.may_leave():
+            open_tailor(self, row)
+        else:
+            self.show_page(4)
 
     def create_model(self):
         mats = self.index.search(types=["material"], limit=2000)
@@ -7031,6 +7053,8 @@ class MainWindow(QMainWindow):
             return "a send to DAZ Studio or Blender"
         if self.studio.unsaved():
             return "a design that is not saved yet"
+        if self.tailor.unsaved():
+            return "clothing with a new shape that is not saved yet"
         for x in QApplication.topLevelWidgets():
             if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
                     t.document().isModified() for t in x.findChildren(QPlainTextEdit))):      # something is typed in
@@ -7105,10 +7129,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
-        if not self.restart_wanted and not self.studio.may_leave():       # a restart has asked already
+        if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave()):     # a restart has asked already
             e.ignore()
             return
         self.studio.close_design()
+        self.tailor.close_design()
         self._settings_saved = None
         self._keep_view()
         self.view_timer.stop()

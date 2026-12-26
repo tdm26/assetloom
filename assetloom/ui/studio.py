@@ -17,6 +17,20 @@ CLOTHES = ("Wardrobe", "Accessory")
 
 
 class StudioPage(QWidget):
+    PAGE = 3                                # its number in the main window
+    TITLE, FOLDER = "Design Studio", design.FOLDER
+    SAY = ("Pick a piece of clothing. Then draw your own design or add pictures and text, put them anywhere on the item, "
+           "and look at it from all sides before you send it to DAZ Studio.")
+    MINE = "Only my designs", "Designs you saved, to go on with", "You have no saved designs yet."
+    LOST = "The design on %s is not saved. Go on without it?"
+
+    def can(self, row) -> bool:
+        from .designer import can_design
+        return can_design(row)
+
+    def start(self, row=None) -> None:
+        self.win.open_designer(row)
+
     def __init__(self, win):
         super().__init__(win)
         self.win, self.dlg = win, None
@@ -28,11 +42,10 @@ class StudioPage(QWidget):
         pick = QWidget()
         v = QVBoxLayout(pick)
         v.setContentsMargins(16, 12, 16, 12)
-        title = QLabel("Design Studio")
+        title = QLabel(self.TITLE)
         title.setStyleSheet("font-size:18px; font-weight:600")
         v.addWidget(title)
-        say = QLabel("Pick a piece of clothing. Then draw your own design or add pictures and text, put them anywhere on the item, "
-                     "and look at it from all sides before you send it to DAZ Studio.")
+        say = QLabel(self.SAY)
         say.setWordWrap(True)
         say.setStyleSheet("color:#a8adb5")
         v.addWidget(say)
@@ -40,8 +53,8 @@ class StudioPage(QWidget):
         self.find = QLineEdit(placeholderText="Find clothing in your library: shirt, hoodie, cap...")
         self.find.setClearButtonEnabled(True)
         self.this = QPushButton()
-        self.mine = QPushButton("Only my designs", checkable=True)
-        self.mine.setToolTip("Designs you saved, to go on with")
+        self.mine = QPushButton(self.MINE[0], checkable=True)
+        self.mine.setToolTip(self.MINE[1])
         row.addWidget(self.find, 1)
         row.addWidget(self.mine)
         row.addWidget(self.this)
@@ -61,7 +74,7 @@ class StudioPage(QWidget):
         self.wait = QTimer(self, singleShot=True, interval=300, timeout=self.fill)
         self.find.textChanged.connect(lambda _t: self.wait.start())
         self.mine.toggled.connect(lambda _c: self.fill())
-        self.this.clicked.connect(lambda: self.win.open_designer())
+        self.this.clicked.connect(lambda: self.start())
         self.list.itemActivated.connect(self._open)
         self.list.itemClicked.connect(self._open)
 
@@ -71,10 +84,9 @@ class StudioPage(QWidget):
             self.fill()
 
     def fill(self) -> None:
-        from .designer import can_design
-        cur = self.win.current
-        self.this.setVisible(can_design(cur))
-        if can_design(cur):
+        cur, can = self.win.current, self.can
+        self.this.setVisible(can(cur))
+        if can(cur):
             self.this.setText("Use %s" % (cur.name if len(cur.name) < 34 else cur.name[:32] + "\u2026"))
         self._turn += 1
         turn, text, mine = self._turn, self.find.text().strip(), self.mine.isChecked()
@@ -87,8 +99,8 @@ class StudioPage(QWidget):
                 kinds = [None] if text or mine else [k for k in CLOTHES if k in index_kinds(index)] or [None]
                 for k in kinds:
                     for r in index.search(text, types=["daz"], subtype=k, sort="newest", lazy=True):
-                        own = os.sep + design.FOLDER + os.sep in r.dir + os.sep
-                        if r.id in seen or not can_design(r) or own != mine or (r.subtype == "Material Preset" and not own):
+                        own = os.sep + self.FOLDER + os.sep in r.dir + os.sep
+                        if r.id in seen or not can(r) or own != mine or (r.subtype == "Material Preset" and not own):
                             continue
                         seen.add(r.id)
                         got.append(r)
@@ -112,7 +124,7 @@ class StudioPage(QWidget):
                 it.setSizeHint(QSize(156, 186))
                 self.list.addItem(it)
             self.note.setText("" if len(res) < MANY and res else "The first %d are shown. Type a name to find others." % MANY if res else
-                              "You have no saved designs yet." if mine and not text else "Nothing found.")
+                              self.MINE[2] if mine and not text else "Nothing found.")
             self._pictures(turn)
         self._run(look, done)
 
@@ -153,7 +165,7 @@ class StudioPage(QWidget):
     def _open(self, item) -> None:
         i = self.list.row(item)
         if self.dlg is None and 0 <= i < len(self._rows):
-            self.win.open_designer(self._rows[i])
+            self.start(self._rows[i])
 
     # ------------------------------------------------------------ the item that is worked on
     def put(self, dlg: QDialog) -> None:
@@ -167,7 +179,7 @@ class StudioPage(QWidget):
         v.setSpacing(2)
         row = QHBoxLayout()
         back = QPushButton("\u2039 Other item")
-        back.setToolTip("Closes this design and lets you pick another item")
+        back.setToolTip("Closes this and lets you pick another item")
         back.clicked.connect(dlg.reject)
         name = QLabel("<b>%s</b>" % dlg.title.replace("&", "&amp;").replace("<", "&lt;"))
         self.shown = QLabel("")
@@ -184,7 +196,7 @@ class StudioPage(QWidget):
         dlg.finished.connect(lambda _r: self._gone(dlg))
         dlg.saved.connect(lambda _p, _s: self.shown.setText('Saved. <a href="show" style="color:#8ab4f8">Show it in the library</a>'))
         dlg.show()
-        self.win.show_page(3)
+        self.win.show_page(self.PAGE)
 
     def _show_saved(self) -> None:
         from . import itempage
@@ -209,7 +221,7 @@ class StudioPage(QWidget):
     def may_leave(self) -> bool:
         """Asks when there is a design that would be lost."""
         return not self.unsaved() or QMessageBox.question(
-            self, "Design Studio", "The design on %s is not saved. Go on without it?" % self.dlg.title) == QMessageBox.Yes
+            self, self.TITLE, self.LOST % self.dlg.title) == QMessageBox.Yes
 
     def close_design(self) -> None:
         """Without asking."""
