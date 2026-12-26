@@ -866,9 +866,13 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
     alone = not body and not set(others) - {row.id}      # nothing else loads from this folder: all in it is for the item
     if len(ids) > len(below):
         others.update((r.id, r) for r in finder.near(row))
-    others = [] if body else [r for r in others.values() if r.id != row.id]
     mine = finder._keys(row)
     my_dirs = {i["dir"] for i in finder.items(row)}
+    others = [] if body else [r for r in others.values() if r.id != row.id]
+    # the pieces of a whole outfit in one file, and the same thing in another place ("Towel On Floor"): what is for
+    # one of them is for this item too
+    same = [r for r in others if {i["dir"] for i in finder.items(r)} <= my_dirs]
+    others = [r for r in others if r not in same]
     parts = {s for i in finder.items(row) for s in i["surfaces"]}
     has = [(r, {s for i in finder.items(r) for s in i["surfaces"]}) for r in others]
     theirs = set().union(*(x for _r, x in has))
@@ -902,7 +906,7 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
                 if not need or not need.surfaces & parts:
                     continue
                 path = "/".join(re.split(r"[\\/]", r.primary_path)[-3:])     # "Ring 01 Gold" is not for the necklace
-                like = finder._likeness(row, path)
+                like = max(finder._likeness(o, path) for o in [row] + same)
                 if any(x & need.surfaces and finder._likeness(o, path) > like for o, x in has):
                     continue
         out[i] = 1
