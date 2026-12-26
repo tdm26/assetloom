@@ -64,6 +64,16 @@ def test_other_words_for_the_same_thing_are_found(tmp_path):
     assert _names(idx.search("underwear")) == ["Lace Bras"]              # whole words only
     assert _names(idx.search('"sofa"')) == ["Sofa Pillow"]               # quotes: only that word
     assert _names(idx.search("coat -gray")) == ["Grey Coat"]
+    idx, _ = _lib(tmp_path / "two", ["Coco Bathing Suit", "Red Swimsuit", "Suit for Bathing", "XMAS Dress", "Christmas Hat", "Torn Jeans", "Ripped Jeans Blue",
+                                     "Cuddle PJs", "Blue Suit", "Rush Cellphone", "Satin Pyjamas"])
+    for q in ("bathing suit", "Bathing Suits", "swimsuit"):                 # two words that mean one thing
+        assert {"Coco Bathing Suit", "Red Swimsuit"} <= set(_names(idx.search(q))), q
+    assert _names(idx.search("red bathing suit")) == ["Red Swimsuit"] and _names(idx.search("blue suit")) == ["Blue Suit"]
+    assert _names(idx.search('"bathing suit"')) == ["Coco Bathing Suit"]
+    assert _names(idx.search("xmas")) == _names(idx.search("christmas")) == ["Christmas Hat", "XMAS Dress"]
+    assert len(idx.search("torn jeans")) == len(idx.search("ripped jeans")) == 2 and len(idx.search("pajamas")) == 2
+    assert _names(idx.search("cell phone")) == ["Rush Cellphone"]
+    assert spelling.groups(["red", "Bathing", "suit", "hat"]) == ["red", "Bathing suit", "hat"] and spelling.groups([]) == []
     assert spelling.other_words("glass") == [] and "eyeglasses" in spelling.other_words("Glasses")
 
 
