@@ -6992,6 +6992,7 @@ class MainWindow(QMainWindow):
     def _look_for_new_version(self):
         from .. import updates
         from .tidy import in_use
+        applog.alive()
         used = in_use(QApplication.applicationState() == Qt.ApplicationActive)
         self._idle_minutes = 0 if used else self._idle_minutes + 1
         if used:

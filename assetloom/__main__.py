@@ -80,19 +80,26 @@ def main() -> int:
     configure_default_format()   # OpenGL 3.3 core for the 3D viewer
     from assetloom import applog, __version__
     applog.install_excepthook()
+    ended = applog.how_it_ended()
     applog.watch_crashes()
-    unclean = applog.running_mark(True)
+    applog.running_mark(True)
+    applog.alive()
     # The window shares the interpreter with the scan thread: hand it over five times
     # as often as the default, so clicks and scrolling stay smooth during a scan.
     sys.setswitchinterval(0.001)
     applog.log("start %s  python %s  %s" % (__version__, sys.version.split()[0], sys.platform))
-    if unclean:
-        applog.log("the last run did not close normally (see crash.log for a trace, if there is one)")
+    if ended:
+        applog.log(ended)
+    from PySide6.QtCore import Qt
     app = make_app(sys.argv, config.load().get("ui_scale"))
     app.setApplicationName(APP_NAME)
+
+    def signed_out(_manager):
+        applog.log("Windows is closing: signing out, restarting or shutting down")
+        applog.running_mark(False)          # the next minute sets it again when that was called off
+    app.commitDataRequest.connect(signed_out, Qt.DirectConnection)
     from assetloom.ui.main_window import apply_theme
     apply_theme(app)
-    from PySide6.QtCore import Qt
     from assetloom.ui.tidy import Tidy, in_use
     w = MainWindow()
     tidy = Tidy(app, idle=lambda: not in_use(app.applicationState() == Qt.ApplicationActive),      # noqa: F841
