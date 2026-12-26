@@ -11,22 +11,27 @@ from . import addons, bases
 STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
 POSES = ("Pose", "Expression", "Animation")
 HELPERS = ("dForce", "Simulation", "Preset", "Script", "Support")       # "Sim Along Timeline", "Smoothing ON", "!Tip"
+# A room's cameras and lights, a character's "4K Portrait". They are on the page too, but only the render settings of
+# people and clothing leave the list: cameras and lights are also looked for by themselves.
+VIEWS = ("Camera", "Light", "Render Settings")
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
-_KEY = "parts5"             # another number when the rules below change
+_KEY = "parts6"             # another number when the rules below change
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
           ("Shape Preset", "Shapes"), ("Morph", "Morphs"), ("Properties Preset", "Properties"), ("Pose", "Poses"),
           ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
           ("Visibility Preset", "Visibility"), ("dForce", "dForce settings"), ("Simulation", "Simulation settings"),
-          ("Preset", "Other settings"), ("Script", "Scripts and tips"), ("Support", "Extras and tips"))
+          ("Preset", "Other settings"), ("Script", "Scripts and tips"), ("Support", "Extras and tips"),
+          ("Camera", "Cameras"), ("Light", "Lights"), ("Render Settings", "Render settings"))
 
 
 # Makers put a character loose in "Characters" and its parts in a folder named after it: "Characters/V3D Agnes 8.1.duf"
 # and "Characters/Vicey3D/V3D Agnes/Materials/...".
 _PERSON = ("Character", "Figure", "Scene Subset")
+_PEOPLE_DIR = re.compile(r"(?i)(^|[\\/])people[\\/]")
 _CHARACTERS = re.compile(r"(?i)(^|[\\/])characters([\\/]|$)")
 _NO_NAME = re.compile(r"(?i)\b(?:for|genesis|female|male|g?\d+[fm]?|hd|character)\b")
 
@@ -117,7 +122,7 @@ def _work_out(index) -> set[str]:
             if _MADE_HERE.search(d) or (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all") \
                     or of_a_character(lib, d):
                 out.add(aid)
-        elif sub in HELPERS:
+        elif sub in HELPERS or sub == "Render Settings" and _PEOPLE_DIR.search(d):
             if (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all") or of_a_character(lib, d):
                 out.add(aid)
         elif sub in POSES:
@@ -143,7 +148,7 @@ def _own_folders(index, row) -> list[str]:
 def of_item(index, row, stop=lambda: False) -> list[str]:
     """Ids of all that belongs to a main item: its styles, and its own poses, morphs, settings and the like."""
     out = dict.fromkeys(bases.styles_of(index, row, stop=stop))
-    kinds = [s for s in STYLES + POSES + HELPERS if s not in bases.STYLES]
+    kinds = [s for s in STYLES + POSES + HELPERS + VIEWS if s not in bases.STYLES]
     marks = ",".join("?" * len(kinds))
     where, args = bases._tree(row)
     if where:
@@ -164,7 +169,7 @@ def of_item(index, row, stop=lambda: False) -> list[str]:
     own = _own_folders(index, row)
     if own:
         import json
-        kinds = STYLES + POSES + HELPERS
+        kinds = STYLES + POSES + HELPERS + VIEWS
         out.update(dict.fromkeys(r[0] for r in index.conn.execute(
             "SELECT id FROM assets WHERE library_id = ? AND dir IN (SELECT value FROM json_each(?)) AND +type = 'daz' "
             "AND +subtype IN (%s) AND id NOT IN (SELECT asset_id FROM asset_copies) "
@@ -176,7 +181,7 @@ def of_item(index, row, stop=lambda: False) -> list[str]:
 
 def rest_of(index, row, ids) -> list[str]:
     """Parts in the item's folder and product that are not in ``ids``: for its sister pieces, or not clearly for it."""
-    kinds = STYLES + POSES + HELPERS
+    kinds = STYLES + POSES + HELPERS + VIEWS
     marks = ",".join("?" * len(kinds))
     out: dict = {}
     where, args = bases._tree(row)

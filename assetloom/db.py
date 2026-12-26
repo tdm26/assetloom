@@ -103,6 +103,27 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 """
 
 
+class _Connection(sqlite3.Connection):
+    """When another connection adds a table or an index at the very moment that this one opens the table of words,
+    SQLite gives up with "vtable constructor failed". Nothing was read or changed then, so it is asked again."""
+
+    def _again(self, run, *args):
+        for wait in (0, .01, .05, .2, .5):
+            try:
+                return run(*args)
+            except sqlite3.OperationalError as exc:
+                if "vtable constructor failed" not in str(exc):
+                    raise
+                time.sleep(wait)
+        return run(*args)
+
+    def execute(self, *args):
+        return self._again(super().execute, *args)
+
+    def executemany(self, sql, rows):
+        return self._again(super().executemany, sql, rows if isinstance(rows, (list, tuple)) else list(rows))
+
+
 def _fmt_any(exts) -> str:
     return "(" + " OR ".join("a.formats LIKE '%%\"%s\"%%'" % e for e in exts) + ")"
 
@@ -237,7 +258,7 @@ class Index:
         self.new_daz: list[str] = []
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
