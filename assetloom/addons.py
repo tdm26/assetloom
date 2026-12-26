@@ -107,3 +107,17 @@ def for_item(index, dirs, limit: int = 1500) -> list[str]:
         "SELECT DISTINCT a.id FROM daz_addons d JOIN assets a ON a.id = d.asset_id WHERE d.dir IN (%s) "
         "AND a.id NOT IN (SELECT asset_id FROM asset_copies) AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) "
         "ORDER BY a.dir, a.name COLLATE NOCASE LIMIT ?" % ",".join("?" * len(dirs)), [*dirs, limit])]
+
+
+def with_item(index) -> set[str]:
+    """Ids of the colors from elsewhere that show on the page of an item in the library."""
+    bases.ensure_tables(index)
+    index.conn.executescript(SCHEMA)
+    skip = bases.NOT_LOADERS + bases.STYLES + ("Visibility Preset",)
+    people = {r[0] for r in index.conn.execute("SELECT asset_id, key FROM daz_load_keys WHERE key LIKE 'd:/data/daz 3d/genesis%'")
+              if bases._BODY_DIR.match(r[1][2:])}               # their pages don't list these colors
+    return {r[0] for r in index.conn.execute(
+        "SELECT DISTINCT d.asset_id, k.asset_id FROM daz_addons d JOIN daz_load_keys k ON k.key = 'd:' || d.dir "
+        "JOIN assets a ON a.id = k.asset_id WHERE d.dir != '' AND a.subtype NOT IN (%s) "
+        "AND a.id NOT IN (SELECT asset_id FROM asset_copies) AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1)"
+        % ",".join("?" * len(skip)), skip) if r[1] not in people}

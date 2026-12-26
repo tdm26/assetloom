@@ -1,7 +1,7 @@
 """Colors from another product show up with the item they are for."""
 import os
 
-from assetloom import addons, bases
+from assetloom import addons, bases, parts
 from test_bases import FULL, _loader, _mat, _more, lib, rows, stem  # noqa: F401
 
 
@@ -16,9 +16,19 @@ def test_colors_sold_separately_are_listed_with_their_item(lib):
     got = [stem(ix.get(i)) for i in bases.styles_of(ix, dress)]
     assert "Gold" in got and "Dress Red" in got and "Silk" not in got
     assert "Gold" not in [stem(ix.get(i)) for i in bases.styles_of(ix, panties)]
+    # the main list leaves it to the dress's page; Silk names no item of the library
+    parts.forget(ix)
+    out = parts.part_ids(ix)
+    assert rows(ix, "Gold")[0].id in out and rows(ix, "Silk")[0].id not in out and dress.id not in out
     # removed from view: not listed
-    ix.set_mark([rows(ix, "Gold")[0].id], "hidden", True)
+    gold = rows(ix, "Gold")[0].id
+    ix.set_mark([gold], "hidden", True)
     assert "Gold" not in [stem(ix.get(i)) for i in bases.styles_of(ix, dress)]
+    # the dress is removed: its color is on its own again
+    ix.set_mark([gold], "hidden", False)
+    ix.set_mark([dress.id], "hidden", True)
+    parts.forget(ix)
+    assert gold not in parts.part_ids(ix)
 
 
 def test_an_item_with_colors_only_from_elsewhere_has_a_page(lib):
