@@ -238,6 +238,20 @@ def _until(app, ok, seconds=40):
         assert time.time() < end, "took too long"
 
 
+def test_what_the_list_offers():
+    """Makeup, jewelry, bags and shoes come as clothing too, but have nothing to make longer or tighter."""
+    from types import SimpleNamespace as R
+    from assetloom.ui.tailor import worth_offering
+    ok = lambda path, kind="Wardrobe", **meta: worth_offering(R(primary_path="People/Genesis 9/" + path + ".duf", subtype=kind, meta=meta))
+    for p in ("Clothing/A/Lyndara Outfit/Lyndara Skirt", "Clothing/A/Boots/Boot Socks", "Clothing/A/HTDO Dress with Belt", "Clothing/A/UN-Hoodie Fm",
+              "Clothing/A/ShortTshirt/G9", "Clothing/A/Paula !Set", "Accessories/A/Knee Socks", "Clothing/A/Bra/Push-Up 01 Gothic Blood Red"):
+        assert ok(p), p
+    for p in ("DragiHadzitosic/Basic Porn Makeup/Basic Porn Makeup 01", "Clothing/A/Penny Outfit/Earring R G9", "Clothing/A/Lyndara Dress/Lyndara Crossbody Bag",
+              "Clothing/A/Pure Class Outfit/Pure Class Bangles L", "Clothing/A/Estelle Boots/Estelle G9", "Clothing/A/HL Sneakers/Mule Right"):
+        assert not ok(p), p
+    assert not ok("Accessories/A/Splash 2") and not ok("Clothing/A/Celine", category="Wardrobe/Footwear") and ok("Clothing/A/Celine", category="Wardrobe/Outerwear")
+
+
 def test_the_window(lib, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
     from PySide6.QtWidgets import QApplication

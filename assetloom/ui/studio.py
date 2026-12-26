@@ -24,6 +24,10 @@ class StudioPage(QWidget):
     MINE = "Only my designs", "Designs you saved, to go on with", "You have no saved designs yet."
     LOST = "The design on %s is not saved. Go on without it?"
 
+    def offered(self, row) -> bool:
+        """Belongs in the list before anything is typed."""
+        return True
+
     def can(self, row) -> bool:
         from .designer import can_design
         return can_design(row)
@@ -84,7 +88,7 @@ class StudioPage(QWidget):
             self.fill()
 
     def fill(self) -> None:
-        cur, can = self.win.current, self.can
+        cur, can, offered = self.win.current, self.can, self.offered
         self.this.setVisible(can(cur))
         if can(cur):
             self.this.setText("Use %s" % (cur.name if len(cur.name) < 34 else cur.name[:32] + "\u2026"))
@@ -100,7 +104,7 @@ class StudioPage(QWidget):
                 for k in kinds:
                     for r in index.search(text, types=["daz"], subtype=k, sort="newest", lazy=True):
                         own = os.sep + self.FOLDER + os.sep in r.dir + os.sep
-                        if r.id in seen or not can(r) or own != mine or (r.subtype == "Material Preset" and not own):
+                        if r.id in seen or not can(r) or not (text or mine or offered(r)) or own != mine or (r.subtype == "Material Preset" and not own):
                             continue
                         seen.add(r.id)
                         got.append(r)
