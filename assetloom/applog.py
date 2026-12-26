@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import faulthandler
 import os
+import re
 import sys
 import time
 import traceback
@@ -85,6 +86,71 @@ def running_mark(on: bool) -> bool:
     except OSError:
         pass
     return left
+
+
+def _memory() -> tuple[int, int]:
+    """(memory this app uses, memory left on the computer) in MB; zeros when that can't be read."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes as W
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", W.DWORD), ("faults", W.DWORD)] + [(n, ctypes.c_size_t) for n in (
+                    "peak", "used", "a", "b", "c", "d", "pagefile", "peak_pagefile")]
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", W.DWORD), ("load", W.DWORD)] + [(n, ctypes.c_ulonglong) for n in (
+                    "total", "free", "a", "b", "c", "d", "e")]
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentProcess.restype = W.HANDLE
+            k.K32GetProcessMemoryInfo.argtypes = [W.HANDLE, ctypes.c_void_p, W.DWORD]
+            k.GlobalMemoryStatusEx.argtypes = [ctypes.c_void_p]
+            own, all_ = Counters(cb=ctypes.sizeof(Counters)), Status(length=ctypes.sizeof(Status))
+            k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(own), own.cb)
+            k.GlobalMemoryStatusEx(ctypes.byref(all_))
+            return own.used >> 20, all_.free >> 20
+        page = os.sysconf("SC_PAGE_SIZE")
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * page >> 20, os.sysconf("SC_AVPHYS_PAGES") * page >> 20
+    except Exception:           # only a note for the log
+        return 0, 0
+
+
+def alive() -> None:
+    """Every minute: a sign of life in the mark, so that the next start can tell when and how a run ended."""
+    try:
+        with open(os.path.join(config.HOME, "logs", "running"), "w", encoding="utf-8") as f:
+            f.write("%d %d %d" % ((time.time(),) + _memory()))
+    except OSError:
+        pass
+
+
+def how_it_ended() -> str:
+    """Why the run before this one ended without closing, as far as it can be told; "" when it closed normally.
+    Ask before watch_crashes and running_mark, which begin a new run."""
+    logs = os.path.join(config.HOME, "logs")
+    try:
+        with open(os.path.join(logs, "running"), encoding="utf-8") as f:
+            seen = [int(x) for x in f.read().split()]
+    except (OSError, ValueError):
+        seen = []
+        if not os.path.exists(os.path.join(logs, "running")):
+            return ""
+    try:
+        with open(os.path.join(logs, "crash.log"), encoding="utf-8", errors="replace") as f:
+            last = f.read().rsplit("  start\n", 1)[-1]
+    except OSError:
+        last = ""
+    # 0x8001010d: another program read the window's buttons, and the app went on
+    traces = [x for x in last.splitlines() if re.match(r"(Fatal Python error|Windows fatal exception)", x) and "0x8001010d" not in x]
+    out = "the last run did not close normally: " + (
+        "it crashed (%s), see crash.log" % traces[-1] if traces else
+        "no crash was seen, so it was ended from outside, such as in Task Manager, or the computer went off")
+    if len(seen) == 3:
+        out += "; last sign of life %s, with %d MB in use and %d MB left on the computer" % (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(seen[0])), seen[1], seen[2])
+    return out
 
 
 def install_excepthook() -> None:
