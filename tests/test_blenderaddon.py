@@ -112,6 +112,14 @@ def test_addon_is_brought_up_to_date_while_blender_is_closed(tmp_path, monkeypat
     assert sorted(p.name for p in there.iterdir()) == ["__init__.py", "blender_manifest.toml", "dazpose.py"]
     assert (there / "__init__.py").read_text() == "new" and blenderaddon.installed_version("5.0") == "0.10.16"
     assert blenderaddon.refresh(str(source)) is None                # up to date
+    (source / "dazpose.py").write_bytes(b"newer\n")                  # changed under the same number
+    assert blenderaddon.outdated(str(source)) == ("5.0", "0.10.16") and blenderaddon.refresh(str(source)) == ""
+    (there / "dazpose.py").write_bytes(b"newer\r\n")                 # Windows line ends are no change
+    assert blenderaddon.refresh(str(source)) is None
+    (source / "dazpose.py").write_bytes(b"older\n")
+    (there / "blender_manifest.toml").write_text('version = "0.10.17"\n')
+    assert blenderaddon.refresh(str(source)) is None                # never back to an older one
+    (there / "blender_manifest.toml").write_text('version = "0.10.16"\n')
     for old, answer in (("0.10.21", ""), ("0.10.20", "open")):      # the newer one renews itself in an open Blender
         is_open[0] = True
         (there / "blender_manifest.toml").write_text('version = "%s"\n' % old)
