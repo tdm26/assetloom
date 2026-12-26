@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 import numpy as np
 from PIL import Image
@@ -1016,6 +1017,51 @@ def can_tailor(row) -> bool:
         bases.NOT_LOADERS + bases.VARIATIONS + ("Character", "Figure", "Material Preset", "Hair", "Prop"))
 
 
+_CLOTH = re.compile(
+    r"^(?:(?:tee|t|over|under|sweat|night|mini|micro|maxi|body|cat|jump|swim|track|leather|lounge|polo|crop|tank|sun|play|pant|room|cheong)?"
+    r"(?:shirt|dress|skirt|suit|pant|short|top|coat|jacket|robe|gown|trouser|wear)s?|tees?|tshirts?|sweaters?|jumpers?|hood(?:ie|y|ed)s?|"
+    r"cardigans?|blouses?|jeans?|leggings?|tights|stockings?|pantyhose|socks?|kimonos?|yukata|vests?|gloves?|sleeves?|warmers?|bodices?|"
+    r"corsets?|bustiers?|bras?|bralettes?|bikinis?|pant(?:y|ies)|briefs?|boxers?|thongs?|knickers|lingerie|babydolls?|negligees?|nightie|"
+    r"chemises?|camisoles?|teddy|leotards?|unitards?|rompers?|onesies?|overalls?|dungarees|capris?|joggers?|sweats|parkas?|blazers?|"
+    r"tunics?|ponchos?|capes?|cloaks?|kilts?|sar(?:i|ee|ong)s?|uniforms?|hosen?|chaps|apron|abaya|qipao|hanfu|pull|pullover|turtleneck)$")
+_NO_CLOTH = re.compile(
+    r"^(?:accessor(?:y|ies)|make ?ups?|lipsticks?|eyeliners?|eye ?shadows?|lashes|eyelashes|brows|eyebrows|blush|tattoos?|decals?|cum\w*|"
+    r"jewel\w*|(?:ear|nose|nipple|navel|belly|toe|finger|key)?rings?|earings?|studs?|piercings?|necklaces?|pendants?|chains?|chokers?|"
+    r"collars?|bracelets?|bangles?|anklets?|armlets?|cuffs?|watch(?:es)?|brooch(?:es)?|braces|tiaras?|crowns?|hair ?pins?|hairclips?|clips?|pins?|"
+    r"(?:hand|back|shoulder|fanny|tote)?(?:bag|pack)s?|purses?|clutch|pouch(?:es)?|satchels?|(?:sun)?glasses|goggles|shades|eyepatch|masks?|"
+    r"(?:foot|head)wear|shoes?|(?:over|thigh)?(?:boot|bootie)s?|(?:high)?heels?|sandals?|sneakers?|trainers?|slippers?|clogs?|flats|pumps?|"
+    r"platforms?|loafers?|oxfords|mules|stiletto\w*|flip|flops?|hats?|caps?|beanies?|berets?|helmets?|head(?:band|phone|piece|dress)s?|headset|"
+    r"visors?|veils?|bows?|ribbons?|ties?|necktie|bowtie|belts?|buckles?|harness(?:es)?|straps?|holsters?|garters?|nails?|claws?|wings?|horns?|"
+    r"tails?|ears|halo|swords?|guns?|weapons?|shields?|phones?|cigar\w*|leash|gag|cuffs|handcuffs|vibrator|dildo|plug|contacts?|teeth|fangs?)$")
+_NO_CLOTH_KINDS = re.compile(r"footwear|shoes|boots|jewel|accessor|makeup|make-up|headwear|\bhats?\b|bags?\b|eyewear|glasses|weapon|earring|necklace|bracelet", re.I)
+
+
+def _is_cloth(text: str):
+    """True or False by the last word that says what a thing is ("Boot Socks" are socks), None when no word does."""
+    said = None
+    for w in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).lower()):
+        if w in ("with", "for") and said is not None:           # "Dress with Belt"
+            break
+        said = True if _CLOTH.match(w) else False if _NO_CLOTH.match(w) else said
+    return said
+
+
+def worth_offering(row) -> bool:
+    """Has it sleeves, legs or a hem, going by its name, its category and its folders? Makeup, jewelry, bags and shoes
+    come as clothing too. Only for the list: they are still found by name, and nobody is kept from opening one."""
+    own = _is_cloth(os.path.splitext(os.path.basename(row.primary_path))[0])
+    if own is not None:
+        return own
+    m = row.meta or {}
+    if _NO_CLOTH_KINDS.search("%s %s" % (m.get("category") or "", m.get("smart") or "")):
+        return False
+    for folder in reversed(re.split(r"[\\/]", os.path.dirname(row.primary_path))[-3:]):      # the nearest folder that says something
+        said = _is_cloth(folder)
+        if said is not None:
+            return said
+    return row.subtype != "Accessory"
+
+
 def load(path: str, roots, piece: int = 0):
     """(the garment, [(surfaces, their picture or colour)])"""
     g = tailor.Garment(path, roots, piece)
@@ -1078,6 +1124,9 @@ class TailorPage(StudioPage):
 
     def can(self, row) -> bool:
         return can_tailor(row)
+
+    def offered(self, row) -> bool:
+        return worth_offering(row)
 
     def start(self, row=None) -> None:
         self.win.open_tailor(row)
