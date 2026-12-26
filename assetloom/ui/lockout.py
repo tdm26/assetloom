@@ -127,7 +127,7 @@ def _other_words(win) -> list[str]:
     if not win.index.fuzzy:
         return []
     out = []
-    for w in parse_query(win.search.text()).words:
+    for w in spelling.groups(parse_query(win.search.text()).words):
         more = spelling.other_words(w)
         if more:
             out.append('<span style="color:#999">Also looked for %s &nbsp;<a style="color:#d9822b" href="only:%s">Only '

@@ -271,7 +271,8 @@ def test_it_looks_by_itself_once_a_day(server, tmp_path, monkeypatch):
 
 
 WINDOW = r'''
-import os, sys, time
+import faulthandler, os, sys, time
+faulthandler.dump_traceback_later(60, exit=True)        # it hung once, for no known reason: say where
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 from assetloom import config, missing
@@ -298,4 +299,4 @@ os._exit(0)
 def test_the_window_says_what_it_found(server, tmp_path):
     env = dict(os.environ, ASSETLOOM_HOME=str(tmp_path / "home"), QT_QPA_PLATFORM="offscreen")
     r = subprocess.run([sys.executable, "-c", WINDOW, str(server)], env=env, capture_output=True, text=True, timeout=120)
-    assert "fine" in r.stdout, r.stderr[-1500:]
+    assert "fine" in r.stdout, r.stderr[-6000:]

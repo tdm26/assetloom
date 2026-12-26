@@ -29,18 +29,23 @@ def singular(word: str) -> str:
 
 # Words for the same thing: each finds all of its group
 _SAME = [g.split(",") for g in (
-    "gray,grey", "armor,armour", "jewelry,jewellery", "color,colour", "sofa,couch", "purse,handbag", "trousers,pants",
+    "gray,grey", "armor,armour", "jewelry,jewellery", "color,colour", "sofa,couch,settee", "purse,handbag", "trousers,pants",
     "phone,smartphone,cellphone,cell phone,mobile phone", "glasses,eyeglasses,spectacles", "lashes,eyelashes",
     "hoodie,hoody", "automobile,car", "theater,theatre", "axe,ax", "mustache,moustache",
-    "pajamas,pyjamas", "panties,knickers", "tshirt,t shirt,tee shirt", "pantyhose,tights",
+    "pajamas,pyjamas,pjs", "panties,knickers", "tshirt,t shirt,tee shirt", "pantyhose,tights",
     "seated,sitting", "makeup,make up", "airplane,aeroplane", "motorcycle,motorbike", "refrigerator,fridge",
-    "television,tv", "restroom,toilet")]
+    "television,tv", "restroom,toilet",
+    "christmas,xmas", "sneakers,trainers", "swimsuit,bathing suit,bathsuit", "earrings,ear rings",
+    "ripped jeans,torn jeans,distressed jeans", "stockings,thigh highs", "braids,plaits", "backpack,rucksack",
+    "sweater,jumper,pullover", "sweatpants,joggers,track pants", "nightgown,nightie,nightdress,negligee",
+    "romper,playsuit", "bicycle,bike", "lying,laying", "bra,brassiere")]
 # Kinds of something: "gun" finds pistols, but "pistol" does not find every gun
 _KINDS = {k: v.split(",") for k, v in {
     "gun": "pistol,revolver,rifle,shotgun,handgun", "necklace": "choker,pendant", "swimwear": "swimsuit,bikini",
     "underwear": "panties,bra,thong", "bag": "handbag,backpack,purse", "dress": "gown,sundress,minidress",
     "vehicle": "car,truck,motorcycle,motorbike", "headwear": "hat,cap,helmet", "footwear": "shoes,boots,heels,sandals,sneakers",
-    "pants": "jeans,leggings", "sword": "katana", "plane": "airplane"}.items()}
+    "pants": "jeans,leggings", "sword": "katana", "plane": "airplane",
+    "high heels": "stilettos,pumps", "undies": "panties,underwear,bra", "robot": "android,cyborg", "braids": "braided"}.items()}
 _OTHER: dict[str, list[str]] = {}
 for _g in _SAME:
     for _w in _g:
@@ -50,12 +55,27 @@ for _w, _g in _KINDS.items():
 
 
 def other_words(word: str) -> list[str]:
-    """What else to look for with a typed word: "couch" for "sofa" and "sofas"."""
+    """What else to look for with a typed word or two: "couch" for "sofa" and "sofas", "swimsuit" for "bathing suit"."""
     w = word.lower()
     for k in (w, singular(w), w + "s"):
         if k in _OTHER:
             return _OTHER[k]
     return []
+
+
+def groups(words: list[str]) -> list[str]:
+    """The typed words, with those together that mean something as a pair: ["red", "bathing suit"]."""
+    out, i = [], 0
+    while i < len(words):
+        pair = " ".join(words[i:i + 2]).lower()
+        two = " " in pair and bool(other_words(pair))
+        out.append(" ".join(words[i:i + 2]) if two else words[i])
+        i += 2 if two else 1
+    return out
+
+
+def _others(word: str) -> list[str]:
+    return ['"%s"' % x for w in other_words(word) for x in (w, singular(w) or w + "s")]
 
 
 def _one(word: str) -> str:
@@ -72,8 +92,7 @@ def _one(word: str) -> str:
             alts.append('"%s %s"%s' % (word[:i], word[i:], "*" if len(word) - i > 2 else ""))
             if s and len(tail) - i >= 2:
                 alts.append('"%s %s"' % (tail[:i], tail[i:]))
-    for w in other_words(word):
-        alts += ['"%s"' % x for x in (w, singular(w) or w + "s")]
+    alts += _others(word)
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 
 
@@ -89,11 +108,17 @@ def expand(words: list[str], fuzzy: bool = True) -> str:
     while i < len(toks):
         t = toks[i][0]
         nxt = toks[i + 1] if i + 1 < len(toks) else None
+        also = _others("%s %s" % (t, nxt[0])) if nxt else []
         # "sci-fi" and "sci fi" also find "SciFi". Two long words are not glued together
         # unless a hyphen says they belong together.
+        # Nor in "red bathing suit", where the second word belongs to the third.
+        if nxt and not also and not nxt[1] and i + 2 < len(toks) and other_words("%s %s" % (nxt[0], toks[i + 2][0])):
+            nxt = None
         if nxt and t.isalpha() and nxt[0].isalpha() and len(t) + len(nxt[0]) >= 5 \
                 and (nxt[1] or min(len(t), len(nxt[0])) <= 4):
-            out.append('((%s AND %s) OR "%s%s"*)' % (_one(t), _one(nxt[0]), t, nxt[0]))
+            also.insert(0, '"%s%s"*' % (t, nxt[0]))
+        if also:
+            out.append("((%s AND %s) OR %s)" % (_one(t), _one(nxt[0]), " OR ".join(also)))
             i += 2
             continue
         out.append(_one(t))
