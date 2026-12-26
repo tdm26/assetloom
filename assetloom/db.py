@@ -771,10 +771,20 @@ class Index:
             args += types
         subs = ([subtype] if subtype else []) + q.subtypes
         if subs:
-            where.append("(" + " OR ".join(
-                "a.subtype LIKE ? OR json_extract(a.meta, '$.category') LIKE ?" for _ in subs) + ")")
-            for x in subs:
-                args += ["%" + x + "%"] * 2
+            from . import kinds
+            some = []
+            for x in subs:              # with what other makers filed elsewhere: an animation saved as "properties"
+                if kinds.is_name(x):    # exactly that one: "Prop" is not "Properties Preset"
+                    some.append("a.subtype = ? COLLATE NOCASE")
+                    args.append(x.strip())
+                else:
+                    some.append("a.subtype LIKE ? OR json_extract(a.meta, '$.category') LIKE ?")
+                    args += ["%" + x + "%"] * 2
+                more = kinds.ids_for(self, x)
+                if more:
+                    some.append("a.id IN (SELECT value FROM json_each(?))")
+                    args.append(json.dumps(more))
+            where.append("(" + " OR ".join(some) + ")")
         exts = ([ext] if ext else []) + q.exts
         if exts:
             where.append("(" + " OR ".join("(' ' || a.exts || ' ') LIKE ?" for _ in exts) + ")")
@@ -1158,6 +1168,7 @@ class Index:
         with self.conn:      # these hold all that the two orders need; without them every row is read from the drive
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_newest ON assets(mtime DESC, id)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_bysize ON assets(size DESC, id)")
+        from . import kinds
         keep = self.hide_copies
         try:
             if rest is not False:
@@ -1166,6 +1177,8 @@ class Index:
                 self.hide_copies = hide
                 self.search(lazy=True, hide_copies=hide)
                 types = list(self.counts())
+                if "daz" in types:
+                    kinds.all_ids(self)
                 for t in types:
                     self.subtypes(t)
                     self.category_details(t)
@@ -1190,8 +1203,14 @@ class Index:
                 for r in self.conn.execute("SELECT type, COUNT(*) FROM assets GROUP BY type")}
 
     def subtypes(self, type_: str) -> list[tuple[str, int]]:
-        return self._less_hidden(self._cached("subtypes|%s" % type_, lambda: self._subtypes(type_)), "subtype",
-                                 "AND type=?", (type_,))
+        own = self._less_hidden(self._cached("subtypes|%s" % type_, lambda: self._subtypes(type_)), "subtype",
+                                "AND type=?", (type_,))
+        if type_ != "daz":
+            return own
+        from . import kinds
+        more = kinds.counts(self)           # items of another category that belong here too
+        n = dict(own)
+        return sorted((k, n.get(k, 0) + more.get(k, 0)) for k in {*n, *more})
 
     def _subtypes(self, type_: str) -> list[tuple[str, int]]:
         cp = self._copies("subtype", "AND type=?", (type_,))

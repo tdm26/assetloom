@@ -1,0 +1,109 @@
+"""Says when a filter keeps out what a search would find: "12 more in other categories - Show them". Without it, a filter
+that is still set, or an item its maker filed elsewhere, looks as if the library does not have it."""
+from __future__ import annotations
+
+import html
+
+from PySide6.QtCore import QThreadPool
+
+from .. import applog, config
+from ..db import Index
+
+# (combo box of the window, what the search calls it, what to say)
+FILTERS = (("cat_combo", ("subtype", "types"), "in other categories"), ("type_combo", ("types",), "of other types"),
+           ("fit_combo", ("figure",), "for other figures"), ("ext_combo", ("ext",), "with another extension"),
+           ("tile_combo", ("tileable",), "without the tiling filter"), ("app_combo", ("works_with",), "for other programs"),
+           ("adult_combo", ("adult",), "that are not adult content"),
+           ("missing_combo", ("missing",), "without the filter for missing files"))
+ALWAYS = ("cat_combo", "type_combo")        # said next to results too; the others only when nothing was found
+
+
+def _set(win) -> list:
+    out = []
+    for combo, args, say in FILTERS:
+        v = getattr(win, combo).currentData()
+        # adult content that is switched off stays unmentioned
+        if v is not None and not (combo == "adult_combo" and v != "only"):
+            out.append((combo, args, say))
+    return out
+
+
+def look(win, query: str, args: dict, q, found: int) -> None:
+    """Count in the background what the filters keep out of this search. ``args``: what Index.search was asked."""
+    win._kept_out = []
+    old = getattr(win, "_lockout_task", None)
+    if old is not None:
+        old.stop = True
+    on = [f for f in _set(win) if not found or f[0] in ALWAYS]
+    if not on or q.picked or not (q.words or q.phrases or q.either):
+        return
+    from .tools import _Task
+    hide, fuzzy = win.index.hide_copies, win.index.fuzzy
+
+    def work(task):
+        index = Index(config.DB_PATH)
+        index.hide_copies, index.fuzzy = hide, fuzzy
+        try:
+            out = []
+            for combo, names, say in on:
+                if task.stop:
+                    return []
+                free = {**args, **{n: [] if n == "types" else None for n in names}}
+                n = len(index.search(text=query, **free)) - found
+                if n > 0:
+                    out.append((combo, say, n))
+            if not out and not found and len(on) > 1 and not task.stop:
+                free = {**args, **{n: [] if n == "types" else None for _c, names, _s in on for n in names}}
+                n = len(index.search(text=query, **free))
+                if n:
+                    out.append(("all", "without these filters", n))
+            return out
+        finally:
+            index.conn.close()
+
+    def done(res):
+        if task.stop:
+            return
+        if isinstance(res, Exception):
+            applog.log("filters: %r" % res)
+            return
+        win._kept_out = res
+        if res:
+            win._update_crumbs(bool(win.search.text().strip()))
+            win._update_empty(True)
+    task = win._lockout_task = _Task(work)
+    task.sig.done.connect(done)
+    QThreadPool.globalInstance().start(task)
+
+
+def _links(win) -> list[str]:
+    return ['{:,} {} &nbsp;<a style="color:#d9822b" href="free:{}">Show {}</a>'.format(
+        n, html.escape(say), combo, "it" if n == 1 else "them") for combo, say, n in getattr(win, "_kept_out", [])]
+
+
+def note(win) -> str:
+    """Behind the number of items found."""
+    got = _links(win) if win.model.rowCount() else []
+    return "".join(' &nbsp; <span style="color:#e0b050">+ %s</span>' % x for x in got)
+
+
+def empty(win) -> str:
+    """In the middle of an empty list."""
+    got = _links(win)
+    return "" if not got else "But there %s:<br>%s<br><br>" % ("is" if win._kept_out[0][2] == 1 else "are", "<br>".join(got))
+
+
+def clicked(win, href: str) -> bool:
+    if not href.startswith("free:"):
+        return False
+    which = href[5:]
+    boxes = [getattr(win, combo) for combo, _a, _s in _set(win) if which in (combo, "all")]
+    for i, box in enumerate(boxes):
+        to = max(0, box.findData("blur" if box is win.adult_combo else None))
+        if i < len(boxes) - 1:                      # one new list is enough
+            box.blockSignals(True)
+            box.setCurrentIndex(to)
+            box.blockSignals(False)
+        else:
+            box.setCurrentIndex(to)
+    return True

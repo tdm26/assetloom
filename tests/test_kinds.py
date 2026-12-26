@@ -1,0 +1,113 @@
+"""An item is found under every category it belongs to, not only the one its maker wrote in the file; and a filter that
+keeps results out says so."""
+import json
+import os
+import time
+
+import pytest
+
+from assetloom import kinds
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+FILES = {   # where it is, what its maker saved it as
+    "People/Genesis 8 Female/Animations/Maker/Injured Walk.duf": "preset_pose",
+    "People/Genesis 8 Female/Animations/Maker/Lazy Dog.duf": "preset_properties",
+    "People/Genesis 8 Female/Poses/Maker/Standing.duf": "preset_pose",
+    "People/Genesis 8 Female/Poses/Maker/Bent Knee Fix.duf": "preset_properties",
+    "People/Genesis 8 Female/Expressions/Maker/Smile.duf": "preset_pose",
+    "People/Genesis 8 Female/Clothing/Maker/Gala/Gala Dress.duf": "wearable",
+    "People/Genesis 8 Female/Accessories/Maker/Gala Necklace.duf": "wearable",
+    "People/Genesis 8 Female/Hair/Maker/Bob/Bob Hair.duf": "wearable",
+    "People/Genesis 8 Female/Hair/Maker/Bob/Materials/Bob Hair Red.duf": "preset_material",
+    "People/Genesis 8 Female/Anatomy/Maker/Shapes/Wide.duf": "preset_morph",
+    "Environments/Maker/Kitchen/Props/Stool.duf": "scene_subset",
+    "Environments/Maker/Kitchen/Whole Kitchen.duf": "scene_subset",
+}
+
+
+@pytest.fixture
+def lib(tmp_path):
+    root = tmp_path / "Library"
+    (root / "data").mkdir(parents=True)
+    for f, kind in FILES.items():
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        (root / f).write_text(json.dumps({"asset_info": {"type": kind}, "scene": {}}))
+    return str(root)
+
+
+def _names(rows):
+    return sorted(r.name for r in rows)
+
+
+def test_a_filter_finds_what_was_filed_elsewhere(lib, tmp_path):
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(lib), scan_root(lib))
+    find = lambda kind: _names(ix.search(subtype=kind))     # noqa: E731
+    assert find("Animation") == ["Injured Walk", "Lazy Dog"] == _names(ix.search("cat:animation"))
+    assert "Bent Knee Fix" in find("Pose") and "Smile" not in find("Pose") and find("Expression") == ["Smile"]
+    assert "Gala Necklace" in find("Accessory") and "Gala Dress" not in find("Accessory")
+    assert "Wide" in find("Shape Preset") and "Wide" in find("Morph")
+    assert "Bob Hair Red" not in find("Hair")               # a color for hair is no hair
+    assert find("Environment") == ["Whole Kitchen"] and "Stool" in find("Prop")
+    assert _names(ix.search("walk", subtype="Animation")) == ["Injured Walk"]
+    # the numbers in the list of categories say the same
+    n = dict(ix.subtypes("daz"))
+    assert n["Animation"] == 2 and {k: len(ix.search(subtype=k)) for k in n} == n
+    ix.set_mark([r.id for r in ix.search("lazy")], "hidden", True)
+    assert dict(ix.subtypes("daz"))["Animation"] == 1 == len(ix.search(subtype="Animation"))
+
+
+def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom import config
+    from assetloom.ui import main_window as M
+    config.ensure_dirs()
+    monkeypatch.setattr(M.MainWindow, "first_run", lambda s: None, raising=False)
+    w = M.MainWindow()
+
+    def until(f):
+        end = time.time() + 30
+        while not f():
+            assert time.time() < end, "timed out"
+            app.processEvents()
+            time.sleep(.01)
+    try:
+        w.index.replace_library_assets(w.index.add_library(lib), scan_root(lib))
+        w.reload_sidebar()
+        box = w.cat_combo
+        assert "saved slider settings" in box.itemText(box.findData("Properties Preset"))
+        box.setCurrentIndex(box.findData("Animation"))
+        w.search.setText("gala")
+        w._refresh()
+        assert w.model.rowCount() == 0
+        until(lambda: getattr(w, "_kept_out", None))
+        assert "2 in other categories" in w.empty_label.text()
+        w._empty_link("free:cat_combo")
+        w._refresh()
+        assert box.currentData() is None and w.model.rowCount() == 2 and not w._kept_out
+        # next to results
+        box.setCurrentIndex(box.findData("Hair"))
+        w.search.setText("bob")
+        w._refresh()
+        until(lambda: w._kept_out)
+        assert w.model.rowCount() == 1 and "+ 1 in other categories" in w.crumbs.text()
+        # adult content that was switched off is not mentioned
+        box.setCurrentIndex(0)
+        w.adult_combo.setCurrentIndex(w.adult_combo.findData("hide"))
+        assert w._kept_out is not None
+        from assetloom.ui import lockout
+        assert lockout._set(w) == []
+    finally:
+        w.adult_combo.setCurrentIndex(0)
+        w.close()
+
+
+def test_the_words_for_a_category():
+    assert kinds.also("Pose", "/People/Genesis 9/Animations/X") == {"Animation"}
+    assert kinds.also("Pose", "/People/Genesis 9/Clothing/Secret Agent Shape/High Heels") == set()   # a product's name
+    assert kinds.also("Prop", "/Things", "Tree", "Environments/Nature") == {"Environment"}
+    assert kinds.also("Material Preset", "/People/Genesis 9/Hair/Bob/Iray") == set()
+    assert kinds.also("Properties Preset", "/People/Genesis 9/Extras", "Slow Walk Animation") == {"Animation"}
