@@ -75,13 +75,15 @@ def tidy(folder: str) -> str:
 
 
 @functools.lru_cache(maxsize=16384)
-def owner(folders: tuple[str, ...], makers: frozenset = frozenset()) -> str:
+def owner(folders: tuple[str, ...], makers: frozenset = frozenset(), common: frozenset = frozenset()) -> str:
     """The product or item that a folder belongs to, from the folder names (top first), or "". ``makers``: names
-    (lower case) that are not products but the people who made them."""
+    (lower case) that are not products but the people who made them; ``common``: see common_folders."""
     part, loose = "", ""                     # stops at a maker, or at a folder the user made to sort products
     for f in reversed(folders):
         if _ORGANIZER.search(f) or f.lower() in makers and not _says_nothing(f):
             break
+        if f.lower() in common:
+            continue
         if not _says_nothing(f) or _described_part(f):
             whole = tidy(f)
             if set(part.lower().split()) <= set(whole.lower().split()) and not re.search(r"\d", part):
@@ -93,6 +95,37 @@ def owner(folders: tuple[str, ...], makers: frozenset = frozenset()) -> str:
     return loose                             # nothing better: "G8M T-Shirt"
 
 
+def common_folders(folders, makers: frozenset = frozenset(), least: int = 5) -> frozenset:
+    """Folder names (lower case) that many products use, so they say nothing about whose folder it is: "Render
+    Lighting" is in every character of one maker. ``folders``: every folder of a library, as tuples of names."""
+    common: frozenset = frozenset()
+    for _again in range(2):             # "Dye Colors/Step2 Tip Colors": once "Dye Colors" is known, the folder in it
+        seen: dict[str, set] = {}
+        done = set()
+        for path in folders:
+            above = ""
+            for i, f in enumerate(path):
+                low = f.lower()
+                if low in makers or _ORGANIZER.search(f) or _says_nothing(f):
+                    continue
+                if above and path[:i + 1] not in done:
+                    done.add(path[:i + 1])
+                    seen.setdefault(low, set()).add(above)
+                if low not in common:
+                    above = low
+        common = frozenset(f for f, products in seen.items() if len(products) >= least)
+    return common
+
+
+def common_names(items, least: int = 4) -> frozenset:
+    """Names (lower case) that items of many products have: "OutfitFull", "Mouth". ``items``: (name, product) pairs."""
+    seen: dict[str, set] = {}
+    for name, product in items:
+        if product:
+            seen.setdefault(name.lower(), set()).add(product.lower())
+    return frozenset(n for n, products in seen.items() if len(products) >= least)
+
+
 def names_a_figure(name: str) -> bool:
     """"Genesis 9", "Victoria 8", "Genesis 8.1 Female": the figure itself needs nothing in front."""
     words = [w.lower() for w in _WORD.findall(name.replace("_", " "))]
@@ -101,14 +134,20 @@ def names_a_figure(name: str) -> bool:
 
 
 def full_name(name: str, folders, fits: str = "", product: str = "", makers: frozenset = frozenset(),
-              preset: bool = True) -> str:
+              preset: bool = True, common: frozenset = frozenset(), known: frozenset = frozenset()) -> str:
     """``name``, with what it belongs to in front when it says nothing by itself. ``fits``: the item it
-    was made for; ``product``: from DAZ's own product data; ``preset``: a colour, pose... rather than the item itself."""
-    if not _says_nothing(name):
+    was made for; ``product``: from DAZ's own product data; ``preset``: a colour, pose... rather than the item itself.
+    ``common``: folders, and ``known``: names, that many products have."""
+    if not _says_nothing(name) and name.lower() not in known:
         return name
+    if not _says_nothing(name):         # "Mouth" of many products: the folder tells best which one
+        own = owner(tuple(folders), makers, common)
+        if product and own[:1].isdigit() and product.lower() not in own.lower():
+            own = product + " " + own       # "Blow 60/02 Transition"
+        fits, product = own or product or fits, ""
     own = next((x for x in (fits if not _says_nothing(fits) else "",
-                            owner(tuple(folders), makers), product,
-                            owner(tuple(folders)) if preset and makers else "") if x), "")
+                            owner(tuple(folders), makers, common), product,
+                            owner(tuple(folders), common=common) if preset and makers else "") if x), "")
     if not own:
         return name
     # "Cool Top" + "Top 03" is "Cool Top 03"

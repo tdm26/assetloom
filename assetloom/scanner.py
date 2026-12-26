@@ -193,7 +193,7 @@ _DOC_DIR = re.compile(r"(?i)/(docs?|documentation|manuals?|help|html|api|sdk|[^/
 _CLIP_WORDS = re.compile(r"(?i)[\s_\-.]*(preview|promo|turntable|animation|anim|clip|video|demo)\d*$")
 # Raised when a new version reads a library differently (new pictures, names, groups):
 # the app then rescans once by itself after the update.
-SCAN_REV = 13
+SCAN_REV = 14
 
 _DUP_RE = re.compile(r"\s*\(\d+\)\s*$")
 
@@ -583,19 +583,22 @@ def _name_after_owner(out: list, root: str) -> None:
                 known[top] = frozenset()
         return known[top]
 
+    items = [a for a in out if a.type in ("daz", "poser")]
+    for a in items:
+        if a.dir not in below:
+            top = tops[a.dir] = dazmeta.daz_root_of(a.primary, root)
+            below[a.dir] = [x for x in a.dir[len(top):].replace("\\", "/").split("/") if x]
+    people = {d: makers(top) | makers(root) for d, top in tops.items()}
+    everyone = frozenset().union(*set(people.values()))
+    common = naming.common_folders({tuple(x) for x in below.values()}, everyone)
+    known = naming.common_names((a.name, naming.owner(tuple(below[a.dir]), people[a.dir], common)) for a in items)
     taken = {(a.dir, a.name.lower()) for a in out}
-    for a in out:
-        if a.type not in ("daz", "poser"):
-            continue
+    for a in items:
         if naming.names_a_figure(a.name) and not re.search(r"Preset|Image|Pose|Shader", a.subtype or ""):
             continue
-        parts = below.get(a.dir)
-        if parts is None:
-            top = tops[a.dir] = dazmeta.daz_root_of(a.primary, root)
-            parts = below[a.dir] = [x for x in a.dir[len(top):].replace("\\", "/").split("/") if x]
-        name = naming.full_name(a.name, parts, a.meta.get("fits_name") or "",
+        name = naming.full_name(a.name, below[a.dir], a.meta.get("fits_name") or "",
                                 "" if a.meta.get("product_guess") else a.meta.get("product") or "",
-                                makers(tops[a.dir]) | makers(root), bool(re.search(r"Preset|Image|Pose|Shader", a.subtype or "")))
+                                people[a.dir], bool(re.search(r"Preset|Image|Pose|Shader", a.subtype or "")), common, known)
         if name.lower() != a.name.lower():
             if (a.dir, name.lower()) in taken:   # "Night Shorts" is there too, next to "Shorts"
                 name += " " + a.name
