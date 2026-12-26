@@ -757,6 +757,11 @@ class Index:
         sets = []           # for conditions that are a plain list of ids: what makes it. With only such conditions
         #                     the lists are laid over each other, which is much faster than looking up each item
         words = spelling.expand(q.words, self.fuzzy)
+        typed = self._typed_kinds(q.words)
+        if typed:
+            where.append("a.id IN (%s)" % typed[0])
+            args += typed[1]
+            words = ""
         terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         for group in q.either:                  # "bikini or swimsuit"
             some = [t for t in ('"%s"' % w.replace('"', "") if " " in w else spelling.expand([w], self.fuzzy)
@@ -998,6 +1003,26 @@ class Index:
                 ids = run()
             return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
+
+    def _typed_kinds(self, words: list[str]) -> tuple[str, list] | None:
+        """For typed words that name a category: "red clothes" finds what has both words, and all clothing that is red.
+        Makers rarely write the category in a name or folder the way people type it."""
+        from . import kinds
+        named = [i for i, w in enumerate(words) if kinds.of_word(w)][:2]
+        if not named:
+            return None
+        by_words = "SELECT id FROM assets_fts WHERE assets_fts MATCH ?"
+        sql, args = [by_words], [spelling.expand(words, self.fuzzy)]
+        for some in [[i] for i in named] + ([named] if len(named) == 2 else []):
+            rest = spelling.expand([w for i, w in enumerate(words) if i not in some], self.fuzzy)
+            both = [by_words] if rest else []
+            args += [rest] if rest else []
+            for i in some:
+                both.append("SELECT id FROM (SELECT id FROM assets WHERE subtype = ? UNION ALL SELECT value FROM json_each(?))")
+                kind = kinds.of_word(words[i])
+                args += [kind, json.dumps(kinds.ids_for(self, kind))]
+            sql.append("SELECT id FROM (%s)" % " INTERSECT ".join(both))
+        return " UNION ALL ".join(sql), args
 
     def _ids_where(self, column: str, values: list) -> set[str]:
         """Read from an index alone (speed_up)."""
