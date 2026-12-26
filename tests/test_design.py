@@ -594,3 +594,166 @@ def test_the_window_moves_resizes_turns_and_erases(win, lib, monkeypatch):
     assert not d.work.layers and not d.work.cleans
     d._kept = True
     d.close()
+
+
+# ------------------------------------------------------------------ the Design Studio
+def test_a_copy_goes_to_the_other_side(lib):
+    w = _work(lib)
+    at, facing = w.spot("front middle")
+    back = w.around(at, 180)
+    assert facing[2] > .9 and back[1][2] < -.9
+    assert back[0][1] == pytest.approx(at[1], abs=.5) and back[0][2] < 0 < at[2]
+    assert w.spot("left side")[1][0] > .9 and w.spot("right side")[1][0] < -.9
+    to = w.slide(at, facing, 5, -4)
+    assert to[0][0] == pytest.approx(at[0] + 5, abs=.6) and to[0][1] == pytest.approx(at[1] - 4, abs=.6)
+    assert w.spot("left sleeve") is None                       # a tube has none
+
+
+def test_designs_already_printed_can_be_kept(lib):
+    w = _work(lib)
+    _add(w, "Star")
+    _add(w, "Flame", "front lower")
+    s = w.sheets[0]
+    base = w.base_picture(s, 256)
+    all_of_it = np.asarray(w.picture_with(s, 256, base)[0])
+    both, w.layers = w.layers, w.layers[:1]
+    first = w.picture_with(s, 256, base)[0]
+    w.layers = both[1:]
+    assert np.array_equal(np.asarray(w.picture_with(s, 256, base, first)[0]), all_of_it)
+
+
+@pytest.fixture
+def studio(win, lib):
+    from assetloom.ui import designer
+    app, w = win
+    d = designer.open_designer(w, next(r for r in w.index.search() if r.name.startswith("Loom Shirt")))
+    _until(app, lambda: d.work and not d.busy)
+    assert w.stack.currentIndex() == 3 and w.studio.dlg is d and not d.isWindow()
+    yield app, w, d
+    if w.studio.dlg is not None:
+        w.studio.close_design()
+
+
+def _drag(app, view, *places):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    p = [QPoint(*(round(float(v)) for v in q)) for q in places]
+    QTest.mousePress(view, Qt.LeftButton, pos=p[0])
+    for q in p[1:]:
+        QTest.mouseMove(view, q)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=p[-1])
+    app.processEvents()
+
+
+def test_a_drawing_is_on_the_shirt_and_can_be_gone_on_with(studio, lib):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+    app, w, d = studio
+    b = d.board
+
+    def on(x, y):
+        q = b._on(QPointF(x, y))
+        return q.x(), q.y()
+    d.draw_new()
+    app.processEvents()
+    assert not d.work.layers
+    _drag(app, b, on(200, 700), on(500, 760), on(800, 700))
+    assert len(d.work.layers) == 1 and [o["k"] for o in b.objects] == ["stroke"]
+    la = d.work.layers[0]
+    wide = la.width
+    d._tool("shape")
+    _drag(app, b, on(350, 200), on(650, 500))
+    assert d.work.layers == [la] and la.width == pytest.approx(wide, rel=.02)       # higher now, but not wider
+    assert b.tool == "select" and b.chosen()["shape"] == "Star"
+    x = b.chosen()["x"]
+    _drag(app, b, on(500, 380), on(600, 380))
+    assert b.chosen()["x"] == pytest.approx(x + 100, abs=8)
+    c = b._handles()[0][2]
+    w0 = b.chosen()["w"]
+    _drag(app, b, (c.x(), c.y()), (c.x() + 20, c.y() + 20))
+    assert b.chosen()["w"] > w0 + 5
+    d._tool("erase")
+    before = np.asarray(la.art)[..., 3].astype(int).sum()
+    _drag(app, b, on(300, 700), on(700, 760))
+    assert np.asarray(la.art)[..., 3].astype(int).sum() < before
+    QTest.keyClick(b, Qt.Key_Z, Qt.ControlModifier)
+    assert [o["k"] for o in b.objects] == ["stroke", "shape"]
+    at = la.at                                                 # moved on the shirt: it stays there when it is drawn on
+    la.at, la.facing = d.work.slide(la.at, la.facing, 0, 6)
+    d._tool("brush")
+    _drag(app, b, on(500, 720), on(520, 720))
+    assert la.at[1] - at[1] == pytest.approx(6, abs=1.0)
+    again = design.reopen(design.save(d.work, "Drawn"), [lib])
+    assert again.layers[0].source["drawing"] == json.loads(json.dumps(la.source["drawing"]))
+    b.clear()
+    assert not d.work.layers
+
+
+def test_every_view_shows_and_moves_the_designs(studio):
+    app, w, d = studio
+    d.add_art(design_art.example("Star"), {"example": "Star"})
+    d.copy_layer((180,))
+    d.copy_layer((None,))
+    assert len(d.work.layers) == 3
+    assert [designer_side(la) for la in d.work.layers] == ["front", "back", "back"]
+    d.set_mode("2d")
+    app.processEvents()
+    v = d.flats[0]
+    v.look_from("Front")
+    d.layer_list.setCurrentRow(0)
+    la = d.work.layers[0]
+    assert v.handles() is not None
+    q = v.on_screen(la.corners())
+    k = np.linalg.norm(q[1] - q[0]) / la.width
+    mid = v.on_screen([la.at])[0]
+    at = la.at
+    _drag(app, v, mid, mid + [30, 0])
+    assert la.at[0] - at[0] == pytest.approx(30 / k, rel=.15)              # flat: a cm is as long everywhere
+    mid = v.on_screen([la.at])[0]
+    _drag(app, v, mid, [v.middle_line() + 3, mid[1]])
+    assert abs(la.at[0]) < .05                                            # it holds on to the middle
+    v.look_from("Back")
+    assert v.handles() is None
+    d.set_mode("all")
+    app.processEvents()
+    assert [f.side for f in d.flats] == ["Front", "Back", "Left", "Right"] and len(d._views()) == 4
+    d.copy_layer((90, 180, -90))
+    assert len(d.work.layers) == 6
+    d._drop_layer()
+    d._step()
+    d.undo()
+    assert len(d.work.layers) == 6
+    d.redo()
+    assert len(d.work.layers) == 5
+    for mode in ("both", "draw", "text", "3d"):
+        d.set_mode(mode)
+        app.processEvents()
+        assert d.mode == mode
+    d._show_before()
+    assert len(d._before) == len(d.work.sheets)
+
+
+def designer_side(la):
+    from assetloom.ui import designer
+    return designer._side_of(la.facing)
+
+
+def test_the_tab_lists_clothing_and_guards_what_is_not_saved(win, lib, monkeypatch):
+    from assetloom.ui import studio as page
+    app, w = win
+    w.show_page(3)
+    _until(app, lambda: w.studio.list.count())
+    mine = [i for i, r in enumerate(w.studio._rows) if r.primary_path.startswith(lib)]      # one index for all tests
+    assert len(mine) == 1 and {r.name for r in w.studio._rows} == {"Loom Shirt"}
+    w.studio._open(w.studio.list.item(mine[0]))
+    d = w.studio.dlg
+    _until(app, lambda: d.work and not d.busy)
+    d.add_art(design_art.example("Star"), {"example": "Star"})
+    assert w.busy_with() == "a design that is not saved yet"
+    asked = []
+    monkeypatch.setattr(page.QMessageBox, "question", lambda *a: asked.append(a) or page.QMessageBox.No)
+    w.open_designer(w.studio._rows[0])
+    assert asked and w.studio.dlg is d                          # it is kept
+    assert not w.close()
+    w.studio.close_design()
+    assert w.studio.dlg is None and w.studio.stack.currentIndex() == 0 and not w.busy_with()

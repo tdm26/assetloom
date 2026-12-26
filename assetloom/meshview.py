@@ -188,8 +188,8 @@ def cloth_mask(mesh: Mesh, tris, w: int, h: int, pad: float = 0.0) -> np.ndarray
 
 
 # ------------------------------------------------------------------ rays
-def hit(mesh: Mesh, origin, direction, both_sides=False):
-    """(where a ray first meets the item, the triangle, weights of its corners) or None."""
+def hit(mesh: Mesh, origin, direction, both_sides=False, inside=False):
+    """(where a ray first meets the item, the triangle, weights of its corners) or None. ``inside``: it comes from the inside."""
     o, d = np.asarray(origin, float), np.asarray(direction, float)
     p0, p1, p2 = (mesh.pos[mesh.tri[:, k]] for k in range(3))
     e1, e2 = p1 - p0, p2 - p0
@@ -202,7 +202,9 @@ def hit(mesh: Mesh, origin, direction, both_sides=False):
         v = (r @ d) / det
         t = (e2 * r).sum(1) / det
         ok = (np.abs(det) > 1e-12) & (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (t > 1e-6)
-    if not both_sides:
+    if inside:
+        ok &= mesh.face @ d > .05
+    elif not both_sides:
         ok &= mesh.face @ d < 0
     if not ok.any():
         return None
