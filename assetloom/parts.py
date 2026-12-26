@@ -63,6 +63,18 @@ def part_ids(index) -> set[str]:
     return index._cached(_KEY, lambda: _work_out(index))
 
 
+def before(index):
+    """What was worked out last, by an older version or before something changed; None when there is nothing. Good
+    enough to show until part_ids is ready: the list would hold everything for the first half minute after an update."""
+    import pickle
+    try:
+        r = index.conn.execute("SELECT value FROM count_cache WHERE key LIKE ? ORDER BY key DESC LIMIT 1",
+                               ("parts%%|%d" % bool(index.hide_copies),)).fetchone()
+        return pickle.loads(r[0]) if r else None
+    except Exception:           # nothing readable: the list waits, as without it
+        return None
+
+
 def known(index):
     """The same when it is worked out already, else None (it takes seconds on a big library)."""
     return index._known(_KEY)

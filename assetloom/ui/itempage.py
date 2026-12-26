@@ -36,7 +36,7 @@ def arrange(win, rows, q, f, subtype):
     out = parts.known(win.index)
     if out is None:                         # takes a moment on a big library: the list is there meanwhile
         _work_out(win)
-        out = getattr(win, "_parts_last", None)     # while a scan runs: as it was before
+        out = getattr(win, "_parts_last", None) or parts.before(win.index)      # as it was, until that is done
         if out is None:
             return rows, 0
     win._parts_last = out
@@ -45,7 +45,7 @@ def arrange(win, rows, q, f, subtype):
     return (LazyRows(win.index, main), len(ids) - len(main)) if main else (rows, 0)
 
 
-def _work_out(win) -> None:
+def _work_out(win, tries: int = 3) -> None:
     from .tools import _Task
     # a scan has them ready when it ends; asking before that would only slow it down
     if getattr(getattr(win, "_parts_task", None), "running", False) or (win.scan_worker and win.scan_worker.isRunning()):
@@ -65,6 +65,8 @@ def _work_out(win) -> None:
             applog.log("main items: %r" % res)
         elif parts.known(win.index) is not None:
             viewstate.refresh_in_place(win)
+        elif tries:                 # the library changed meanwhile
+            _work_out(win, tries - 1)
     win._parts_task = _Task(work)
     win._parts_task.sig.done.connect(done)
     QThreadPool.globalInstance().start(win._parts_task)

@@ -68,3 +68,14 @@ def test_a_room_has_its_cameras_and_a_character_its_render_settings(lib):
     assert cam.id in parts.of_item(ix, den) and own.id in parts.of_item(ix, nova)
     out = parts.part_ids(ix)
     assert own.id in out and cam.id not in out and plain.id not in out      # cameras stay in the list too
+
+
+def test_until_it_is_worked_out_the_list_is_as_before(lib):
+    ix, _res, _root = lib
+    assert parts.before(ix) is None
+    old = parts.part_ids(ix)
+    assert old
+    with ix.conn:                       # an older version's key, and the library changed since
+        ix.conn.execute("UPDATE count_cache SET key = replace(key, ?, 'parts1'), stamp = 'old' WHERE key LIKE 'parts%'", (parts._KEY,))
+    ix._count_mem.clear()
+    assert parts.known(ix) is None and parts.before(ix) == old
