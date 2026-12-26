@@ -1,0 +1,130 @@
+"""The other categories an item belongs to. Its own category is what the maker wrote in the file, and makers differ: an
+animation is saved as a pose or as "properties", a shape as a morph, a necklace as clothing. The folder it is in, its place
+in DAZ's Smart Content and its name often say what people look for it as, so it is found under those categories too."""
+from __future__ import annotations
+
+import functools
+import os
+import re
+
+BIG = 20000                 # a library with more items than this takes seconds
+_KEY = "also1"              # another number when the rules below change
+
+_MOTION = {"Pose", "Expression", "Animation", "Properties Preset", "Shape Preset", "Morph", "Preset"}
+_SHAPE = {"Shape Preset", "Morph", "Properties Preset", "Preset"}
+_LOOK = {"Material Preset", "Shader Preset", "Layered Image", "Properties Preset", "Visibility Preset", "Preset"}
+_THING = {"Wardrobe", "Accessory", "Prop", "Hair", "Anatomy", "Environment", "Scene", "Scene Subset", "DAZ Asset"}
+_WHOLE = {"Scene", "Scene Subset", "Environment", "DAZ Asset"}
+_SET_UP = {"Light", "Camera", "Render Settings", "Environment", "Scene", "Scene Subset", "Properties Preset", "Preset"}
+
+# (category, the words for it in a folder's name, which items can be meant by it, its folder in Smart Content).
+# A material in a "Hair" folder is no hair, so not every item can be everything.
+RULES = tuple((kind, re.compile(r"(?<![a-z])(?:%s)(?![a-z])" % words, re.I), who, smart) for kind, words, who, smart in (
+    ("Animation", r"animations?|aniblocks?", _MOTION, "animations"),
+    ("Pose", r"poses?", _MOTION - {"Expression"}, "poses"),
+    ("Expression", r"expressions?", _MOTION, "expressions"),
+    ("Shape Preset", r"shapes?|shaping", _SHAPE, "shaping"),
+    ("Morph", r"morphs?", _SHAPE, ""),
+    ("Material Preset", r"materials?|mats?", _LOOK, "materials"),
+    ("Shader Preset", r"shaders?", _LOOK, "shaders"),
+    ("Hair", r"hairs?|hairstyles?", _THING, "hair"),
+    ("Wardrobe", r"clothing|clothes|wardrobe|outfits?|shoes|footwear", _THING - _WHOLE, "wardrobe"),
+    ("Accessory", r"accessory|accessories|jewell?ery", _THING, "accessories"),
+    ("Anatomy", r"anatomy", _THING, "anatomy"),
+    ("Prop", r"props", _THING, "props"),
+    ("Environment", r"environments?", _WHOLE, "environments"),
+    ("Scene", r"scenes?", _WHOLE, "scenes"),
+    ("Character", r"characters?", {"Figure", "Scene", "Scene Subset", "DAZ Asset"}, "figures"),
+    ("Light", r"lights?|lighting", _SET_UP, "lights"),
+    ("Camera", r"cameras?", _SET_UP, "cameras"),
+    ("Render Settings", r"render(?: settings?| presets?)?", _SET_UP, "render-settings"),
+))
+# what DAZ's own words mean, where they do not say it themselves
+HINTS = {"Properties Preset": "saved slider settings of an item", "Material Preset": "colors and materials of an item",
+         "Shader Preset": "a material for any object", "Layered Image": "make-up, tattoos and other layers on a texture",
+         "Shape Preset": "another shape for a figure or item", "Morph": "changes the shape of a figure or item",
+         "Visibility Preset": "shows or hides parts of an item", "Scene Subset": "several objects that load together",
+         "dForce": "settings for cloth simulation", "Simulation": "settings for cloth simulation",
+         "Wardrobe": "clothing and shoes", "Anatomy": "body parts and what goes on them", "Support": "help files of a product"}
+_NAMES = frozenset(k.lower() for k in {*(r[0] for r in RULES), *HINTS, "Figure", "Script", "Preset"})
+_IN_NAME = ("Animation",)               # clear enough to count in the item's own name: "Walk Animation"
+
+
+@functools.lru_cache(maxsize=65536)
+def _of_folder(subtype: str, folder: str) -> frozenset:
+    out = {kind for kind, words, who, _s in RULES if kind != subtype and subtype in who and words.search(folder)}
+    if "Prop" in out:                   # "Environments/Elegant Kitchen/Props/Stool" is no environment
+        out.discard("Environment")
+    return frozenset(out)
+
+
+def also(subtype: str, folder: str, name: str = "", smart: str = "") -> frozenset:
+    """The categories an item belongs to besides its own. ``folder``: where it is inside its library."""
+    out = _of_folder(subtype or "", folder)
+    top = (smart or "").split("/")[0].strip().lower()
+    more = {kind for kind, words, who, place in RULES if kind != subtype and (
+        (subtype in who or kind == "Environment" and subtype == "Prop") and place and place == top
+        or kind in _IN_NAME and subtype in who and words.search(name or ""))}
+    return out | more if more else out
+
+
+def _work_out(index) -> dict[str, list[str]]:
+    roots = {r[0]: len(r[1].rstrip("\\/")) for r in index.conn.execute("SELECT id, path FROM libraries")}
+    out: dict[str, list[str]] = {}
+    for aid, lib, sub, folder, name, smart in index.conn.execute(
+            "SELECT id, library_id, subtype, dir, name, json_extract(meta, '$.smart') FROM assets WHERE type = 'daz'"
+            + (" AND id NOT IN (SELECT asset_id FROM asset_copies)" if index.hide_copies else "")):
+        for kind in also(sub, folder[roots.get(lib, 0):], name, smart):
+            out.setdefault(kind, []).append(aid)
+    return out
+
+
+def all_ids(index) -> dict[str, list[str]]:
+    """{category: ids of the items that belong to it besides their own category}, kept until a scan changes something."""
+    return index._cached(_KEY, lambda: _work_out(index))
+
+
+def is_name(kind: str) -> bool:
+    """Is this the whole name of a category, not a part of one or a place below one ("Wardrobe/Shirts")?"""
+    return kind.strip().lower() in _NAMES
+
+
+def _ready(index) -> dict[str, list[str]]:
+    """A big library is worked out in the background; until then it is as it was before the last change."""
+    got = index._known(_KEY)
+    if got is None:
+        got = getattr(index, "_kinds_last", {}) if sum(index.counts().values()) > BIG else all_ids(index)
+    index._kinds_last = got
+    return got
+
+
+def missing(index) -> bool:
+    """Is there something to work out in the background?"""
+    return index._known(_KEY) is None and sum(index.counts().values()) > BIG
+
+
+def counts(index) -> dict[str, int]:
+    """{category: how many items of other categories belong to it}, without those the user hid."""
+    got = _ready(index)
+    off = index.marked_ids("hidden")
+    return {k: n for k, ids in got.items() if (n := sum(i not in off for i in ids) if off else len(ids))}
+
+
+def ids_for(index, kind: str) -> list[str]:
+    """Items of other categories that a filter for this one finds too."""
+    got = _ready(index)
+    kind = kind.strip().lower()
+    out: dict = {}
+    for k, ids in got.items():
+        if kind == k.lower() or kind and kind not in _NAMES and kind in k.lower():
+            out.update(dict.fromkeys(ids))
+    return list(out)
+
+
+def of_row(index, row) -> list[str]:
+    """The other categories one item is found under."""
+    if row.type != "daz":
+        return []
+    lib = index.conn.execute("SELECT path FROM libraries WHERE id = ?", (row.library_id,)).fetchone()
+    root = len(lib[0].rstrip("\\/")) if lib else 0
+    return sorted(also(row.subtype, (row.dir or "")[root:], row.name, (row.meta or {}).get("smart") or ""))

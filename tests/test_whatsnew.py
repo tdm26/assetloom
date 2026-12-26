@@ -43,10 +43,10 @@ assert w.news_label.isVisibleTo(w) and "New: " in w.news_label.text(), w.news_la
 shown = []
 M.NewsDialog.show = lambda self: shown.append(self.text.toPlainText())
 w.show_news()
-assert every[0] in shown[0] and every[1] in shown[0] and every[2] not in shown[0].split(), shown[0][:300]
+assert every[0] in shown[0] and every[1] in shown[0] and every[2] not in shown[0].splitlines(), shown[0][:300]
 assert not w.news_label.isVisibleTo(w) and config.load()["news_seen"] == __version__
 w.show_news()                           # from the menu, with nothing new: the last few versions
-assert every[4] in shown[1].split() and every[5] not in shown[1].split()
+assert every[4] in shown[1].splitlines() and every[5] not in shown[1].splitlines()
 print("fine", flush=True)
 os._exit(0)
 '''

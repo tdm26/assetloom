@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, looks, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -37,7 +37,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted
-from . import formulacheck, itempage, look, transfer, viewstate
+from . import formulacheck, itempage, lockout, look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -2384,6 +2384,7 @@ class MainWindow(QMainWindow):
         self.fit_combo.currentIndexChanged.connect(self.refresh)
         self.cat_combo = QComboBox()
         self.cat_combo.setToolTip("DAZ category: wardrobe, hair, poses, characters, props...")
+        self.cat_combo.setMaximumWidth(230)         # its list is wider: it explains DAZ's names
         self.cat_combo.currentIndexChanged.connect(self.refresh)
         self.reset_btn = QToolButton(text="Reset filters")
         self.reset_btn.setAutoRaise(True)
@@ -4151,6 +4152,7 @@ class MainWindow(QMainWindow):
                 for sub, n in self.index.subtypes(t):
                     si = QTreeWidgetItem(it, ["%s  (%s)" % (sub, _n(n))])
                     si.setData(0, Qt.UserRole, ("sub", (t, sub)))
+                    si.setToolTip(0, kinds.HINTS.get(sub, ""))
                     for cat, cn in details.get(sub, []):   # Smart-Content style second level
                         leaf = cat.split("/", 1)[1] if "/" in cat else cat
                         ci = QTreeWidgetItem(si, ["%s  (%s)" % (leaf, _n(cn))])
@@ -4259,10 +4261,13 @@ class MainWindow(QMainWindow):
         self.cat_combo.clear()
         self.cat_combo.addItem("DAZ category: Any", None)
         for sub, n in self.index.subtypes("daz"):
-            self.cat_combo.addItem("%s  (%s)" % (sub, _n(n)), sub)
+            hint = kinds.HINTS.get(sub, "")
+            self.cat_combo.addItem("%s  (%s)%s" % (sub, _n(n), "  \u00b7 " + hint if hint else ""), sub)
+        self.cat_combo.view().setMinimumWidth(self.cat_combo.view().sizeHintForColumn(0) + 30)
         self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findData(cur)))
         self.cat_combo.setVisible(self.cat_combo.count() > 1)
         self.cat_combo.blockSignals(False)
+        lockout.prepare(self)
 
     def _section(self, title):
         it = QTreeWidgetItem(self.tree, [title])
@@ -4546,14 +4551,17 @@ class MainWindow(QMainWindow):
         if self.cat_combo.currentData():
             subtype = self.cat_combo.currentData()
             types = ["daz"]
-        find = lambda words: self.index.search(       # noqa: E731
-            text=words, types=types, subtype=subtype, figure=self.fit_combo.currentData(),
+        asked = dict(
+            types=types, subtype=subtype, figure=self.fit_combo.currentData(),
             ext=self.ext_combo.currentData(), library_id=f["library_id"],
             favorites=f["favorites"], sort=self.sort_combo.currentData() or "name",
             collection_id=f["collection_id"], dir_prefix=f["dir_prefix"], picture_fix=f["picture_fix"],
             tileable=self.tile_combo.currentData(), works_with=self.app_combo.currentData(), adult=self.adult_combo.currentData(), missing=self.missing_combo.currentData(),
             lazy=True, hide_copies=bool(self.settings.get("hide_copies", True)))
-        rows, self._parts_out = itempage.arrange(self, find(query), q, f, subtype)
+        find = lambda words: self.index.search(text=words, **asked)       # noqa: E731
+        rows = find(query)
+        found = len(rows)
+        rows, self._parts_out = itempage.arrange(self, rows, q, f, subtype)
         step = lambda name: self._steps.append((name, time.perf_counter()))     # noqa: E731
         step("search")
         self._corrected = ""
@@ -4562,7 +4570,8 @@ class MainWindow(QMainWindow):
             if fixed:
                 again = find(fixed)
                 if again:
-                    rows, self._corrected = again, fixed
+                    rows, self._corrected, found = again, fixed, len(again)
+        lockout.look(self, self._corrected or query, asked, q, found)
         if self.group_combo.currentData() == "products" and not itempage.shown(self):
             ids = getattr(rows, "ids", None)
             rows = products_of_everything(self.index, ids) if getattr(rows, "everything", False) else \
@@ -4651,9 +4660,11 @@ class MainWindow(QMainWindow):
             parts.append("<span style='color:#e0b050'>Nothing is spelled that way. Showing "
                          "<b>%s</b></span>" % _h.escape(self._corrected))
         self.crumbs.setText(" &nbsp;/&nbsp; ".join(parts) +
-                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()) + itempage.note(self))
+                            ' &nbsp; <span style="color:#777">%s items</span>' % _n(self.model.rowCount()) + lockout.note(self) + itempage.note(self))
 
     def _crumb_clicked(self, href: str):
+        if lockout.clicked(self, href):
+            return
         if href == "everything":
             self.group_combo.setCurrentIndex(self.group_combo.findData("all"))
             return
@@ -4967,6 +4978,10 @@ class MainWindow(QMainWindow):
         noun = {"material": "Texture"}.get(r.type, TYPE_NOUN.get(r.type, r.type))
         cat = (r.meta or {}).get("category") or r.subtype
         bits = [noun + ((" / " + cat.replace("/", " / ")) if cat and r.type != "image" else "")]
+        too = kinds.of_row(self.index, r)
+        if too:
+            bits.append("also " + ", ".join(too))
+        self.d_sub.setToolTip("%s: %s" % (r.subtype, kinds.HINTS[r.subtype]) if r.type == "daz" and r.subtype in kinds.HINTS else "")
         if r.resolution:
             bits.append(r.resolution)
         bits.append("%d File%s" % (len(r.files), "" if len(r.files) == 1 else "s"))
@@ -6403,14 +6418,16 @@ class MainWindow(QMainWindow):
         elif not searching and viewstate.showing_added(self) and self.scan_worker and self.scan_worker.isRunning():
             txt = "AssetLoom is reading the new files. They show up here in a moment."
         else:
-            txt = "Nothing matches %s.<br><br>%s" % (
-                "this search" if searching else "these filters",
+            txt = "Nothing matches %s.<br><br>%s%s" % (
+                "this search" if searching else "these filters", lockout.empty(self),
                 link % ("reset", "Clear search and filters"))
         self.empty_label.setText(txt)
         self.empty_label.resize(self.view.viewport().size())
         self.empty_label.show()
 
     def _empty_link(self, href):
+        if lockout.clicked(self, href):
+            return
         if href == "add":
             self.add_library()
         elif href == "daz":
