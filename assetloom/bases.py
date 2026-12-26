@@ -616,9 +616,10 @@ class Finder:
         return "unknown", [], "", near[:30]
 
     def other_side(self, row, need: Need, bases) -> tuple[bool, list]:
-        """A color for "Earrings" was saved from the left one, and is for the right one too. (load both, [the item for
+        """A color for "Earrings" was saved from the left one, and is for the right one too; so is a shape. (load both, [the item for
         the other side]). Nothing for a preset that says its side, or when only one side was selected with it."""
-        if len(bases) != 1 or need.type not in MATERIAL_TYPES or not need.surfaces:
+        moves = need.type in ("preset_shape", "preset_properties") and need.morphs     # need.dirs: see _has_sliders
+        if len(bases) != 1 or not (moves or need.type in MATERIAL_TYPES and need.surfaces):
             return False, []
         one = bases[0]
         name, side = _sideless(_file_name(one))
@@ -626,8 +627,10 @@ class Finder:
             return False, []
         mine = need.surfaces & {s for i in self.items(one) for s in i["surfaces"]}
         for c in self._loaders("a.library_id = ? AND a.dir = ?", (one.library_id, one.dir)):
-            if c.id == one.id or not mine or _sideless(_file_name(c)) != (name, "r" if side == "l" else "l") \
-                    or mine - {s for i in self.items(c) for s in i["surfaces"]}:
+            if c.id == one.id or _sideless(_file_name(c)) != (name, "r" if side == "l" else "l"):
+                continue
+            if not any(i["dir"] in need.dirs for i in self.items(c)) if moves else \
+                    not mine or mine - {s for i in self.items(c) for s in i["surfaces"]}:
                 continue
             if one.id in self.selected:
                 return (True, [c]) if c.id in self.selected else (False, [])
@@ -703,7 +706,7 @@ class Finder:
                 like[d] = len(words & there) / max(len(words), 1)
             dirs = {d for d in dirs if like[d] == max(like.values())}
             found = [x for x in found if x[3] in dirs]
-        if len({scanner.plain_name(d.rsplit("/", 1)[-1]) for d in dirs}) != 1:
+        if len({scanner.plain_name(_sideless(d.rsplit("/", 1)[-1])[0]) for d in dirs}) != 1:    # both earrings have them
             return set(), []
         rank = self._rank(row, False)
         return dirs, sorted({x[2].id: x[2] for x in found}.values(), key=lambda c: (c.id not in self.selected, len(
