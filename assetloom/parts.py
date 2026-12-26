@@ -13,13 +13,37 @@ POSES = ("Pose", "Expression", "Animation")
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
-_KEY = "parts3"             # another number when the rules below change
+_KEY = "parts4"             # another number when the rules below change
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
           ("Shape Preset", "Shapes"), ("Morph", "Morphs"), ("Properties Preset", "Properties"), ("Pose", "Poses"),
           ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
           ("Visibility Preset", "Visibility"))
+
+
+# Makers put a character loose in "Characters" and its parts in a folder named after it: "Characters/V3D Agnes 8.1.duf"
+# and "Characters/Vicey3D/V3D Agnes/Materials/...".
+_PERSON = ("Character", "Figure", "Scene Subset")
+_CHARACTERS = re.compile(r"(?i)(^|[\\/])characters([\\/]|$)")
+_NO_NAME = re.compile(r"(?i)\b(?:for|genesis|female|male|g?\d+[fm]?|hd|character)\b")
+
+
+def _name(text: str) -> str:
+    """"V3D Agnes 8.1" and "V3D Agnes" are the same one; "" when little of a name is left."""
+    words = _NO_NAME.sub(" ", re.sub(r"[_\W]+", " ", text))
+    key = " ".join(words.lower().split())
+    return key if len(key.replace(" ", "")) >= 4 else ""
+
+
+def _named_folders(d: str, most: int = 3):
+    """(folder, name of a folder at most ``most`` levels below it that ``d`` is or lies in), nearest first."""
+    cut = [m.start() for m in re.finditer(r"[\\/]", d)] + [len(d)]
+    for i in range(len(cut) - 1, 0, -1):
+        key = _name(d[cut[i - 1] + 1:cut[i]])
+        if key:
+            for j in range(i - 1, max(-1, i - 1 - most), -1):
+                yield d[:cut[j]], key
 
 
 def is_main(row) -> bool:
@@ -49,10 +73,11 @@ def forget(index, saved: bool = True) -> None:
 def _work_out(index) -> set[str]:
     rows = index.conn.execute(
         "SELECT id, library_id, dir, subtype, json_extract(meta, '$.product'), json_extract(meta, '$.fits_name'), "
-        "json_extract(meta, '$.fits_item'), json_extract(meta, '$.item_id') FROM assets WHERE type = 'daz'").fetchall()
+        "json_extract(meta, '$.fits_item'), json_extract(meta, '$.item_id'), "
+        "CASE WHEN subtype IN ('Character', 'Figure', 'Scene Subset') THEN primary_path END FROM assets WHERE type = 'daz'").fetchall()
     copies = {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
-    products, dirs, worn, items = set(), set(), set(), set()
-    for aid, lib, d, sub, product, _name, _fits, item in rows:
+    products, dirs, worn, items, people = set(), set(), set(), set(), set()
+    for aid, lib, d, sub, product, _made_for, _fits, item, path in rows:
         if sub in bases.NOT_LOADERS or sub in STYLES or sub in POSES or aid in copies:
             continue
         if product:
@@ -60,6 +85,8 @@ def _work_out(index) -> set[str]:
         if item:
             items.add(item)
         d = d.rstrip("\\/")
+        if path and _CHARACTERS.search(d):
+            people.add((lib, d, _name(_stem(path))))
         if os.path.basename(d.replace("\\", "/")).lower() not in bases._SHELVES:
             dirs.add((lib, d))
             if sub in _WORN:
@@ -74,16 +101,38 @@ def _work_out(index) -> set[str]:
             below[key] = (lib, d) in which or bool(up) and inside(lib, up, which, name)
         return below[key]
 
+    of_people: dict = {}
+
+    def of_a_character(lib, d):
+        if (lib, d) not in of_people:
+            of_people[lib, d] = bool(_CHARACTERS.search(d)) and any((lib,) + x in people for x in _named_folders(d))
+        return of_people[lib, d]
+
     out = addons.with_item(index)           # colors sold separately: their item's page has them
-    for aid, lib, d, sub, product, name, fits, _item in rows:
+    for aid, lib, d, sub, product, name, fits, _item, _path in rows:
         d = d.rstrip("\\/")
         if sub in STYLES:
-            if _MADE_HERE.search(d) or (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all"):
+            if _MADE_HERE.search(d) or (product and (lib, product) in products) or fits in items and fits or inside(lib, d, dirs, "all") \
+                    or of_a_character(lib, d):
                 out.add(aid)
         elif sub in POSES:
             if (fits and fits in items and not str(name or "").startswith(_PEOPLE)) or inside(lib, d, worn, "worn"):
                 out.add(aid)
     return out
+
+
+def _stem(path: str) -> str:
+    return re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0]
+
+
+def _own_folders(index, row) -> list[str]:
+    """The folders named after a character that lies loose beside them."""
+    d, key = row.dir.rstrip("\\/"), _name(_stem(row.primary_path))
+    if row.subtype not in _PERSON or not key or not _CHARACTERS.search(d):
+        return []
+    found = index.conn.execute("SELECT DISTINCT dir FROM assets WHERE library_id = ? AND ((dir > ? AND dir < ?) OR (dir > ? AND dir < ?))",
+                               (row.library_id, d + "\\", d + "]", d + "/", d + "0"))
+    return [r[0] for r in found if (d, key) in _named_folders(r[0].rstrip("\\/"))]
 
 
 def of_item(index, row, stop=lambda: False) -> list[str]:
@@ -107,6 +156,15 @@ def of_item(index, row, stop=lambda: False) -> list[str]:
             "AND +a.type = 'daz' AND +a.subtype IN (%s) AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
             "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 3000" % ",".join("?" * len(kinds)),
             [product, row.library_id] + kinds)))
+    own = _own_folders(index, row)
+    if own:
+        import json
+        kinds = STYLES + POSES
+        out.update(dict.fromkeys(r[0] for r in index.conn.execute(
+            "SELECT id FROM assets WHERE library_id = ? AND dir IN (SELECT value FROM json_each(?)) AND +type = 'daz' "
+            "AND +subtype IN (%s) AND id NOT IN (SELECT asset_id FROM asset_copies) "
+            "AND id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 3000" % ",".join("?" * len(kinds)),
+            [row.library_id, json.dumps(own)] + list(kinds))))
     out.pop(row.id, None)
     return list(out)
 
