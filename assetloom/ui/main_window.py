@@ -3517,6 +3517,7 @@ class MainWindow(QMainWindow):
         self.settings["missing_auto"] = bool(on)
         config.save(self.settings)
         self._miss_auto_idle = self._loads_done = False
+        self._todo_task = None           # what a look from before finds does not count
         w = getattr(self, "missing_worker", None)
         if on:
             self._auto_missing_tick()
@@ -3524,20 +3525,8 @@ class MainWindow(QMainWindow):
             w.stop()
             self.miss_status.setText("")
 
-    def _loads_tick(self) -> bool:
-        """Read the contents of loadable DAZ items in the background. True while that is busy."""
-        w = getattr(self, "loads_worker", None)
-        scanning = bool(self.scan_worker and self.scan_worker.isRunning())
-        if w is not None and w.isRunning():
-            if scanning:
-                w.stop()
-            return True
-        if scanning or self._loads_done:
-            return False
-        todo = bases.unread(self.index)
-        if not todo or len(todo) == getattr(self, "_loads_before", -1):
-            self._loads_done = True      # until the next scan
-            return False
+    def _read_loads(self, todo):
+        """Read the contents of loadable DAZ items in the background."""
         self._loads_before = len(todo)
         self.loads_worker = w = LoadsWorker(todo)
         w.batch.connect(lambda got: bases.store_loads(self.index, got))
@@ -3546,7 +3535,6 @@ class MainWindow(QMainWindow):
         w.finished.connect(self._loads_finished)
         applog.log("base items: reading %d loadable DAZ items" % len(todo))
         w.start()
-        return True
 
     def _loads_finished(self):
         applog.log("base items: pass finished, %d still unread" % len(bases.unread(self.index)))
@@ -3558,17 +3546,49 @@ class MainWindow(QMainWindow):
         """The whole library is checked for missing files in the background, a bit at a time:
         after start, after each scan, and whenever new or changed items turn up. What is
         done is saved as it goes, so closing the app loses nothing."""
-        if self._loads_tick() or not self.settings.get("missing_auto", True):
+        if self._checking_or_scanning():
             return
-        w = getattr(self, "missing_worker", None)
+        loads, check = not self._loads_done, bool(self.settings.get("missing_auto", True)) and not self._miss_auto_idle
+        if not (loads or check) or self._todo_task:
+            return
+
+        def work(task):         # looking what is left takes seconds on a big library when the drive is busy
+            index = Index(config.DB_PATH)
+            try:
+                return bases.unread(index) if loads else [], missing.unchecked(index) if check else None
+            finally:
+                index.conn.close()
+        from .tools import _Task
+        self._todo_task = task = _Task(work)
+        task.sig.done.connect(lambda res: self._auto_missing_go(res) if self._todo_task is task else None)
+        QThreadPool.globalInstance().start(task)
+
+    def _checking_or_scanning(self) -> bool:
+        """Is a background check or a scan busy? A scan goes first: what else runs is stopped and picked up again."""
         scanning = bool(self.scan_worker and self.scan_worker.isRunning())
-        if w is not None and w.isRunning():
-            if scanning and getattr(w, "gentle", False):
-                w.stop()                 # the scan goes first; picked up again afterwards
+        busy = scanning
+        for name in ("loads_worker", "missing_worker"):
+            w = getattr(self, name, None)
+            if w is not None and w.isRunning():
+                busy = True
+                if scanning and (name == "loads_worker" or getattr(w, "gentle", False)):
+                    w.stop()
+        return busy
+
+    def _auto_missing_go(self, res):
+        self._todo_task = None
+        if isinstance(res, Exception):
+            applog.log("missing files: looking what is left: %r" % res)
             return
-        if scanning or self._miss_auto_idle:
+        if self._checking_or_scanning():        # it started meanwhile; the timer comes back to this
             return
-        todo = missing.unchecked(self.index)
+        unread, todo = res
+        if unread and len(unread) != getattr(self, "_loads_before", -1):
+            self._read_loads(unread)
+            return
+        self._loads_done = True                 # until the next scan
+        if todo is None or not self.settings.get("missing_auto", True):
+            return
         if not todo:
             self._miss_auto_idle = True  # until the next scan
             self._missing_status_done()
@@ -3955,6 +3975,7 @@ class MainWindow(QMainWindow):
                                     "See them with the filter Files: Missing files.")
         self.statusBar().addPermanentWidget(self.miss_status)
         self._miss_auto_idle = self._loads_done = False
+        self._todo_task = None           # what a look from before finds does not count
         self._miss_auto_timer = QTimer(self)
         self._miss_auto_timer.setInterval(90000)
         self._miss_auto_timer.timeout.connect(self._auto_missing_tick)
@@ -5815,6 +5836,7 @@ class MainWindow(QMainWindow):
         self._note_new([p for w in self._scan_workers for p in w.new_items])
         self._recheck_flagged()
         self._miss_auto_idle = self._loads_done = False
+        self._todo_task = None           # what a look from before finds does not count
         QTimer.singleShot(20000, self._auto_missing_tick)
         QTimer.singleShot(60000, self.read_scenes)
         formulacheck.later(self, 30)
