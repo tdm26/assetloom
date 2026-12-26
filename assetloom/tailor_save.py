@@ -102,9 +102,10 @@ def _carry(obj, maps: _Maps, inside=False) -> None:
         for v in obj:
             _carry(v, maps, inside)
     elif isinstance(obj, dict):
-        if obj.get("vertex_count") == maps.n:
-            obj["vertex_count"] = len(maps.c.pos)
-            inside = True
+        for k in ("vertex_count", "blend_vertex_count"):
+            if obj.get(k) == maps.n:
+                obj[k] = len(maps.c.pos)
+                inside = True
         for k, v in obj.items():
             if inside and _is_map(v):
                 v["values"] = maps.values(v["values"])

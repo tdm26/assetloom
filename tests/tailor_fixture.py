@@ -251,7 +251,7 @@ def figure(root):
         "node_library": _nodes("Genesis9", SUIT), "modifier_library": [_skin(w, SUIT, "Genesis9", "g9", n)]})
 
 
-def make(root, which=("shirt", "shorts", "skirt")):
+def make(root, which=("shirt", "shorts", "hotpants", "skirt")):
     """{name: the item's file}"""
     root = str(root)
     figure(root)
@@ -268,6 +268,9 @@ def make(root, which=("shirt", "shorts", "skirt")):
     few = [n for n in BONES if not n.endswith(("shin", "foot"))]
     if "shorts" in which:
         out["shorts"] = item(root, "Loom Shorts", PANTS, 1.2, lambda m: (m[:, 1] < 106) & (m[:, 1] > 64), None, few, planes=flat(64, 106))
+    if "hotpants" in which:                                             # hardly any leg, and lace at the edge
+        out["hotpants"] = item(root, "Loom Hotpants", PANTS, 1.2, lambda m: (m[:, 1] < 106) & (m[:, 1] > 74),
+                               lambda m: m[:, 1] < 76, few, planes=flat(74, 106))
     if "skirt" in which:
         out["skirt"] = _skirt(root, few, flat(60, 107))
     return out

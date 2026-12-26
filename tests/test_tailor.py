@@ -78,6 +78,25 @@ def test_longer_and_shorter(clothes, item, length):
         assert abs(f[on].max() - v) < 1.0
 
 
+def test_very_short_shorts_get_long_legs(clothes):
+    """There is hardly any leg to copy: the legs are new, of plain cloth, and the lace goes to their ends."""
+    g = clothes["hotpants"]
+    assert {e.key for e in g.ends} == {"leg l", "leg r", "waist"}
+    b = tailor.build(g, Shape(length={"leg l": _mark(g, "leg l", "Ankle"), "leg r": _mark(g, "leg r", "Ankle")}))
+    c = b.cloth
+    assert c.pos[:, 1].min() < 20 and g.figure.above(c.pos)[2].min() > .05
+    y = c.middle()[:, 1]
+    assert (c.mat[(y < 72) & (y > 25)] == 0).all() and (c.mat[y < 20] == 1).any() and not (c.mat[y > 60] == 1).any()
+    assert c.uv[c.face >= 0].min() >= 0 and c.uv[c.face >= 0].max() <= 1
+    for y0 in (60, 40, 25):                                             # no holes: cloth all around, at every height
+        for side in (-1, 1):
+            k = (np.abs(c.pos[:, 1] - y0) < 2) & (c.pos[:, 0] * side > 0)
+            p = c.pos[k] - c.pos[k].mean(0)
+            a = np.sort(np.arctan2(p[:, 2], p[:, 0]))
+            assert np.diff(np.append(a, a[0] + 2 * np.pi)).max() < .5
+    assert b.joints.count("l_shin") == 1
+
+
 def test_the_cuff_moves_along(clothes):
     g = clothes["shirt"]
     to = {"sleeve l": 27.0}
@@ -230,7 +249,7 @@ def test_the_window(lib, monkeypatch):
     w.index.replace_library_assets(w.index.add_library(root), scan_root(root))
     w.refresh()
     w.show_page(4)
-    _until(app, lambda: w.tailor.list.count() == 3)
+    _until(app, lambda: w.tailor.list.count() == 4)
     row = next(r for r in w.index.search() if r.name == "Loom Shirt")
     assert M.can_tailor(row)
     w.open_tailor(row)

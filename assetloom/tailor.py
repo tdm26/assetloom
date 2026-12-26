@@ -1319,10 +1319,10 @@ def _new_cloth(b: Built, e: End, f, on, more: float) -> bool:
     c = b.cloth
     s, a, r = e.line.find(c.pos)
     loops = []
-    hem = e.key == "hem"                                               # a cropped one runs through under the arms
-    for q in chains(c, np.ones(len(c.face), bool) if hem else _faces_on(c, on), np.ones(len(on), bool) if hem else on):
+    hem = e.key == "hem"
+    for q in chains(c, np.ones(len(c.face), bool), np.ones(len(on), bool)):
         p = c.pos[q[0]]
-        if q[3] and np.linalg.norm(np.diff(p, axis=0), axis=1).sum() > 12 and np.percentile(f[q[0]], 20) > e.length - 4 and \
+        if q[3] and (hem or on[q[0]].mean() > .8) and np.linalg.norm(np.diff(p, axis=0), axis=1).sum() > 12 and np.percentile(f[q[0]], 20) > e.length - 4 and \
                 np.ptp(np.unwrap(a[q[0]])) > 4:
             loops.append(q)
     if not loops:
@@ -1339,6 +1339,7 @@ def _new_cloth(b: Built, e: End, f, on, more: float) -> bool:
     weave = _Weave(b, e, _faces_on(c, near) & (c.mean_of(f) < e.length - trim) & (c.mean_of(f) > e.length - (12 if hem else 60)))
     if not weave.ok:
         return False
+    mine |= np.isin(c.face, ring).any(1)                                # the crotch can hang on both legs
     tip = np.flatnonzero(mine & (c.mean_of(f) > e.length - 4) & (c.part == 0))
     old = tip[:0] if hem else tip[c.mat[tip] != weave.mat]
     if e.band != 2.5:
