@@ -38,7 +38,7 @@ def win(tmp_path, monkeypatch):
     w.asked, w.root = asked, root
     lib = w.index.add_library(str(root))
 
-    def wait(done=lambda: not w.scan_worker or not w.scan_worker.isRunning(), secs=20):
+    def wait(done=lambda: w.rescan_btn.isEnabled(), secs=20):       # on again when the window has the scan's result
         end = time.time() + secs
         while time.time() < end:
             app.processEvents()
