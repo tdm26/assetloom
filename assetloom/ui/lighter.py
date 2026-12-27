@@ -97,18 +97,23 @@ def before_send(win, rows) -> list | None:
 
 def colors_to_fit(win, groups, resolver) -> bool:
     """Colors that go on a lighter copy get smaller pictures as well, or they would bring back what the copy saved.
-    False when the user cancelled."""
+    When an item has lighter copies, one of them can be in the scene, which only DAZ Studio sees: its colors get smaller
+    pictures too, and the script there takes the right ones. False when the user cancelled."""
     from .tools import _Task
     todo = []
     for g, vs in groups:
         sizes = [lighter.size_of(b.primary_path) for b in g.bases]
+        colors = [v for v in vs if v.need.type in bases.MATERIAL_TYPES]
         if sizes and all(sizes):
-            todo += [(v, max(sizes)) for v in vs if v.need.type in bases.MATERIAL_TYPES]
+            todo += [(v, max(sizes), False) for v in colors]
+        elif colors and not g.chosen:                # chosen: the item itself is added
+            there = {s for b in g.bases for _i, s, _n in lighter.copies_of(win.index, b.primary_path)}
+            todo += [(v, n, True) for n, s in lighter.SIZES.items() if s in there for v in colors]
     if not todo:
         return True
     roots = win.daz_library_roots()
     wait = QProgressDialog("Making the pictures of the color as small as those of the lighter copy..." if len(todo) == 1 else
-                           "Making the pictures of %d colors as small as those of the lighter copy..." % len(todo),
+                           "Making the pictures of %d colors as small as those of the lighter copy..." % len({id(v) for v, _s, _m in todo}),
                            "Cancel", 0, len(todo) * 100, win)
     wait.setWindowTitle(APP_NAME)
     wait.setWindowModality(Qt.WindowModal)
@@ -118,15 +123,16 @@ def colors_to_fit(win, groups, resolver) -> bool:
 
     def work(task):
         files, failed = [], []
-        for n, (v, size) in enumerate(todo):
+        for n, (v, size, maybe) in enumerate(todo):
             if task.stop:
                 break
             try:
-                files.append((v, lighter.for_copy(v.row.primary_path, size, roots, resolver, lambda i, t: task.sig.progress.emit(
+                files.append((v, maybe and lighter.SIZES[size], lighter.for_copy(v.row.primary_path, size, roots, resolver, lambda i, t: task.sig.progress.emit(
                     n * 100 + 100 * i // max(1, t), 0), lambda: task.stop)))
             except Exception as e:                   # it still goes, with its own pictures
                 if not task.stop:
-                    failed.append((v.row.primary_path, str(e)))
+                    if not maybe:
+                        failed.append((v.row.primary_path, str(e)))
                     applog.log("color for a lighter copy: %s: %r" % (v.row.primary_path, e))
             task.sig.progress.emit((n + 1) * 100, 0)
         return files, failed
@@ -149,8 +155,12 @@ def colors_to_fit(win, groups, resolver) -> bool:
         applog.log("colors for a lighter copy: %r" % got[0])
         return True
     files, failed = got[0]
-    for v, path in files:
-        v.file = "" if path == v.row.primary_path else path
+    for v, size, path in files:
+        if path != v.row.primary_path:
+            if size:
+                v.light[size] = path
+            else:
+                v.file = path
     if failed:
         QMessageBox.information(win, APP_NAME, "%s with full-size pictures, because smaller ones could not be made:\n\n%s" % (
             "This color is sent" if len(failed) == 1 else "These colors are sent", _why(failed)))
@@ -194,8 +204,8 @@ class LighterDialog(_Window):
         lay.addLayout(self.views)
         self.group.idToggled.connect(lambda _i, on: on and self._show_near())
         self.note = QLabel(("The copies are saved beside the originals, their pictures in \"%s\" of your library." if many else
-                           "The copy is saved beside the original, its pictures in \"%s\" of your library. For a "
-                           "smaller color too, open the copy's own page and choose the color there.") % lighter.FOLDER, wordWrap=True)
+                           "The copy is saved beside the original, its pictures in \"%s\" of your library. A color "
+                           "that you put on it later gets smaller pictures too.") % lighter.FOLDER, wordWrap=True)
         self.note.setStyleSheet("color:#999")
         lay.addWidget(self.note)
         lay.addStretch(1)

@@ -357,6 +357,7 @@ class Variation:
     root: bool = False                             # saved from the whole figure: select that
     joined: bool = False                           # changes a body part through the person that wears it
     file: str = ""                                 # sent in its place: the same color with smaller pictures
+    light: dict = field(default_factory=dict)      # "2K" -> that color, for when a lighter copy is in the scene
 
 
 @dataclass
@@ -1208,7 +1209,8 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
         "any": bool(g.sides or g.other or g.part),
         "looks": [[{"asset": asset(v), "nodes": v.nodes[:40], "root": v.root,
                     "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
-                     or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]
+                     or v.need.type == "preset_properties" and not v.need.surfaces,
+                     **({"light": v.light} if v.light else {})} for v in look]
                   for look in looks],
     }
 

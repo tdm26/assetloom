@@ -161,6 +161,9 @@ def test_a_color_for_the_copy(tmp_path):
     g.variations[0].file = new
     job = bases.job_set(g, g.variations)
     assert job["looks"][0][0]["asset"]["primary"] == new and job["bases"][0]["primary"] == copy
+    assert "light" not in job["looks"][0][0]
+    g.variations[0].light = {"1K": new}
+    assert bases.job_set(g, g.variations)["looks"][0][0]["light"] == {"1K": new}
 
 
 CODE = r'''
@@ -246,14 +249,19 @@ assert ask([orig], "Send as it is", never=True)[1] == [first] and L.before_send(
 assert not w.ask_heavy.isChecked()
 w.ask_heavy.click()
 assert w.settings["daz_heavy_window"] is True
-# a color for the copy is made smaller before it is sent; one for the original stays as it is
+# a color for the copy is made smaller before it is sent
 from types import SimpleNamespace as NS
 from assetloom import missing
-def color(base):
-    v = NS(row=NS(primary_path=duf), need=NS(type="preset_material"), file="")
-    assert L.colors_to_fit(w, [(NS(bases=[base]), [v])], missing.Resolver([root]))
-    return v.file.replace(os.sep, "/")
-assert color(orig) == "" and "/Lighter/2K/Colors/" in color(light) and os.path.isfile(color(light))
+def color(base, chosen=False):
+    v = NS(row=NS(primary_path=duf), need=NS(type="preset_material"), file="", light={})
+    assert L.colors_to_fit(w, [(NS(bases=[base], chosen=chosen), [v])], missing.Resolver([root]))
+    return v.file.replace(os.sep, "/"), v.light
+new = color(light)
+assert "/Lighter/2K/Colors/" in new[0] and os.path.isfile(new[0]) and new[1] == {}, new
+# the copy can be in the scene when a color is sent for the original: DAZ Studio gets both files
+both = color(orig)
+assert both[0] == "" and list(both[1]) == ["2K"] and both[1]["2K"].replace(os.sep, "/") == new[0], both
+assert color(orig, True) == ("", {})
 s = SceneDialog(w, [duf])
 until(lambda: s.uses, "scene")
 assert s.b_lighter.isEnabled()
