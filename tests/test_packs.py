@@ -91,6 +91,14 @@ many = texts(menu)
 assert {k for k in few if "tab's list" not in k and "Upgrade" not in k} == set(many), set(few) ^ set(many)
 many["Rating>" + "\u2605" * 2 + "\u2606" * 3].trigger()
 assert sorted(r.name for r in w.index.search("rating>=2")) == sorted(r.name for r in rows)
+assert all(r.rating == 2 for r in w.model.rows), [(r.name, r.rating) for r in w.model.rows]    # the card of the pack too
+# all of it goes back with Ctrl+Z, however many items it was
+w.MOST_UNDO = 3
+w.view.selectAll(); w._toggle_fav_selected()
+assert all(r.favorite for r in w.model.rows) and len(w._undo) == 1 and w._undo[0][0] == "favorite (7 items)", w._undo
+w._toggle_fav_selected(); assert not any(r.favorite for r in w.model.rows)
+w.undo(); assert len(w.index.search("is:fav")) == 7 and not w._undo
+w.view.selectAll()
 flagged = []
 w.flag_pictures = lambda rows, *a: flagged.append(([r.name for r in rows], a))
 menu = QMenu(); w._add_fix_menu(menu, more)

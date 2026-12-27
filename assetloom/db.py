@@ -259,6 +259,11 @@ class LazyRows:
         out.ids, out.everything, out._pages = [self.ids[n] for n in places], False, OrderedDict()
         return out
 
+    def in_memory(self, ids) -> list[str]:
+        """Those of ``ids`` whose rows are loaded; the others are read when they come into view."""
+        ids = set(ids)
+        return [i for n in self._pages for i in self.ids[n * self.PAGE:(n + 1) * self.PAGE] if i in ids]
+
     def renew(self, rows: dict, pos: dict) -> list[int]:
         """Put changed rows ({id: Row}) in place of the loaded ones; pos is {id: place in the list}.
         Returns the places that changed."""
@@ -761,12 +766,14 @@ class Index:
 
     def user_state(self, asset_ids) -> dict:
         """The user's marks, tags and collections of these items as they are now."""
-        ids = json.dumps(list(asset_ids))
+        asset_ids = list(asset_ids)
+        ids = json.dumps(asset_ids)
         inside = "asset_id IN (SELECT value FROM json_each(?))"
-        rows = {r[0]: tuple(r)[1:] for r in self.conn.execute(
+        same: dict = {}         # most items have the same marks: those are kept once, also for a whole library
+        rows = {r[0]: same.setdefault(tuple(r)[1:], tuple(r)[1:]) for r in self.conn.execute(
             "SELECT asset_id, %s FROM user_data WHERE %s" % (", ".join(self._OWN), inside), (ids,))}
         new = (0, "", 0, None, 0, 0, None, None)
-        return {"rows": {i: rows.get(i, new) for i in json.loads(ids)}, "dirs": self.hidden_dirs(),
+        return {"rows": {i: rows.get(i, new) for i in asset_ids}, "dirs": self.hidden_dirs(),
                 "colls": [tuple(r) for r in self.conn.execute(
                     "SELECT collection_id, asset_id, added FROM collection_items WHERE " + inside, (ids,))]}
 
@@ -776,10 +783,11 @@ class Index:
         now = self.user_state(state["rows"])["rows"]
         tags, hidden = self._OWN.index("tags"), self._OWN.index("hidden")
         words = [(i,) for i, v in state["rows"].items() if (v[tags] or "") != (now[i][tags] or "")]
+        changed = {i: v for i, v in state["rows"].items() if v != now[i]}
         with self.conn:
-            self.conn.executemany("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", ids)
+            self.conn.executemany("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", [(i,) for i in changed])
             self.conn.executemany("UPDATE user_data SET %s WHERE asset_id=?" % ", ".join(c + "=?" for c in self._OWN),
-                                  [(*v, i) for i, v in state["rows"].items()])
+                                  [(*v, i) for i, v in changed.items()])
             self.conn.executemany("DELETE FROM collection_items WHERE asset_id=?", ids)
             self.conn.executemany("INSERT OR IGNORE INTO collection_items SELECT ?,?,? "
                                   "WHERE EXISTS (SELECT 1 FROM collections WHERE id=?)",
@@ -793,22 +801,15 @@ class Index:
 
     def set_adult(self, asset_ids, adult: bool | None) -> None:
         """The user's own word on an item: adult, not adult, or None for the app's guess."""
-        if isinstance(asset_ids, str):
-            asset_ids = [asset_ids]
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET adult=? WHERE asset_id=?",
-                                  (None if adult is None else int(bool(adult)), aid))
+            self._set_own("adult", asset_ids, None if adult is None else int(bool(adult)))
 
     def set_mark(self, asset_ids, mark: str, on: bool) -> None:
         """"miss_ok": the user says nothing is missing. "hidden": kept out of the library view."""
         if mark not in ("miss_ok", "hidden"):
             raise ValueError(mark)
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % mark, (int(on), aid))
+            self._set_own(mark, asset_ids, int(on))
             if mark == "hidden" and not on:
                 self._forget_hidden_dirs(asset_ids)
             if mark == "hidden":            # product cards without the items hidden before
@@ -1471,17 +1472,34 @@ class Index:
             out[tuple(r)[:n] if n > 1 else r[0]] = r[n]
         return out
 
+    # what the sidebar counts by, of an item's details
+    _COUNTED = ("category", "smart", "figure", "product", "store", "gender", "vendor")
+    _hidden_at = None
+
+    def _hidden_items(self) -> str:
+        """The table with the hidden items, for counting. One sidebar asks ten times; with many hidden items finding
+        them takes a while, so that is done once until something changes."""
+        now = lambda: (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes,     # noqa: E731
+                       self.hide_copies)
+        if self._hidden_at != now():
+            self.conn.execute("DROP TABLE IF EXISTS temp._hidden")
+            self.conn.execute(
+                # CROSS JOIN: SQLite starts at the few hidden items, not at all items of a type
+                "CREATE TEMP TABLE _hidden AS SELECT type, subtype, dir, library_id, json_object(%s) AS meta "
+                "FROM (SELECT asset_id AS hid FROM user_data WHERE hidden = 1) CROSS JOIN assets ON id = hid %s" % (
+                    ", ".join("'%s', json_extract(meta, '$.%s')" % (k, k) for k in self._COUNTED),
+                    "WHERE id NOT IN (SELECT asset_id FROM asset_copies)" if self.hide_copies else ""))
+            self._hidden_at = now()
+        return "temp._hidden"
+
     def _less_hidden(self, rows, exprs: str, where: str = "", args: tuple = (), n: int = 1) -> list:
         """[(value..., count)] without the items the user hid. Those few are looked up each time, so
         hiding one does not mean counting the whole library again."""
         if self.conn.execute("SELECT 1 FROM user_data WHERE hidden = 1 LIMIT 1").fetchone() is None:
             return rows
         off = {tuple(x)[:n]: x[n] for x in self.conn.execute(
-            # CROSS JOIN: SQLite starts at the few hidden items, not at all items of a type
-            "SELECT %s, COUNT(*) FROM (SELECT asset_id AS hid FROM user_data WHERE hidden = 1) "
-            "CROSS JOIN assets ON id = hid WHERE 1 %s %s "
-            "GROUP BY %s" % (exprs, "AND id NOT IN (SELECT asset_id FROM asset_copies)" if self.hide_copies else "",
-                             where, ",".join(str(i + 1) for i in range(n))), args)}
+            "SELECT %s, COUNT(*) FROM %s WHERE 1 %s GROUP BY %s" % (
+                exprs, self._hidden_items(), where, ",".join(str(i + 1) for i in range(n))), args)}
         return [y for x in rows for y in [(*x[:n], x[n] - off.get(tuple(x[:n]), 0))] if y[n] > 0]
 
     # ------------------------------------------------------------ cached sidebar counts
@@ -1611,13 +1629,21 @@ class Index:
     def _ensure_user(self, asset_id: str) -> None:
         self.conn.execute("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", (asset_id,))
 
+    def _set_own(self, column: str, asset_ids, value) -> None:
+        """The same mark for one item or for many, in one go."""
+        ids = [asset_ids] if isinstance(asset_ids, str) else asset_ids
+        self.conn.executemany("INSERT INTO user_data(asset_id, %s) VALUES (?, ?) ON CONFLICT(asset_id) DO UPDATE SET %s = "
+                              "excluded.%s" % (column, column, column), [(i, value) for i in ids])
+
     def set_favorite(self, asset_ids, fav: bool) -> None:
-        if isinstance(asset_ids, str):
-            asset_ids = [asset_ids]
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET favorite=? WHERE asset_id=?", (int(fav), aid))
+            self._set_own("favorite", asset_ids, int(fav))
+
+    def stars_of(self, asset_ids) -> dict:
+        """{id: (favorite, rating)} of those items that have either."""
+        return {r[0]: (bool(r[1]), r[2]) for r in self.conn.execute(
+            "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE (favorite = 1 OR rating > 0) AND "
+            "asset_id IN (SELECT value FROM json_each(?))", (json.dumps(list(asset_ids)),))}
 
     def set_tags(self, asset_id: str, tags: str) -> None:
         tags = ", ".join(t.strip() for t in tags.split(",") if t.strip())
@@ -1643,13 +1669,8 @@ class Index:
             self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (_fts_tags(tags, note), asset_id))
 
     def set_rating(self, asset_ids, rating: int) -> None:
-        if isinstance(asset_ids, str):
-            asset_ids = [asset_ids]
-        rating = max(0, min(5, int(rating)))
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET rating=? WHERE asset_id=?", (rating, aid))
+            self._set_own("rating", asset_ids, max(0, min(5, int(rating))))
 
     def bulk_tags(self, asset_ids, add=(), remove=()) -> int:
         """Add and/or remove tags on many assets at once. Returns how many changed."""

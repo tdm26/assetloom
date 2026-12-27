@@ -72,6 +72,16 @@ def _plain(name: str) -> tuple:
     return not name, "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
 
 
+def new_stars(rows, ids) -> dict:
+    """The cards of packs that hold any of these items, with their stars as they are now."""
+    ids, out = set(ids), {}
+    for aid, c in rows.cards.items():
+        if not ids.isdisjoint(c.meta["item_ids"]):
+            marks = rows.index.stars_of(c.meta["item_ids"]).values()
+            out[aid] = rows.cards[aid] = replace(c, favorite=any(x[0] for x in marks), rating=max((x[1] for x in marks), default=0))
+    return out
+
+
 def _pack_up(win, ids):
     """``ids`` with one card in place of what belongs to the same pack; None when there is nothing to put together."""
     index = win.index
