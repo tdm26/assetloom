@@ -230,3 +230,74 @@ def test_sync_in_the_background(win, tmp_path, monkeypatch):
     win.sync_now(quiet=True)
     win.wait(synced)
     assert len(said) == 1
+
+
+def everything(folder):
+    return sorted(os.path.relpath(os.path.join(d, f), folder) for d, _s, fs in os.walk(folder) for f in fs)
+
+
+def test_undo_moves_and_renames(win, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    before = everything(win.root)
+    maker = win.root / "People/Genesis 9/Clothing/Maker"
+    hat, coat = item(win, "Hat"), item(win, "Coat")
+    win._remember("tag", [hat.id])
+    win.index.bulk_tags([hat.id], ["winter"])
+    dest = win.root / "People/Genesis 9/Clothing/Best"
+    dest.mkdir()
+    assert win.move_rows([hat, coat], str(dest))
+    win.wait()
+    assert "move of 2 items" in win.undo_action.text() and "winter" in item(win, "Hat").tags
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Parka", True))
+    got = item(win, "Coat")
+    monkeypatch.setattr(win, "selected_rows", lambda: [got])
+    win.rename_selected()
+    win.wait()
+    win.rename_folder(str(maker / "Hat"))
+    win.wait()
+    win.clip_folder(str(maker / "Parka"), True)
+    win.paste_here(str(win.root / "People/Genesis 9"))
+    win.wait()
+    assert everything(win.root) != before
+    assert [bool("files" in s) for _t, s in win._undo] == [False, True, True, True, True]
+    put(maker / "Parka/x.duf")                              # something else has that name now: nothing is touched
+    now = everything(win.root)
+    win.undo()
+    win.wait()
+    assert len(win.asked) == 1 and "another Parka" in win.asked[0] and everything(win.root) == now and len(win._undo) == 5
+    os.remove(maker / "Parka/x.duf")
+    os.rmdir(maker / "Parka")
+    for _ in range(4):
+        win.undo()
+        win.wait()
+    assert everything(win.root) == before
+    hat2 = item(win, "Hat")
+    assert hat2.id == hat.id and "winter" in hat2.tags and item(win, "Coat") and not item(win, "Parka")
+    win.undo()                                              # the tag, set before the move
+    assert item(win, "Hat").tags == "" and not win._undo and not win.undo_action.isEnabled()
+
+
+def test_an_undo_that_fails_halfway_changes_nothing(tmp_path, monkeypatch):
+    import shutil
+    a, b = tmp_path / "a", tmp_path / "b"
+    pairs = [(str(a / n), str(b / n)) for n in ("x.duf", "x.png")]
+    for _o, n in pairs:
+        put(b / os.path.basename(n))
+    real = shutil.move
+
+    def move(s, d):
+        if s.endswith("x.duf") and os.path.dirname(s) == str(b):
+            raise OSError("in use")
+        return real(s, d)
+    monkeypatch.setattr(shutil, "move", move)
+    with pytest.raises(fileops.FileOpError):
+        fileops.move_back(pairs)
+    assert everything(b) == ["x.duf", "x.png"] and everything(a) == []
+
+
+def test_marks_on_many_items_at_once(win):
+    ids = [r.id for r in win.index.search("")]
+    win.index.set_favorite(ids, True)
+    assert all(r.favorite for r in win.index.rows_of(ids)) and win.index.rows_of(["none"]) == []
+    from assetloom import picfix
+    assert picfix.fixed_ids(win.index) == set()

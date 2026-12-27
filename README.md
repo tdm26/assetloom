@@ -1,8 +1,13 @@
-# AssetLoom 0.11.86
+# AssetLoom 0.11.87
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.87
+
+- **Undo a move or a new name.** Ctrl+Z (Edit > Undo) now also puts back items and folders that you moved or renamed in AssetLoom, with their pictures and marks. When something else has the old name by then, nothing is touched and AssetLoom says so.
+- **Quicker with many items selected:** the right-click menu opens sooner.
 
 ## New in 0.11.86
 
@@ -556,7 +561,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.10.64
 
-- **Undo with Ctrl+Z.** It takes back the last 30 changes to your items: removed from your view, taken off the missing files, ratings, favorites, tags, 18+ marks, and items taken out of a collection. *Edit > Undo* says what comes next.
+- **Undo with Ctrl+Z.** It takes back the last 30 changes to your items: removed from your view, taken off the missing files, ratings, favorites, tags, 18+ marks, items taken out of a collection, and since 0.11.87 also files and folders you moved or renamed. *Edit > Undo* says what comes next.
 
 ## New in 0.10.63
 

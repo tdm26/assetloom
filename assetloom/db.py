@@ -1401,6 +1401,10 @@ class Index:
                                   preview=None, resolution="", size=0, mtime=0, meta={},
                                   favorite=False, tags="") for i in ids]
 
+    def rows_of(self, ids) -> list[Row]:
+        """The items with these ids that are still there."""
+        return [r for r in self.get_many(list(ids)) if r.library_id]
+
     def get(self, asset_id: str) -> Row | None:
         r = self.conn.execute("SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                               "ON u.asset_id=a.id WHERE a.id=?", (asset_id,)).fetchone()
@@ -1560,10 +1564,13 @@ class Index:
     def _ensure_user(self, asset_id: str) -> None:
         self.conn.execute("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", (asset_id,))
 
-    def set_favorite(self, asset_id: str, fav: bool) -> None:
+    def set_favorite(self, asset_ids, fav: bool) -> None:
+        if isinstance(asset_ids, str):
+            asset_ids = [asset_ids]
         with self.conn:
-            self._ensure_user(asset_id)
-            self.conn.execute("UPDATE user_data SET favorite=? WHERE asset_id=?", (int(fav), asset_id))
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET favorite=? WHERE asset_id=?", (int(fav), aid))
 
     def set_tags(self, asset_id: str, tags: str) -> None:
         tags = ", ".join(t.strip() for t in tags.split(",") if t.strip())

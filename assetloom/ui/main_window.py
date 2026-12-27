@@ -2519,7 +2519,7 @@ class MainWindow(QMainWindow):
                 self._details_of = None
                 self.show_details(self.model.index(self.model.pos[self.current.id]))
 
-    # ---- undo of marks, ratings, tags and collections (files have the Recycle Bin)
+    # ---- undo of marks, ratings, tags, collections, moves and renames (deleted files have the Recycle Bin)
     def _remember(self, what: str, ids, state: dict | None = None):
         """Call before a change: Ctrl+Z puts these items back as they are now."""
         ids = list(ids)
@@ -2533,12 +2533,31 @@ class MainWindow(QMainWindow):
 
     MOST_UNDO = 50000
 
+    def _remember_files(self, what: str, pairs, items):
+        """Call after a move or rename. ``pairs``: (old, new) of all that was moved, ``items``: of the main files."""
+        self._undo.append((what, {"files": list(pairs), "items": list(items)}))
+        del self._undo[:-30]
+        self._show_undo()
+
+    def _undo_files(self, text, state):
+        def done(_res):
+            self._undo.remove((text, state))
+            self._show_undo()
+            back = [(new, old) for old, new in state["items"]]
+            self._after_fileop([p for pair in state["files"] for p in pair], moved=back)
+            applog.log("undo: " + text)
+            self.statusBar().showMessage("Undone: " + text, 8000)
+        self._file_job("Undoing: " + text, lambda tell: fileops.move_back(state["files"]), done)
+
     def _show_undo(self):
         self.undo_action.setEnabled(bool(self._undo))
         self.undo_action.setText("Undo: " + self._undo[-1][0] if self._undo else "Undo")
 
     def undo(self):
         if not self._undo:
+            return
+        if "files" in self._undo[-1][1]:
+            self._undo_files(*self._undo[-1])
             return
         text, state = self._undo.pop()
         self._show_undo()
@@ -4629,7 +4648,7 @@ class MainWindow(QMainWindow):
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _assets_dropped(self, data, ids):
-        rows = [r for r in (self.index.get(i) for i in ids) if r]
+        rows = self.index.rows_of(ids)
         kind, val = data
         if kind == "coll":
             self.index.add_to_collection(val, [r.id for r in rows])
@@ -4840,7 +4859,7 @@ class MainWindow(QMainWindow):
         out = []
         for r in rows:
             if r is not None and r.type == "product":
-                out += [x for x in (self.index.get(i) for i in r.meta["item_ids"]) if x]
+                out += self.index.rows_of(r.meta["item_ids"])
             elif r is not None:
                 out.append(r)
         return out
@@ -5030,12 +5049,15 @@ class MainWindow(QMainWindow):
             def pasted(out):
                 if cut:
                     self.clipboard = None
-                self._after_fileop([path, out], moved=self._files_moved_along(path, out) if cut else ())
+                items = self._files_moved_along(path, out) if cut else ()
+                if cut:
+                    self._remember_files("move of the folder " + os.path.basename(path), [(path, out)], items)
+                self._after_fileop([path, out], moved=items)
                 self.statusBar().showMessage(said, 5000)
             self._file_job("%s the folder %s" % ("Moving" if cut else "Copying", os.path.basename(path)),
                            lambda tell: fileops.paste_folder(path, dest, cut=cut), pasted)
             return
-        rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
+        rows = self.index.rows_of(clip["ids"])
         if clip["cut"]:
             if self.move_rows(rows, dest):
                 self.clipboard = None
@@ -5410,8 +5432,7 @@ class MainWindow(QMainWindow):
 
     def _set_fav_rows(self, rows, on):
         self._remember("favorite", [r.id for r in rows])
-        for r in rows:
-            self.index.set_favorite(r.id, on)
+        self.index.set_favorite([r.id for r in rows], on)
         self._marks_changed([r.id for r in rows], "favorite")
         self._schedule_daz_index()
 
@@ -5742,7 +5763,9 @@ class MainWindow(QMainWindow):
             except (fileops.FileOpError, OSError) as exc:
                 QMessageBox.warning(self, APP_NAME, str(exc))
                 return
-            self._after_fileop([path, new], moved=self._files_moved_along(path, new))
+            items = self._files_moved_along(path, new)
+            self._remember_files("new name of the folder " + os.path.basename(path), [(path, new)], items)
+            self._after_fileop([path, new], moved=items)
 
     def _each_file_job(self, what, rows, work, done):
         """_file_job for several items: those that fail are named at the end, the others go through."""
@@ -5813,7 +5836,9 @@ class MainWindow(QMainWindow):
         except (fileops.FileOpError, OSError) as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return
-        self._after_fileop([r.primary_path], moved=[(old, new) for old, new in plan if old == r.primary_path])
+        items = [(old, new) for old, new in plan if old == r.primary_path]
+        self._remember_files("new name of " + r.name, plan, items)
+        self._after_fileop([r.primary_path], moved=items)
 
     def move_rows(self, rows, dest) -> bool:
         if not rows:
@@ -5827,13 +5852,17 @@ class MainWindow(QMainWindow):
                 "Continue?") != QMessageBox.Yes:
             return False
 
-        def done(moved):
+        main = {r.primary_path for r in rows}
+
+        def done(plans):
+            moved = [x for plan in plans for x in plan if x[0] in main]
+            self._remember_files("move of %s" % (os.path.basename(moved[0][1]) if len(moved) == 1 else "%s items" % _n(len(moved))),
+                                 [x for plan in plans for x in plan], moved)
             if self.index.library_for_path(dest) is None:
                 services.ensure_library(self.index, dest)
             self._after_fileop([old for old, _new in moved] + [dest], moved=moved)
             self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
-        self._each_file_job("Moving", rows, lambda r: next(
-            x for x in fileops.move_asset(r, dest) if x[0] == r.primary_path), done)
+        self._each_file_job("Moving", rows, lambda r: fileops.move_asset(r, dest), done)
         return True
 
     def delete_selected(self):
@@ -6198,7 +6227,8 @@ class MainWindow(QMainWindow):
                                 (1024, "1K (quick, about 1 minute each)")):
                 rm.addAction(label, lambda s=size: self.flag_pictures(daz, "render", str(s)))
         fm.addSeparator()
-        known = [r for r in rows if picfix.info(self.index, r.id) is not None]
+        fixed = picfix.fixed_ids(self.index)
+        known = [r for r in rows if r.id in fixed]
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
         a.setEnabled(bool(known))
         return fm
@@ -6996,7 +7026,7 @@ class MainWindow(QMainWindow):
             self.rating_actions.append(a)
 
     def show_shortcuts(self):
-        rows = [("Ctrl+Z", "Undo the last rating, tag, mark or removal from your view"),
+        rows = [("Ctrl+Z", "Undo the last rating, tag, mark, move, new name or removal from your view"),
                 ("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
                 ("Ctrl+I", "Install downloaded zips (or drop them on the window)"),
                 ("Ctrl+Shift+O", "Do I already own this? (copy a store link first)"),
