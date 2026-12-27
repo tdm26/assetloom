@@ -6,7 +6,7 @@ import io
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QRadioButton,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QRadioButton,
                                QVBoxLayout)
 
 from .. import APP_NAME, applog, lighter, missing, texmem
@@ -34,6 +34,65 @@ def possible(row) -> bool:
 
 
 MOST = 200               # items at once
+
+
+HEAVY = 4                # an item is very heavy when it takes a quarter of the graphics card
+UNKNOWN = 4 * 1024 ** 3  # or this much, when the card is not known
+
+
+def before_send(win, rows) -> list | None:
+    """Offers the lighter copies of very heavy items that go to DAZ Studio. Returns what to send, or None to send nothing."""
+    if not win.settings.get("daz_heavy_window", True):
+        return rows
+    sizes = {r.id: win.index.memory_of(r.id) for r in rows if possible(r) and not lighter.MARK.search(os.path.splitext(r.primary_path)[0])}
+    if max(sizes.values(), default=0) < 1024 ** 3:      # the card is only asked for when it matters
+        return rows
+    name, has = texmem.card()
+    limit = has // HEAVY or UNKNOWN
+    heavy = [r for r in rows if sizes.get(r.id, 0) >= limit]
+    if not heavy:
+        return rows
+    swap = {}
+    for r in heavy:
+        copies = [c for c in lighter.copies_of(win.index, r.primary_path) if c[2] and c[2] < sizes[r.id]]
+        fits = [c for c in copies if c[2] < limit] or copies[-1:]
+        new = win.index.get(fits[0][0]) if fits else None
+        if new is not None and os.path.isfile(new.primary_path):
+            swap[r.id] = (new, fits[0])
+    if len(heavy) == 1:
+        r = heavy[0]
+        text = "\"%s\" takes %s of graphics memory in a render%s." % (
+            r.name, texmem.size_text(sizes[r.id]), ", and your graphics card has %s" % texmem.size_text(has) if has else "")
+    else:
+        text = "%d of these items are very heavy for a render:\n%s" % (len(heavy), "\n".join(
+            ["%s: %s" % (r.name, texmem.size_text(sizes[r.id])) for r in heavy[:8]]
+            + (["and %d more" % (len(heavy) - 8)] if len(heavy) > 8 else [])))
+    if swap:
+        text += "\n\n" + ("Its lighter copy (%s) takes %s." % (swap[heavy[0].id][1][1], texmem.size_text(swap[heavy[0].id][1][2]))
+                          if len(heavy) == 1 else "%d of them %s a lighter copy." % (len(swap), "has" if len(swap) == 1 else "have"))
+    else:
+        text += "\n\nA lighter copy with smaller pictures takes less. The original stays as it is."
+    box = QMessageBox(QMessageBox.Question, APP_NAME, text, QMessageBox.Cancel, win)
+    box.setTextFormat(Qt.PlainText)
+    light = box.addButton(("Send the lighter copy" if len(swap) == 1 else "Send the lighter copies") if swap else
+                          "Make a lighter copy..." if len(heavy) == 1 else "Make lighter copies...", QMessageBox.AcceptRole)
+    as_is = box.addButton("Send as it is" if len(rows) == 1 else "Send as they are", QMessageBox.AcceptRole)
+    box.setDefaultButton(light)
+    never = QCheckBox("Don't ask again")
+    box.setCheckBox(never)
+    box.exec()
+    chosen = box.clickedButton()
+    if chosen not in (light, as_is):
+        return None
+    if never.isChecked():
+        win.set_heavy_window(False)
+    if chosen is as_is:
+        return rows
+    if not swap:
+        win.make_lighter(paths=[r.primary_path for r in heavy])
+        return None
+    applog.log("send to DAZ: %d lighter copies instead" % len(swap))
+    return [swap[r.id][0] if r.id in swap else r for r in rows]
 
 
 class LighterDialog(_Window):
