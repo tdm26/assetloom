@@ -52,3 +52,17 @@ def test_a_library_from_an_older_version_gets_the_words_once(tmp_path):
     ix.speed_up()
     assert ix.sped_up() and len(find(ix, "heels")) == 1
     assert ix.conn.execute("SELECT COUNT(*), COUNT(DISTINCT id) FROM assets_fts").fetchone()[:] == (6, 6)
+
+
+def test_a_mistake_that_is_a_word_too_is_corrected_by_the_other_words(tmp_path):
+    root = tmp_path / "lib"
+    (root / "data").mkdir(parents=True)
+    (root / "Props").mkdir()
+    for name in ["Dark Princess Boots", "Ghost Boos", "Kitchen Beach", "Sunny Beach", "Office Bench", "Red Couch", "Blue Pouch"] + [
+            "Hiking Boots %d" % i for i in range(12)]:
+        (root / "Props" / (name + ".duf")).write_text(json.dumps({"asset_info": {"type": "prop"}, "scene": {}}), encoding="utf-8")
+    ix = Index(str(tmp_path / "l.db"))
+    ix.replace_library_assets(ix.add_library(str(root), kind="daz"), scan_root(str(root)))
+    assert ix.corrected("dark princess boos") == "dark princess boots"
+    assert ix.corrected("office bech") == "office bench"        # "beach" is more common, but not with "office"
+    assert ix.corrected("ghost boos") == "" == ix.corrected("blue couch")       # both are real words: nothing is made up

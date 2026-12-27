@@ -1208,9 +1208,27 @@ class Index:
             if not near:
                 return ""
             swap[w] = near
+        swap = self._fitting(q.words, swap)
         if not swap:
             return ""
         return re.sub(r"[^\s\"]+", lambda m: swap.get(m.group(0), m.group(0)), text)
+
+    def _fitting(self, words: list[str], swap: dict[str, str]) -> dict[str, str]:
+        """The corrections, chosen so that something has all the words: "dark princess boos" is about boots although
+        "boos" is a word too, and "plss bech" is a bench when that maker has no beach."""
+        def found(some):
+            expr = spelling.expand([some.get(w, w) for w in words])
+            return bool(expr) and self.conn.execute("SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)).fetchone()
+        if len(words) < 2 or found(swap):
+            return swap
+        vocab = self.vocabulary()
+        often = dict(vocab)
+        for w in sorted(words, key=lambda w: (w not in swap, often.get(w.lower(), 0)))[:4]:     # the rarest words first
+            for near in spelling.closest_few(w, vocab):
+                # a word that exists is only taken for a mistake when the other one is far more common
+                if near != swap.get(w) and (w in swap or often[near] >= 10 * often.get(w.lower(), 0)) and found({**swap, w: near}):
+                    return {**swap, w: near}
+        return swap
 
     def get_many(self, ids: list[str]) -> list[Row]:
         """Rows for these ids, in the same order (ids that are gone give a stub)."""
