@@ -86,7 +86,7 @@ class SettingsDialog(QDialog):
         self.downloads = PathEdit(self.s["downloads_dir"])
         f.addRow("Online downloads folder", self.downloads)
         self.install_from = PathEdit(zipinstall.downloads_folder(self.s))
-        self.install_from.setToolTip("Save your DAZ downloads here. File > Install DAZ downloads lists what is in it, "
+        self.install_from.setToolTip("Save your DAZ downloads here. File > Install downloads lists what is in it, "
                                      "and AssetLoom tells you when something new arrives.")
         f.addRow("Install downloads from", self.install_from)
         self.install_copy = PathEdit(self.s.get("install_copy_to") or "")
@@ -393,7 +393,7 @@ class CreateTextureDialog(QDialog):
         row.addWidget(self.color_a)
         row.addWidget(self.color_b)
         row.addStretch(1)
-        f.addRow("Colours", row)
+        f.addRow("Colors", row)
         self.scale = QDoubleSpinBox(minimum=1, maximum=64, value=8, singleStep=1)
         self.rows = QSpinBox(minimum=1, maximum=64, value=8)
         self.cols = QSpinBox(minimum=1, maximum=64, value=4)
@@ -437,7 +437,7 @@ class CreateTextureDialog(QDialog):
         right = QVBoxLayout()
         right.addWidget(self.preview)
         right.addWidget(self.maps_preview)
-        right.addWidget(QLabel("Colour, normal, roughness, height, AO", alignment=Qt.AlignCenter))
+        right.addWidget(QLabel("Color, normal, roughness, height, AO", alignment=Qt.AlignCenter))
         right.addStretch(1)
         body = QHBoxLayout()
         body.addLayout(left, 1)
@@ -718,7 +718,7 @@ Combine with filters:</p>
 <tr><td><b>author:"DAZ 3D"</b></td><td>DAZ content author</td></tr>
 <tr><td><b>in:Downloads</b></td><td>folder path contains</td></tr>
 <tr><td><b>coll:"Client X"</b></td><td>in a collection</td></tr>
-<tr><td><b>color:red</b> or color:#a05030</td><td>dominant colour</td></tr>
+<tr><td><b>color:red</b> or color:#a05030</td><td>dominant color</td></tr>
 <tr><td><b>like:"Red Dress"</b></td><td>what "Find items that look like this" (right-click an item) found</td></tr>
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
 <tr><td><b>length&gt;10s</b> length&lt;1m</td><td>how long an animation lasts</td></tr>

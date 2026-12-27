@@ -1,7 +1,7 @@
 """Check how well AssetLoom understands a DAZ library, without touching your AssetLoom index.
 
     python -m assetloom.dazreport "D:/My DAZ 3D Library" [more folders] [--html report.html]
-    (or Tools > DAZ library report in the app)
+    (or Tools > DAZ Studio > DAZ library report in the app)
 
 Prints how many items were found, how many have product info (.dsx) and a known figure,
 the category and figure breakdown, items with no thumbnail, and samples of items it
