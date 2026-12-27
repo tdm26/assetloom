@@ -176,13 +176,13 @@ FTS_WORDS_SQL = "a.subtype" + "".join(
     " || ' ' || COALESCE(json_extract(a.meta, '$.%s'), '')" % k for k in _FTS_KEYS)
 
 
-def _fts_words(subtype: str, meta: dict) -> str:
-    parts = [subtype or ""]
+def _fts_words(subtype: str, meta: dict, name: str = "", folder: str = "") -> str:
+    parts = [subtype or "", spelling.apart(name, folder)]
     for k in _FTS_KEYS:
         v = (meta or {}).get(k)
         if v:
             parts.append(" ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v))
-    return " ".join(parts)
+    return " ".join(p for p in parts if p)
 
 
 def _fts_tags(tags, note) -> str:
@@ -191,6 +191,8 @@ def _fts_tags(tags, note) -> str:
 
 
 FTS_TAGS_SQL = "COALESCE(u.tags, '') || CASE WHEN COALESCE(u.note, '') = '' THEN '' ELSE char(10) || u.note END"
+_WORDS_AGAIN = ("INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + " || ' ' || apart(a.name, a.dir), a.dir, "
+                + FTS_TAGS_SQL + " FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id ")
 
 
 class LazyRows:
@@ -273,6 +275,7 @@ class Index:
                 self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         except (OSError, sqlite3.Error):
             pass
+        self.conn.create_function("apart", 2, lambda name, folder: spelling.apart(name or "", folder or ""), deterministic=True)
         self.conn.executescript(SCHEMA)
         from .picfix import ensure_table
         ensure_table(self)
@@ -296,6 +299,10 @@ class Index:
             if mark not in cols:
                 self.conn.execute("ALTER TABLE user_data ADD COLUMN %s INTEGER DEFAULT 0" % mark)
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_user_%s ON user_data(asset_id) WHERE %s = 1" % (mark, mark))
+        # the lists of the Design and Tailor tabs: 1 = put in by the user, 0 = taken out, NULL = the tab decides
+        for mark in self.LISTS:
+            if mark not in cols:
+                self.conn.execute("ALTER TABLE user_data ADD COLUMN %s INTEGER" % mark)
         # asked for each time the list is filled: without this, every item of the library is read for it
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_adult ON assets(id) WHERE adult = 1")
         if self.conn.execute("PRAGMA user_version").fetchone()[0] < 1:
@@ -495,7 +502,7 @@ class Index:
                 if prev[9] != a.preview:
                     self.picture_changed.add(aid)      # its cached thumbnail is out of date
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
-            fts.append((aid, a.name, _fts_words(a.subtype, a.meta), a.dir, tags.get(aid, "")))
+            fts.append((aid, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
         # In short steps: a star or a tag set in the window meanwhile gets its turn. In one go a big scan
         # held the database for longer than the window waits (5 s), and that change was lost.
@@ -620,7 +627,8 @@ class Index:
         return len(adult)
 
     # ---- undo: what the user had set on some items, to put it back
-    _OWN = ("favorite", "tags", "rating", "adult", "miss_ok", "hidden")
+    LISTS = ("in_design", "in_tailor")
+    _OWN = ("favorite", "tags", "rating", "adult", "miss_ok", "hidden") + LISTS
 
     def user_state(self, asset_ids) -> dict:
         """The user's marks, tags and collections of these items as they are now."""
@@ -628,7 +636,7 @@ class Index:
         inside = "asset_id IN (SELECT value FROM json_each(?))"
         rows = {r[0]: tuple(r)[1:] for r in self.conn.execute(
             "SELECT asset_id, %s FROM user_data WHERE %s" % (", ".join(self._OWN), inside), (ids,))}
-        new = (0, "", 0, None, 0, 0)
+        new = (0, "", 0, None, 0, 0, None, None)
         return {"rows": {i: rows.get(i, new) for i in json.loads(ids)}, "dirs": self.hidden_dirs(),
                 "colls": [tuple(r) for r in self.conn.execute(
                     "SELECT collection_id, asset_id, added FROM collection_items WHERE " + inside, (ids,))]}
@@ -719,6 +727,22 @@ class Index:
         if mark not in ("miss_ok", "hidden"):
             raise ValueError(mark)
         return {r[0] for r in self.conn.execute("SELECT asset_id FROM user_data WHERE %s = 1" % mark)}
+
+    def set_listed(self, asset_ids, which: str, on: bool) -> None:
+        """Put items in the list of the Design or Tailor tab (``which``: one of LISTS), or take them out of it."""
+        if which not in self.LISTS:
+            raise ValueError(which)
+        with self.conn:
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % which, (int(on), aid))
+
+    def listed(self, which: str) -> dict:
+        """{id: True for put in, False for taken out} of what the user changed with set_listed()."""
+        if which not in self.LISTS:
+            raise ValueError(which)
+        return {r[0]: bool(r[1]) for r in self.conn.execute(
+            "SELECT asset_id, %s FROM user_data WHERE %s IS NOT NULL" % (which, which))}
 
     def adult_ids(self) -> set:
         """Ids of all adult items (the app's guess, overruled by the user's own marks)."""
@@ -1107,9 +1131,17 @@ class Index:
             for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
                                ("type_id", "type, id")):
                 self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
+        if self.get_state("words_apart", "") != "1":        # an older version wrote the search words without them
+            ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE apart(name, dir) != ''")]
+            rows = self._word_rows([(i,) for i in ids])
+            for _first, part in self._short_writes([ids[i:i + 200] for i in range(0, len(ids), 200)]):
+                self.conn.executemany("DELETE FROM assets_fts WHERE rowid=? AND id=?", [(rows[i], i) for i in part if i in rows])
+                self.conn.executemany(_WORDS_AGAIN + "WHERE a.id = ?", [(i,) for i in part if i in rows])
+            self.set_state("words_apart", "1")
 
     def sped_up(self) -> bool:
-        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
+        return self.get_state("words_apart", "") == "1" and self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""
@@ -1176,9 +1208,27 @@ class Index:
             if not near:
                 return ""
             swap[w] = near
+        swap = self._fitting(q.words, swap)
         if not swap:
             return ""
         return re.sub(r"[^\s\"]+", lambda m: swap.get(m.group(0), m.group(0)), text)
+
+    def _fitting(self, words: list[str], swap: dict[str, str]) -> dict[str, str]:
+        """The corrections, chosen so that something has all the words: "dark princess boos" is about boots although
+        "boos" is a word too, and "plss bech" is a bench when that maker has no beach."""
+        def found(some):
+            expr = spelling.expand([some.get(w, w) for w in words])
+            return bool(expr) and self.conn.execute("SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)).fetchone()
+        if len(words) < 2 or found(swap):
+            return swap
+        vocab = self.vocabulary()
+        often = dict(vocab)
+        for w in sorted(words, key=lambda w: (w not in swap, often.get(w.lower(), 0)))[:4]:     # the rarest words first
+            for near in spelling.closest_few(w, vocab):
+                # a word that exists is only taken for a mistake when the other one is far more common
+                if near != swap.get(w) and (w in swap or often[near] >= 10 * often.get(w.lower(), 0)) and found({**swap, w: near}):
+                    return {**swap, w: near}
+        return swap
 
     def get_many(self, ids: list[str]) -> list[Row]:
         """Rows for these ids, in the same order (ids that are gone give a stub)."""
@@ -1428,10 +1478,7 @@ class Index:
         self.conn.execute("DELETE FROM _ids")
         self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", ids)
         self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
-        self.conn.execute(
-            "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, " + FTS_TAGS_SQL + " "
-            "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-            "WHERE a.id IN (SELECT id FROM _ids)")
+        self.conn.execute(_WORDS_AGAIN + "WHERE a.id IN (SELECT id FROM _ids)")
 
     def all_tags(self) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}

@@ -1,8 +1,22 @@
-# AssetLoom 0.11.65
+# AssetLoom 0.11.68
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.68
+
+- **Search forgives more typing mistakes.** When nothing has all your words, it now looks at them together: "dark princess boos" finds the boots, although "boos" is a word in your library too. In 600 mistyped searches on a real library, 6 found nothing useful instead of 55.
+
+## New in 0.11.67
+
+- **See everything in the Design and Tailor tabs.** They show all your clothing on pages of 120, also when you search.
+- **Choose what is in each list.** *Add items...* puts in anything that was left out, *Remove items...* takes items out. Nothing is deleted from your library.
+
+## New in 0.11.66
+
+- **Search finds names whether their words are written together or apart.** "genesis9 dress" found nothing and now finds the same as "genesis 9 dress". "heels" also finds "HighHeels", "chair" finds "DeskChair", and "gold bikini 009" finds "GoldBikini_009". The Blender add-on searches the same way.
+- After this update AssetLoom writes the search words of such items again, once and in the background.
 
 ## New in 0.11.65
 
@@ -1313,6 +1327,11 @@ Checked again on a real 238,000-item DAZ library:
 - **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
 - It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change shape and fit...* to go on with it.
+
+### The lists in the Design and Tailor tabs
+- Both tabs show everything that fits, 120 items on a page. Use *Previous* and *Next*, or type a page number. Searches have pages too.
+- **Add items...** shows what is not in the list, such as shoes, props or items you took out. Click one to put it in. **Remove items...** takes items out with a click. Nothing is deleted from your library or your drive.
+- It also works from the library: right-click one or more items and choose *Add to collection > Add to the Design tab's list* (or the Tailor tab's). Ctrl+Z undoes it.
 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".

@@ -1117,6 +1117,7 @@ def open_tailor(win, row) -> TailorDialog:
 class TailorPage(StudioPage):
     PAGE = 4
     TITLE, FOLDER = "Tailor", tailor_save.FOLDER
+    LIST, NAME = "in_tailor", "Tailor"
     SAY = ("Pick a piece of clothing to change its shape: make sleeves, legs or the hem longer or shorter, make it tighter or looser, or add "
            "a zipper, buttons or pockets. It keeps its look and still moves with the figure.")
     MINE = "Only my fits", "Clothing whose shape you changed", "You have no clothing with a changed shape yet."
