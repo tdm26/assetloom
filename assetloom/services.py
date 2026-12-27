@@ -5,6 +5,7 @@ import os
 
 from . import config
 from .db import DufCache, Index
+from . import scanner
 from .scanner import scan_root
 
 
@@ -22,12 +23,17 @@ def rescan_library(index: Index, lib_id: int, include_dsf: bool = False, progres
     if row is None or not os.path.isdir(row["path"]):
         return 0
     cache = DufCache(index)
+    scanner.UNREAD.clear()
     assets = scan_root(row["path"], include_dsf, progress=progress, cancelled=cancelled,
                        duf_reader=cache)
     if cancelled and cancelled():
         return 0
+    if scanner.gone_away(row["path"]) and index.conn.execute(
+            "SELECT 1 FROM assets WHERE library_id=? LIMIT 1", (lib_id,)).fetchone():
+        return 0                        # its drive went off: the items are not deleted
     cache.flush()
-    return index.replace_library_assets(lib_id, assets)
+    return index.replace_library_assets(lib_id, assets, unread=[d for d in scanner.UNREAD if os.path.lexists(d)],
+                                        failed=set(cache.failed))
 
 
 def rescan_path(index: Index, path: str, include_dsf: bool = False) -> int:

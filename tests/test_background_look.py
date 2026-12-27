@@ -55,6 +55,13 @@ def on():           # the timer asks again every 90 seconds
 wait(on)
 assert len(w.model.missing_ids) == 1, w.model.missing_ids
 assert ("unchecked", False) in who and ("unchecked", True) not in who, who
+# with its drive off, the panel says so and does not say "Checking..." for ever
+box = w.index.get(next(iter(w.model.missing_ids)))
+os.rename(root, str(root) + " away")
+w.current = box
+w._check_missing_current(force=True)
+wait(lambda: "Can't check" in w.d_miss.text())
+assert str(root) in w.d_miss.text() and w.model.missing_ids == {box.id}
 print("ok"); sys.stdout.flush(); os._exit(0)
 '''
 

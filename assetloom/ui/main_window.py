@@ -360,6 +360,8 @@ class AnalyzeWorker(QThread):
                         # DAZ content has its own small picture: read the colour from it and
                         # leave the thumbnail cache alone (238,000 cached copies would be GBs)
                         c = thumbs.dominant_color(r.preview) if r.preview else None
+                        if c is None and r.preview and thumbs.out_of_reach(r):
+                            continue        # its drive is off: next time
                         colors.append((r.id, c or (-999, -999, -999)))     # no picture: don't retry forever
                         continue
                     if not idx.has_color(r.id):
@@ -717,6 +719,7 @@ class MissingWorker(QThread):
         self.arrived = arrived
         self.todo, self.roots, self.vaults = list(todo), list(roots), list(vaults)
         self.gentle = gentle             # background check: leave the drive room for other work
+        self.away: list[str] = []        # libraries that could not be reached: nothing was called missing then
         self._stop = False
 
     def stop(self):
@@ -732,23 +735,37 @@ class MissingWorker(QThread):
                 self.todo = missing.with_arrived_files(idx, res, lambda: self._stop)
             finally:
                 idx.conn.close()
-        out, last = [], time.time()
+        out, last, unread = [], time.time(), []
+
+        def send():
+            """What was found, only as far as it is sure: a file on a drive that is off is not missing."""
+            if unread or any(r["missing"] for _a, r, _m in out):
+                unread.clear()
+                idx = Index(config.DB_PATH)
+                try:
+                    self.away = missing.away(idx) or self.away
+                finally:
+                    idx.conn.close()
+                if self.away:
+                    out[:] = [x for x in out if not x[1]["missing"]]
+            if out:
+                self.batch.emit(list(out))
+
         for i, (aid, path) in enumerate(self.todo):
             if self._stop:
                 break
             try:
                 out.append((aid, missing.check_file(path, res, parked), os.path.getmtime(path)))
             except Exception:
-                # unreadable now (drive asleep, broken file): left unchecked, tried again later
-                pass
+                unread.append(aid)       # drive asleep, broken file: left unchecked, tried again later
             if self.gentle:
                 time.sleep(0.004)
             if len(out) >= 200 or time.time() - last > 2:
-                self.batch.emit(out)
+                send()
                 self.progress.emit(i + 1, len(self.todo))
-                out, last = [], time.time()
-        if out:
-            self.batch.emit(out)
+                out.clear()
+                last = time.time()
+        send()
         self.progress.emit(len(self.todo), len(self.todo))
 
 
@@ -1133,8 +1150,8 @@ class AssetModel(QAbstractListModel):
             return
         if not path:              # could not be made now (drive busy, file locked): one more try later
             self._failed[asset_id] = self._failed.get(asset_id, 0) + 1
-            if self._failed[asset_id] <= 2:
-                QTimer.singleShot(4000, lambda a=asset_id: self._retry(a))
+            # after that slowly, while it is on screen: the drive may be switched on again
+            QTimer.singleShot(4000 if self._failed[asset_id] <= 2 else 30000, lambda a=asset_id: self._retry(a))
             return
         if path:
             self.blurred.pop(asset_id, None)
@@ -3233,8 +3250,16 @@ class MainWindow(QMainWindow):
         w = MissingWorker([(r.id, r.primary_path)], self.missing_roots(), self.morph_vaults())
         self._miss_jobs[r.id] = w
         w.batch.connect(self._missing_batch)
-        w.finished.connect(lambda aid=r.id: self._miss_jobs.pop(aid, None))
+        w.finished.connect(lambda aid=r.id: self._checked_one(aid, w))
         w.start()
+
+    def _checked_one(self, aid, w):
+        self._miss_jobs.pop(aid, None)
+        if w.away and self.current is not None and self.current.id == aid:
+            import html as _h
+            was = missing.stored(self.index, aid)
+            self.d_miss.setText((self._missing_html(was) + "<br>" if was else "") + "<span style='color:#e0a040'>Can't check "
+                                "this now: %s can't be reached. Is the drive connected?</span>" % _h.escape(", ".join(w.away)))
 
     def _missing_batch(self, results):
         """Save results of a check. While a scan writes its items the database takes nothing else: saving
@@ -3508,8 +3533,9 @@ class MainWindow(QMainWindow):
         self._report_fixable()
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
         if not w.arrived:
-            self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
-            config.save(self.settings)
+            if not getattr(w, "away", None):
+                self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
+                config.save(self.settings)
         elif not self._look_again and not self.missing_worker_busy():
             if self._check_new():
                 self._quick_is_enough = enough and not w.todo
@@ -3750,8 +3776,10 @@ class MainWindow(QMainWindow):
     def _missing_finished(self):
         done, bad = missing.counts(self.index)
         applog.log("missing files: %d items checked so far, %d with missing files" % (done, bad))
-        self.statusBar().showMessage("Checked %s items: %s need files that are not installed "
-                                     "(filter: Missing files)" % (_n(done), _n(bad)), 15000)
+        away = getattr(getattr(self, "missing_worker", None), "away", None)
+        self.statusBar().showMessage("Checked %s items: %s need files that are not installed (filter: Missing files)"
+                                     % (_n(done), _n(bad)) + (". The rest waits: %s can't be reached" % ", ".join(away) if away else ""),
+                                     15000)
         if self.missing_combo.currentData():
             self.refresh()
 
@@ -6673,8 +6701,10 @@ class MainWindow(QMainWindow):
         hour, or until the library folders change or a scan ends."""
         libs = tuple((r["id"], r["path"]) for r in self.index.libraries())
         kept = getattr(self, "_roots_kept", None)
-        if not kept or kept[0] != libs or time.time() - kept[1] > 1800:
-            kept = self._roots_kept = (libs, time.time(), services.daz_roots(self.index))
+        if not kept or kept[0] != libs or time.time() > kept[1]:
+            # with a drive that is off, what was found is short of it: look again soon
+            keep = 1800 if all(os.path.isdir(p) for _i, p in libs) else 30
+            kept = self._roots_kept = (libs, time.time() + keep, services.daz_roots(self.index))
         return list(kept[2])
 
     def export_daz_scripts(self):

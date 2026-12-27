@@ -130,8 +130,8 @@ class AutoTagDialog(QDialog):
                 c = idx.conn.execute("SELECT r, g, b FROM asset_colors WHERE asset_id=?", (r.id,)).fetchone()
                 tags = autotag.offline_tags(r, tuple(c) if c else None, idx.tileable(r.id))
                 if client is not None:
-                    th = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
                     try:
+                        th = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
                         tags += autotag.ai_tags(client, th, r.name, r.subtype or r.type, model)
                     except Exception as e:
                         errors.append("%s: %s" % (r.name, e))
