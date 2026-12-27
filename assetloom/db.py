@@ -284,6 +284,13 @@ class Index:
         self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.path = path
+        try:
+            self._prepare(path)
+        except BaseException:
+            self.conn.close()           # Windows does not let go of the file before, and a damaged one must be moved
+            raise
+
+    def _prepare(self, path: str) -> None:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # SQLite keeps only 2 MB in memory unless told otherwise; a big library's lists are read again

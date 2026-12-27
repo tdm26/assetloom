@@ -105,6 +105,8 @@ def test_an_unreadable_file_starts_from_the_backup(path, lib):
     with pytest.raises(sqlite3.DatabaseError):
         Index(path)
     assert "not a database" in listfix.damage(path)
+    if os.path.isdir("/proc/self/fd"):              # Windows could not move the file then
+        assert path not in [os.path.realpath("/proc/self/fd/" + n) for n in os.listdir("/proc/self/fd")]
     got = listfix.repair(path)
     assert got["items"] == 0
     ix = Index(path)
@@ -123,6 +125,17 @@ def test_without_room_nothing_is_changed(path, monkeypatch):
     with pytest.raises(OSError):
         listfix.repair(path)
     assert open(path, "rb").read() == before and not os.path.exists(path + ".damaged")
+
+
+def test_a_list_in_use_is_left_as_it_is(path, monkeypatch):
+    def held(*_a):
+        raise PermissionError("in use")
+    before = open(path, "rb").read()
+    monkeypatch.setattr(listfix.os, "replace", held)
+    monkeypatch.setattr(listfix.time, "sleep", lambda _s: None)
+    with pytest.raises(PermissionError):
+        listfix.repair(path)
+    assert open(path, "rb").read() == before and not os.path.exists(path + ".new")
 
 
 def test_the_app_starts_with_a_damaged_list(path, tmp_path):

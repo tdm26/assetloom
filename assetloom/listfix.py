@@ -222,7 +222,15 @@ def repair(path: str, tell=lambda table, n: None) -> dict:
     index.conn.close()
     aside = "%s.damaged" % path
     _drop(aside)                    # from an earlier time
-    os.replace(path, aside)         # fails when another program has it open
+    for n in range(20):
+        try:
+            os.replace(path, aside)
+            break
+        except PermissionError:     # Windows: somebody has it open, maybe only for a moment (a virus scanner)
+            if n == 19:
+                _drop(fresh)
+                raise
+            time.sleep(.25)
     os.utime(aside)
     for end in ("-wal", "-shm"):
         if os.path.exists(path + end):
