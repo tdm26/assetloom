@@ -165,3 +165,17 @@ def test_in_the_window(tmp_path):
     r = subprocess.run([sys.executable, "-c", CODE, str(root), str(duf)], cwd=ROOT, capture_output=True, text=True, timeout=90,
                        env={**os.environ, "ASSETLOOM_HOME": str(tmp_path / "home"), "QT_QPA_PLATFORM": "offscreen"})
     assert "fine" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_full_drive_is_seen_before_anything_is_written(tmp_path, monkeypatch):
+    root, duf = lib(tmp_path)
+    scene = tmp_path / "Other drive" / "Party.duf"
+    scene.parent.mkdir()
+    scene.write_bytes(duf.read_bytes())
+    before = _all(tmp_path)
+    plan = lighter.look(str(scene), missing.Resolver([str(root)]))
+    for full in (str(root), str(scene.parent)):
+        monkeypatch.setattr(lighter.shutil, "disk_usage", lambda d: type("U", (), {"free": 5 * 10 ** 8 if d == full else 10 ** 12}))
+        with pytest.raises(lighter.CantDo, match="not enough room") as e:
+            lighter.make(plan, 2048, [str(root)])
+        assert full in str(e.value) and _all(tmp_path) == before

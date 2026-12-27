@@ -747,18 +747,23 @@ Combine with filters:</p>
 class NewsDialog(QDialog):
     """What changed, for the versions since the user last looked."""
 
-    def __init__(self, text: str, all_of_it: str, parent=None):
+    def __init__(self, text: str, all_of_it: str, parent=None, short: str = ""):
+        """``short``: shown first, the rest on request."""
         super().__init__(parent)
         self.setWindowTitle("What's new")
         self.resize(640, 560)
         lay = QVBoxLayout(self)
         self.text = QTextBrowser()
-        self.text.setMarkdown(text)
+        self.text.setMarkdown(short or text)
         lay.addWidget(self.text)
         row = QHBoxLayout()
+        self.full = QPushButton("Show these updates in full")
         more = QPushButton("Show older versions too")
+        self.full.clicked.connect(lambda: (self.text.setMarkdown(text), self.full.hide(), more.setVisible(text != all_of_it)))
+        self.full.setVisible(bool(short))
         more.clicked.connect(lambda: (self.text.setMarkdown(all_of_it), more.hide()))
-        more.setVisible(text != all_of_it)
+        more.setVisible(text != all_of_it and not short)
+        row.addWidget(self.full)
         row.addWidget(more)
         row.addStretch(1)
         b = QPushButton("Close")
