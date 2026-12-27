@@ -125,6 +125,44 @@ def test_a_color_goes_on_the_original(tmp_path):
     assert [b.name for g in groups for b in g.bases] == ["Coat"], [(g.status, g.bases) for g in groups]
 
 
+def test_a_color_for_the_copy(tmp_path):
+    """From the copy's own page a color goes on the copy, with pictures as small as the copy's."""
+    root, duf = lib(tmp_path)
+    find = missing.Resolver([str(root)])
+    copy = lighter.make(lighter.look(str(duf), find), 1024, [str(root)])
+    assert lighter.size_of(copy) == 1024 and lighter.size_of(str(duf)) == 0
+    blue = root / CLO / "Materials/Blue.duf"
+    small = root / CLO / "Materials/Small.duf"
+    blue.parent.mkdir()
+    for f, name in (blue, "Red%20Color.jpg"), (small, "Small.png"):
+        f.write_text(json.dumps({"asset_info": {"type": "preset_material"}, "image_library": [
+            {"id": "a", "map": [{"url": "/%s/%s" % (TEX, name)}]}], "scene": {"materials": [
+                {"id": "Cloth", "url": "#Cloth", "geometry": "/data/V/Coat/coat.dsf#Coat", "groups": ["Cloth"]}]}}))
+    before = _all(root)
+    new = lighter.for_copy(str(blue), 1024, [str(root)], find)
+    assert os.path.relpath(new, root).replace("\\", "/") == lighter.FOLDER + "/1K/Colors/" + CLO + "/Materials/Blue.duf"
+    plan = lighter.look(new, missing.Resolver([str(root)]))
+    assert [Image.open(p).size for p in plan.pictures.values()] == [(1024, 512)] and not plan.kept
+    assert lighter.for_copy(str(blue), 1024, [str(root)], find) == new            # again: the same file
+    assert lighter.for_copy(str(small), 1024, [str(root)], find) == str(small)    # small enough as it is
+    after = _all(root)
+    assert {k: after[k] for k in before} == before and not [k for k in after if "part" in k]
+    # stopped: nothing new stays
+    with pytest.raises(lighter.CantDo):
+        lighter.for_copy(str(blue), 2048, [str(root)], find, stopped=lambda: True)
+    assert _all(root).keys() == after.keys()
+
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root), kind="daz"), scan_root(str(root)))
+    rows = {os.path.normpath(r.primary_path): r for r in ix.search()}
+    assert os.path.normpath(new) not in rows                                      # not in the list
+    (g,), _left = bases.plan(ix, [rows[str(blue)]], None, rows[os.path.normpath(copy)])
+    assert [b.primary_path for b in g.bases] == [copy]
+    g.variations[0].file = new
+    job = bases.job_set(g, g.variations)
+    assert job["looks"][0][0]["asset"]["primary"] == new and job["bases"][0]["primary"] == copy
+
+
 CODE = r'''
 import os, sys, time
 from PySide6.QtWidgets import QApplication
@@ -208,6 +246,14 @@ assert ask([orig], "Send as it is", never=True)[1] == [first] and L.before_send(
 assert not w.ask_heavy.isChecked()
 w.ask_heavy.click()
 assert w.settings["daz_heavy_window"] is True
+# a color for the copy is made smaller before it is sent; one for the original stays as it is
+from types import SimpleNamespace as NS
+from assetloom import missing
+def color(base):
+    v = NS(row=NS(primary_path=duf), need=NS(type="preset_material"), file="")
+    assert L.colors_to_fit(w, [(NS(bases=[base]), [v])], missing.Resolver([root]))
+    return v.file.replace(os.sep, "/")
+assert color(orig) == "" and "/Lighter/2K/Colors/" in color(light) and os.path.isfile(color(light))
 s = SceneDialog(w, [duf])
 until(lambda: s.uses, "scene")
 assert s.b_lighter.isEnabled()

@@ -356,6 +356,7 @@ class Variation:
     nodes: list = field(default_factory=list)      # names of the scene item it goes on
     root: bool = False                             # saved from the whole figure: select that
     joined: bool = False                           # changes a body part through the person that wears it
+    file: str = ""                                 # sent in its place: the same color with smaller pictures
 
 
 @dataclass
@@ -1196,13 +1197,16 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
     from .bridge import daz_asset, job_asset
     looks = styles(variations) if copies and not g.figure else [
         sorted(variations, key=lambda v: -len(v.need.channels or v.need.surfaces))]
+
+    def asset(v):
+        return {**job_asset(v.row), **({"primary": v.file, "files": [v.file]} if v.file else {})}
     return {
         "bases": [daz_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         # one side of a pair, or one piece of the outfit, in the scene is enough: nothing is added then
         "any": bool(g.sides or g.other or g.part),
-        "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
+        "looks": [[{"asset": asset(v), "nodes": v.nodes[:40], "root": v.root,
                     "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
                      or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]
                   for look in looks],
