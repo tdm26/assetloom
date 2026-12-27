@@ -2,18 +2,44 @@
 DAZ Studio or Blender together. A saved outfit is a collection, so it is in the sidebar, the backups and the sync."""
 from __future__ import annotations
 
+import html
+from collections import Counter
+
 from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, config, texmem
+from .. import APP_NAME, config, texmem, upgrade
 from .workflow import plural
 
 MOST = 60
+WORN = ("Wardrobe", "dForce", "Hair", "Accessory", "Anatomy")
 
 
 def possible(row) -> bool:
     return row is not None and row.type == "daz" and row.primary_path.lower().endswith(".duf")
+
+
+def _sex(figure: str) -> str:
+    low = figure.lower()
+    return "f" if "female" in low else "m" if "male" in low else ""
+
+
+def for_another_model(rows) -> tuple[str, list]:
+    """(the model of the person in the outfit, the things to wear that were made for another one). Without a person it
+    is the model that most of them were made for. Genesis 8 and 8.1 wear the same things, and Genesis 9 is one model."""
+    def model(r):
+        return (r.meta or {}).get("figure") or ""
+    worn = [r for r in rows if r.subtype in WORN and model(r).startswith("Genesis")]
+    people = [model(r) for r in rows if r.subtype in ("Character", "Figure") and model(r).startswith("Genesis")]
+    if people:
+        want = set(people)                       # two people: a thing can be for either of them
+    else:
+        want = {m for m, _n in Counter(map(model, worn)).most_common(1)}
+
+    def fits(a, b):
+        return upgrade.generation(a) == upgrade.generation(b) and (not _sex(a) or not _sex(b) or _sex(a) == _sex(b))
+    return " and ".join(sorted(want)), [r for r in worn if not any(fits(model(r), w) for w in want)]
 
 
 class _Things(QListWidget):
@@ -75,6 +101,10 @@ class OutfitBar(QWidget):
         for b in (self.b_daz, self.b_blender, self.b_save, self.b_clear):
             top.addWidget(b)
         lay.addLayout(top)
+        self.note = QLabel(wordWrap=True)
+        self.note.setTextFormat(Qt.RichText)
+        self.note.linkActivated.connect(self._note_link)
+        lay.addWidget(self.note)
         self.list = _Things(self)
         self.list.customContextMenuRequested.connect(self._menu)
         self.list.itemDoubleClicked.connect(lambda it: self._show(it.data(Qt.UserRole)))
@@ -119,6 +149,34 @@ class OutfitBar(QWidget):
                 QThreadPool.globalInstance().start(self.asking)
             text += ", about %s of%s graphics memory" % (texmem.size_text(need), " your %s of" % texmem.size_text(has) if has else "")
         self.info.setText(text)
+        self.look()
+
+    def look(self) -> None:
+        """What to know before it is sent: missing files, and things made for another Genesis model."""
+        rows, lines = self.rows(), []
+        link = " <a style='color:#d9822b' href='%s'>%s</a>"
+
+        def names(some):
+            return html.escape(", ".join(r.name for r in some[:4])) + (" and %d more" % (len(some) - 4) if len(some) > 4 else "")
+        lost = [r for r in rows if r.id in self.win.model.missing_ids]
+        if lost:
+            lines.append("<span style='color:#e57373'>Files are missing:</span> %s." % names(lost)
+                         + link % ("show:" + lost[0].id, "See which"))
+        want, other = for_another_model(rows)
+        if other:
+            lines.append("<span style='color:#e0a84e'>Not made for %s:</span> %s. DAZ Studio fits it when it loads." % (
+                html.escape(want), names(other)))
+            if any(self.win.upgrade.openable(r) for r in other):
+                lines[-1] += link % ("upgrade", "Make a version for it instead")
+        self.note.setText("<br>".join(lines))
+        self.note.setVisible(bool(lines))
+
+    def _note_link(self, href: str) -> None:
+        what, _, aid = href.partition(":")
+        if what == "show":
+            self._show(aid)
+        else:
+            self.win.open_upgrade(for_another_model(self.rows())[1])
 
     def add(self, rows) -> None:
         good = [r for r in rows if possible(r)]

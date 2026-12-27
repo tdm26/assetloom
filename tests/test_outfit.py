@@ -64,6 +64,24 @@ w.close()
 config.save({**config.load(), "outfit": [coat.id, "gone", ann.id]})
 again = M.MainWindow(); again.show()
 assert again.outfit.ids == [coat.id, ann.id] and again.outfit.isVisible()
+# what to know before it is sent
+from types import SimpleNamespace as NS
+from assetloom.ui.outfit import for_another_model
+def thing(name, subtype, figure): return NS(name=name, subtype=subtype, meta={"figure": figure})
+def odd(*rows):
+    want, other = for_another_model(rows)
+    return want, [r.name for r in other]
+g9, g8, g81 = thing("Ann", "Character", "Genesis 9"), thing("Eve", "Character", "Genesis 8 Female"), "Genesis 8.1 Female"
+assert odd(g9, thing("a", "Wardrobe", "Genesis 9"), thing("b", "Hair", "Genesis 8 Female"), thing("c", "Prop", "")) == ("Genesis 9", ["b"])
+assert odd(g8, thing("a", "Wardrobe", g81), thing("b", "Wardrobe", "Genesis 8 Male"), thing("c", "Hair", "Genesis 8")) == ("Genesis 8 Female", ["b"])
+assert odd(g8, g9, thing("a", "Wardrobe", "Genesis 9"), thing("b", "Hair", g81))[1] == []
+assert odd(thing("a", "Wardrobe", "Genesis 9"), thing("b", "Hair", "Genesis 9"), thing("c", "Hair", "Genesis 3 Female"))[1] == ["c"]
+assert odd(thing("a", "Prop", "")) == ("", []) and odd() == ("", [])
+bar = again.outfit
+assert bar.note.isHidden()
+again.model.missing_ids = {coat.id}
+bar.look()
+assert not bar.note.isHidden() and "Files are missing" in bar.note.text() and "Coat" in bar.note.text()
 print("fine", flush=True)
 os._exit(0)
 '''
