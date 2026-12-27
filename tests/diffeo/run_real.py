@@ -120,6 +120,24 @@ nameless[dt.LOOK] = '[["E:\\\\Lib\\\\People\\\\Genesis 8.1 Male\\\\Clothing\\\\S
 assert dt._made_for([nameless]) == ("Genesis8Male", set())
 bpy.data.objects.remove(nameless)
 bpy.data.objects.remove(old)
+# a suit that hides the skin under it: rings 10 to 13 of the body are gone while it is worn, and back after
+rows = [i for i, f in enumerate(minigen.faces()) if 80 <= f[2] < 104]
+seen = len(dt._mesh_positions(body, C))
+msg = dt.send(minigen._shirt(root, "Mini Suit", hides=rows), C)
+assert "The skin under Mini Suit is hidden" in msg, msg
+C.view_layer.update()
+assert len(dt._mesh_positions(body, C)) < seen and len(body.data.vertices) == len(minigen.verts())
+kinds = [m.type for m in body.modifiers]
+assert "SUBSURF" not in kinds or kinds.index("MASK") < kinds.index("SUBSURF"), kinds
+was = width(body)
+slide("body_Big", 1.0)
+assert width(body) > was * 1.1                                  # the sliders still work on the body
+slide("body_Big", 0.0)
+bpy.data.objects.remove(bpy.data.objects["Mini Suit Mesh"])
+assert dt.hide_under(rig, []) == [] and "MASK" not in [m.type for m in body.modifiers]
+assert not any(g.name.startswith(dt.UNDER) for g in body.vertex_groups)
+C.view_layer.update()
+assert len(dt._mesh_positions(body, C)) == seen
 # shoes modelled for a bent foot are straightened, and the foot pose beside them bends foot and shoe together
 shoe = minigen._shirt(root, "Mini Heels", bent=35)
 msg = dt.send(shoe, C)

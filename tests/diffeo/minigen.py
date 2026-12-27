@@ -192,10 +192,11 @@ def bend(p, angle):
     return [p[0], 30 + y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
 
 
-def _shirt(root, name="Mini Shirt", prefix="", base="", bent=0):
+def _shirt(root, name="Mini Shirt", prefix="", base="", bent=0, hides=()):
     """A conforming shirt around rings 9 to 14, with an extra bone of its own. ``prefix`` renames
     its bones: then it is made for another figure, ``base`` ("/Old/Female"). ``bent``: a shoe around rings 0 to 3
-    instead, modelled for a foot that is turned that many degrees already."""
+    instead, modelled for a foot that is turned that many degrees already. ``hides``: the faces of the
+    body that are not seen while it is worn."""
     url = "/data/AssetLoom Test/%s/%s.dsf" % (name, name)
     u, (first, last) = enc(url), (0, 3) if bent else (9, 14)
     V = [[v[0] * 1.1, v[1], v[2] * 1.1] for v in verts()[first * SIDES:(last + 1) * SIDES]]
@@ -216,7 +217,9 @@ def _shirt(root, name="Mini Shirt", prefix="", base="", bent=0):
             "id": "Shirt-1", "name": "Shirt", "type": "polygon_mesh", "vertices": {"count": n, "values": V},
             "polygon_groups": {"count": 1, "values": ["shirt"]},
             "polygon_material_groups": {"count": 1, "values": ["Cloth"]},
-            "polylist": {"count": len(F), "values": F}, "default_uv_set": u + "#default"}],
+            "polylist": {"count": len(F), "values": F}, "default_uv_set": u + "#default",
+            "graft": {"vertex_count": len(verts()), "poly_count": len(faces()), "vertex_pairs": {"count": 0, "values": []},
+                      "hidden_polys": {"count": len(hides), "values": list(hides)}} if hides else {}}],
         "uv_set_library": [{"id": "default", "name": "default", "label": "Default UVs", "vertex_count": n,
                             "uvs": {"count": n, "values": [[(i % SIDES) / SIDES, (i // SIDES) / 6] for i in range(n)]},
                             "polygon_vertex_indices": []}],
