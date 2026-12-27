@@ -2618,17 +2618,19 @@ class MainWindow(QMainWindow):
 
     # ---- items the user does not want to see, or not as missing
     def _marks_menu(self, menu, rows):
-        """Take items out of every result, or only off the missing files; and back."""
-        ids = {r.id for r in rows}
+        """Take items out of every result, or only off the missing files; and back. ``rows``: items, or cards that
+        stand for several."""
+        every = self._ids_of(rows)
+        ids = set(every)
         n = "" if len(ids) == 1 else " (%s items)" % _n(len(ids))
         if ids & self.index.marked_ids("hidden"):
-            menu.addAction("Bring back to my view" + n, lambda: self.hide_rows(rows, False))
+            menu.addAction("Bring back to my view" + n, lambda: self._mark_ids(every, "hidden", False))
         else:
-            menu.addAction("Remove from my view" + n, lambda: self.hide_rows(rows, True))
+            menu.addAction("Remove from my view" + n, lambda: self._mark_ids(every, "hidden", True))
         if ids & self.index.marked_ids("miss_ok"):
-            menu.addAction("Put back on my missing files" + n, lambda: self.drop_missing(rows, False))
+            menu.addAction("Put back on my missing files" + n, lambda: self._mark_ids(every, "miss_ok", False))
         elif ids & self.model.missing_ids:
-            menu.addAction("Only take off my missing files" + n, lambda: self.drop_missing(rows, True))
+            menu.addAction("Only take off my missing files" + n, lambda: self._mark_ids(every, "miss_ok", True))
 
     def hide_rows(self, rows, hide: bool):
         """Items that should not show up in any result. The files on the drive stay as they are."""
@@ -4918,6 +4920,32 @@ class MainWindow(QMainWindow):
                 out.append(r)
         return out
 
+    MANY = 2000            # a right-click does not load more items than this; what is chosen then loads them all
+
+    def _chosen(self, cards: bool = False):
+        """selected_rows(), or picture_rows() with ``cards``, but a list that loads its items when they are asked for
+        when many are selected: with the whole library that takes half a minute."""
+        at, rows = self.view.selectionModel().selectedIndexes(), self.model.rows
+        if len(at) <= self.MANY or not isinstance(rows, LazyRows):
+            return self.picture_rows() if cards else self.selected_rows()
+        some = rows.part(sorted(ix.row() for ix in at))
+        return some if cards else LazyRows(self.index, self._ids_of(some))
+
+    @staticmethod
+    def _loaded(rows) -> list[Row]:
+        """The items of a list from _chosen(), without those that are gone."""
+        return rows if isinstance(rows, list) else [r for r in rows if r.library_id or r.type == "product"]
+
+    @staticmethod
+    def _ids_of(rows) -> list[str]:
+        """The ids of items, with those of all items that a card stands for."""
+        if isinstance(rows, LazyRows):
+            cards = rows.cards
+            pairs = ((i, cards.get(i)) for i in rows.ids)
+        else:
+            pairs = ((r.id, r if r.type == "product" else None) for r in rows)
+        return list(dict.fromkeys(i for aid, card in pairs for i in (card.meta["item_ids"] if card else (aid,))))
+
     def _grid_menu(self, pos):
         ix = self.view.indexAt(pos)
         pr = ix.data(Qt.UserRole) if ix.isValid() else None
@@ -4931,12 +4959,13 @@ class MainWindow(QMainWindow):
                              lambda n=n: self.rate_rows(self.selected_rows(), n))
             menu.addAction("Tag all items...", self.bulk_tag)
             menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
-            self._add_fix_menu(menu, self.picture_rows())
+            cards = self._chosen(cards=True)
+            self._add_fix_menu(menu, cards)
             menu.addSeparator()
-            self._marks_menu(menu, self.selected_rows())
+            self._marks_menu(menu, cards)
             menu.exec(self.view.viewport().mapToGlobal(pos))
             return
-        rows = self.selected_rows()
+        rows = self._chosen()
         if not rows:
             return
         menu = self._items_menu(rows)
@@ -4945,7 +4974,10 @@ class MainWindow(QMainWindow):
 
     def _items_menu(self, rows) -> QMenu:
         """The right-click menu of one or more items: what is done most is on top, Delete is last."""
-        r, ids = rows[0], [x.id for x in rows]
+        r, ids = rows[0], self._ids_of(rows)
+        few = rows if len(rows) <= self.MANY else []            # what each single item is asked for
+        some = rows if few else rows[:self.MANY]
+        every = lambda: self._loaded(rows)       # noqa: E731
         clip = QApplication.clipboard
         menu = QMenu(self)
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
@@ -4957,7 +4989,7 @@ class MainWindow(QMainWindow):
             change.append(("Remove text or add a design...", lambda: self.open_designer(r)))
         if len(rows) == 1 and can_tailor(r):
             change.append(("Change shape and fit...", lambda: self.open_tailor(r)))
-        ups = [x for x in rows if self.upgrade.openable(x)]
+        ups = [x for x in few if self.upgrade.openable(x)]
         if ups:
             change.append(("Upgrade for another Genesis model..." if len(ups) == 1 else
                            "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
@@ -4968,11 +5000,11 @@ class MainWindow(QMainWindow):
             into.addAction(text, do)
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
-                       lambda: self._set_fav_rows(rows, not r.favorite))
+                       lambda: self._set_fav_rows(every(), not r.favorite))
         rm = menu.addMenu("Rating")
         for n in range(6):
             rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating  (0)",
-                         lambda n=n: self.rate_rows(rows, n))
+                         lambda n=n: self.rate_rows(every(), n))
         tm = menu.addMenu("Tags")
         tm.addAction("Tag / rate... (Ctrl+Shift+T)", self.bulk_tag)
         tm.addAction("Auto-tag...", self.auto_tag)
@@ -4981,8 +5013,8 @@ class MainWindow(QMainWindow):
             cm.addAction(c["name"], lambda cid=c["id"]: (self.index.add_to_collection(cid, ids),
                                                          self.reload_sidebar()))
         cm.addSeparator()
-        cm.addAction("New collection...", lambda: self.new_collection(rows))
-        fits = [x for x in rows if addable(x)]
+        cm.addAction("New collection...", lambda: self.new_collection(every()))
+        fits = [x for x in few if addable(x)]
         if fits:                                # what the Design and Tailor tabs offer
             cm.addSeparator()
             for page in (self.studio, self.tailor):
@@ -5003,35 +5035,35 @@ class MainWindow(QMainWindow):
         if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
             fm.addAction("Compatible morphs and modifications...", lambda: self.open_compat(r))
             fm.addAction("What does it use?...", lambda: self.show_scene_use(
-                [x.primary_path for x in rows if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
-        if any(x.type in ("daz", "material", "model") for x in rows):
-            fm.addAction("Missing textures...", lambda: self.missing_textures(rows))
+                [x.primary_path for x in every() if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
+        if any(x.type in ("daz", "material", "model") for x in some):
+            fm.addAction("Missing textures...", lambda: self.missing_textures(every()))
         fm.menuAction().setVisible(bool(fm.actions()))
         pm = self._add_fix_menu(menu, rows)
         pm.addSeparator()
         pm.addAction("Render thumbnail (Blender)", self.render_selected)
         ym = menu.addMenu("Copy")
-        ym.addAction("Name", lambda: clip().setText("\n".join(x.name for x in rows)))
-        ym.addAction("Path", lambda: clip().setText("\n".join(x.primary_path for x in rows)))
+        ym.addAction("Name", lambda: clip().setText("\n".join(x.name for x in every())))
+        ym.addAction("Path", lambda: clip().setText("\n".join(x.primary_path for x in every())))
         ym.addAction("The files (Ctrl+C)", lambda: self.clip_rows(False))
         em = menu.addMenu("File")
         em.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
         em.addAction("Rename... (F2)", self.rename_selected)
         em.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
-        em.addAction("Move to folder...", lambda: self.move_rows(rows, None))
+        em.addAction("Move to folder...", lambda: self.move_rows(every(), None))
         sm = menu.addMenu("Share")
-        if any(x.type in ("material", "model", "hdri") for x in rows):
-            sm.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(rows))
-        sm.addAction("Export as asset pack...", lambda: self.export_pack(rows))
+        if any(x.type in ("material", "model", "hdri") for x in some):
+            sm.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(every()))
+        sm.addAction("Export as asset pack...", lambda: self.export_pack(every()))
         if self.settings.get("team_dir"):
-            sm.addAction("Publish to team folder", lambda: self.publish_team(rows))
+            sm.addAction("Publish to team folder", lambda: self.publish_team(every()))
         if self.settings.get("sync_dir"):
-            sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(rows))
+            sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(every()))
         menu.addSeparator()
         am = menu.addMenu("Adult content")
-        am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
-        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
-        am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
+        am.addAction("Mark as adult", lambda: self.mark_adult_rows(every(), True))
+        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(every(), False))
+        am.addAction("Let the app decide", lambda: self.mark_adult_rows(every(), None))
         self._marks_menu(menu, rows)
         menu.addSeparator()
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
@@ -6361,20 +6393,22 @@ class MainWindow(QMainWindow):
     def _add_fix_menu(self, menu, rows):
         if not rows:
             return None
+        some = rows if len(rows) <= self.MANY else rows[:self.MANY]
+        every = lambda: self._loaded(rows)       # noqa: E731
         fm = menu.addMenu("Fix picture" if len(rows) == 1 else "Fix pictures (%s)" % _n(len(rows)))
-        fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(rows))
-        if any((r.meta or {}).get("product_image") for r in rows if r.type != "product"):
-            fm.addAction("Use the product cover instead", lambda: self.flag_pictures(rows, "cover"))
-        fm.addAction("Choose a better picture...", lambda: self.choose_picture(rows))
-        daz = [r for r in rows if r.type == "daz"]
-        if daz:
+        fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(every()))
+        if any((r.meta or {}).get("product_image") for r in some if r.type != "product"):
+            fm.addAction("Use the product cover instead", lambda: self.flag_pictures(every(), "cover"))
+        fm.addAction("Choose a better picture...", lambda: self.choose_picture(every()))
+        if any(r.type == "daz" for r in some):
             rm = fm.addMenu("Render it again in DAZ Studio")
             for size, label in ((4096, "4K (best, about 4 minutes each)"), (2048, "2K (about 2 minutes each)"),
                                 (1024, "1K (quick, about 1 minute each)")):
-                rm.addAction(label, lambda s=size: self.flag_pictures(daz, "render", str(s)))
+                rm.addAction(label, lambda s=size: self.flag_pictures([r for r in every() if r.type == "daz"], "render", str(s)))
         fm.addSeparator()
         fixed = picfix.fixed_ids(self.index)
-        known = [r for r in rows if r.id in fixed]
+        known = self.index.get_many([i for i in rows.ids if i in fixed]) if isinstance(rows, LazyRows) else \
+            [r for r in rows if r.id in fixed]
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
         a.setEnabled(bool(known))
         return fm
