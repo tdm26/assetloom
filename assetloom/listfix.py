@@ -10,13 +10,16 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import time
+import urllib.request
 
 _SIGNS = ("disk image is malformed", "file is not a database", "malformed database schema", "fts5: corrupt")
 _YOURS = ("libraries", "user_data", "collections", "collection_items", "saved_searches", "hidden_dirs")   # no scan brings these back
 _SKIP = ("count_cache",)        # worked out again
 KEEP = 14 * 86400               # seconds that the damaged list is kept
 STATE = "list_mended"           # sync_state: what is still to do in the window
+EMPTY = 200 << 20               # a list with more unused room than this, and more than a fifth of it, is packed
 
 
 def is_damage(exc: BaseException) -> bool:
@@ -277,6 +280,41 @@ def finish(index) -> dict | None:
     return got
 
 
+def unused(path: str) -> tuple[int, int]:
+    """(bytes that nothing uses any more, bytes in use) in the list. What was deleted leaves room that SQLite only
+    fills again: after big scans a third of the file was empty."""
+    conn = sqlite3.connect("file:%s?mode=ro" % urllib.request.pathname2url(os.path.abspath(path)), uri=True, timeout=1)
+    try:
+        pages, empty, size = (conn.execute("PRAGMA " + p).fetchone()[0] for p in ("page_count", "freelist_count", "page_size"))
+    finally:
+        conn.close()
+    return empty * size, (pages - empty) * size
+
+
+def worth_packing(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    empty, used = unused(path)
+    if empty < EMPTY or empty * 5 < empty + used:
+        return False
+    # the new copy is written to the temp folder first, then beside the list
+    return all(shutil.disk_usage(d).free > 2.5 * used + (2 << 30)
+               for d in (os.path.dirname(os.path.abspath(path)), tempfile.gettempdir()))
+
+
+def pack(path: str) -> int:
+    """Give the unused room back to the drive. All or nothing: when it is cut off, the list is as it was. Returns the
+    bytes that came free."""
+    before = os.path.getsize(path)
+    conn = sqlite3.connect(path, timeout=2, isolation_level=None)
+    try:
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    finally:
+        conn.close()
+    return before - os.path.getsize(path)
+
+
 def at_start(app, path: str) -> bool:
     """Before the window opens: look at the list, and repair it when it is damaged. False: the app can't go on."""
     from . import applog
@@ -329,6 +367,15 @@ def at_start(app, path: str) -> bool:
                 _drop(path + ".damaged")
         except OSError:
             pass
+        try:
+            if worth_packing(path):
+                t0 = time.time()
+                job = wait(lambda _job: pack(path), "<b>Making your library list smaller</b><br>This takes less than a minute, "
+                                                    "and is needed only now and then.")
+                applog.log("library list not made smaller: %s" % job.error if job.error else
+                           "library list made %d MB smaller in %.0fs" % (job.out >> 20, time.time() - t0))
+        except (OSError, sqlite3.Error) as exc:         # another program uses it, no room: next time
+            applog.log("library list not made smaller: %s" % exc)
         return True
     applog.log("the library list is damaged: %s" % wrong.splitlines()[0])
 

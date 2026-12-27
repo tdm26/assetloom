@@ -158,3 +158,41 @@ def test_the_app_starts_with_a_damaged_list(path, tmp_path):
     ix = Index(path)
     assert len(ix.search("chair")) == 300 and len(ix.search("", favorites=True)) == 1
     ix.conn.close()
+
+
+def _with_room(path, mb=12):
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE filler (x)")
+    c.executemany("INSERT INTO filler VALUES (?)", [(os.urandom(1 << 20),)] * mb)
+    c.execute("DROP TABLE filler")
+    c.commit()
+    c.close()
+
+
+def test_unused_room_goes_back_to_the_drive(path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(listfix.shutil, "disk_usage", lambda _p: type("U", (), {"free": 100 << 30})())
+    said = []
+    from assetloom import applog
+    monkeypatch.setattr(applog, "log", said.append)
+    _with_room(path)
+    big = os.path.getsize(path)
+    assert listfix.at_start(app, path) and os.path.getsize(path) == big and not said       # not worth it
+    monkeypatch.setattr(listfix, "EMPTY", 5 << 20)
+    # another program is writing: the app opens all the same
+    other = sqlite3.connect(path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    assert listfix.at_start(app, path) and os.path.getsize(path) == big and "not made smaller" in said[-1]
+    other.execute("ROLLBACK")
+    other.close()
+    monkeypatch.setattr(listfix.shutil, "disk_usage", lambda _p: type("U", (), {"free": 1 << 30})())
+    assert not listfix.worth_packing(path)                      # no room for it
+    monkeypatch.setattr(listfix.shutil, "disk_usage", lambda _p: type("U", (), {"free": 100 << 30})())
+    assert listfix.at_start(app, path) and os.path.getsize(path) < big - (10 << 20), said
+    assert "smaller in" in said[-1] and not listfix.worth_packing(path)
+    ix = Index(path)
+    assert len(ix.search("chair")) == 300 and [r.name for r in ix.search("", favorites=True)] == ["Chair 007"]
+    assert [r.name for r in ix.search("tag:red")] == ["Chair 008"]
+    ix.conn.close()
