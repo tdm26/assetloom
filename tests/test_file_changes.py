@@ -38,11 +38,11 @@ def win(tmp_path, monkeypatch):
     w.asked, w.root = asked, root
     lib = w.index.add_library(str(root))
 
-    def wait(done=lambda: not w.scan_worker or not w.scan_worker.isRunning(), secs=20):
+    def wait(done=lambda: w.rescan_btn.isEnabled(), secs=20):       # on again when the window has the scan's result
         end = time.time() + secs
         while time.time() < end:
             app.processEvents()
-            if done() and not w.scan_queue:
+            if done() and not w.scan_queue and not w._files_busy:
                 app.processEvents()
                 return
     w.wait = wait
@@ -81,6 +81,7 @@ def test_delete_shows_at_once(win, monkeypatch):
     hat = item(win, "Hat")
     monkeypatch.setattr(win, "selected_rows", lambda: [hat])
     win.delete_selected()
+    win.wait(lambda: not win._files_busy)
     assert item(win, "Hat") is None and hat.id not in list(win.model.pos)
     win.wait()
     assert item(win, "Hat") is None and win.index.get(hat.id) is None
@@ -140,3 +141,61 @@ def test_a_failed_move_goes_back(tmp_path, monkeypatch):
     with pytest.raises(fileops.FileOpError):
         fileops.move_asset(NS(files=files, dir=str(src)), str(dest))
     assert sorted(os.listdir(src)) == ["a.duf", "a.png"] and not os.listdir(dest)
+
+
+def test_copying_a_folder_does_not_hold_the_window(win, monkeypatch):
+    import threading
+    from PySide6.QtWidgets import QMessageBox
+    go, real, told = threading.Event(), fileops.paste_folder, []
+    monkeypatch.setattr(fileops, "paste_folder", lambda *a, **k: go.wait(20) and real(*a, **k))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: told.append(a[2]))
+    folder = os.path.normpath(str(win.root / "People/Genesis 9/Clothing/Maker/Hat"))
+    win.clip_folder(folder, False)
+    win.paste_here(os.path.normpath(str(win.root / "People/Genesis 9/Clothing")))
+    assert win._files_busy and "files" in win.busy_with()                   # and no restart meanwhile
+    win.paste_here(os.path.normpath(str(win.root / "People")))
+    assert len(told) == 1 and "still busy" in told[0]
+    assert not win.close() and len(told) == 2
+    go.set()
+    win.wait()
+    assert len([r for r in win.index.search("Hat") if r.subtype == "Wardrobe"]) == 2
+    assert item(win, "Hat") and not win._files_busy
+
+
+def test_move_items_and_name_those_that_failed(win):
+    rows = [item(win, "Hat"), item(win, "Coat")]
+    win.index.set_favorite(rows[0].id, True)
+    dest = win.root / "People/Genesis 9/Clothing/Best"
+    put(dest / "Coat.duf")
+    assert win.move_rows(rows, str(dest))
+    win.wait()
+    got = item(win, "Hat")
+    assert os.path.dirname(got.primary_path) == str(dest) and got.favorite
+    assert len(win.asked) == 1 and "Coat.duf already exists" in win.asked[0]
+
+
+def test_refresh_one_folder(win):
+    new = put(win.root / "People/Genesis 9/Clothing/Maker/Hat/Hat Two.duf")
+    looked = []
+    win.rescan, real = (lambda **k: looked.append(k["quick"]) or real(**k)), win.rescan
+    win.refresh_folder(win.index.library_for_path(new)["id"], str(win.root / "People/Genesis 9/Clothing/Maker/Hat"))
+    win.wait()
+    assert len(looked[0]) == 2 and any(r.primary_path == new for r in win.index.search("Two"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Recycle Bin of Windows")
+def test_recycle_bin_from_a_thread(tmp_path):
+    import threading
+    p = tmp_path / "old.txt"
+    p.write_text("x")
+    errors = []
+
+    def work():
+        try:
+            fileops.trash([str(p)])
+        except Exception as exc:
+            errors.append(exc)
+    t = threading.Thread(target=work)
+    t.start()
+    t.join()
+    assert not errors and not p.exists()

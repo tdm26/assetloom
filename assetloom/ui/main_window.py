@@ -2054,6 +2054,7 @@ class MainWindow(QMainWindow):
         self.remove_worker = None
         self._face_tasks: dict = {}
         self.scan_queue: set[int] = set()
+        self._files_busy = ""                            # what _file_job is doing now
         self._moved_ids: set[str] = set()                # renamed or moved here, until a scan has read them
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
@@ -2794,6 +2795,13 @@ class MainWindow(QMainWindow):
         self.news_label.setStyleSheet("padding:0 8px")
         self.news_label.linkActivated.connect(lambda _l: self.show_news())
         self.statusBar().addPermanentWidget(self.news_label)
+        self.file_label, self.file_bar = QLabel(""), QProgressBar()         # see _file_job
+        self.file_bar.setFixedWidth(120)
+        self.file_bar.setMaximumHeight(14)
+        self.file_bar.setTextVisible(False)
+        for x in (self.file_label, self.file_bar):
+            x.hide()
+            self.statusBar().addPermanentWidget(x)
         self.statusBar().addPermanentWidget(self.sync_label)
         self.statusBar().addPermanentWidget(self.sync_bar)
         self._set_progress(None)
@@ -4588,7 +4596,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Remove from library (keeps files)", lambda: self.remove_library(val))
         elif kind == "dir":
             lib = self.index.library_for_path(val)
-            menu.addAction("Refresh folder", lambda: lib and self.rescan(only=lib["id"]))
+            menu.addAction("Refresh folder", lambda: lib and self.refresh_folder(lib["id"], val))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(val))
             menu.addAction("Show in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(val)))
             menu.addSeparator()
@@ -5012,27 +5020,28 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Pick a folder in the sidebar to paste into.", 4000)
                 return
             dest = data[1] if data[0] == "dir" else self._lib_path(data[1])
-        try:
-            if clip["kind"] == "folder":
-                if clip["cut"] and not self._daz_folder_ok(clip["path"], "move"):
-                    return
-                along = clip["path"] if clip["cut"] else None
-                out = fileops.paste_folder(clip["path"], dest, cut=clip["cut"])
-                self._after_fileop([clip["path"], out], moved=self._files_moved_along(along, out) if along else ())
-            else:
-                rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
-                if clip["cut"]:
-                    self.move_rows(rows, dest)
-                else:
-                    for r in rows:
-                        fileops.move_asset(r, dest, copy=True)
-                    self._after_fileop([dest])
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
+        said = "Pasted into " + dest
+        if clip["kind"] == "folder":
+            path, cut = clip["path"], clip["cut"]
+            if cut and not self._daz_folder_ok(path, "move"):
+                return
+
+            def pasted(out):
+                if cut:
+                    self.clipboard = None
+                self._after_fileop([path, out], moved=self._files_moved_along(path, out) if cut else ())
+                self.statusBar().showMessage(said, 5000)
+            self._file_job("%s the folder %s" % ("Moving" if cut else "Copying", os.path.basename(path)),
+                           lambda tell: fileops.paste_folder(path, dest, cut=cut), pasted)
             return
+        rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
         if clip["cut"]:
-            self.clipboard = None
-        self.statusBar().showMessage("Pasted into " + dest, 5000)
+            if self.move_rows(rows, dest):
+                self.clipboard = None
+            return
+        self._each_file_job("Copying", rows, lambda r: fileops.move_asset(r, dest, copy=True), lambda got: (
+            self._after_fileop([dest] + [new for plan in got for _old, new in plan]),
+            self.statusBar().showMessage(said, 5000)))
 
     def open_product(self, r):
         """Products view: show the items of one product."""
@@ -5660,6 +5669,43 @@ class MainWindow(QMainWindow):
         return self.index.search(collection_id=cid)
 
     # ------------------------------------------------------------ folder management
+    def _file_job(self, text, work, done):
+        """Copy, move or delete files without holding the window. ``work(tell)`` runs in a thread, where tell(i, n)
+        shows how far it is; ``done(result)`` runs here afterwards. One at a time."""
+        if self._files_busy:
+            QMessageBox.information(self, APP_NAME, "AssetLoom is still busy: %s\n\nTry again when that is done."
+                                    % self._files_busy)
+            return
+        from .tools import _Task
+        self._files_busy = text
+        self.file_bar.setRange(0, 0)
+        self.file_label.setText(text)
+        self.file_bar.show()
+        self.file_label.show()
+
+        def progress(i, n):
+            self.file_bar.setRange(0, n)
+            self.file_bar.setValue(i)
+
+        def end(res):
+            self._files_busy = ""
+            self.file_bar.hide()
+            self.file_label.hide()
+            if isinstance(res, Exception):
+                QMessageBox.warning(self, APP_NAME, str(res))
+            else:
+                done(res)
+        self._files_task = task = _Task(lambda t: work(t.sig.progress.emit))
+        task.setAutoDelete(False)
+        task.sig.progress.connect(progress)
+        task.sig.done.connect(end)
+        QThreadPool.globalInstance().start(task)
+
+    def refresh_folder(self, lib_id, folder):
+        """Look again at one folder and what is below it, not at the whole library."""
+        folder = os.path.normpath(folder)
+        self.rescan(only=lib_id, quick={folder} | {os.path.dirname(p) for _i, p in self.index.files_in(folder)})
+
     def _after_fileop(self, paths, gone=(), moved=()):
         """Files were changed here: ``paths`` (files or folders), of which the items ``gone`` were deleted and those in
         ``moved`` (old file, new file) have another place or name. The list shows it at once; the scan that brings
@@ -5697,6 +5743,28 @@ class MainWindow(QMainWindow):
                 return
             self._after_fileop([path, new], moved=self._files_moved_along(path, new))
 
+    def _each_file_job(self, what, rows, work, done):
+        """_file_job for several items: those that fail are named at the end, the others go through."""
+        errors = []
+
+        def all_of_them(tell):
+            got = []
+            for i, r in enumerate(rows):
+                try:
+                    got.append(work(r))
+                except (fileops.FileOpError, OSError) as exc:
+                    errors.append("%s: %s" % (r.name, exc))
+                tell(i + 1, len(rows))
+            return got
+
+        def end(got):
+            if got:
+                done(got)
+            if errors:
+                QMessageBox.warning(self, APP_NAME, "\n".join(errors[:10]) + (
+                    "\n... and %s more" % _n(len(errors) - 10) if len(errors) > 10 else ""))
+        self._file_job("%s %s item%s" % (what, _n(len(rows)), "" if len(rows) == 1 else "s"), all_of_them, end)
+
     def _files_moved_along(self, old, new):
         """(old file, new file) of the items in a folder that got another place."""
         old = old.rstrip("\\/")
@@ -5722,12 +5790,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.No) != QMessageBox.Yes:
             return
         gone = [i for i, _p in self.index.files_in(path)]
-        try:
-            fileops.trash([path])
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
-            return
-        self._after_fileop([path], gone=gone)
+        self._file_job("Moving the folder %s to the Recycle Bin" % os.path.basename(path),
+                       lambda tell: fileops.trash([path]), lambda _res: self._after_fileop([path], gone=gone))
 
     def rename_selected(self):
         rows = self.selected_rows()
@@ -5750,30 +5814,26 @@ class MainWindow(QMainWindow):
             return
         self._after_fileop([r.primary_path], moved=[(old, new) for old, new in plan if old == r.primary_path])
 
-    def move_rows(self, rows, dest):
+    def move_rows(self, rows, dest) -> bool:
         if not rows:
-            return
+            return False
         if dest is None:
             dest = QFileDialog.getExistingDirectory(self, "Move to folder", rows[0].dir)
             if not dest:
-                return
+                return False
         if any(r.type in ("daz", "poser") for r in rows) and QMessageBox.question(
                 self, APP_NAME, "Moving DAZ/Poser content can break the paths DAZ Studio expects. "
                 "Continue?") != QMessageBox.Yes:
-            return
-        errors, moved = [], []
-        for r in rows:
-            try:
-                plan = fileops.move_asset(r, dest)
-                moved += [x for x in plan if x[0] == r.primary_path]
-            except (fileops.FileOpError, OSError) as exc:
-                errors.append("%s: %s" % (r.name, exc))
-        if errors:
-            QMessageBox.warning(self, APP_NAME, "\n".join(errors[:10]))
-        if self.index.library_for_path(dest) is None:
-            services.ensure_library(self.index, dest)
-        self._after_fileop([old for old, _new in moved] + [dest], moved=moved)
-        self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
+            return False
+
+        def done(moved):
+            if self.index.library_for_path(dest) is None:
+                services.ensure_library(self.index, dest)
+            self._after_fileop([old for old, _new in moved] + [dest], moved=moved)
+            self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
+        self._each_file_job("Moving", rows, lambda r: next(
+            x for x in fileops.move_asset(r, dest) if x[0] == r.primary_path), done)
+        return True
 
     def delete_selected(self):
         rows = self.selected_rows()
@@ -5783,16 +5843,11 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, APP_NAME, "Move %d asset(s) (%d files) to the Recycle Bin?"
                                 % (len(rows), n_files)) != QMessageBox.Yes:
             return
-        gone = []
-        try:
-            for r in rows:
-                fileops.delete_asset(r)
-                gone.append(r)
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
-        if gone:
+
+        def done(gone):
             self.current = None
             self._after_fileop([r.primary_path for r in gone], gone=[r.id for r in gone])
+        self._each_file_job("Deleting", rows, lambda r: fileops.delete_asset(r) and r, done)
 
     # ------------------------------------------------------------ libraries / scan
     def add_library(self, path: str | None = None, kind: str = "general"):
@@ -6341,14 +6396,18 @@ class MainWindow(QMainWindow):
                                 (info.get("name", "Team"), len(info.get("members", []))))
 
     def publish_team(self, rows):
-        n = sync.publish_to_team(rows, self.settings["team_dir"], self.settings.get("user_name", "me"))
-        lib = services.ensure_library(self.index, self.settings["team_dir"], kind="team")
-        self.rescan(only=lib, then=lambda: self.sync_now(quiet=True))
-        self.statusBar().showMessage("Published %d asset(s) to the team folder" % n, 5000)
+        folder, name = self.settings["team_dir"], self.settings.get("user_name", "me")
+
+        def done(n):
+            lib = services.ensure_library(self.index, folder, kind="team")
+            self.rescan(only=lib, then=lambda: self.sync_now(quiet=True))
+            self.statusBar().showMessage("Published %d asset(s) to the team folder" % n, 5000)
+        self._file_job("Copying to the team folder", lambda tell: sync.publish_to_team(rows, folder, name), done)
 
     def upload_cloud(self, rows):
-        n = sync.upload_to_cloud(rows, self.settings["sync_dir"])
-        self.statusBar().showMessage("Copied %d asset(s) to the cloud folder" % n, 5000)
+        folder = self.settings["sync_dir"]
+        self._file_job("Copying to the cloud folder", lambda tell: sync.upload_to_cloud(rows, folder), lambda n:
+                       self.statusBar().showMessage("Copied %d asset(s) to the cloud folder" % n, 5000))
 
     def export_pack(self, rows):
         if not rows:
@@ -6357,12 +6416,9 @@ class MainWindow(QMainWindow):
                                               os.path.expanduser("~/assets.alpack"),
                                               "AssetLoom pack (*.alpack)")
         if dest:
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                sync.export_pack(rows, dest, self.settings.get("user_name", ""))
-            finally:
-                QApplication.restoreOverrideCursor()
-            self.statusBar().showMessage("Exported %d asset(s) to %s" % (len(rows), dest), 6000)
+            name = self.settings.get("user_name", "")
+            self._file_job("Making the asset pack", lambda tell: sync.export_pack(rows, dest, name), lambda n:
+                           self.statusBar().showMessage("Exported %d asset(s) to %s" % (n, dest), 6000))
 
     def import_pack(self):
         src, _ = QFileDialog.getOpenFileName(self, "Import asset pack", "", "AssetLoom pack (*.alpack *.zip)")
@@ -6373,10 +6429,11 @@ class MainWindow(QMainWindow):
         if not dest:
             return
         target = os.path.join(dest, os.path.splitext(os.path.basename(src))[0])
-        manifest = sync.import_pack(src, target)
-        lib = services.ensure_library(self.index, target)
-        self.rescan(only=lib, then=lambda: (sync.apply_pack_tags(self.index, manifest, target),
-                                            self.refresh()))
+
+        def done(manifest):
+            lib = services.ensure_library(self.index, target)
+            self.rescan(only=lib, then=lambda: (sync.apply_pack_tags(self.index, manifest, target), self.refresh()))
+        self._file_job("Unpacking the asset pack", lambda tell: sync.import_pack(src, target), done)
 
     def open_settings(self):
         dlg = SettingsDialog(self.settings, self)
@@ -7217,6 +7274,8 @@ class MainWindow(QMainWindow):
                         (self.fix_worker, "fixing pictures"), (getattr(self, "place_worker", None), "copying files")):
             if w is not None and w.isRunning():
                 return what
+        if self._files_busy:
+            return "copying, moving or deleting files"
         if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
         if self.studio.unsaved():
@@ -7238,7 +7297,8 @@ class MainWindow(QMainWindow):
             return
         self.restart_wanted = "minimized" if self.isMinimized() else "yes"
         self.close()
-        QApplication.quit()
+        if self.restart_wanted:
+            QApplication.quit()
 
     # updates
     def check_updates(self, quiet=True):
@@ -7299,6 +7359,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
+        if self._files_busy:                    # half a folder would be left behind
+            QMessageBox.information(self, APP_NAME, "AssetLoom is still busy: %s\n\nClose it when that is done."
+                                    % self._files_busy)
+            self.restart_wanted = ""
+            e.ignore()
+            return
         if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave() and
                                                self.upgrade.may_leave()):     # a restart has asked already
             e.ignore()
