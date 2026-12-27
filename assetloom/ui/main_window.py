@@ -5731,7 +5731,8 @@ class MainWindow(QMainWindow):
             return
         self.send_rows(self.selected_rows(), host)
 
-    def send_rows(self, rows, host: str):
+    def send_rows(self, rows, host: str) -> bool | None:
+        """True when they are on their way."""
         allowed = BLENDER_TYPES if host == "blender" else DAZ_TYPES
         ok = [r for r in rows if r and r.type in allowed]
         if not ok:
@@ -5808,6 +5809,7 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+        return True
 
     def _answer_blender(self):
         """Materials picked in the add-on's panel: sent from here, with the item they are made for."""
