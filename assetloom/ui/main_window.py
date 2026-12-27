@@ -2055,6 +2055,7 @@ class MainWindow(QMainWindow):
         self._face_tasks: dict = {}
         self.scan_queue: set[int] = set()
         self._files_busy = ""                            # what _file_job is doing now
+        self._syncing, self._sync_again = None, False    # see sync_now
         self._moved_ids: set[str] = set()                # renamed or moved here, until a scan has read them
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
@@ -6348,29 +6349,60 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ sync / team / packs
     def sync_now(self, quiet=True):
-        s = self.settings
-        msgs = []
-        try:
-            if s.get("sync_dir") and os.path.isdir(s["sync_dir"]):
-                r = sync.cloud_sync(self.index, s["sync_dir"], s.get("user_name", "me"))
-                msgs.append("Cloud sync: %d other device(s), %d change(s)" % (
-                    r["devices"], r["assets"] + r["collections"] + r["searches"]))
-            if s.get("team_dir") and os.path.isdir(s["team_dir"]):
-                r = sync.team_sync(self.index, s["team_dir"], s.get("user_name", "me"))
-                msgs.append("Team sync: %d other member(s), %d change(s)" % (
-                    r["members"], r["assets"] + r["collections"] + r["searches"]))
-        except Exception as exc:
-            msgs.append("Sync failed: %s" % exc)
-        if not msgs:
+        """Bring in what other devices and members set, and write down what is set here. In the background: the
+        folder can be on a slow or unreachable network drive."""
+        if self._syncing:
+            self._sync_again |= not quiet
+            return
+        cloud, team = self.settings.get("sync_dir"), self.settings.get("team_dir")
+        name = self.settings.get("user_name", "me")
+        if not (cloud or team):
             if not quiet:
                 QMessageBox.information(self, APP_NAME, "Set a cloud sync folder or team folder in "
                                         "Settings > Sync and team first.")
             return
-        self.reload_sidebar()
-        self.refresh()
-        self.statusBar().showMessage("   ".join(msgs), 8000)
+
+        def work(_task):
+            index, msgs, changed = Index(config.DB_PATH), [], 0
+            try:
+                for what, folder, do, others, who in (
+                        ("Cloud sync", cloud, sync.cloud_sync, "devices", "other device(s)"),
+                        ("Team sync", team, sync.team_sync, "members", "other member(s)")):
+                    if not folder:
+                        continue
+                    if not os.path.isdir(folder):
+                        msgs.append("%s: the folder %s can't be reached" % (what, folder))
+                        continue
+                    try:
+                        r = do(index, folder, name)
+                    except Exception as exc:                # the other folder still gets its turn
+                        applog.log("%s failed: %r" % (what.lower(), exc))
+                        msgs.append("%s failed: %s" % (what, exc))
+                        continue
+                    n = r["assets"] + r["collections"] + r["searches"]
+                    changed += n
+                    msgs.append("%s: %d %s, %d change(s)" % (what, r[others], who, n))
+                return msgs, changed
+            finally:
+                index.conn.close()
+
+        def done(res):
+            self._syncing = None
+            msgs, changed = (["Sync failed: %s" % res], 0) if isinstance(res, Exception) else res
+            if changed:
+                self.reload_sidebar()
+                viewstate.refresh_in_place(self)
+            self.statusBar().showMessage("   ".join(msgs), 8000)
+            asked, self._sync_again = self._sync_again or not quiet, False
+            if asked:
+                QMessageBox.information(self, APP_NAME, "\n".join(msgs))
+        from .tools import _Task
+        self._syncing = task = _Task(work)
+        task.setAutoDelete(False)
+        task.sig.done.connect(done)
         if not quiet:
-            QMessageBox.information(self, APP_NAME, "\n".join(msgs))
+            self.statusBar().showMessage("Syncing...")
+        QThreadPool.globalInstance().start(task)
 
     def setup_team(self):
         path = QFileDialog.getExistingDirectory(self, "Choose the shared team folder",
@@ -7276,6 +7308,8 @@ class MainWindow(QMainWindow):
                 return what
         if self._files_busy:
             return "copying, moving or deleting files"
+        if self._syncing:
+            return "a sync"
         if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
         if self.studio.unsaved():
