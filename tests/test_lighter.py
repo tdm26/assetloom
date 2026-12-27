@@ -203,3 +203,71 @@ def test_a_full_drive_is_seen_before_anything_is_written(tmp_path, monkeypatch):
         with pytest.raises(lighter.CantDo, match="not enough room") as e:
             lighter.make(plan, 2048, [str(root)])
         assert full in str(e.value) and _all(tmp_path) == before
+
+
+def several(tmp_path):
+    """Coat and Cape can be made lighter; Ring has no pictures, and one is a lighter copy already."""
+    root, duf = lib(tmp_path)
+    (duf.parent / "Cape.duf").write_bytes(duf.read_bytes())
+    (duf.parent / "Ring.duf").write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {}}))
+    (duf.parent / "Hat lighter 1K.duf").write_bytes(duf.read_bytes())
+    return root, [str(duf.parent / (n + ".duf")) for n in ("Coat", "Cape", "Ring", "Hat lighter 1K")]
+
+
+def test_several_at_once(tmp_path, monkeypatch):
+    root, files = several(tmp_path)
+    before, res = _all(root), missing.Resolver([str(root)])
+    seen = []
+    batch = lighter.look_all(files, res, lambda i, n: seen.append((i, n)))
+    assert seen[-1] == (4, 4) and [os.path.basename(p.path) for p in batch.plans] == ["Coat.duf", "Cape.duf"]
+    assert [(os.path.basename(p), "itself" in why) for p, why in batch.skipped] == [("Ring.duf", False), ("Hat lighter 1K.duf", True)]
+    one = lighter.look(files[0], res)
+    assert batch.now == 2 * one.now and batch.after(2048) == 2 * one.after(2048) and batch.larger(2048) == one.larger(2048)
+    # a full drive: tried once, and nothing is written
+    with monkeypatch.context() as m:
+        m.setattr(lighter.shutil, "disk_usage", lambda d: type("U", (), {"free": 10 ** 6}))
+        made, left = lighter.make_all(batch, 2048, [str(root)], res)
+    assert not made and "not enough room" in left[0][1] and "Not tried" in left[1][1] and _all(root) == before
+    # stopped after the first one: that one is whole and stays
+    done = []
+    made, left = lighter.make_all(batch, 2048, [str(root)], res,
+                                  stopped=lambda: os.path.exists(files[0][:-4] + " lighter 2K.duf"))
+    assert [os.path.basename(p) for p in made] == ["Coat lighter 2K.duf"] and not left and dazfile.load_json(made[0])
+    assert not [f for f in _all(root) if "part" in f or "Cape l" in f]
+    # again: only what is missing
+    made, left = lighter.make_all(batch, 2048, [str(root)], res, lambda i, n: done.append((i, n)))
+    assert [os.path.basename(p) for p in made] == ["Cape lighter 2K.duf"] and done[-1] == (200, 200)
+    assert len(left) == 1 and "already" in left[0][1]
+    now = _all(root)
+    assert {k: now[k] for k in before} == before
+
+
+MANY = CODE.split("assert w.d_lighter.isHidden()")[0] + r'''
+from PySide6.QtWidgets import QMessageBox, QMenu
+w.view.selectAll()
+menu = w._items_menu(w._chosen())
+acts = [a for m in [menu] + menu.findChildren(QMenu) for a in m.actions() if "ighter" in a.text()]
+assert [a.text() for a in acts] == ["Make lighter copies (4)..."], [a.text() for a in acts]
+acts[0].trigger()
+d = w.findChild(LighterDialog)
+until(lambda: d.b_make.isEnabled(), "looked")
+assert d.info.text().startswith("2 items can be made lighter. The pictures take") and "2 items are left out" in d.info.text(), d.info.text()
+until(lambda: not d.v_then.isHidden(), "close-up")
+shown = (w.search.text(), dict(w.filter))
+d.b_make.click()
+until(lambda: w.findChild(QMessageBox), "result")
+box = w.findChild(QMessageBox)
+assert "2 lighter copies made" in box.text() and "Not made" not in box.text(), box.text()
+assert (w.search.text(), dict(w.filter)) == shown                 # the view stays as it is until it is asked for
+next(b for b in box.buttons() if b.text() == "Show them").click()
+until(lambda: sorted(r.name for r in w.model.rows) == ["Cape Lighter 2K", "Coat Lighter 2K"], lambda: [r.name for r in w.model.rows])
+print("fine", flush=True)
+os._exit(0)
+'''
+
+
+def test_several_in_the_window(tmp_path):
+    root, files = several(tmp_path)
+    r = subprocess.run([sys.executable, "-c", MANY, str(root), files[0]], cwd=ROOT, capture_output=True, text=True, timeout=90,
+                       env={**os.environ, "ASSETLOOM_HOME": str(tmp_path / "home"), "QT_QPA_PLATFORM": "offscreen"})
+    assert "fine" in r.stdout, r.stdout + r.stderr

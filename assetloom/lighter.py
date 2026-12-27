@@ -32,6 +32,10 @@ class CantDo(Exception):
     """With words for the user."""
 
 
+class NoRoom(CantDo):
+    """The drive is full."""
+
+
 @dataclass
 class Plan:
     path: str
@@ -216,7 +220,7 @@ def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stoppe
         for d, needed in ((root, sum(os.path.getsize(p) for p in big)), (os.path.dirname(plan.path), 2 * os.path.getsize(plan.path))):
             free = shutil.disk_usage(d).free
             if free < needed + SPARE:
-                raise CantDo("There is not enough room on the drive of %s: %s free, and the copy can take %s. AssetLoom leaves at least "
+                raise NoRoom("There is not enough room on the drive of %s: %s free, and the copy can take %s. AssetLoom leaves at least "
                              "%s free." % (d, texmem.size_text(free), texmem.size_text(needed), texmem.size_text(SPARE)))
         todo = []
         for p, rel in where.items():
@@ -297,3 +301,73 @@ def _changed(obj, to: dict, key=""):
     if isinstance(obj, list):
         return [_changed(v, to, key) for v in obj]
     return to.get(obj, obj) if isinstance(obj, str) else obj
+
+
+# ---- several items at once
+@dataclass
+class Batch:
+    """The plans of several items together. Each file is read again when its turn comes: together they could fill the memory."""
+    plans: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)      # (file, why)
+
+    @property
+    def now(self) -> int:
+        return sum(p.now for p in self.plans)
+
+    @property
+    def kept(self) -> int:
+        return sum(p.kept for p in self.plans)
+
+    def after(self, size: int) -> int:
+        return sum(p.after(size) for p in self.plans)
+
+    def larger(self, size: int) -> list[str]:
+        return sorted({x for p in self.plans for x in p.larger(size)})
+
+
+def look_all(paths, resolver, progress=lambda done, total: None, stopped=lambda: False) -> Batch:
+    out = Batch()
+    for n, path in enumerate(paths):
+        if stopped():
+            break
+        if MARK.search(os.path.splitext(path)[0]):
+            out.skipped.append((path, "It is a lighter copy itself."))
+        else:
+            try:
+                plan = look(path, resolver)
+            except CantDo as e:
+                out.skipped.append((path, str(e)))
+            else:
+                if plan.larger(min(SIZES)):
+                    plan.doc = {}
+                    out.plans.append(plan)
+                else:
+                    out.skipped.append((path, "It has no picture that is larger than %d pixels." % min(SIZES)))
+        progress(n + 1, len(paths))
+    return out
+
+
+def make_all(batch: Batch, size: int, roots, resolver, progress=lambda done, total: None, stopped=lambda: False):
+    """One copy after the other. Returns (the new files, [(file, why not)]). Stopping keeps the copies that are whole."""
+    made, left = [], []
+    for n, plan in enumerate(batch.plans):
+        if stopped():
+            break
+        there = MARK.sub("", os.path.splitext(plan.path)[0]) + " lighter " + SIZES[size] + ".duf"
+        if os.path.exists(there):
+            left.append((plan.path, "It has a lighter copy of this size already."))
+        elif not plan.larger(size):
+            left.append((plan.path, "None of its pictures is larger than %d pixels." % size))
+        else:
+            try:
+                made.append(make(look(plan.path, resolver), size, roots,
+                                 lambda i, t: progress(n * 100 + 100 * i // max(1, t), len(batch.plans) * 100), stopped))
+            except CantDo as e:
+                if stopped():
+                    break
+                left.append((plan.path, str(e)))
+                if isinstance(e, NoRoom):           # nor is there for the others
+                    left += [(p.path, "Not tried: the drive is full.") for p in batch.plans[n + 1:]]
+                    break
+        progress((n + 1) * 100, len(batch.plans) * 100)
+    return made, left

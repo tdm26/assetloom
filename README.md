@@ -1,8 +1,13 @@
-# AssetLoom 0.12.5
+# AssetLoom 0.12.6
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.6
+
+- **Lighter copies of many items at once.** Select several items, right-click and choose *Make lighter copies...*. You pick one size for all, and AssetLoom makes the copies one after the other. Items without large pictures, and items that have such a copy already, are left out, and you are told which and why. *Show them* lists the new copies. Up to 200 items at once. It goes well with *Sort by > Graphics memory*: select the first ones in the list.
+- **Stop** ends it after what is finished: whole copies stay, a half one is taken away. AssetLoom looks at the free space on your drive before each copy.
 
 ## New in 0.12.5
 
@@ -1454,6 +1459,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.6: **Lighter copies of many items at once.** Select them, right-click and choose *Make lighter copies...*.
 - 0.12.5: **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?*, or *Sort by > Graphics memory*.
 - 0.12.2: **Install products from folders you unpacked yourself.** They are listed in *Install downloads*.
 - 0.11.99: **Lighter copies for a full graphics card.** Right-click a DAZ item or scene and choose *Make a lighter copy...*.

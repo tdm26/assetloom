@@ -5008,6 +5008,9 @@ class MainWindow(QMainWindow):
                            "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
         if len(rows) == 1 and lighter.possible(r):
             change.append(("Make a lighter copy...", lambda: self.make_lighter(r.primary_path)))
+        heavy = [x.primary_path for x in few if lighter.possible(x) and x.subtype in gpumem.KINDS] if len(rows) > 1 else []
+        if len(heavy) > 1:
+            change.append(("Make lighter copies (%s)..." % _n(len(heavy)), lambda: self.make_lighter(paths=heavy)))
         into = menu.addMenu("Change this item") if len(change) > 1 else menu
         for text, do in change:
             into.addAction(text, do)
@@ -5383,11 +5386,14 @@ class MainWindow(QMainWindow):
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
 
-    def make_lighter(self, path: str = ""):
-        """A copy of an item or scene with smaller pictures."""
+    def make_lighter(self, path: str = "", paths=()):
+        """A copy of an item or scene with smaller pictures, or of each of several."""
         path = path or (self.current.primary_path if lighter.possible(self.current) else "")
-        if path:
-            dlg = lighter.LighterDialog(self, path)
+        if len(paths) > lighter.MOST:
+            self.statusBar().showMessage("The first %d of the %s items are taken." % (lighter.MOST, _n(len(paths))), 10000)
+        paths = list(paths)[:lighter.MOST] or ([path] if path else [])
+        if paths:
+            dlg = lighter.LighterDialog(self, paths)
             dlg.setAttribute(Qt.WA_DeleteOnClose)
             dlg.open()
 

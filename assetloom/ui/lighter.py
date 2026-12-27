@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QMessageBox, Q
                                QVBoxLayout)
 
 from .. import APP_NAME, applog, lighter, missing, texmem
+from . import viewstate
 from .workflow import _Window, plural
 
 NEAR = {4096: "4K: hardly any difference, also close up", 2048: "2K: fine for a whole person or a room in the picture",
@@ -22,19 +23,35 @@ def _png(im) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
+def _why(left) -> str:
+    """The items that were left out, with the reason."""
+    lines = ["%s: %s" % (os.path.splitext(os.path.basename(p))[0], why) for p, why in left[:12]]
+    return "\n".join(lines + (["and %d more" % (len(left) - 12)] if len(left) > 12 else []))
+
+
 def possible(row) -> bool:
     return row is not None and row.type == "daz" and row.primary_path.lower().endswith(".duf")
 
 
+MOST = 200               # items at once
+
+
 class LighterDialog(_Window):
-    def __init__(self, win, path: str):
-        super().__init__(win, "Make a lighter copy", 560, 300)
-        self.path, self.plan = path, None
+    """For one item, or for several with one size for all."""
+
+    def __init__(self, win, paths: list[str]):
+        many = len(paths) > 1
+        super().__init__(win, "Make lighter copies" if many else "Make a lighter copy", 560, 300)
+        path = paths[0]
+        self.many, self.plan, self.making = many, None, False
         lay = QVBoxLayout(self)
         name = os.path.splitext(os.path.basename(path))[0]
         head = QLabel("<b></b>", wordWrap=True)
         head.setText("Makes a copy of \"%s\" with smaller pictures, so that it takes less graphics memory in a render. "
                      "The original stays as it is." % name)
+        if many:
+            head.setText("Makes a copy of each of these %d items with smaller pictures, so that they take less graphics memory "
+                         "in a render. The originals stay as they are." % len(paths))
         head.setTextFormat(Qt.PlainText)
         lay.addWidget(head)
         self.info = QLabel("Reading its pictures...", wordWrap=True)
@@ -55,8 +72,9 @@ class LighterDialog(_Window):
         self.views.addStretch(1)
         lay.addLayout(self.views)
         self.group.idToggled.connect(lambda _i, on: on and self._show_near())
-        self.note = QLabel("The copy is saved beside the original, its pictures in \"%s\" of your library. A color that you "
-                           "put on it later brings its own pictures in full size." % lighter.FOLDER, wordWrap=True)
+        self.note = QLabel(("The copies are saved beside the originals, their pictures in \"%s\" of your library." if many else
+                           "The copy is saved beside the original, its pictures in \"%s\" of your library. A color that you "
+                           "put on it later brings its own pictures in full size.") % lighter.FOLDER, wordWrap=True)
         self.note.setStyleSheet("color:#999")
         lay.addWidget(self.note)
         lay.addStretch(1)
@@ -65,7 +83,7 @@ class LighterDialog(_Window):
         lay.addWidget(self.bar)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.b_make = QPushButton("Make the copy")
+        self.b_make = QPushButton("Make the copies" if many else "Make the copy")
         self.b_make.setEnabled(False)
         self.b_make.clicked.connect(self.make)
         self.b_close = QPushButton("Cancel")
@@ -74,14 +92,27 @@ class LighterDialog(_Window):
         row.addWidget(self.b_close)
         lay.addLayout(row)
         roots = win.missing_roots()
-        self.run(lambda _t: lighter.look(path, missing.Resolver(roots)), self._looked)
+        if many:
+            self.bar.show()
+            self.run(lambda t: lighter.look_all(paths, missing.Resolver(roots), t.sig.progress.emit, lambda: t.stop),
+                     self._looked, progress=self._progress)
+        else:
+            self.run(lambda _t: lighter.look(path, missing.Resolver(roots)), self._looked)
 
     def _looked(self, plan):
         if isinstance(plan, Exception):
             self._failed(plan)
             return
         self.plan = plan
-        text = "Its pictures take %s of graphics memory now." % texmem.size_text(plan.now) if plan.now else ""
+        self.bar.hide()
+        text = "%s pictures take %s of graphics memory now." % (
+            "The" if self.many else "Its", texmem.size_text(plan.now)) if plan.now else ""
+        if self.many:
+            text = "%s can be made lighter. %s" % (plural(len(plan.plans), "item"), text)
+            if plan.skipped:
+                text += "\n%s left out: they have no large pictures, or they are lighter copies themselves." % (
+                    plural(len(plan.skipped), "item") + (" is" if len(plan.skipped) == 1 else " are"))
+                self.info.setToolTip(_why(plan.skipped))
         if plan.kept:
             text += " %s as they are: they are missing, made of several layers, or of a kind that is not made smaller." % (
                 "1 picture stays" if plan.kept == 1 else "%d pictures stay" % plan.kept)
@@ -94,12 +125,15 @@ class LighterDialog(_Window):
                     NEAR[size], texmem.size_text(plan.after(size)), texmem.size_text(plan.now), plural(n, "picture")))
         there = [s for s, b in self.sizes.items() if not b.isHidden()]
         if not there:
-            self.info.setText("Its pictures are small already: none is larger than 1024 pixels." if plan.now else
+            self.info.setText("The pictures of these items are small already, or can't be made smaller." if self.many else
+                              "Its pictures are small already: none is larger than 1024 pixels." if plan.now else
                               "This file has no pictures of its own that could be made smaller.")
             self.note.hide()
             return
         self.sizes[2048 if 2048 in there else there[-1]].setChecked(True)
         self.b_make.setEnabled(True)
+        # of several items: the one that needs the most
+        plan = max(plan.plans, key=lambda p: p.now) if self.many else plan
         self.run(lambda _t: lighter.close_up(plan), self._close_up)
 
     def _close_up(self, near):
@@ -129,6 +163,14 @@ class LighterDialog(_Window):
         self.bar.setRange(0, 0)
         self.bar.show()
 
+        self.making = True
+        if self.many:
+            roots_too = self.win.missing_roots()
+            self.b_close.setText("Stop")
+            self.run(lambda t: lighter.make_all(plan, size, roots, missing.Resolver(roots_too), t.sig.progress.emit, lambda: t.stop),
+                     self._made_all, progress=self._progress)
+            return
+
         def work(task):
             return lighter.make(plan, size, roots, lambda i, n: task.sig.progress.emit(i, n), lambda: task.stop)
         self.run(work, self._made, progress=self._progress)
@@ -139,6 +181,7 @@ class LighterDialog(_Window):
 
     def _failed(self, exc):
         self.bar.hide()
+        self.making = False
         if not isinstance(exc, lighter.CantDo):
             applog.log("lighter copy: %r" % exc)
         self.info.setText(str(exc))
@@ -165,7 +208,52 @@ class LighterDialog(_Window):
             win.statusBar().showMessage("\"%s\" is in your library, ready to send." % name, 15000)
         win.rescan(only=lib["id"], then=then, quick={os.path.dirname(path)})
 
+    def _made_all(self, res):
+        if isinstance(res, Exception):
+            self._failed(res)
+            return
+        made, left = res
+        self.making = False
+        applog.log("lighter copies: %d made, %d not" % (len(made), len(left)))
+        win = self.win
+        self.close()
+        if made:
+            text = "%s made. The originals are as they were." % plural(len(made), "lighter copy", "lighter copies")
+        else:
+            text = "No lighter copy was made."
+        if left:
+            text += "\n\nNot made: %s\n%s" % (plural(len(left), "item"), _why(left))
+        box = QMessageBox(QMessageBox.Information, APP_NAME, text, QMessageBox.Ok, win)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        libs = {}
+        for p in made:
+            lib = win.index.library_for_path(p)
+            if lib is not None:
+                libs.setdefault(lib["id"], set()).add(os.path.dirname(p))
+        if libs:
+            def show():
+                if win.scan_worker and win.scan_worker.isRunning():     # they are not in the list before that
+                    win.pending_after_scan.append(show)
+                    return
+                marks = {os.path.normpath(p) for p in made}
+                viewstate.show_picked(win, [r[0] for r in win.index.conn.execute(
+                    "SELECT id FROM assets WHERE primary_path IN (%s)" % ",".join("?" * len(marks)), sorted(marks))],
+                    "Lighter copies")
+            box.addButton("Show them", QMessageBox.ActionRole).clicked.connect(show)
+        for lib, dirs in libs.items():
+            win.rescan(only=lib, quick=dirs)
+        box.open()
+
+    def reject(self):                   # Esc
+        self.close()
+
     def closeEvent(self, e):
+        if self.many and self.making and self.task:         # the copies that are whole stay, and get into the list
+            self.task.stop = True
+            self.b_close.setEnabled(False)
+            self.info.setText("Stopping...")
+            e.ignore()
+            return
         if self.task:
             self.task.stop = True
         super().closeEvent(e)
