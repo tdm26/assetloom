@@ -1,8 +1,13 @@
-# AssetLoom 0.11.78
+# AssetLoom 0.11.79
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.79
+
+- **Toes no longer show through shoes in Blender.** Some shoes, gloves and suits say which skin is not to be seen while they are worn. DAZ Studio hides it, and now Blender does too, with a Mask modifier on the body that you can switch off.
+- **The Blender add-on** is now 0.10.35.
 
 ## New in 0.11.78
 

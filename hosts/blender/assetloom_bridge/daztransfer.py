@@ -518,6 +518,8 @@ def _import_complete(path, context, dirs, joints):
         note = " with its eyes, mouth and other parts" if done else ""
         if failed:
             note += ", without %s (not found, or refused by Diffeomorphic)" % ", ".join(failed).lower()
+    for rig in r["rigs"]:
+        hide_under(rig, [o for o in r["meshes"] if o.parent == rig])
     for rig in r["rigs"] if joints else ():
         try:
             n += add_sliders(context, rig, "JOINTS", dirs)
@@ -1089,6 +1091,48 @@ def _into_heels(path, context, rig, dirs):
     return " Shoes with heels need their foot pose."
 
 
+UNDER = "Hidden under "
+
+
+def hide_under(rig, meshes):
+    """Shoes, gloves and suits can say which parts of the body are not to be seen while they are worn:
+    DAZ Studio hides those, so toes don't show through a shoe. Does the same with a Mask modifier on
+    the body, one for each item. Returns the names of the items it did this for."""
+    body = main_mesh(rig)
+    if body is None:
+        return []
+    for m in [m for m in body.modifiers if m.type == "MASK" and m.name.startswith(UNDER)]:
+        if not any(o.type == "MESH" and (UNDER + o.name)[:63] == m.name for o in rig.children_recursive):
+            group = body.vertex_groups.get(m.vertex_group)          # that item was taken off
+            body.modifiers.remove(m)
+            if group:
+                body.vertex_groups.remove(group)
+    rna, done = sys.modules[diffeo().__name__ + ".utils"].dazRna, []
+    count, polys = len(body.data.vertices), body.data.polygons
+    for ob in meshes:
+        if ob == body or ob.type != "MESH":
+            continue
+        data, name = rna(ob.data), (UNDER + ob.name)[:63]
+        hidden = {e.a for e in getattr(data, "DazMaskGroup", ())}
+        # a part that is joined to the skin (it has pairs of points) is not worn; other counts: another figure
+        if not hidden or len(getattr(data, "DazGraftGroup", ())) or data.DazVertexCount != count \
+                or max(hidden) >= len(polys) or name in body.modifiers:
+            continue
+        seen = {v for p in polys if p.index not in hidden for v in p.vertices}
+        points = [i for i in range(count) if i not in seen]
+        if not points:
+            continue
+        group = body.vertex_groups.new(name=name)
+        group.add(points, 1.0, "REPLACE")
+        mask = body.modifiers.new(name, "MASK")
+        mask.vertex_group, mask.invert_vertex_group = group.name, True
+        first = next((i for i, m in enumerate(body.modifiers) if m.type in ("SUBSURF", "MULTIRES")), None)
+        if first is not None:
+            body.modifiers.move(len(body.modifiers) - 1, first)
+        done.append(ob.name)
+    return done
+
+
 def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -1161,6 +1205,9 @@ def wear(context, rig, new, fit=True):
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
                 "dress it in DAZ Studio and send the scene then."
+    under = hide_under(rig, meshes)
+    if under:
+        note += " The skin under %s is hidden, as in DAZ Studio." % " and ".join(n.removesuffix(" Mesh") for n in under)
     low = min((v.co.z for o in meshes for v in o.data.vertices), default=0)
     heels = straightened or body is not None and low < min(v.co.z for v in body.data.vertices) - 0.01 * body.dimensions.z
     return {"worn": True, "message": msg + note, "meshes": names, "keys": keys, "heels": heels}
