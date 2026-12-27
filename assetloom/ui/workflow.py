@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
-from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, saved, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, saved, sceneindex, sceneuse, texmem, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -793,10 +793,12 @@ class SceneDialog(_Window):
         top.addWidget(self.scene_label, 1)
         lay.addLayout(top)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Product", "By", "Files used", "Status"])
+        self.tree.setHeaderLabels(["Product", "By", "Files used", "Status", "Graphics memory"])
+        self.tree.headerItem().setToolTip(4, texmem.HINT)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.setColumnWidth(1, 190)
-        self.tree.setColumnWidth(3, 190)
+        self.tree.setColumnWidth(1, 170)
+        self.tree.setColumnWidth(3, 170)
+        self.tree.setColumnWidth(4, 120)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemDoubleClicked.connect(self._open_item)
@@ -847,7 +849,11 @@ class SceneDialog(_Window):
             try:
                 res = missing.Resolver(roots)
                 parked = Parked(vaults)
-                return sceneuse.merge([sceneuse.read_scene(index, p, res, parked) for p in paths])
+                uses = sceneuse.merge([sceneuse.read_scene(index, p, res, parked) for p in paths])
+                for u in uses:
+                    u.memory = texmem.of_files(u.files, res)
+                texmem.card()
+                return uses
             finally:
                 index.conn.close()
         self.run(work, self._loaded)
@@ -868,8 +874,10 @@ class SceneDialog(_Window):
                 state, color = "%s missing" % plural(len(u.missing), "file"), BAD
             elif u.parked:
                 state, color = "In a parked morph pack", WARN
-            it = QTreeWidgetItem([u.product, u.vendor, "{:,}".format(len(u.files)), state])
+            it = QTreeWidgetItem([u.product, u.vendor, "{:,}".format(len(u.files)), state,
+                                  texmem.size_text(u.memory["bytes"]) if u.memory.get("count") else ""])
             it.setForeground(3, color)
+            it.setToolTip(4, texmem.text(u.memory) if u.memory.get("count") else "")
             it.setData(0, Qt.UserRole, u)
             for r in self.win.index.get_many(u.items[:40]):
                 c = QTreeWidgetItem([r.name, "", "", r.subtype])
@@ -892,8 +900,24 @@ class SceneDialog(_Window):
             text += " Everything it needs is installed."
         else:
             text = "This file doesn't use any other files."
-        self.info.setText(text)
+        self.info.setText(text + self._memory_text(res))
         self._buttons()
+
+    def _memory_text(self, uses) -> str:
+        """What the pictures of all products take in a render, next to what the graphics card has."""
+        got = [u for u in uses if u.memory.get("count")]
+        if not got:
+            return ""
+        total = sum(u.memory["bytes"] for u in got)
+        name, has = texmem.card()
+        most = max(got, key=lambda u: u.memory["bytes"])
+        text = "\n%s %s of graphics memory in a render, or about %s with DAZ Studio's texture compression%s." % (
+            "Its pictures take" if len(self.paths) == 1 else "The pictures of these scenes together take",
+            texmem.size_text(total), texmem.size_text(total // texmem.PACKED),
+            "; your %s has %s" % (name, texmem.size_text(has)) if has else "")
+        if len(got) > 1:
+            text += " Most of it is for %s (%s)." % (most.product, texmem.size_text(most.memory["bytes"]))
+        return text
 
     def _open_item(self, it, _col=0):
         aid = it.data(0, Qt.UserRole + 1)

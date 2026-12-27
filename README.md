@@ -1,8 +1,13 @@
-# AssetLoom 0.11.97
+# AssetLoom 0.11.98
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.98
+
+- **See how much graphics memory an item needs.** The details of a DAZ item now say what its pictures take in a render, such as "7 pictures, up to 4096 x 4096: 176 MB". A small JPG can take 40 times its file size there. When a scene does not fit on your graphics card, DAZ Studio renders without it, which is much slower.
+- **What does this scene use?** (Tools menu) shows it for each product and for the whole scene, next to what your NVIDIA card has, and names the product that takes the most.
 
 ## New in 0.11.97
 
