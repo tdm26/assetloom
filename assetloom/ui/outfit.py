@@ -14,6 +14,8 @@ from .workflow import plural
 
 MOST = 60
 FULL = 0.75              # of the graphics card: the scene, its light and the render itself need room too
+MORE = (("Hair", "cat:hair"), ("Clothing", "cat:wardrobe"), ("Shoes", "cat:wardrobe shoes or boots or heels or sandals or sneakers"),
+        ("Accessories", "cat:accessory"), ("Poses", "cat:pose"), ("Expressions", "cat:expression"))
 WORN = ("Wardrobe", "dForce", "Hair", "Accessory", "Anatomy")
 
 
@@ -26,21 +28,26 @@ def _sex(figure: str) -> str:
     return "f" if "female" in low else "m" if "male" in low else ""
 
 
+def models(rows) -> list[str]:
+    """The Genesis models of the people in the outfit, or without a person the one that most things were made for."""
+    def model(r):
+        return (r.meta or {}).get("figure") or ""
+    people = {model(r) for r in rows if r.subtype in ("Character", "Figure") and model(r).startswith("Genesis")}
+    return sorted(people) or [m for m, _n in Counter(
+        model(r) for r in rows if r.subtype in WORN and model(r).startswith("Genesis")).most_common(1)]
+
+
 def for_another_model(rows) -> tuple[str, list]:
     """(the model of the person in the outfit, the things to wear that were made for another one). Without a person it
     is the model that most of them were made for. Genesis 8 and 8.1 wear the same things, and Genesis 9 is one model."""
     def model(r):
         return (r.meta or {}).get("figure") or ""
     worn = [r for r in rows if r.subtype in WORN and model(r).startswith("Genesis")]
-    people = [model(r) for r in rows if r.subtype in ("Character", "Figure") and model(r).startswith("Genesis")]
-    if people:
-        want = set(people)                       # two people: a thing can be for either of them
-    else:
-        want = {m for m, _n in Counter(map(model, worn)).most_common(1)}
+    want = models(rows)                          # two people: a thing can be for either of them
 
     def fits(a, b):
         return upgrade.generation(a) == upgrade.generation(b) and (not _sex(a) or not _sex(b) or _sex(a) == _sex(b))
-    return " and ".join(sorted(want)), [r for r in worn if not any(fits(model(r), w) for w in want)]
+    return " and ".join(want), [r for r in worn if not any(fits(model(r), w) for w in want)]
 
 
 class _Things(QListWidget):
@@ -89,6 +96,10 @@ class OutfitBar(QWidget):
         self.info.setTextFormat(Qt.PlainText)
         self.info.setMinimumWidth(40)
         top.addWidget(self.info, 1)
+        self.b_more = QPushButton("Find more")
+        self.b_more.setMenu(QMenu(self))
+        self.b_more.menu().aboutToShow.connect(self._fill_more)
+        top.addWidget(self.b_more)
         self.b_daz = QPushButton("Send to DAZ")
         self.b_daz.setToolTip("Everything in the outfit, in the right order: the person first, then hair and clothing, each with its colors")
         self.b_daz.clicked.connect(lambda: self.send("daz"))
@@ -174,6 +185,7 @@ class OutfitBar(QWidget):
     def look(self) -> None:
         """What to know before it is sent: missing files, and things made for another Genesis model."""
         rows, lines = self.rows(), []
+        self.b_more.setVisible(bool(models(rows)))
         link = " <a style='color:#d9822b' href='%s'>%s</a>"
 
         def names(some):
@@ -197,6 +209,21 @@ class OutfitBar(QWidget):
                 lines[-1] += link % ("upgrade", "Make a version for it instead")
         self.note.setText("<br>".join(lines))
         self.note.setVisible(bool(lines))
+
+    def _fill_more(self) -> None:
+        menu, people = self.b_more.menu(), models(self.rows())
+        menu.clear()
+        for m in people:
+            menu.addSection("That fits " + m)
+            for name, words in MORE:
+                menu.addAction(name, lambda m=m, words=words: self._find(m, words))
+
+    def _find(self, model: str, words: str) -> None:
+        win = self.win
+        win.reset_filters()
+        win.search.setText('fits:"%s" %s ' % (model, words))        # more words can be typed behind it
+        win.refresh()
+        win.search.setFocus()
 
     def _note_link(self, href: str) -> None:
         what, _, aid = href.partition(":")

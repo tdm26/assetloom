@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 38),
+    "version": (0, 10, 39),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -557,7 +557,7 @@ class Library:
 
     # what the search box here understands; the app knows more
     KNOWN = ("words", "phrases", "either", "exclude", "types", "subtypes", "exts", "resolutions", "tags", "authors",
-             "paths", "has_maps", "collections", "favorite", "min_rating", "figures", "products")
+             "paths", "has_maps", "collections", "favorite", "min_rating", "figures", "fits", "products")
 
     def not_here(self, text):
         """A note for the user when a filter only works in the app, or is not right."""
@@ -618,6 +618,9 @@ class Library:
             cond, arg = cls._figure(f)
             where.append(cond)
             args.append(arg)
+        for names in q.fits:
+            where.append("json_extract(a.meta, '$.figure') IN (%s)" % ",".join("?" * len(names)))
+            args += names
         for t in q.tags:
             some = [x.strip().lower() for x in t.split(",") if x.strip()]
             if some:

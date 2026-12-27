@@ -8,6 +8,7 @@ Examples
     tag:hero is:fav newer:7d added:1d used:30d is:unused note:lamp color:#a05030 rating>=4
     cat:animation length>10s length<1m
     figure:"genesis 9" product:"Toon Dino"
+    fits:g8f                  (also what is made for Genesis 8.1 Female, or for Genesis 8 without saying who)
     coll:"Client X" in:Downloads
     like:"Red Dress"          (after "Find items that look like this")
 
@@ -23,6 +24,8 @@ from __future__ import annotations
 import re
 import shlex
 from dataclasses import dataclass, field
+
+from .spelling import wearable_by
 
 TYPE_ALIASES = {
     "material": "material", "materials": "material", "mat": "material", "tex": "material",
@@ -84,6 +87,7 @@ class Query:
     notes: list[str] = field(default_factory=list)
     min_rating: int = 0
     figures: list[str] = field(default_factory=list)
+    fits: list[list[str]] = field(default_factory=list)    # fits:g8f, the figures whose things it can wear
     products: list[str] = field(default_factory=list)
     stores: list[str] = field(default_factory=list)
     smarts: list[str] = field(default_factory=list)     # Smart Content category paths
@@ -269,7 +273,9 @@ def parse(text: str) -> Query:
                     q.works_with = v
                 else:
                     q.errors.append("for: takes blender, daz, blender-only or daz-only")
-            elif key in ("figure", "fig", "fits"):
+            elif key in ("fits", "fit") and wearable_by(val):
+                q.fits.append(wearable_by(val))
+            elif key in ("figure", "fig", "fits", "fit"):
                 q.figures.append(val)
             elif key in ("product", "prod", "sku"):
                 q.products.append(val)

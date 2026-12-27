@@ -59,6 +59,16 @@ bar.b_clear.click()
 assert bar.isHidden() and config.load()["outfit"] == []
 bar.open_saved(cid)
 assert set(bar.ids) == {coat.id, bob.id, ann.id} and bar.isVisible()
+# more for the person in it: from the button, in the whole library again
+assert not bar.b_more.isHidden()
+w.fit_combo.setCurrentIndex(w.fit_combo.count() - 1)
+bar._fill_more()
+menu = bar.b_more.menu()
+assert [x.text() for x in menu.actions()][:3] == ["That fits Genesis 9", "Hair", "Clothing"], [x.text() for x in menu.actions()]
+menu.actions()[1].trigger()
+assert [w.model.rows[i].name for i in range(w.model.rowCount())] == ["Bob"] and w.fit_combo.currentIndex() == 0, w.search.text()
+menu.actions()[2].trigger()
+assert [w.model.rows[i].name for i in range(w.model.rowCount())] == ["Coat"], w.search.text()
 # it is there again after a restart, without what is gone
 w.close()
 config.save({**config.load(), "outfit": [coat.id, "gone", ann.id]})

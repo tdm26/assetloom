@@ -735,6 +735,7 @@ Combine with filters:</p>
 <tr><td><b>is:adult</b> / <b>-is:adult</b></td><td>only / no adult content</td></tr>
 <tr><td><b>is:tileable</b></td><td>seamless textures</td></tr>
 <tr><td><b>figure:g9</b> figure:g8f figure:"genesis 8"</td><td>DAZ content made for a figure</td></tr>
+<tr><td><b>fits:g8f</b></td><td>DAZ content that a figure can wear or use: for Genesis 8 Female also what is made for 8.1</td></tr>
 <tr><td><b>gender:female</b> gender:male</td><td>DAZ content for female / male figures</td></tr>
 <tr><td><b>product:"Toon Dino"</b> product:12345</td><td>DAZ product name or SKU</td></tr>
 <tr><td><b>store:"daz 3d"</b></td><td>where the product came from</td></tr>

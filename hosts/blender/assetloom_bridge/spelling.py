@@ -160,6 +160,17 @@ def figure(words: list[str]) -> tuple[list[str], str, list[str]] | None:
     return names, " OR ".join(texts), rest.split()
 
 
+def wearable_by(text: str) -> list[str]:
+    """The figures whose things the one named here can wear: Genesis 8 and 8.1 share them, and "Genesis 8" is for both
+    women and men. [] when it is no Genesis figure."""
+    m = _FIGURE.fullmatch(text.strip())
+    if not m:
+        return []
+    n, sex = m.group(1).replace("81", "8.1"), (m.group(2) or "")[:1].lower() if m.group(1) != "9" else ""
+    ends = {"f": ["", " Female"], "m": ["", " Male"], "": ["", " Female", " Male"]}[sex]
+    return ["Genesis " + v + e for v in (["8", "8.1"] if n.startswith("8") else [n]) for e in ends]
+
+
 def expand(words: list[str], fuzzy: bool = True) -> str:
     """An FTS5 expression for the typed words; every word must match in one of its spellings."""
     toks: list[tuple[str, bool]] = []       # (token, joined to the one before by - ' . _)
