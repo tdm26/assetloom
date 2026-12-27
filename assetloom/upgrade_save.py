@@ -14,7 +14,7 @@ import numpy as np
 
 from . import classify, dazfile, design, meshview, tailor_save, upgrade
 from .design import CantDo, safe_name
-from .tailor_save import _info, _is_map, _plain, _rename, _url
+from .tailor_save import _info, _plain, _rename, _url
 
 FOLDER = "Upgraded"
 DATA = "data/AssetLoom/Upgrades"
@@ -37,6 +37,12 @@ def place(item: str, target: str) -> tuple[str, str]:
     if not root:
         raise CantDo("This item is not in a DAZ library folder, so DAZ Studio could not find the new one.")
     d, name = os.path.split(item)
+    # on the shelf of the other figure, in folders with the names of the maker's
+    rel = os.path.relpath(d, root).split(os.sep)
+    if len(rel) > 1 and rel[0].lower() == "people" and rel[1].lower().startswith("genesis"):
+        have = os.path.join(root, rel[0])
+        rel[1] = next((n for n in os.listdir(have) if n.lower() == target.lower()), target)
+        d = os.path.join(root, *rel)
     if os.path.basename(d) != FOLDER:
         d = os.path.join(d, FOLDER)
     return root, os.path.join(d, new_name(os.path.splitext(name)[0], target) + ".duf")
@@ -141,7 +147,64 @@ class Piece:
 _SEL = re.compile(r"^name://@selection(?:/([^:?#]*))?:?", re.I)
 
 
+_INSIDE = "inside, for AssetLoom"      # not written to a file
+
+
+def _take_out(doc: dict) -> dict:
+    """Some items hold their mesh, bones and weights themselves, in place of a file in "data". {address: what such a file would hold};
+    the item is changed to point there."""
+    if _INSIDE in doc:
+        return doc[_INSIDE]
+    out = doc[_INSIDE] = {}
+    libs = {k: {str(x.get("id")): x for x in doc.get(k) or []} for k in ("geometry_library", "node_library", "modifier_library")}
+    nodes = (doc.get("scene") or {}).get("nodes") or []
+    for n in nodes:
+        gs = n.get("geometries") or []
+        me, geo = unquote(str(n.get("url") or "")), unquote(str(gs[0].get("url") or "")) if gs else ""
+        if not me.startswith("#") or me[1:] not in libs["node_library"] or geo[1:] not in libs["geometry_library"]:
+            continue
+        url = "/data/AssetLoom/Inside/%s.dsf" % safe_name(me[1:])
+        below, more = [], [str(n["id"])]
+        while more:
+            up = more.pop()
+            for x in nodes:
+                if not x.get("geometries") and str(x.get("parent") or "").startswith("#") and design._id(x["parent"]) == up:
+                    below.append(x)
+                    more.append(str(x["id"]))
+        bones = []
+        for x in below:
+            i = unquote(str(x.get("url") or "")).partition("#")[2]
+            lib = libs["node_library"].get(i)
+            if lib is None:                 # this bone is as the maker's file has it: the item says where it is
+                pre = x.get("preview") or {}
+                lib = {"id": i, "name": x.get("name") or i, "label": x.get("label") or i, "type": "bone", "rotation_order": pre.get("rotation_order", "XYZ")}
+                for what in ("center_point", "end_point"):
+                    v = x.get(what) or [{"id": k, "value": q} for k, q in zip("xyz", pre.get(what) or (0, 0, 0))]
+                    lib[what] = [{"type": "float", "name": k, **c} for k, c in zip("xyz", v)]
+                lib["parent"] = "#" + quote(next((unquote(str(y.get("url"))).partition("#")[2] for y in [n, *nodes] if str(y["id"]) == design._id(x["parent"])), ""))
+            bones.append(lib)
+            x["url"] = url + "#" + quote(i)
+        mods = [m for m in libs["modifier_library"].values() if design._id(m.get("parent")) in (me[1:], geo[1:]) or
+                (m.get("skin") or {}) and design._id(m["skin"].get("geometry")) == geo[1:]]
+        out[url] = {"file_version": doc.get("file_version", "0.6.0.0"), "geometry_library": [libs["geometry_library"][geo[1:]]],
+                    "node_library": [libs["node_library"][me[1:]], *bones], "modifier_library": mods}
+        n["url"], gs[0]["url"] = url + "#" + quote(me[1:]), url + "#" + quote(geo[1:])
+        ids = {str(m["id"]) for m in mods}
+        for m in (doc.get("scene") or {}).get("modifiers") or []:
+            u = unquote(str(m.get("url") or ""))
+            if u.startswith("#") and u[1:] in ids:
+                m["url"] = url + "#" + quote(u[1:])
+        gone = {"geometry_library": {geo[1:]}, "node_library": {str(b["id"]) for b in bones} | {me[1:]}, "modifier_library": ids}
+        for k, v in gone.items():
+            if doc.get(k):
+                doc[k] = [x for x in doc[k] if str(x.get("id")) not in v]
+                if not doc[k]:
+                    del doc[k]
+    return out
+
+
 def pieces(doc: dict, roots) -> list[Piece]:
+    inside = _take_out(doc)
     nodes = (doc.get("scene") or {}).get("nodes") or []
     by = {str(n.get("id")): n for n in nodes}
     out, files, fitted = [], {}, set()
@@ -161,9 +224,10 @@ def pieces(doc: dict, roots) -> list[Piece]:
         gs = n.get("geometries") or []
         if not gs or not n.get("url"):
             continue
-        p = meshview.find(str(n["url"]), roots)
+        u = unquote(str(n["url"])).split("#")[0]
+        p = u if u in inside else meshview.find(str(n["url"]), roots)
         if p and p not in files:
-            files[p] = dazfile.load_json(p)
+            files[p] = inside.get(p) or dazfile.load_json(p)
         dsf = files.get(p)
         geo = meshview._pick((dsf or {}).get("geometry_library"), str(gs[0].get("url") or "").partition("#")[2])
         if not geo:
@@ -359,7 +423,7 @@ def wear(item: str, source: str, target: str, roots, progress=lambda text: None,
         raise CantDo("There is nothing in this file that is worn on a figure.")
     progress("Reading %s and %s" % (source, target))
     go = upgrade.way(source, target, roots)
-    scene, names, urls = doc["scene"], {}, {}
+    scene, urls = doc["scene"], {}
     name = os.path.splitext(os.path.basename(path))[0]
     folder = data_folder(root, name)
     made, notes = {}, []
@@ -375,7 +439,7 @@ def wear(item: str, source: str, target: str, roots, progress=lambda text: None,
                 own += " 2"
             dsf = os.path.join(own, os.path.basename(p.path))
             dsf_url = _url(root, dsf)
-            keep, drop = fitted_dials(p, got, own, root)
+            keep, drop = fitted_dials(p, got, own, root) if os.path.isfile(p.path) else ([], [])
             base = _plain(os.path.dirname(p.url))
             mine = {_plain(p.url): dsf_url}
             gone = {base + "/" + os.path.relpath(f, os.path.dirname(p.path)).replace("\\", "/").lower() for f in drop}
@@ -412,6 +476,7 @@ def wear(item: str, source: str, target: str, roots, progress=lambda text: None,
                 notes.append("%s was welded to the body of %s. On %s it lies on the skin instead." % (p.label, source, target))
         progress("Writing the new item")
         _scene(scene, todo, made, go, root)
+        doc.pop(_INSIDE, None)
         doc = _rename_nodes(doc, urls)
         doc["asset_info"] = _info(str((doc.get("asset_info") or {}).get("type") or "wearable"), _url(root, path))
         w.json(path, doc)
@@ -526,10 +591,9 @@ def _held(i, by, todo) -> bool:
     return any(q.worn and _plain(q.url) == _plain(str(n.get("url") or "").split("#")[0]) for q in todo)
 
 
-def _place(p: Piece, go: upgrade.Way, bone: str) -> None:
-    """Moves a thing that is not fitted (a ring, glasses, a bag) to the same place on the other figure."""
+def _stand(p: Piece):
+    """How a thing that is not fitted stands in the scene: (its middle, its move, its size, its orientation, order of turning, its turn)"""
     lib = next((n for n in p.dsf.get("node_library") or [] if n.get("type") != "bone"), {})
-    v = np.array((p.geo.get("vertices") or {}).get("values") or [[0, 0, 0]], float)
 
     def get(what, default=0.0):
         out = upgrade.vec(lib, what, default)
@@ -537,13 +601,24 @@ def _place(p: Piece, go: upgrade.Way, bone: str) -> None:
             if isinstance(c, dict) and str(c.get("id")) in "xyz":
                 out["xyz".index(str(c["id"]))] = upgrade._number(c)
         return out
-    o, t, s = get("center_point"), get("translation"), get("scale", 1.0)
     g = p.node.get("general_scale") or lib.get("general_scale")
-    s = s * (upgrade._number(g) if g else 1.0)
-    f = upgrade.turn(get("orientation"))
     order = str(p.node.get("rotation_order") or lib.get("rotation_order") or "XYZ")
-    r = f @ upgrade.turn(get("rotation"), order) @ f.T
-    pts = ((v[::max(1, len(v) // 1500)] - o) * s) @ r.T + o + t
+    return (get("center_point"), get("translation"), get("scale", 1.0) * (upgrade._number(g) if g else 1.0),
+            upgrade.turn(get("orientation")), order, get("rotation"))
+
+
+def standing(p: Piece, v) -> np.ndarray:
+    """Its points where they are in the scene"""
+    o, t, s, f, order, r = _stand(p)
+    return ((v - o) * s) @ (f @ upgrade.turn(r, order) @ f.T).T + o + t
+
+
+def _place(p: Piece, go: upgrade.Way, bone: str) -> None:
+    """Moves a thing that is not fitted (a ring, glasses, a bag) to the same place on the other figure."""
+    v = np.array((p.geo.get("vertices") or {}).get("values") or [[0, 0, 0]], float)
+    o, t, _s, f, order, had = _stand(p)
+    r = f @ upgrade.turn(had, order) @ f.T
+    pts = standing(p, v[::max(1, len(v) // 1500)])
     m = go.a.turned.get(bone, np.eye(4))
     far = go.attach(pts @ m[:3, :3].T + m[:3, 3], None, 1)[2]
     c = pts[far < far.min() + 1].mean(0)        # where it touches the body: the hook of an earring, not its middle
@@ -551,6 +626,6 @@ def _place(p: Piece, go: upgrade.Way, bone: str) -> None:
     t2 = more @ (o + t - c) + to - o
     _xyz(p.node, "translation", t2)
     r2 = upgrade.angles(f.T @ more @ r @ f, order)
-    if np.abs(r2 - get("rotation")).max() > .05:
+    if np.abs(r2 - had).max() > .05:
         _xyz(p.node, "rotation", r2)
     p.node.pop("preview", None)

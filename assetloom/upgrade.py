@@ -528,7 +528,6 @@ def fit(w: Worn, go: Way, keep_shape=False, close=True) -> Fitted:
     # bones: close to the skin as the body has them there, further off as the maker had them
     maps, joints = _bones(w, go, skin, home, own, mass, i, x, far, edges)
     mean = sum(maps[m] for m in ("x", "y", "z")) / 3 if b.three else maps["node"]
-    nb = len(b.joints)
     tb = {j: b.turned[j] for j in b.joints}
     for k in own:
         tb[w.joints[k]] = b.turned[go.names[home[w.joints[k]]]]

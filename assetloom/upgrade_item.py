@@ -258,6 +258,7 @@ def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.
         n += 1
         p = os.path.join(folder, "%s %d.dsf" % (stem, n))
     url = quote("%s/%s/%s" % (os.path.dirname(b.url), MORPHS, os.path.basename(p)))
+    upgrade_shape._LISTS.clear()
     i = "AssetLoom " + os.path.splitext(os.path.basename(p))[0]
     region, group = {"expression": ("Head", "/Pose Controls/Head/Expressions/AssetLoom"), "character": ("Actor", "/People/AssetLoom")}.get(
         kind, ("Actor", "/Shapes/AssetLoom"))
@@ -409,23 +410,73 @@ def _character(p, doc, go, w, root, name, progress):
 
 
 # ------------------------------------------------------------------ as a program
+class _Stopped(CantDo):
+    pass
+
+
 def main() -> int:
-    """Reads {"roots": [...], "jobs": [[item, figure], ...]}; writes one line of JSON for each thing that happens."""
+    """Reads a line of JSON for each thing to do, writes lines of JSON about it:
+    {"do": "look", "n": 1, "item": ..., "roots": [...], "picture": file} what an item is, and a picture of it on its figure
+    {"do": "make", "n": 1, "item": ..., "to": figure, "roots": [...], "picture": file} the new item, and a picture of it
+    {"do": "stop"} leaves out all that was asked for before it"""
+    import queue
+    import threading
+    todo: queue.Queue = queue.Queue()
+    count = {"asked": 0, "stop": 0}
+
     def say(**x):
         print(json.dumps(x), flush=True)
-    job = json.loads(sys.stdin.read())
-    for n, (item, target) in enumerate(job["jobs"]):
+
+    def hear():
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            j = json.loads(line)
+            if j["do"] == "stop":
+                count["stop"] = count["asked"]
+                continue
+            count["asked"] += 1
+            todo.put((count["asked"], j))
+        count["stop"] = count["asked"]          # the window is gone
+        todo.put(None)
+    threading.Thread(target=hear, daemon=True).start()
+    while (got := todo.get()) is not None:
+        turn, j = got
+        n, item, roots = j["n"], j["item"], j["roots"]
+
+        def tell(text, turn=turn, n=n):
+            if turn <= count["stop"]:
+                raise _Stopped("Stopped.")
+            say(n=n, text=text)
         try:
-            path, notes = make(item, target, job["roots"], lambda t, n=n: say(job=n, text=t))
-            say(job=n, done=path, notes=notes)
+            tell("Reading")
+            if j["do"] == "look":
+                p = look(item, roots)
+                say(n=n, plan={k: getattr(p, k) for k in ("kind", "source", "targets", "text")})
+                if j.get("picture") and p.kind:
+                    tell("Drawing it")
+                    say(n=n, before=_draw(item, p.source, p.kind, roots, j["picture"]))
+            else:
+                path, notes = make(item, j["to"], roots, tell)
+                kind = look(item, roots).kind
+                say(n=n, done=path, notes=notes)
+                if j.get("picture"):
+                    say(n=n, after=_draw(path, j["to"], kind, roots, j["picture"]))
+        except _Stopped as e:
+            say(n=n, stopped=str(e))
         except CantDo as e:
-            say(job=n, failed=str(e))
+            say(n=n, failed=str(e))
         except MemoryError:
-            say(job=n, failed="There was not enough free memory for this item.")
+            say(n=n, failed="There was not enough free memory for this item.")
         except Exception as e:           # one odd file must not stop the others
             traceback.print_exc()
-            say(job=n, failed="Something in this item is not as expected (%s: %s)." % (type(e).__name__, e))
+            say(n=n, failed="Something in this item is not as expected (%s: %s)." % (type(e).__name__, e))
     return 0
+
+
+def _draw(item, figure, kind, roots, path) -> str:
+    from . import upgrade_view
+    return upgrade_view.save(item, figure, kind, roots, path)
 
 
 if __name__ == "__main__":

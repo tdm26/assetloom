@@ -223,7 +223,7 @@ class Closest:
         self.around = (o // 3)[np.minimum(start[:, None] + k, len(o) - 1)]
 
     def __call__(self, q, k=5):
-        ids, w, far, tri = np.zeros((len(q), 3), int), np.zeros((len(q), 3)), np.zeros(len(q)), np.zeros(len(q), int)
+        w, far, tri = np.zeros((len(q), 3)), np.zeros(len(q)), np.zeros(len(q), int)
         for s in range(0, len(q), 40000):
             x = q[s:s + 40000]
             _d, i = self.near.query(x, k)

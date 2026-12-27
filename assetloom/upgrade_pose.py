@@ -146,7 +146,7 @@ class Poser:
                 up @ ga.turned.get(ga.up[i], np.eye(4))[:3, :3].T @ ga.turned[i][:3, :3])
         room = {x: wa[self.whole[x]] @ ga.turned[self.whole[x]][:3, :3].T for _y, _t, x, _s in self.links}
         say = {y for i in given for y in self.kept.get(i, ())}
-        out, wb, seen = {}, {}, {}
+        out, wb = {}, {}
         part = {y: (t, x, s) for y, t, x, s in self.links}
         twist = {t: y for y, t, _x, _s in self.links if t}
         for i in B.sorted:

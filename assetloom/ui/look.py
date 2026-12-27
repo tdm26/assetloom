@@ -123,8 +123,16 @@ def _tailor(p):
     p.drawLine(QPointF(16, 15), QPointF(7.5, 3.5))
 
 
+def _upgrade(p):
+    """A person and an arrow up"""
+    p.drawEllipse(QRectF(5, 3.5, 5, 5))
+    p.drawPolyline([QPointF(*q) for q in ((3, 20.5), (3, 14.5), (5, 11.5), (10, 11.5), (12, 14.5), (12, 20.5))])
+    p.drawLine(QPointF(17.5, 20), QPointF(17.5, 5.5))
+    p.drawPolyline([QPointF(*q) for q in ((14, 9), (17.5, 5), (21, 9))])
+
+
 _DRAW = {"folder": _folder, "add-folder": _add_folder, "rescan": _rescan, "library": _library, "online": _online, "create": _create,
-         "design": _design, "tailor": _tailor}
+         "design": _design, "tailor": _tailor, "upgrade": _upgrade}
 
 
 def line_icon(name: str) -> QIcon:
