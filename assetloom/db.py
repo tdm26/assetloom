@@ -884,17 +884,21 @@ class Index:
         where, args = [], []
         sets = []           # for conditions that are a plain list of ids: what makes it. With only such conditions
         #                     the lists are laid over each other, which is much faster than looking up each item
+        nots = []           # the same for what must not be in the list
+        match = "SELECT group_concat(id, ' ') FROM assets_fts WHERE assets_fts MATCH ?"
         plain = q.words
         named = spelling.figure(plain) if self.fuzzy else None
         if named:                               # "g9 hair", "genesis 8 female dress"
             where.append(self._FOR_FIGURE)
             args += self._of_figure(named)
+            sets.append(lambda: self._ids_of_figure(named))
             plain = named[2]
         words = spelling.expand(plain, self.fuzzy)
         typed = self._typed_kinds(plain)
         if typed:
             where.append("a.id IN (%s)" % typed[0])
             args += typed[1]
+            sets.append(lambda: self._ids_from("SELECT group_concat(id, ' ') FROM (%s)" % typed[0], typed[1]))
             words = ""
         terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         for group in q.either:                  # "bikini or swimsuit"
@@ -911,15 +915,18 @@ class Index:
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" AND ".join(terms))
+            sets.append(lambda: self._ids_from(match, [" AND ".join(terms)]))
         no = {w: spelling.figure([w]) for w in q.exclude} if self.fuzzy else {}
         ex = fts_terms([w for w in q.exclude if not no.get(w)])
         for f in no.values():                   # -g9
             if f:
                 where.append("NOT " + self._FOR_FIGURE)
                 args += self._of_figure(f)
+                nots.append(lambda f=f: self._ids_of_figure(f))
         if ex:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" OR ".join(ex))
+            nots.append(lambda: self._ids_from(match, [" OR ".join(ex)]))
         types = list(types or []) + q.types
         if types:
             where.append("a.type IN (%s)" % ",".join("?" * len(types)))
@@ -1025,8 +1032,10 @@ class Index:
         own = "(SELECT asset_id FROM user_data WHERE miss_ok = 1)"
         if missing == "only":                   # checked DAZ items with / without missing files
             where.append("a.id IN (SELECT asset_id FROM missing_files WHERE n > 0) AND a.id NOT IN " + own)
+            sets.append(lambda: self._ids_from("SELECT group_concat(asset_id, ' ') FROM missing_files WHERE n > 0 AND asset_id NOT IN " + own))
         elif missing == "complete":
             where.append("(a.id IN (SELECT asset_id FROM missing_files WHERE n = 0) OR a.id IN %s)" % own)
+            sets.append(lambda: self._ids_from("SELECT group_concat(asset_id, ' ') FROM (SELECT asset_id FROM missing_files WHERE n = 0 UNION ALL %s)" % own[1:-1]))
         elif missing == "own":                  # taken off the missing files by the user
             where.append("a.id IN " + own)
         if q.hidden:
@@ -1046,18 +1055,22 @@ class Index:
         elif figure:
             where.append("json_extract(a.meta, '$.figure') = ?")
             args.append(figure)
+            sets.append(lambda: self._ids_where("json_extract(meta, '$.figure')", [figure]))
         for gd in q.genders:
             where.append("LOWER(json_extract(a.meta, '$.gender')) = ?")
             args.append(gd.lower())
+            sets.append(lambda gd=gd: self._ids_with("gender", lambda x: x.lower() == gd.lower()))
         from .dazmeta import figure_from_text
         for f in figs:
             canon = figure_from_text(f)          # g9, g8f, genesis9, "genesis 8 female"...
             if canon and (canon.endswith(("Female", "Male")) or canon == "Genesis 9"):
                 where.append("json_extract(a.meta, '$.figure') = ?")
                 args.append(canon)
+                sets.append(lambda canon=canon: self._ids_where("json_extract(meta, '$.figure')", [canon]))
             elif canon:                          # "genesis 8": both genders and 8.1
                 where.append("json_extract(a.meta, '$.figure') LIKE ?")
                 args.append(canon + "%")
+                sets.append(lambda canon=canon: self._ids_with("figure", lambda x: x.lower().startswith(canon.lower())))
             else:
                 where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
                 args.append("%" + f.lower() + "%")
@@ -1137,7 +1150,7 @@ class Index:
                 return rows
             ids = None
             copies = int(hide_copies and q.copies is None and not q.picked)     # the list is without them already
-            if sort != "like" and limit >= 1000000 and len(where) == len(sets) + copies and hide_copies == self.hide_copies \
+            if sort != "like" and limit >= 1000000 and len(where) == len(sets) + len(nots) + copies and hide_copies == self.hide_copies \
                     and not self._stamp_now:
                 full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (sort, bool(hide_copies)))
                 if full is not None:
@@ -1145,6 +1158,9 @@ class Index:
                     ids = [i for i in full if i in keep[0]] if keep else full
                     for more in keep[1:]:
                         ids = [i for i in ids if i in more]
+                    for make in nots:
+                        out = make()
+                        ids = [i for i in ids if i not in out]
                     if by_adult:
                         marked = self.adult_ids()
                         ids = [i for i in ids if (i in marked) == (adult == "only")]
@@ -1166,6 +1182,36 @@ class Index:
     def _of_figure(named: tuple) -> list:
         """The arguments of _FOR_FIGURE for a spelling.figure()."""
         return [json.dumps(named[0]), "{name tags} : (%s)" % named[1], named[1]]
+
+    def _ids_of_figure(self, named: tuple) -> set[str]:
+        """What _FOR_FIGURE finds. In parts: SQLite looks each of 180,000 finds up again in the table. Kept until
+        something is written, here or by another connection: while you type, each letter asks for it again."""
+        state = (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes)
+        key = (tuple(named[0]), named[1])
+        if self._figure_mem[0] != state:
+            self._figure_mem = (state, {})
+        kept = self._figure_mem[1]
+        if key not in kept:
+            kept[key] = self._read_figure(named)
+        return kept[key]
+
+    def _read_figure(self, named: tuple) -> set[str]:
+        _names, words, all_ = self._of_figure(named)
+        match = "SELECT group_concat(id, ' ') FROM assets_fts WHERE assets_fts MATCH ?"
+        figure = "json_extract(meta, '$.figure')"
+        unknown = self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE %s IS NULL" % figure)
+        return self._ids_where(figure, named[0]) | self._ids_from(match, [words]) | (
+            unknown & self._ids_from(match, [all_]) if unknown else set())
+
+    def _ids_with(self, field: str, fits) -> set[str]:
+        """Items whose 'figure' or 'gender' passes ``fits``."""
+        column = "json_extract(meta, '$.%s')" % field
+        names = [r[0] for r in self.conn.execute("SELECT DISTINCT %s FROM assets" % column) if r[0] and fits(r[0])]
+        return self._ids_where(column, names) if names else set()
+
+    def _ids_from(self, sql: str, args=()) -> set[str]:
+        got = self.conn.execute(sql, args).fetchone()[0]
+        return set(got.split(" ")) if got else set()
 
     def _typed_kinds(self, words: list[str]) -> tuple[str, list] | None:
         """For typed words that name a category: "red clothes" finds what has both words, and all clothing that is red.
@@ -1189,9 +1235,8 @@ class Index:
 
     def _ids_where(self, column: str, values: list) -> set[str]:
         """Read from an index alone (speed_up)."""
-        got = self.conn.execute("SELECT group_concat(id, ' ') FROM assets WHERE %s IN (%s)"
-                                % (column, ",".join("?" * len(values))), values).fetchone()[0]
-        return set(got.split(" ")) if got else set()
+        return self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE %s IN (%s)"
+                              % (column, ",".join("?" * len(values))), values)
 
     def _in_known_order(self, sort: str, where: list, args: list, limit: int) -> list[str] | None:
         """A filtered list, put in order by a list of the whole library that is known already:
@@ -1273,6 +1318,7 @@ class Index:
         import random
         self.shuffle = (random.randrange(1000, 1000003), random.randrange(1000003))
 
+    _figure_mem: tuple = (None, {})     # see _ids_of_figure
     fuzzy = True          # accept other spellings of the typed words (see spelling.py)
 
     def vocabulary(self, renew: bool = False) -> list[tuple[str, int]]:
