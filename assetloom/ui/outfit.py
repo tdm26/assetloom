@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLa
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, config, lighter, texmem, upgrade
+from . import itempage
 from .workflow import plural
 
 MOST = 60
@@ -120,7 +121,7 @@ class OutfitBar(QWidget):
         lay.addWidget(self.note)
         self.list = _Things(self)
         self.list.customContextMenuRequested.connect(self._menu)
-        self.list.itemDoubleClicked.connect(lambda it: self._show(it.data(Qt.UserRole)))
+        self.list.itemDoubleClicked.connect(lambda it: self._open(it.data(Qt.UserRole)))
         lay.addWidget(self.list)
         win.model.signals.done.connect(self._picture)
         self.hide()
@@ -144,8 +145,9 @@ class OutfitBar(QWidget):
             it = QListWidgetItem(self.win.model.picture(r), r.name)
             it.setData(Qt.UserRole, r.id)
             fits = (r.meta or {}).get("figure")
-            it.setToolTip("%s\n%s%s\nDouble-click to show it, Delete to take it out" % (
-                r.name, r.subtype or "", "\nFits: " + fits if fits else ""))
+            it.setToolTip("%s\n%s%s\nDouble-click %s, Delete to take it out" % (
+                r.name, r.subtype or "", "\nFits: " + fits if fits else "",
+                "for its colors and styles" if itempage.has_page(self.win, r) else "to show it"))
             self.list.addItem(it)
         self.setVisible(bool(rows))
         self.say()
@@ -336,6 +338,16 @@ class OutfitBar(QWidget):
     def _show(self, aid) -> None:
         self.win.reveal_asset(aid)
 
+    def _open(self, aid) -> None:
+        """Clothing, hair or a person: the page with its colors, styles and poses, to pick one for the outfit."""
+        r = self.win.index.get(aid)
+        if r is None or not itempage.has_page(self.win, r):
+            self._show(aid)
+            return
+        self.win.show_page(0)
+        itempage.open_item(self.win, r)
+        self.win.statusBar().showMessage("Click a color or style and press O to add it to the outfit", 8000)
+
     def _menu(self, pos) -> None:
         it = self.list.itemAt(pos)
         if it is None:
@@ -343,7 +355,10 @@ class OutfitBar(QWidget):
         menu = QMenu(self)
         ids = self.list.chosen() or [it.data(Qt.UserRole)]
         if len(ids) == 1:
-            menu.addAction("Show it", lambda: self._show(ids[0]))
+            r = self.win.index.get(ids[0])
+            if r is not None and itempage.has_page(self.win, r):
+                menu.addAction("Colors and styles...", lambda: self._open(ids[0]))
+            menu.addAction("Show it in the list", lambda: self._show(ids[0]))
         menu.addAction("Take out of the outfit", lambda: self.take_out(ids))
         menu.exec(self.list.viewport().mapToGlobal(pos))
         menu.deleteLater()

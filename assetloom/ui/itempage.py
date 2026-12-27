@@ -227,9 +227,13 @@ def open_pack(win, card) -> None:
 
 def opens(win, row) -> bool:
     """Does a double-click open a page? On a page, and for an item without anything else, it sends."""
-    return shown(win) is None and parts.is_main(row, win.index) and (
-        not parts.is_main(row) or bases.may_have_styles(win.index, row) or any(r.subtype in parts.POSES + parts.HELPERS + parts.VIEWS + parts.STYLES
-                                                     for r in win.index.made_for(row, 5)))
+    return shown(win) is None and has_page(win, row)
+
+
+def has_page(win, row) -> bool:
+    return parts.is_main(row, win.index) and (
+        not parts.is_main(row) or bases.may_have_styles(win.index, row)
+        or any(r.subtype in parts.POSES + parts.HELPERS + parts.VIEWS + parts.STYLES for r in win.index.made_for(row, 5)))
 
 
 def open_item(win, row, select=None) -> None:
