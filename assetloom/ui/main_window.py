@@ -38,7 +38,7 @@ from .tailor import can_tailor, open_tailor
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
-from .media import MediaView, fitted
+from .media import MediaView, fitted, picture
 from . import formulacheck, itempage, lockout, look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
@@ -976,6 +976,9 @@ class AssetModel(QAbstractListModel):
         self._prio = 0
         self.window = (0, 1 << 30)     # rows on screen, set by the view as it scrolls
         self.pool = QThreadPool.globalInstance()
+        # Qt opens clips in the global pool: with a clip's card waiting in each of its threads, none would ever open
+        self.clip_pool = QThreadPool(self)
+        self.clip_pool.setMaxThreadCount(2)
         self.signals = _ThumbSignals()
         self.signals.done.connect(self._thumb_ready)
         blank = QPixmap(self.THUMB_RES, self.THUMB_RES)
@@ -1026,7 +1029,8 @@ class AssetModel(QAbstractListModel):
                     self.requested.add(r.id)
                     # newest request first: the tiles on screen now beat ones scrolled past
                     self._prio = min(self._prio + 1, 2 ** 30)
-                    self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
+                    (self.clip_pool if picfix.clip_for(r) else self.pool).start(
+                        ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
                 return self.blank
             self.icons.move_to_end(r.id)
             if self.is_blurred(r):
@@ -1078,7 +1082,7 @@ class AssetModel(QAbstractListModel):
         tells when it is there."""
         icon = self.icons.get(r.id)
         if icon is None:
-            self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals), 2 ** 30)
+            (self.clip_pool if picfix.clip_for(r) else self.pool).start(ThumbJob(r, self.THUMB_RES, self.signals), 2 ** 30)
             return self.blank
         return blurred_icon(icon, 64) if self.is_blurred(r) else icon
 
@@ -1328,7 +1332,7 @@ class QuickLook(QDialog):
         box = QSize(int(scr.width() * 0.6), int(scr.height() * 0.7))
         path = quick_look_image(r)
         clip = picfix.clip_for(r)
-        pm = QPixmap(path) if path else QPixmap()
+        pm = picture(path) if path else QPixmap()
         self.img.setMinimumSize(0, 0)
         if self.win.d_preview.is_playing():       # one clip at a time
             self.win.d_preview.toggle()
@@ -1343,6 +1347,9 @@ class QuickLook(QDialog):
             if pm.width() < 512 and pm.height() < 512:     # small DAZ icons: scale up a bit
                 pm = pm.scaled(pm.size() * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.img.setPixmap(fitted(pm, box, self.devicePixelRatioF()))
+        self._row = r.id
+        if r.type in ("hdri", "image") and not picfix.fixed_picture(r.id) and path == thumbs.thumb_path(config.THUMB_DIR, r.id, 256):
+            self._read_big(r, box)
         m = r.meta or {}
         bits = [(m.get("category") or r.subtype or r.type).replace("/", " / "), m.get("figure"), m.get("product")]
         self.cap.setText("<b>%s</b><br>%s" % (html.escape(r.name),
@@ -1353,6 +1360,24 @@ class QuickLook(QDialog):
         self.move(g.topLeft())
         self.show()
         self.raise_()
+
+    def _read_big(self, r, box):
+        """An EXR or HDR picture takes a moment to read: the small one is shown until then."""
+        from .tools import _Task
+
+        def done(path):
+            if self._row != r.id or not self.isVisible() or isinstance(path, Exception) or not path:
+                return
+            pm = picture(path)
+            if not pm.isNull():
+                self.img.setPixmap(fitted(pm, box, self.devicePixelRatioF()))
+                self.adjustSize()
+                g = self.frameGeometry()
+                g.moveCenter(self.win.frameGeometry().center())
+                self.move(g.topLeft())
+        self._big_task = _Task(lambda task: thumbs.big_copy(r.primary_path, config.THUMB_DIR, r.id))
+        self._big_task.sig.done.connect(done)
+        QThreadPool.globalInstance().start(self._big_task)
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -2612,9 +2637,9 @@ class MainWindow(QMainWindow):
         self.tree.assets_dropped.connect(self._assets_dropped)
         split.addWidget(self.tree)
         try:
-            n = thumbs.renew_exr(self.index, config.THUMB_DIR)
+            n = thumbs.renew_exr(self.index, config.THUMB_DIR) + thumbs.renew_pictures(self.index, config.THUMB_DIR)
             if n:
-                applog.log("EXR files can be read now: %d pictures are made again" % n)
+                applog.log("more kinds of pictures can be read now: %d cards are made again" % n)
         except Exception as exc:         # a busy database: at the next start
             applog.log("EXR pictures: %r" % exc)
         self.model = AssetModel(self)
@@ -4155,12 +4180,9 @@ class MainWindow(QMainWindow):
                 self.d_prev_label.setText("Clip %d of %d  (click to pause)" % (self.preview_i + 1, n))
                 self.d_preview.show_clip(self.previews[self.preview_i], QSize(320, 320))
             elif n and self.preview_i > 0:
-                pm = QPixmap(self.previews[self.preview_i])
+                pm = picture(self.previews[self.preview_i], 1024)
                 if pm.isNull():
-                    # e.g. .tif and old Poser .rsr previews Qt can't open
-                    tmp = os.path.join(config.THUMB_DIR, "_preview.png")
-                    thumbs._open_any(self.previews[self.preview_i]).convert("RGB").save(tmp)
-                    pm = QPixmap(tmp)
+                    raise ValueError("This picture can't be read: " + os.path.basename(self.previews[self.preview_i]))
                 self.d_preview.setPixmap(fitted(pm, QSize(320, 320), ratio) if max(pm.width(), pm.height()) > 320 else
                                          pm.scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
@@ -5294,6 +5316,7 @@ class MainWindow(QMainWindow):
             if ext.lower() in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
                 from PySide6.QtGui import QImageReader
                 rd = QImageReader(f)
+                rd.setAutoTransform(True)
                 sz = rd.size()
                 if sz.isValid() and sz.width() > 0:
                     rd.setScaledSize(sz.scaled(36, 36, Qt.KeepAspectRatio))
