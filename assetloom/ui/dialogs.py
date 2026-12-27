@@ -710,17 +710,19 @@ Combine with filters:</p>
 <table cellspacing=6>
 <tr><td><b>bikini or swimsuit</b></td><td>has one of the two words (also "bikini|swimsuit")</td></tr>
 <tr><td><b>type:material</b> model hdri daz poser</td><td>asset type</td></tr>
-<tr><td><b>cat:pose</b></td><td>DAZ category (Figure, Wardrobe, Pose, Material Preset...)</td></tr>
+<tr><td><b>cat:pose</b> / <b>type:pose</b></td><td>DAZ category (Figure, Wardrobe, Pose, Material Preset...)</td></tr>
 <tr><td><b>ext:fbx</b></td><td>has a file of this format</td></tr>
 <tr><td><b>res:4k</b></td><td>texture resolution</td></tr>
 <tr><td><b>has:normal</b> has:height has:ao</td><td>has this texture map</td></tr>
 <tr><td><b>tag:hero</b> / <b>tag:hero,villain</b></td><td>has the tag / has one of the tags</td></tr>
 <tr><td><b>author:"DAZ 3D"</b></td><td>DAZ content author</td></tr>
+<tr><td><b>maker:meshed</b></td><td>who made it: the author, the store or the folder with that name</td></tr>
 <tr><td><b>in:Downloads</b></td><td>folder path contains</td></tr>
 <tr><td><b>coll:"Client X"</b></td><td>in a collection</td></tr>
 <tr><td><b>color:red</b> or color:#a05030</td><td>dominant color</td></tr>
 <tr><td><b>like:"Red Dress"</b></td><td>what "Find items that look like this" (right-click an item) found</td></tr>
 <tr><td><b>size&gt;50mb</b> size&lt;1gb</td><td>file size</td></tr>
+<tr><td><b>memory&gt;1gb</b> memory&lt;200mb</td><td>graphics memory that a DAZ item needs in a render</td></tr>
 <tr><td><b>length&gt;10s</b> length&lt;1m</td><td>how long an animation lasts</td></tr>
 <tr><td><b>newer:7d</b> older:1y</td><td>modified date</td></tr>
 <tr><td><b>added:7d</b></td><td>new in the library in the last 7 days</td></tr>
@@ -729,6 +731,8 @@ Combine with filters:</p>
 <tr><td><b>is:fav</b></td><td>favorites</td></tr>
 <tr><td><b>for:blender</b> / <b>for:daz</b></td><td>what Blender or DAZ Studio can load
 (<b>for:blender-only</b>, <b>for:daz-only</b> for what only one of them can)</td></tr>
+<tr><td><b>is:missing</b> / <b>is:complete</b></td><td>DAZ items with and without missing files</td></tr>
+<tr><td><b>is:adult</b> / <b>-is:adult</b></td><td>only / no adult content</td></tr>
 <tr><td><b>is:tileable</b></td><td>seamless textures</td></tr>
 <tr><td><b>figure:g9</b> figure:g8f figure:"genesis 8"</td><td>DAZ content made for a figure</td></tr>
 <tr><td><b>gender:female</b> gender:male</td><td>DAZ content for female / male figures</td></tr>
@@ -738,6 +742,7 @@ Combine with filters:</p>
 <tr><td><b>type:image</b></td><td>loose images and single maps</td></tr>
 <tr><td><b>"red brick"</b></td><td>exact phrase</td></tr>
 <tr><td><b>-dirty</b></td><td>exclude a word</td></tr>
+<tr><td><b>-cat:pose</b> -in:Downloads -tag:old</td><td>exclude what a filter finds</td></tr>
 </table>
 <p>Example: <code>oak type:material res:4k has:height -dirty</code></p>
 <p>Save any search with the star button to reuse it from the sidebar.</p>

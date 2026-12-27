@@ -98,7 +98,7 @@ def test_filters_in_the_search_box(panel):
         assert sorted(shown(lib, text)) == sorted(app), text
     assert shown(lib, "figure:g8f") == ["Scarf"] and shown(lib, "hat or scarf") == ["Hat", "Scarf"]
     assert lib.not_here("hat tag:x") == "" and "only works" in lib.not_here("hat color:red")
-    assert "unknown type" in lib.not_here("type:what")
+    assert "newer:7d" in lib.not_here("newer:what")
 
 
 def test_categories_missing_files_and_one_item(panel):

@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 36),
+    "version": (0, 10, 37),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -639,8 +639,8 @@ class Library:
             where.append("a.maps LIKE ?")
             args.append('%"' + m + '":%')
         for a in q.authors:
-            where.append("LOWER(a.meta) LIKE ?")
-            args.append('%"author": "%' + a.lower() + "%")
+            where.append("LOWER(COALESCE(json_extract(a.meta, '$.author'), '') || ' ' || COALESCE(json_extract(a.meta, '$.artists'), '')) LIKE ?")
+            args.append("%" + a.lower() + "%")
         for n in q.collections:
             where.append("a.id IN (SELECT ci.asset_id FROM collection_items ci JOIN collections c "
                          "ON c.id = ci.collection_id WHERE LOWER(c.name) LIKE ?)")

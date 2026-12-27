@@ -1,8 +1,15 @@
-# AssetLoom 0.12.6
+# AssetLoom 0.12.7
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.7
+
+- **Filters in the search box do what they say.** `type:prop` lists props; before, AssetLoom did not know the word and showed everything. `author:red` lists only authors with "red" in their name; before, it also found every item with that word in its other details.
+- **Leave out what a filter finds.** Put a minus before any filter: `-cat:pose`, `-in:Downloads`, `-tag:old`, `-is:fav`.
+- **New filters:** `maker:meshed` (author, store or folder of the maker), `is:missing` and `is:complete` (missing files), `memory>1gb` (graphics memory in a render), `is:adult` and `-is:adult`. `size:>50mb`, with a colon, works too. The window behind the question mark beside the search box lists them all.
+- **"Files: Complete" keeps to main items** when *Show: Main items* is chosen.
 
 ## New in 0.12.6
 
@@ -1459,6 +1466,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.7: **More search filters.** Try `maker:meshed`, `is:missing`, `memory>1gb` or `-cat:pose`; the search help lists them all.
 - 0.12.6: **Lighter copies of many items at once.** Select them, right-click and choose *Make lighter copies...*.
 - 0.12.5: **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?*, or *Sort by > Graphics memory*.
 - 0.12.2: **Install products from folders you unpacked yourself.** They are listed in *Install downloads*.
