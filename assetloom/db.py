@@ -802,8 +802,14 @@ class Index:
         where, args = [], []
         sets = []           # for conditions that are a plain list of ids: what makes it. With only such conditions
         #                     the lists are laid over each other, which is much faster than looking up each item
-        words = spelling.expand(q.words, self.fuzzy)
-        typed = self._typed_kinds(q.words)
+        plain = q.words
+        named = spelling.figure(plain) if self.fuzzy else None
+        if named:                               # "g9 hair", "genesis 8 female dress"
+            where.append(self._FOR_FIGURE)
+            args += self._of_figure(named)
+            plain = named[2]
+        words = spelling.expand(plain, self.fuzzy)
+        typed = self._typed_kinds(plain)
         if typed:
             where.append("a.id IN (%s)" % typed[0])
             args += typed[1]
@@ -812,12 +818,23 @@ class Index:
         for group in q.either:                  # "bikini or swimsuit"
             some = [t for t in ('"%s"' % w.replace('"', "") if " " in w else spelling.expand([w], self.fuzzy)
                                 for w in group) if t]
-            if some:
+            figs = [f for f in map(spelling.figure, ([w] for w in group)) if f and not f[2]] if self.fuzzy else []
+            if figs:                            # "g8f or g9"
+                where.append("(a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?) OR %s)" % " OR ".join([self._FOR_FIGURE] * len(figs)))
+                args.append(" OR ".join("(%s)" % t for t in some))
+                for f in figs:
+                    args += self._of_figure(f)
+            elif some:
                 terms.append("(%s)" % " OR ".join("(%s)" % t for t in some))
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" AND ".join(terms))
-        ex = fts_terms(q.exclude)
+        no = {w: spelling.figure([w]) for w in q.exclude} if self.fuzzy else {}
+        ex = fts_terms([w for w in q.exclude if not no.get(w)])
+        for f in no.values():                   # -g9
+            if f:
+                where.append("NOT " + self._FOR_FIGURE)
+                args += self._of_figure(f)
         if ex:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" OR ".join(ex))
@@ -1055,6 +1072,18 @@ class Index:
                 ids = run()
             return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
+
+    # An item is for a figure, or its name or your tags say so. What its product is called only counts when the figure is
+    # not known: "Curled Up Poses for Genesis 9 and 8 Female" holds both, and each pose is for one of them.
+    _FOR_FIGURE = ("a.id IN (SELECT id FROM assets WHERE json_extract(meta, '$.figure') IN (SELECT value FROM json_each(?)) "
+                   "UNION ALL SELECT id FROM assets_fts WHERE assets_fts MATCH ? "
+                   "UNION ALL SELECT id FROM assets_fts WHERE assets_fts MATCH ? AND id IN "
+                   "(SELECT id FROM assets WHERE json_extract(meta, '$.figure') IS NULL))")
+
+    @staticmethod
+    def _of_figure(named: tuple) -> list:
+        """The arguments of _FOR_FIGURE for a spelling.figure()."""
+        return [json.dumps(named[0]), "{name tags} : (%s)" % named[1], named[1]]
 
     def _typed_kinds(self, words: list[str]) -> tuple[str, list] | None:
         """For typed words that name a category: "red clothes" finds what has both words, and all clothing that is red.
