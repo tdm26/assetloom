@@ -136,6 +136,8 @@ class OutfitBar(QWidget):
         self.ids = [r.id for r in rows]
         if save and self.win.settings.get("outfit", []) != self.ids:
             self.win.settings["outfit"] = self.ids
+            sent = self.win.settings.get("outfit_sent") or {}
+            self.win.settings["outfit_sent"] = {h: [i for i in some if i in self.ids] for h, some in sent.items()}
             config.save(self.win.settings)
         self.list.clear()
         for r in rows:
@@ -269,8 +271,28 @@ class OutfitBar(QWidget):
         rows = self.rows()
         if len(rows) < len(self.ids):               # deleted or moved since
             self.put(r.id for r in rows)
-        if rows:
-            self.win.send_rows(rows, host)
+        before = self.win.settings.get("outfit_sent") or {}
+        there = [r for r in rows if r.id in before.get(host, ())]
+        if there and len(there) < len(rows):
+            rows = self._which(rows, there, host)
+        if rows and self.win.send_rows(rows, host):
+            self.win.settings["outfit_sent"] = {**before, host: list(self.ids)}
+            config.save(self.win.settings)
+
+    def _which(self, rows, there, host) -> list:
+        """A piece was added to an outfit that was sent already: all of it again would put the person there twice."""
+        new = [r for r in rows if r not in there]
+        names = ", ".join(r.name for r in new[:4]) + (" and %d more" % (len(new) - 4) if len(new) > 4 else "")
+        box = QMessageBox(QMessageBox.Question, APP_NAME, "You sent %d of these %d pieces to %s before. Send only what is new?\n\n"
+                          "New: %s" % (len(there), len(rows), "Blender" if host == "blender" else "DAZ Studio", names), parent=self.win)
+        box.setInformativeText("Send everything when you started a new scene. What you took out of the outfit stays in the "
+                               "scene until you delete it there.")
+        only = box.addButton("Send only the new", QMessageBox.AcceptRole)
+        everything = box.addButton("Send everything", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(only)
+        box.exec()
+        return new if box.clickedButton() is only else rows if box.clickedButton() is everything else []
 
     def save(self) -> None:
         win = self.win

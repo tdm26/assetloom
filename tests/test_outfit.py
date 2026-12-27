@@ -40,9 +40,26 @@ w.view.selectAll(); w.add_to_outfit(); w.add_to_outfit()                # twice:
 assert bar.ids == [coat.id, bob.id] and "2 items" in bar.info.text() and "500 MB" in bar.info.text(), bar.info.text()
 bar.add([ann])
 sent = []
-w.send_rows = lambda r, host: sent.append(([x.name for x in r], host))
+w.send_rows = lambda r, host: sent.append(([x.name for x in r], host)) or True
 bar.b_daz.click(); bar.b_blender.click()
 assert sent == [(["Coat", "Bob", "Ann"], "daz"), (["Coat", "Bob", "Ann"], "blender")], sent
+# sent again as it is: all of it. With one more piece: it asks, and offers that piece alone
+bar.take_out([bob.id])
+bar.b_daz.click()
+bar.add([bob])
+def answer(text):
+    def ex(box):
+        assert "Bob" in box.text() and "2 of these 3" in box.text(), box.text()
+        b, = [b for b in box.buttons() if b.text().replace("&", "") == text]
+        b.click()
+    QMessageBox.exec = ex
+answer("Cancel"); bar.b_daz.click()
+answer("Send everything"); bar.b_blender.click()
+assert sent[2:] == [(["Coat", "Ann"], "daz"), (["Coat", "Ann", "Bob"], "blender")], sent[2:]
+bar.take_out([bob.id]); bar.add([bob])
+answer("Send only the new"); bar.b_daz.click()
+assert sent[4:] == [(["Bob"], "daz")] and set(config.load()["outfit_sent"]["daz"]) == {coat.id, bob.id, ann.id}, sent[4:]
+QMessageBox.exec = None
 # saved, changed, saved again, undone
 QInputDialog.getText = staticmethod(lambda *a, **k: ("Winter", True))
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
