@@ -45,6 +45,21 @@ def test_everything_goes_back(tmp_path):
     assert [r.name for r in ix.search("keep")] == ["One"]
 
 
+def test_counts_leave_out_hidden_items_after_each_change(tmp_path):
+    ix, ids, _folder = make(tmp_path)
+    other = Index(str(tmp_path / "db.sqlite"))
+    assert ix.counts() == {"model": 3}
+    ix.set_mark(ids.values(), "hidden", True)
+    assert ix.counts() == other.counts() == {}
+    ix.set_mark([ids["One"]], "hidden", False)
+    assert ix.counts() == other.counts() == {"model": 1}        # the other connection sees it as well
+    state = ix.user_state(ids.values())
+    other.set_mark(ids["One"], "hidden", True)
+    assert ix.counts() == {}
+    ix.put_back(state)
+    assert ix.counts() == other.counts() == {"model": 1} and [r.name for r in ix.search()] == ["One"]
+
+
 CODE = r'''
 import os, sys
 from PySide6.QtWidgets import QApplication, QMessageBox

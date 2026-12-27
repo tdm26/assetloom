@@ -2544,8 +2544,9 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def mark_adult_rows(self, rows, adult):
-        self._remember("18+ mark", [r.id for r in rows])
-        self.index.set_adult([r.id for r in rows], adult)
+        ids = self._ids_of(rows)
+        self._remember("18+ mark", ids)
+        self.index.set_adult(ids, adult)
         if self.adult_combo.currentData() in ("hide", "only") or not isinstance(self.model.rows, LazyRows):
             self.refresh()
         elif self.adult_combo.currentData() == "blur":       # the list stays the same, some pictures do not
@@ -2559,15 +2560,15 @@ class MainWindow(QMainWindow):
     def _remember(self, what: str, ids, state: dict | None = None):
         """Call before a change: Ctrl+Z puts these items back as they are now."""
         ids = list(ids)
-        if len(ids) > self.MOST_UNDO:       # half the library: too much to keep, and older steps no longer fit
-            self._undo.clear()
-        else:
-            text = "%s (%s item%s)" % (what, _n(len(ids)), "" if len(ids) == 1 else "s")
-            self._undo.append((text, state or self.index.user_state(ids)))
-            del self._undo[:-30]
+        text = "%s (%s item%s)" % (what, _n(len(ids)), "" if len(ids) == 1 else "s")
+        self._undo.append((text, state or self.index.user_state(ids)))
+        del self._undo[:-30]
+        # the last step can always be taken back, also one on the whole library; older ones go when it gets too much
+        while len(self._undo) > 1 and sum(len(s.get("rows", ())) for _t, s in self._undo) > self.MOST_UNDO:
+            del self._undo[0]
         self._show_undo()
 
-    MOST_UNDO = 50000
+    MOST_UNDO = 1000000         # items in all steps together
 
     def _remember_files(self, what: str, pairs, items):
         """Call after a move or rename. ``pairs``: (old, new) of all that was moved, ``items``: of the main files."""
@@ -4956,9 +4957,9 @@ class MainWindow(QMainWindow):
             rm = menu.addMenu("Rate all items")
             for n in range(6):
                 rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating",
-                             lambda n=n: self.rate_rows(self.selected_rows(), n))
+                             lambda n=n: self.rate_rows(self._chosen(), n))
             menu.addAction("Tag all items...", self.bulk_tag)
-            menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
+            menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self._chosen(), True))
             cards = self._chosen(cards=True)
             self._add_fix_menu(menu, cards)
             menu.addSeparator()
@@ -5000,11 +5001,11 @@ class MainWindow(QMainWindow):
             into.addAction(text, do)
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
-                       lambda: self._set_fav_rows(every(), not r.favorite))
+                       lambda: self._set_fav_rows(rows, not r.favorite))
         rm = menu.addMenu("Rating")
         for n in range(6):
             rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating  (0)",
-                         lambda n=n: self.rate_rows(every(), n))
+                         lambda n=n: self.rate_rows(rows, n))
         tm = menu.addMenu("Tags")
         tm.addAction("Tag / rate... (Ctrl+Shift+T)", self.bulk_tag)
         tm.addAction("Auto-tag...", self.auto_tag)
@@ -5061,9 +5062,9 @@ class MainWindow(QMainWindow):
             sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(every()))
         menu.addSeparator()
         am = menu.addMenu("Adult content")
-        am.addAction("Mark as adult", lambda: self.mark_adult_rows(every(), True))
-        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(every(), False))
-        am.addAction("Let the app decide", lambda: self.mark_adult_rows(every(), None))
+        am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
+        am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
+        am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
         self._marks_menu(menu, rows)
         menu.addSeparator()
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
@@ -5546,9 +5547,10 @@ class MainWindow(QMainWindow):
         self._daz_idx_timer.start()
 
     def _set_fav_rows(self, rows, on):
-        self._remember("favorite", [r.id for r in rows])
-        self.index.set_favorite([r.id for r in rows], on)
-        self._marks_changed([r.id for r in rows], "favorite")
+        ids = self._ids_of(rows)
+        self._remember("favorite", ids)
+        self.index.set_favorite(ids, on)
+        self._marks_changed(ids, "favorite")
         self._schedule_daz_index()
 
     def _list_uses(self, mark: str) -> bool:
@@ -5563,8 +5565,11 @@ class MainWindow(QMainWindow):
         if self._list_uses(mark):
             self.refresh()
             return
-        fresh = {r.id: r for r in self.index.get_many(list(ids))}
-        for at in self.model.rows.renew(fresh, self.model.pos):
+        need = self.model.rows.in_memory(ids)
+        if self.current is not None and self.current.id in ids:
+            need.append(self.current.id)
+        fresh = {r.id: r for r in self.index.get_many(list(dict.fromkeys(need)))}
+        for at in self.model.rows.renew({**fresh, **itempage.new_stars(self.model.rows, ids)}, self.model.pos):
             ix = self.model.index(at)
             self.model.dataChanged.emit(ix, ix)
         r = fresh.get(self.current.id) if self.current is not None else None
@@ -7191,11 +7196,12 @@ class MainWindow(QMainWindow):
     def rate_rows(self, rows, n: int):
         if not rows:
             return
-        self._remember("rating", [r.id for r in rows])
-        self.index.set_rating([r.id for r in rows], n)
-        self.statusBar().showMessage("Rated %d asset(s) %s" % (len(rows), stars(n) or "0"), 3000)
+        ids = self._ids_of(rows)
+        self._remember("rating", ids)
+        self.index.set_rating(ids, n)
+        self.statusBar().showMessage("Rated %s item%s %s" % (_n(len(ids)), "" if len(ids) == 1 else "s", stars(n) or "0"), 3000)
         self._schedule_daz_index()
-        self._marks_changed([r.id for r in rows], "rating")
+        self._marks_changed(ids, "rating")
 
     def _add_rating_keys(self):
         """Keys 0-5 rate the selected tiles while the grid has focus."""
@@ -7204,7 +7210,7 @@ class MainWindow(QMainWindow):
             a = QAction("Rate %d" % n, self.view)
             a.setShortcut(QKeySequence(str(n)))
             a.setShortcutContext(Qt.WidgetShortcut)
-            a.triggered.connect(lambda _=False, n=n: self.rate_rows(self.selected_rows(), n))
+            a.triggered.connect(lambda _=False, n=n: self.rate_rows(self._chosen(), n))
             self.view.addAction(a)
             self.rating_actions.append(a)
 
@@ -7225,9 +7231,10 @@ class MainWindow(QMainWindow):
             "<tr><td><b>%s</b></td><td>%s</td></tr>" % (html.escape(k), html.escape(v)) for k, v in rows))
 
     def _toggle_fav_selected(self):
-        rows = self.selected_rows()
-        if rows:
-            self._set_fav_rows(rows, not all(r.favorite for r in rows))
+        ids = self._ids_of(self._chosen())
+        if ids:
+            marks = self.index.stars_of(ids)
+            self._set_fav_rows(LazyRows(self.index, ids), not all(marks.get(i, (False,))[0] for i in ids))
 
     def quick_look(self):
         """Space: a big preview of the current tile; arrows step through, Space/Esc close."""
@@ -7265,7 +7272,7 @@ class MainWindow(QMainWindow):
                 return
             rows = list(self.model.rows)
         dlg = AutoTagDialog(self.index, rows, self.settings, self)
-        before = self.index.user_state([r.id for r in rows]) if len(rows) <= self.MOST_UNDO else None
+        before = self.index.user_state([r.id for r in rows])
         dlg.exec()
         if dlg.changed:
             self._remember("auto-tag", [r.id for r in rows], before)
