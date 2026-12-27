@@ -62,6 +62,7 @@ assert set(bar.ids) == {coat.id, bob.id, ann.id} and bar.isVisible()
 # more for the person in it: from the button, in the whole library again
 assert not bar.b_more.isHidden()
 w.fit_combo.setCurrentIndex(w.fit_combo.count() - 1)
+assert w.fit_combo.currentText() == "Genesis 9  (3)" and w.fit_combo.currentData() == "Genesis 9", w.fit_combo.currentText()
 bar._fill_more()
 menu = bar.b_more.menu()
 assert [x.text() for x in menu.actions()][:3] == ["That fits Genesis 9", "Hair", "Clothing"], [x.text() for x in menu.actions()]

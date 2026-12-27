@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, gpumem, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, texmem, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, gpumem, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, spelling, sync, texmem, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -2518,7 +2518,7 @@ class MainWindow(QMainWindow):
         self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "main"))))
         self.group_combo.currentIndexChanged.connect(self.refresh)
         self.fit_combo = QComboBox()
-        self.fit_combo.setToolTip("DAZ content made for a figure (from product data or folder names)")
+        self.fit_combo.setToolTip("DAZ content that a figure can wear or use. Genesis 8 and 8.1 share their things, so both are shown")
         self.fit_combo.currentIndexChanged.connect(self.refresh)
         self.cat_combo = QComboBox()
         self.cat_combo.setToolTip("DAZ category: wardrobe, hair, poses, characters, props...")
@@ -4518,7 +4518,8 @@ class MainWindow(QMainWindow):
             if g in genders:
                 self.fit_combo.addItem("Any %s figure" % g.lower(), "gender:" + g)
         for name, n in figs:
-            self.fit_combo.addItem("%s  (%s)" % (name, _n(n)), name)
+            also = spelling.wearable_by(name)
+            self.fit_combo.addItem("%s  (%s)" % (name, _n(sum(k for x, k in figs if x in also) if also else n)), name)
         self.fit_combo.setCurrentIndex(max(0, self.fit_combo.findData(cur)))
         self.fit_combo.setVisible(self.fit_combo.count() > 1)
         self.fit_combo.blockSignals(False)
