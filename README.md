@@ -1,8 +1,12 @@
-# AssetLoom 0.11.73
+# AssetLoom 0.11.74
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.74
+
+- **Hair, eyebrows and jewelry are found under their own category.** Many makers save them as clothing, so the Hair and Accessory categories missed them. AssetLoom now also goes by what the name says: "Selena Hair" is under Hair, "Diana Eyebrows" under Anatomy and "Creekside Hat" under Accessory. They stay under Wardrobe too.
 
 ## New in 0.11.73
 

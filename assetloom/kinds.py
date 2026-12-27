@@ -10,7 +10,7 @@ import re
 from . import motion
 
 BIG = 20000                 # a library with more items than this takes seconds
-_KEY = "also3"              # another number when the rules below change
+_KEY = "also4"              # another number when the rules below change
 
 _MOTION = {"Pose", "Expression", "Animation", "Properties Preset", "Shape Preset", "Morph", "Preset"}
 _SHAPE = {"Shape Preset", "Morph", "Properties Preset", "Preset"}
@@ -61,6 +61,41 @@ _WORDS = {w: kind for kind, words in {
 STYLES = ("Animation", "Pose", "Expression", "Shape Preset", "Morph", "Material Preset", "Shader Preset")
 _IN_NAME = ("Animation",)               # clear enough to count in the item's own name: "Walk Animation"
 
+# What a worn item is, by the last word of its name: many hairs, eyebrows and earrings are saved as clothing.
+_JEWELRY = "necklace necklaces earring earrings bracelet bracelets anklet anklets choker chokers pendant tiara piercing piercings"
+_THINGS = {w: kind for kind, words in {
+    "Hair": "hair hairs hairstyle hairstyles hairdo wig wigs ponytail ponytails pigtails bangs braid braids beard beards "
+            "mustache moustache goatee stubble sideburns",
+    "Anatomy": "eyebrow eyebrows brow brows eyelash eyelashes lashes nipple nipples genitalia genitals teeth tongue tail "
+               "horns wings nails toenails fingernails",
+    "Wardrobe": "dress shirt tshirt blouse bra bras panty panties pants trousers jeans shorts skirt jacket coat hoodie "
+                "sweater sweatshirt vest corset bikini thong boots shoes heels sandals sneakers stockings socks tights "
+                "gloves bodysuit leotard swimsuit robe gown leggings cape cloak",
+    "Accessory": _JEWELRY + " glasses sunglasses goggles headband hairband hairclip watch belt belts hat cap crown mask bag "
+                 "purse handbag backpack brooch bangle bangles cuffs handcuffs",
+}.items() for w in words.split()}
+_JEWELRY = frozenset(_JEWELRY.split())
+_ON_BODY = {"Wardrobe", "Accessory", "Hair", "Anatomy", "Prop", "Scene Subset"}
+# may stand behind that word: "Dia Eyebrows Load", "Hat Genesis 8 Female"
+_TAIL = frozenset("left right genesis female male apply load for new only on off up down hd base default dforce".split())
+_WORD = re.compile(r"[a-z]+|\d[a-z\d.]*")
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_PEOPLE = re.compile(r"(?:^|[\\/])people(?:[\\/]|$)", re.I)
+
+
+@functools.lru_cache(maxsize=65536)
+def _of_name(subtype: str, name: str, on_people: bool) -> str:
+    """The category that the name of a worn item stands for, or ""."""
+    words = _WORD.findall(_CAMEL.sub(" ", name.replace("EarRing", "Earring")).lower())
+    while words and (len(words[-1]) < 3 or words[-1][0].isdigit() or words[-1] in _TAIL):
+        words.pop()
+    kind = _THINGS.get(words[-1], "") if words else ""
+    if subtype in ("Prop", "Scene Subset") and not on_people and words and words[-1] not in _JEWELRY:
+        return ""                       # a bean bag, glasses on a tray, the shoes in a shop
+    if kind == "Hair" and not {"pubic", "body", "anatomical", "vellus", "leg", "arm"}.isdisjoint(words):
+        return "Anatomy"
+    return kind
+
 
 @functools.lru_cache(maxsize=65536)
 def _of_folder(subtype: str, folder: str) -> frozenset:
@@ -77,6 +112,10 @@ def also(subtype: str, folder: str, name: str = "", smart: str = "") -> frozense
     more = {kind for kind, words, who, place in RULES if kind != subtype and (
         (subtype in who or kind == "Environment" and subtype == "Prop") and place and place == top
         or kind in _IN_NAME and subtype in who and words.search(name or ""))}
+    if name and subtype in _ON_BODY:
+        thing = _of_name(subtype, name, bool(_PEOPLE.search(folder)))
+        if thing and thing != subtype:
+            more.add(thing)
     return out | more if more else out
 
 

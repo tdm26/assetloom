@@ -416,7 +416,7 @@ def test_a_folder_stays_away_with_what_is_added_to_it(tmp_path):
     folder = root / "People" / "Genesis 9" / "Clothing" / "V"
     other = root / "People" / "Genesis 9" / "Clothing" / "V2"        # the name starts the same
     other.mkdir()
-    (other / "Hat.duf").write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {}}))
+    (other / "Poncho.duf").write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {}}))
 
     def scan():
         ix.replace_library_assets(lib, scan_root(str(root)))
@@ -424,15 +424,15 @@ def test_a_folder_stays_away_with_what_is_added_to_it(tmp_path):
 
     scan()
     assert set(ix.hide_dir(str(folder))) == set(ids.values()) and ix.hide_dir(str(folder)) == []
-    assert scan() == {"Hat"}
+    assert scan() == {"Poncho"}
     for where, got in everywhere(ix, lib).items():
         assert not got & set(ids.values()), (where, got)
     (folder / "Dress" / "Dress 9.duf").write_text((folder / "Dress" / "Dress 1.duf").read_text())
-    assert scan() == {"Hat"}
+    assert scan() == {"Poncho"}
     state = backup.snapshot(ix)
     ix.set_mark([ids["Dress 1"]], "hidden", False)                  # one is back: the rule is gone
     (folder / "Dress" / "Dress 8.duf").write_text((folder / "Dress" / "Dress 1.duf").read_text())
-    assert ix.hidden_dirs() == [] and scan() == {"Hat", "Dress 1", "Dress 8"}
+    assert ix.hidden_dirs() == [] and scan() == {"Poncho", "Dress 1", "Dress 8"}
     backup.restore(ix, state)
     assert ix.hidden_dirs() == [str(folder)]
 
