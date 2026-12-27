@@ -549,12 +549,14 @@ class Index:
         self._early = {i: (a.primary, a.type) for i, a in new.items()}
         return len(new)
 
-    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False) -> int:
+    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False,
+                               unread: Iterable[str] = (), failed=frozenset()) -> int:
         """Swap a library's assets for a fresh scan result (user data is kept).
 
         Only rows that really changed are written, so rescanning a 250,000-item
         library that barely changed takes a few seconds instead of a minute. ``quick``: after a scan of a few
-        folders, look for adult content only near the items that changed."""
+        folders, look for adult content only near the items that changed. ``unread``: folders and ``failed``: files
+        that could not be opened; what was known of them stays."""
         now = time.time()
         old: dict[str, tuple] = {}
         for r in self.conn.execute(
@@ -576,8 +578,10 @@ class Index:
             formats = kinds.get(tuple(a.formats))
             if formats is None:
                 formats = kinds[tuple(a.formats)] = json.dumps(a.formats)
-            body = _body(a, formats)
             prev = old.get(aid)
+            if failed and prev is not None and a.primary in failed:
+                continue
+            body = _body(a, formats)
             if prev is not None and prev[:-1] == body:
                 continue
             if tags is None:
@@ -595,6 +599,13 @@ class Index:
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
             fts.append((aid, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
+        if unread and gone:
+            below = tuple(os.path.normcase(os.path.join(d, "")) for d in unread)
+            kept_back = {i for i, in gone if os.path.normcase(os.path.join(old[i][3], "")).startswith(below)}
+            gone = [g for g in gone if g[0] not in kept_back]
+            seen |= kept_back
+            copies += [r[0] for r in self.conn.execute("SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))
+                       if r[0] in kept_back]
         # In short steps: a star or a tag set in the window meanwhile gets its turn. In one go a big scan
         # held the database for longer than the window waits (5 s), and that change was lost.
         # Each step leaves its items complete, so if the app closes halfway the next scan writes the rest.
@@ -1897,13 +1908,18 @@ class DufCache:
         self.mem = {r[0]: (r[1], r[2], r[3]) for r in
                     self.conn.execute("SELECT path, size, mtime, info FROM duf_cache")}
         self.new: list[tuple] = []
+        self.failed: set[str] = set()       # could not be opened: what they are is not known, and not remembered
 
     def __call__(self, path: str, stat: tuple | None = None) -> dict:
         from .classify import read_duf_info
         hit = self.mem.get(path)
         if hit and stat and hit[0] == stat[0] and abs(hit[1] - stat[1]) < 1:
             return json.loads(hit[2])
-        info = read_duf_info(path)
+        try:
+            info = read_duf_info(path, strict=True)
+        except OSError:
+            self.failed.add(path)
+            return {}
         if stat:
             self.new.append((path, stat[0], stat[1], json.dumps(info)))
         return info
