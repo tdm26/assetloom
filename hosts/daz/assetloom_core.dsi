@@ -579,7 +579,8 @@ function alLoadDaz(asset) {
 		}
 		if (person && !alSameNode(person, sel)) { alSelectOnly([person]); }
 	}
-	if (sub == "Prop" || sub == "Accessory") { there = alNodeSet(); }
+	var someone = sub == "Figure" || sub == "Character";
+	if (sub == "Prop" || sub == "Accessory" || someone) { there = alNodeSet(); }
 	// merge=true adds to the scene; presets apply to the current selection
 	var ok = false;
 	for (var t = 0; t < on.length; t++) {
@@ -589,10 +590,13 @@ function alLoadDaz(asset) {
 	if (!ok) { return "Could not load " + asset.name; }
 	if (on.length > 1) { alSelectOnly([sel]); }
 	if (there) {
-		// a style sent next is for the thing you just added
+		// a style sent next is for the thing you just added, and clothing is for the person you just added
 		var now = Scene.getNodeList();
 		for (var w = 0; w < now.length; w++) {
-			if (!there[now[w].elementID] && !alIsBone(now[w])) { alSelectOnly([now[w]]); break; }
+			if (there[now[w].elementID] || alIsBone(now[w])) { continue; }
+			if (someone && (alIsWorn(now[w]) || !alGeneration(alFigureName(now[w])))) { continue; }
+			alSelectOnly([now[w]]);
+			break;
 		}
 	}
 	if (before && before.known && alLookOf(on).text == before.text) {
@@ -756,7 +760,20 @@ function alPersonFor(node) {
 	} catch (e) { }
 	var figs = [], all = alSceneFigures();
 	for (var i = 0; i < all.length; i++) { if (alGeneration(alFigureName(all[i]))) { figs.push(all[i]); } }
-	return figs.length == 1 ? figs[0] : null;
+	return figs.length == 1 ? figs[0] : alRecentPerson(figs);
+}
+
+// Who the last send was for. The pieces of an outfit come one after another, and a prop that is loaded in between
+// gets selected: with two people in the scene, the rest still goes on the one who is being dressed.
+var alDressing = { id: null, time: 0 };
+function alDress(person) {
+	alDressing = { id: person.elementID, time: new Date().getTime() };
+}
+
+function alRecentPerson(figs) {
+	if (new Date().getTime() - alDressing.time > 60000) { return null; }
+	for (var i = 0; i < figs.length; i++) { if (figs[i].elementID === alDressing.id) { return figs[i]; } }
+	return null;
 }
 
 function alSameFigure(a, b) {
@@ -1190,6 +1207,8 @@ function alRunQueue() {
 			failed = true;
 		}
 		alWorkingOn("");
+		var dressed = failed ? null : alPersonFor(Scene.getPrimarySelection());
+		if (dressed) { alDress(dressed); }
 		alLog(msg);
 		try { App.statusLine("AssetLoom: " + msg); } catch (e3) { }
 		if (failed) {
