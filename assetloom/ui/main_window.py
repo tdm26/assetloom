@@ -5210,7 +5210,7 @@ class MainWindow(QMainWindow):
         presets may have to be read: that is done in the background."""
         from .tools import _Task
         r = r or self.current
-        if r is not None and parts.is_main(r):
+        if r is not None and parts.is_main(r, self.index):
             itempage.open_item(self, r)
             return
         if r is None or getattr(getattr(self, "_styles_task", None), "running", False):
