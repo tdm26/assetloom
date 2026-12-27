@@ -91,7 +91,7 @@ def test_filters_in_the_search_box(panel):
         ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.figure', 'Genesis 8 Female') WHERE id = ?",
                         (ids["Scarf"],))
     for text in ("hat or scarf", "coat|scarf", '"scarf"', "genesis -hat", "tag:hero", "tag:hero,villain", "figure:g9",
-                 "figure:g8", "figure:g8f", "figure:g8m", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
+                 "figure:g8", "figure:g8f", "figure:g8m", "fits:g8f", "fits:g9", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
                  "in:clothing scarf", "is:fav", "rating>=1", "has:normal", "res:4k", "coll:none", "author:nobody",
                  'product:"set"', "cat:clothing", "g9", "g8f scarf", "genesis 9 coat"):
         app = [r.primary_path.rsplit(os.sep, 1)[1][:-4] for r in ix.search(text, hide_copies=True)]

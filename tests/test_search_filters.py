@@ -56,3 +56,21 @@ def test_how_they_are_read():
     assert parse("-dirty").exclude == ["dirty"] and not parse("-dirty").without
     assert parse('-in:"My Things"').without == ['in:"My Things"'] and parse("-newer:x").errors
     assert parse('"size:>5mb"').phrases == ["size:>5mb"]
+
+
+def test_what_a_figure_can_wear(tmp_path):
+    """fits: is wider than figure:, since Genesis 8 and 8.1 share their clothing and some of it is for women and men."""
+    root = tmp_path / "lib"
+    (root / "data").mkdir(parents=True)
+    for i, who in enumerate(("Genesis 9", "Genesis 8 Female", "Genesis 8.1 Female", "Genesis 8 Male", "Genesis 8")):
+        f = root / "People" / who / "Clothing" / "V" / ("Coat%s" % "ABCDE"[i]) / ("Coat%s.duf" % "ABCDE"[i])
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"asset_info": {"type": "wearable"}, "scene": {}}))
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    ix.search("", lazy=True)
+    for text, want in (("fits:g8f cat:wardrobe", "BCE"), ('fits:"Genesis 8.1 Male" cat:wardrobe', "DE"), ("fits:g9", "A"),
+                       ("figure:g8f cat:wardrobe", "B"), ("cat:wardrobe -fits:g8", "A"), ("fits:g8f fits:g8m", "E")):
+        for lazy in (False, True):
+            got = "".join(sorted(r.name[4:] for r in ix.search(text, lazy=lazy)))
+            assert got == want, (text, lazy, got)

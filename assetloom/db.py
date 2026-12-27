@@ -1126,6 +1126,10 @@ class Index:
             where.append("LOWER(json_extract(a.meta, '$.gender')) = ?")
             args.append(gd.lower())
             sets.append(lambda gd=gd: self._ids_with("gender", lambda x: x.lower() == gd.lower()))
+        for worn in q.fits:
+            where.append("json_extract(a.meta, '$.figure') IN (%s)" % ",".join("?" * len(worn)))
+            args += worn
+            sets.append(lambda worn=worn: self._ids_where("json_extract(meta, '$.figure')", worn))
         from .dazmeta import figure_from_text
         for f in figs:
             canon = figure_from_text(f)          # g9, g8f, genesis9, "genesis 8 female"...
