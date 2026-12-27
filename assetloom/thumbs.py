@@ -154,7 +154,7 @@ def renew_pictures(index, thumb_dir: str) -> int:
     """Once each: forget the cards that older versions could not read, or drew worse."""
     n = 0
     for name, which in (("pictures-read-1", "type = 'video' OR type IN ('image', 'material') AND exts NOT LIKE '%.exr%' AND exts NOT LIKE '%.hdr%'"),
-                        ("models-drawn-1", "type = 'model'")):
+                        ("models-drawn-2", "type = 'model'")):
         mark = os.path.join(thumb_dir, name)
         if os.path.exists(mark):
             continue

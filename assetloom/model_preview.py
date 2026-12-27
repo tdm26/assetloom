@@ -18,6 +18,8 @@ import zlib
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .nearfiles import near_file
+
 PREVIEWABLE = {".glb", ".gltf", ".obj", ".stl", ".ply", ".off", ".3mf"}
 
 
@@ -60,12 +62,29 @@ def _mesh_look(mesh):
     return color, None, None
 
 
+def load_scene(path: str):
+    """The model as a trimesh scene. An OBJ also gets the pictures that are near it, not where it says."""
+    import trimesh
+
+    if not path.lower().endswith(".obj"):
+        return trimesh.load(path, force="scene", process=False)
+    from trimesh.resolvers import FilePathResolver
+
+    class Near(FilePathResolver):
+        def get(self, name):
+            found = near_file(os.path.dirname(os.path.abspath(path)), name)
+            if not found:
+                return super().get(name)
+            with open(found, "rb") as fh:
+                return fh.read()
+
+    return trimesh.load(path, force="scene", process=False, resolver=Near(path))
+
+
 def _gather(path: str):
     """(corners of every triangle (n, 3, 3), colour per triangle, texture number per triangle or -1,
     UVs per corner, the textures), or None when there is nothing to draw."""
-    import trimesh
-
-    scene = trimesh.load(path, force="scene", process=False)
+    scene = load_scene(path)
     tris, cols, which, uvs, textures = [], [], [], [], []
     for node in scene.graph.nodes_geometry:     # not scene.dump(): its copies need scipy for coloured triangles
         place, name = scene.graph[node]
