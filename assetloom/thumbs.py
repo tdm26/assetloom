@@ -5,7 +5,9 @@ import os
 import re
 import threading
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+Image.MAX_IMAGE_PIXELS = 600_000_000       # these are the user's own files: a 16K texture has 268 million
 
 try:
     import numpy as np
@@ -148,7 +150,28 @@ def renew_exr(index, thumb_dir: str) -> int:
     return len(ids)
 
 
-def _open_any(path: str) -> Image.Image | None:
+def renew_pictures(index, thumb_dir: str) -> int:
+    """Once: forget the cards of pictures and clips, some of which could not be read by older versions."""
+    mark = os.path.join(thumb_dir, "pictures-read-1")
+    if os.path.exists(mark):
+        return 0
+    ids = [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'video' OR type IN ('image', 'material') "
+                                            "AND exts NOT LIKE '%.exr%' AND exts NOT LIKE '%.hdr%'")]
+    n = 0
+    for i in ids:
+        for size in (256, 320, 640):
+            try:
+                os.remove(thumb_path(thumb_dir, i, size))
+                n += size == 256
+            except OSError:
+                pass
+    os.makedirs(thumb_dir, exist_ok=True)
+    open(mark, "w").close()
+    return n
+
+
+def _open_any(path: str, most: int = 512) -> Image.Image | None:
+    """Any picture file, large enough to be shown ``most`` pixels wide; None when it can't be read."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".rsr":               # old Poser thumbnail
         from .rsr import read_rsr
@@ -156,22 +179,98 @@ def _open_any(path: str) -> Image.Image | None:
     if ext == ".hdr":
         if np is None:
             return None
-        return tonemap(read_radiance_hdr(path))
+        return tonemap(read_radiance_hdr(path, max(1024, most)))
     if ext == ".exr":
         try:
-            return read_exr(path)
+            return read_exr(path, max(1024, most))
         except Exception:
             return None
     try:
         img = Image.open(path)
-        img.draft("RGB", (512, 512))  # fast JPEG downscale
-        if img.mode in ("I;16", "I;16B", "I"):
-            img = img.point(lambda v: v * (1 / 256)).convert("L")
-        if img.mode not in ("RGB", "RGBA", "L"):
-            img = img.convert("RGBA")
-        return img
+        img.draft("RGB", (most, most))  # fast JPEG downscale
+        if img.width * img.height < 60_000_000:
+            return _plain(img, most)
+        with _one_exr:                  # one of the really big ones at a time
+            return _plain(img, most)
     except Exception:
         return None
+
+
+def _plain(img: Image.Image, most: int) -> Image.Image:
+    """Read, turned the way it was taken, and in a mode every other step can use."""
+    turn = 1
+    try:
+        img.load()
+        turn = img.getexif().get(0x0112, 1)
+    except OSError:                     # a download that was cut off: what there is of it
+        if (getattr(img, "_im", None) or img.__dict__.get("im")) is None:       # older Pillow calls it im
+            raise
+        img = img._new(img.im)
+    if max(img.size) > 4 * most and img.mode in ("RGB", "RGBA", "L"):
+        img = img.reduce(max(img.size) // (2 * most))
+    if turn != 1:
+        img.getexif()[0x0112] = turn
+        img = ImageOps.exif_transpose(img)
+    if img.mode in ("I", "F"):
+        img = _numbers(img, most)
+    elif img.mode.startswith("I;16"):
+        img = img.point(lambda v: v * (1 / 256)).convert("L")
+    if img.mode == "CMYK":
+        img = img.convert("RGB")
+    if img.mode not in ("RGB", "RGBA", "L"):
+        img = img.convert("RGBA")
+    return img
+
+
+def _numbers(img: Image.Image, most: int) -> Image.Image:
+    """A height map with decimals or very large numbers: 0 to 1 and 0 to 65535 as they are, else its own range."""
+    if np is None:
+        return img.convert("L")
+    a = np.asarray(img)
+    k = max(1, max(a.shape[:2]) // most)
+    a = np.nan_to_num(a[::k, ::k].astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    lo, hi = float(a.min()), float(a.max())
+    if img.mode == "F" and lo >= 0 and hi <= 1:
+        lo, hi = 0.0, 1.0
+    elif img.mode == "I" and lo >= 0 and 255 < hi <= 65535:
+        lo, hi = 0.0, 65535.0
+    else:
+        lo, hi = (float(x) for x in np.percentile(a, (0.5, 99.5)))
+    return Image.fromarray((np.clip((a - lo) / max(hi - lo, 1e-9), 0, 1) * 255).astype(np.uint8), "L")
+
+
+def big_copy(path: str, thumb_dir: str, asset_id: str, most: int = 1920) -> str:
+    """A picture the window can show large, of a file it can't read itself (EXR, HDR, 16K...). "" when it can't be read."""
+    out = os.path.join(thumb_dir, asset_id + "_big.jpg")
+    if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(path):
+        return out
+    img = _open_any(path, most)
+    if img is None:
+        return ""
+    img = img.convert("RGB")
+    img.thumbnail((most, most), Image.LANCZOS)
+    os.makedirs(thumb_dir, exist_ok=True)
+    tmp = out + ".%d.tmp.jpg" % threading.get_ident()
+    img.save(tmp, "JPEG", quality=90)
+    os.replace(tmp, out)
+    return out
+
+
+def _clip_picture(clip: str, thumb_dir: str, asset_id: str) -> Image.Image | None:
+    """The picture of a clip, kept: finding it takes a second, and each size of the card needs it."""
+    kept = os.path.join(thumb_dir, asset_id + "_frame.jpg")
+    if os.path.exists(kept) and os.path.getmtime(kept) >= os.path.getmtime(clip):
+        return _open_any(kept, 1024)
+    from .videothumb import first_frame
+    img = first_frame(clip)
+    if img is not None:
+        os.makedirs(thumb_dir, exist_ok=True)
+        small = img.copy()
+        small.thumbnail((1024, 1024), Image.LANCZOS)
+        tmp = kept + ".%d.tmp.jpg" % threading.get_ident()
+        small.save(tmp, "JPEG", quality=90)
+        os.replace(tmp, kept)
+    return img
 
 
 def placeholder(asset_type: str, label: str, size: int) -> Image.Image:
@@ -236,10 +335,9 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         if cover and os.path.isfile(cover):
             img = _open_any(cover)
     if img is None and (row.type == "video" or (getattr(row, "meta", None) or {}).get("clip")):
-        from .videothumb import first_frame
         clip = row.primary_path if row.type == "video" else row.meta["clip"]
         if os.path.isfile(clip):
-            img = first_frame(clip)
+            img = _clip_picture(clip, thumb_dir, row.id)
     if img is None and row.type == "material":
         img = material_swatch(row.maps, size)
     if img is None and row.type == "hdri":

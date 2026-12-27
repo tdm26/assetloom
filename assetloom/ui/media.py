@@ -4,10 +4,10 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QMovie, QPixmap
+from PySide6.QtGui import QImage, QImageReader, QMovie, QPixmap
 from PySide6.QtWidgets import QLabel, QStackedWidget
 
-from .. import classify as C
+from .. import classify as C, thumbs
 
 
 def fitted(pm: QPixmap, box: QSize, ratio: float = 1.0, grow: bool = False) -> QPixmap:
@@ -23,6 +23,25 @@ def fitted(pm: QPixmap, box: QSize, ratio: float = 1.0, grow: bool = False) -> Q
     shown = pm.size().scaled(box, Qt.KeepAspectRatio)
     out.setDevicePixelRatio(max(1.0, out.width() / max(1, shown.width())))
     return out
+
+
+def picture(path: str, most: int = 2560) -> QPixmap:
+    """The picture in a file, turned the way it was taken and no larger than ``most``. Qt can't read every kind
+    (16K textures, some TGA and PNG files, old Poser pictures): Pillow reads those."""
+    rd = QImageReader(path)
+    rd.setAutoTransform(True)
+    size = rd.size()
+    if size.isValid() and max(size.width(), size.height()) > most:
+        rd.setScaledSize(size.scaled(most, most, Qt.KeepAspectRatio))
+    img = rd.read()
+    if img.isNull():
+        im = thumbs._open_any(path, most)
+        if im is None:
+            return QPixmap()
+        im = im.convert("RGBA")
+        im.thumbnail((most, most))
+        img = QImage(im.tobytes(), im.width, im.height, im.width * 4, QImage.Format_RGBA8888).copy()
+    return QPixmap.fromImage(img)
 
 
 class MediaView(QStackedWidget):
