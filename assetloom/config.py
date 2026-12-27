@@ -34,6 +34,7 @@ DEFAULTS = {
     "blender_exe": "",
     "addon_auto": True,      # bring the installed Blender add-on to this version while Blender is closed
     "sort": "name",
+    "outfit": [],                  # ids of what is in the outfit bar
     "daz_heavy_window": True,      # offer the lighter copy of a very heavy item before Send to DAZ
     "daz_transfer_window": True,   # show the base item and its styles before Send to DAZ
     "ui_scale": 100,         # size of text, buttons and cards in percent, read at start

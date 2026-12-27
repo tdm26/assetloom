@@ -1,0 +1,219 @@
+"""The outfit bar under the list: things picked from different searches (a person, hair, clothing, colors) that go to
+DAZ Studio or Blender together. A saved outfit is a collection, so it is in the sidebar, the backups and the sync."""
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt, QThreadPool
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QPushButton, QVBoxLayout, QWidget)
+
+from .. import APP_NAME, config, texmem
+from .workflow import plural
+
+MOST = 60
+
+
+def possible(row) -> bool:
+    return row is not None and row.type == "daz" and row.primary_path.lower().endswith(".duf")
+
+
+class _Things(QListWidget):
+    """The pictures, side by side."""
+
+    def __init__(self, bar):
+        super().__init__()
+        self.bar = bar
+        self.setViewMode(QListWidget.IconMode)
+        self.setFlow(QListWidget.LeftToRight)
+        self.setWrapping(False)
+        self.setMovement(QListWidget.Static)
+        self.setIconSize(QSize(56, 56))
+        self.setGridSize(QSize(88, 80))
+        self.setFixedHeight(98)
+        self.setTextElideMode(Qt.ElideRight)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setDragDropMode(QAbstractItemView.NoDragDrop)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.bar.take_out(self.chosen())
+            return
+        super().keyPressEvent(e)
+
+    def chosen(self) -> list[str]:
+        return [it.data(Qt.UserRole) for it in self.selectedItems()]
+
+
+class OutfitBar(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.ids: list[str] = []
+        self.asking = None
+        self.setAcceptDrops(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
+        top = QHBoxLayout()
+        self.info = QLabel()
+        self.info.setTextFormat(Qt.PlainText)
+        self.info.setMinimumWidth(40)
+        top.addWidget(self.info, 1)
+        self.b_daz = QPushButton("Send to DAZ")
+        self.b_daz.setToolTip("Everything in the outfit, in the right order: the person first, then hair and clothing, each with its colors")
+        self.b_daz.clicked.connect(lambda: self.send("daz"))
+        self.b_blender = QPushButton("Send to Blender")
+        self.b_blender.clicked.connect(lambda: self.send("blender"))
+        self.b_save = QPushButton("Save...")
+        self.b_save.setToolTip("Keep this outfit under Collections in the sidebar. Right-click it there to send it or to change it")
+        self.b_save.clicked.connect(self.save)
+        self.b_clear = QPushButton("Clear")
+        self.b_clear.setToolTip("Empty the outfit. Nothing is deleted from your library")
+        self.b_clear.clicked.connect(lambda: self.put([]))
+        for b in (self.b_daz, self.b_blender, self.b_save, self.b_clear):
+            top.addWidget(b)
+        lay.addLayout(top)
+        self.list = _Things(self)
+        self.list.customContextMenuRequested.connect(self._menu)
+        self.list.itemDoubleClicked.connect(lambda it: self._show(it.data(Qt.UserRole)))
+        lay.addWidget(self.list)
+        win.model.signals.done.connect(self._picture)
+        self.hide()
+
+    # ---- what is in it
+    def rows(self) -> list:
+        return self.win.index.rows_of(self.ids)
+
+    def put(self, ids, save: bool = True) -> None:
+        """Exactly these items. Not saved at the start: something can be missing only until a scan is done."""
+        self.ids = list(dict.fromkeys(ids))
+        rows = self.rows()
+        self.ids = [r.id for r in rows]
+        if save and self.win.settings.get("outfit", []) != self.ids:
+            self.win.settings["outfit"] = self.ids
+            config.save(self.win.settings)
+        self.list.clear()
+        for r in rows:
+            it = QListWidgetItem(self.win.model.picture(r), r.name)
+            it.setData(Qt.UserRole, r.id)
+            fits = (r.meta or {}).get("figure")
+            it.setToolTip("%s\n%s%s\nDouble-click to show it, Delete to take it out" % (
+                r.name, r.subtype or "", "\nFits: " + fits if fits else ""))
+            self.list.addItem(it)
+        self.setVisible(bool(rows))
+        self._say()
+
+    def _say(self) -> None:
+        need = sum(map(self.win.index.memory_of, self.ids))
+        text = "Outfit: %s" % plural(len(self.ids), "item")
+        if need:
+            has = 0
+            if texmem.card.cache_info().currsize:
+                has = texmem.card()[1]
+            elif need >= 1024 ** 3 and self.asking is None:         # the driver takes a moment to answer
+                from .tools import _Task
+                self.asking = _Task(lambda _t: texmem.card())
+                self.asking.sig.done.connect(lambda _r: self._say())
+                QThreadPool.globalInstance().start(self.asking)
+            text += ", about %s of%s graphics memory" % (texmem.size_text(need), " your %s of" % texmem.size_text(has) if has else "")
+        self.info.setText(text)
+
+    def add(self, rows) -> None:
+        good = [r for r in rows if possible(r)]
+        new = [r for r in good if r.id not in self.ids]
+        said = self.win.statusBar().showMessage
+        if not new:
+            said("That is in the outfit already" if good else "Only DAZ items can be put in the outfit", 5000)
+            return
+        if len(self.ids) + len(new) > MOST:
+            said("An outfit holds up to %d items" % MOST, 6000)
+            return
+        first = not self.ids
+        self.put(self.ids + [r.id for r in new])
+        self.list.scrollToItem(self.list.item(self.list.count() - 1))
+        said("%s added to the outfit%s" % (new[0].name if len(new) == 1 else plural(len(new), "item"),
+             ". Search for more and add it with the O key, then send it all together" if first else ""), 8000)
+
+    def take_out(self, ids) -> None:
+        self.put([i for i in self.ids if i not in set(ids)])
+
+    def _picture(self, aid, path) -> None:
+        if aid in self.ids:
+            r = self.win.index.get(aid)
+            if r is not None and self.win.model.icons.get(aid) is not None:
+                self.list.item(self.ids.index(aid)).setIcon(self.win.model.picture(r))
+
+    # ---- what to do with it
+    def send(self, host: str) -> None:
+        rows = self.rows()
+        if len(rows) < len(self.ids):               # deleted or moved since
+            self.put(r.id for r in rows)
+        if rows:
+            self.win.send_rows(rows, host)
+
+    def save(self) -> None:
+        win = self.win
+        name, ok = QInputDialog.getText(win, "Save the outfit", "Name of the outfit:", text=getattr(self, "name", ""))
+        name = name.strip()
+        if not ok or not name:
+            return
+        old = win._collection_called(name)
+        if old:
+            if QMessageBox.question(win, APP_NAME, "You already have a collection called \"%s\". Replace what is in it with this "
+                                    "outfit? Ctrl+Z brings the old one back." % old["name"]) != QMessageBox.Yes:
+                return
+            cid, state = old["id"], win.index.collection_state(old["id"])
+
+            def back():
+                win.index.remove_from_collection(cid, win.index.collection_assets(cid))
+                win.index.put_collection_back(state)
+            win.remember_step("replace an outfit (%s)" % old["name"], back)
+            win.index.remove_from_collection(cid, win.index.collection_assets(cid))
+        else:
+            cid = win.index.add_collection(name)
+        win.index.add_to_collection(cid, self.ids)
+        self.name = name
+        win.reload_sidebar()
+        if win.filter["collection_id"] == cid:
+            win.refresh()
+        win.statusBar().showMessage("Saved as \"%s\", under Collections in the sidebar" % name, 8000)
+
+    def open_saved(self, cid) -> None:
+        """A collection from the sidebar, to change it or send it."""
+        rows = [r for r in self.win._coll_rows(cid) if possible(r)]
+        if not rows or len(rows) > MOST:
+            self.win.statusBar().showMessage("An outfit holds up to %d items" % MOST if rows else "There are no DAZ items in it", 6000)
+            return
+        if self.ids and set(self.ids) != {r.id for r in rows} and QMessageBox.question(
+                self.win, APP_NAME, "The outfit bar holds %s. Replace what is in it?" % plural(len(self.ids), "item")) != QMessageBox.Yes:
+            return
+        self.name = next((c["name"] for c in self.win.index.collections() if c["id"] == cid), "")
+        self.put(r.id for r in rows)
+
+    def _show(self, aid) -> None:
+        self.win.reveal_asset(aid)
+
+    def _menu(self, pos) -> None:
+        it = self.list.itemAt(pos)
+        if it is None:
+            return
+        menu = QMenu(self)
+        ids = self.list.chosen() or [it.data(Qt.UserRole)]
+        if len(ids) == 1:
+            menu.addAction("Show it", lambda: self._show(ids[0]))
+        menu.addAction("Take out of the outfit", lambda: self.take_out(ids))
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    # ---- cards dropped on it
+    def dragEnterEvent(self, e):
+        from .main_window import ASSET_MIME
+        e.acceptProposedAction() if e.mimeData().hasFormat(ASSET_MIME) else e.ignore()
+
+    def dropEvent(self, e):
+        from .main_window import ASSET_MIME
+        e.setDropAction(Qt.CopyAction)
+        e.accept()
+        self.add(self.win.index.rows_of(bytes(e.mimeData().data(ASSET_MIME)).decode().split("\n")))

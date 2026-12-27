@@ -1,8 +1,12 @@
-# AssetLoom 0.12.13
+# AssetLoom 0.12.14
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.14
+
+- **Put a whole outfit together and send it at once.** Press **+ Outfit** beside *Send to DAZ* (or the O key) to put an item in the outfit bar under the list. Search for the next thing and add it too: a person, hair, clothing, colors. The bar shows how much graphics memory it all takes and sends everything together. **Save...** keeps the outfit under *Collections* in the sidebar; right-click it there to open it in the bar again. The bar is still there after a restart.
 
 ## New in 0.12.13
 
@@ -1493,6 +1497,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.14: **Put a whole outfit together and send it at once.** Press *+ Outfit* on each item, from as many searches as you like, then *Send to DAZ* in the bar under the list.
 - 0.12.12: **Colors for a lighter copy are lighter too.** Send a color as always; when the item in your scene is a lighter copy, the color comes with small pictures.
 - 0.12.11: **Asks before a very heavy item goes to DAZ Studio.** Choose the lighter copy, make one, or send it as it is.
 - 0.12.10: **Send an item's lighter copy with one click.** In the details on the right, or right-click the item.
@@ -1529,6 +1534,7 @@ What's new shows these first after many updates at once. One line for each: the 
 ### Organize
 - **Folder management.** The sidebar shows a folder tree for every library. You can create, rename and delete folders, and rename or move assets. Drag tiles onto a folder to move them; all of an asset's files move together, textures subfolder included. Deletes always go to the Recycle Bin.
 - **Collections**, which work like playlists for assets: drag tiles onto a collection, then send a whole collection to Blender or DAZ, or export it.
+- **Outfits.** Collect a person, hair, clothing and colors from different searches in the bar under the list, send them together, and save them as a collection.
 - **Tags and favorites.** Both survive rescans and are searchable.
 
 ### Preview
