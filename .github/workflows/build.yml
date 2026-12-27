@@ -25,6 +25,7 @@ jobs:
 
   windows-start:              # does it run and work there? the job below only builds the installer
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

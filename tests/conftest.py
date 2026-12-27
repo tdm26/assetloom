@@ -29,6 +29,9 @@ def _no_windows_left():
     for w in QApplication.topLevelWidgets():
         if isinstance(w, M.MainWindow):
             if hasattr(w, "restart_wanted"):        # some tests use a window that was never built up
+                for page in (getattr(w, n, None) for n in ("studio", "tailor", "upgrade")):
+                    if page is not None:            # after a failed test it would ask about unsaved work, and wait forever
+                        page.may_leave = lambda: True
                 w.close()
             w.deleteLater()
             QCoreApplication.sendPostedEvents(w, QEvent.DeferredDelete)

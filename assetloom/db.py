@@ -106,8 +106,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 class _Connection(sqlite3.Connection):
     """When another connection adds a table or an index at the very moment that this one opens the table of words,
     SQLite gives up with "vtable constructor failed". Nothing was read or changed then, so it is asked again."""
+    path = ""
 
     def _again(self, run, *args):
+        try:
+            return self._ask(run, *args)
+        except sqlite3.DatabaseError as exc:
+            from . import listfix
+            listfix.note(self.path, exc)
+            raise
+
+    def _ask(self, run, *args):
         for wait in (0, .01, .05, .2, .5):
             try:
                 return run(*args)
@@ -274,6 +283,14 @@ class Index:
         self.gone: set[str] = set()             # deleted, renamed or moved in this window; until the scan after it
         self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
+        self.conn.path = path
+        try:
+            self._prepare(path)
+        except BaseException:
+            self.conn.close()           # Windows does not let go of the file before, and a damaged one must be moved
+            raise
+
+    def _prepare(self, path: str) -> None:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # SQLite keeps only 2 MB in memory unless told otherwise; a big library's lists are read again

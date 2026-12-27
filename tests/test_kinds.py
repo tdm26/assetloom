@@ -272,3 +272,22 @@ def test_counting_again_reads_the_library_once(lib, tmp_path):
     assert ix.search("", sort="name", lazy=True).ids == plain
     lead = parts.leads(ix)
     assert parts.known(ix) == parts._work_out(ix)[0] and lead == parts._work_out(ix)[1]
+
+
+def test_a_change_while_counting_is_not_missed(lib, tmp_path, monkeypatch):
+    """Items that arrive while the parts are worked out: the old answer must not pass for the new one."""
+    from assetloom import parts
+    ix = Index(str(tmp_path / "l.sqlite"))
+    lid, real = ix.add_library(lib), parts._work_out
+
+    def slow(index):
+        got = real(index)
+        monkeypatch.setattr(parts, "_work_out", real)
+        index.replace_library_assets(lid, scan_root(lib))
+        return got
+    for ask in (parts.leads, parts.part_ids):
+        ix.replace_library_assets(lid, [])
+        monkeypatch.setattr(parts, "_work_out", slow)
+        ask(ix)
+        assert parts.known(ix) is None and ix._known(parts._LEADS) is None
+        assert parts.part_ids(ix) == real(ix)[0] != set()

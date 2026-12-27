@@ -181,6 +181,9 @@ def install_excepthook() -> None:
     seen: dict[str, int] = {}
 
     def hook(etype, value, tb):
+        from . import listfix
+        if listfix.is_damage(value):
+            listfix.note(config.DB_PATH, value)
         text = "ERROR " + "".join(traceback.format_exception(etype, value, tb)).rstrip()
         # the same error thousands of times would push everything else out of the log
         n = seen[text] = seen.get(text, 0) + 1
