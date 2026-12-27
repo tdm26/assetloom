@@ -47,3 +47,30 @@ def test_an_ended_app_is_noticed(tmp_path):
         p.send_signal(signal.SIGKILL)
         p.wait()
     assert log.read_text().count("ended from outside") == 1
+
+
+def test_a_window_that_stands_still_is_noted(tmp_path):
+    code = '''if 1:
+        import sys, time
+        from assetloom import applog
+        applog.STILL = .3
+        applog.watch_crashes()
+        applog.running_mark(True)
+        applog.alive()
+        def busy_for_long():
+            time.sleep(1)
+        busy_for_long()
+        if sys.argv[1] == "on":
+            applog.alive()
+            applog.running_mark(False)
+            applog.running_mark(True)
+            time.sleep(.6)              # called off: nothing more is written
+    '''
+    env = dict(os.environ, PYTHONPATH=ROOT, ASSETLOOM_HOME=str(tmp_path))
+    ask = [sys.executable, "-c", "from assetloom import applog; print(applog.how_it_ended())"]
+    for how, said in (("on", "ended from outside"), ("stays", "stood still")):
+        subprocess.run([sys.executable, "-c", code, how], env=env, check=True)
+        assert said in subprocess.run(ask, env=env, capture_output=True, text=True, check=True).stdout
+    trace = (tmp_path / "logs" / "crash.log").read_text()
+    assert trace.count("Timeout (") == 2 and trace.count("busy_for_long") == 2 and trace.count("went on after 1 seconds") == 1
+    assert "stood still for 1 seconds" in (tmp_path / "logs" / "app.log").read_text()
