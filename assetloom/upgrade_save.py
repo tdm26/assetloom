@@ -233,7 +233,7 @@ def pieces(doc: dict, roots) -> list[Piece]:
         if not geo:
             continue
         aim = design._id(n.get("conform_target")) if n.get("conform_target") else ""
-        worn = bool(n.get("conform_target")) and (bool(_SEL.match(str(n["conform_target"]))) or aim in fitted)
+        worn = bool(n.get("conform_target")) and (bool(_SEL.match(str(n["conform_target"]))) or aim in fitted or aim not in by)
         bone, on = hangs_on(n)
         if worn:
             fitted.add(str(n["id"]))

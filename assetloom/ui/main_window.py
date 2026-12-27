@@ -4849,14 +4849,18 @@ class MainWindow(QMainWindow):
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
+        change = []
         if len(rows) == 1 and can_design(r):
-            menu.addAction("Remove text or add a design...", lambda: self.open_designer(r))
+            change.append(("Remove text or add a design...", lambda: self.open_designer(r)))
         if len(rows) == 1 and can_tailor(r):
-            menu.addAction("Change shape and fit...", lambda: self.open_tailor(r))
+            change.append(("Change shape and fit...", lambda: self.open_tailor(r)))
         ups = [x for x in rows if self.upgrade.openable(x)]
         if ups:
-            menu.addAction("Upgrade for another Genesis model..." if len(ups) == 1 else
-                           "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups))
+            change.append(("Upgrade for another Genesis model..." if len(ups) == 1 else
+                           "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
+        into = menu.addMenu("Change this item") if len(change) > 1 else menu
+        for text, do in change:
+            into.addAction(text, do)
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))

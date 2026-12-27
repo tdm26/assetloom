@@ -1,0 +1,188 @@
+"""Items for another Genesis model (upgrade*.py, ui/upgrade.py), on a small made-up library with two figures."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pytest
+
+import tailor_fixture as T
+import upgrade_fixture as F
+from assetloom import dazfile, upgrade, upgrade_item, upgrade_pose, upgrade_save, upgrade_shape
+
+G8, G9 = "Genesis 8 Female", "Genesis 9"
+G9_SHIRT = "People/Genesis 9/Clothing/Loom/Loom Shirt/Loom Shirt.duf"
+
+
+@pytest.fixture(scope="module")
+def lib(tmp_path_factory):
+    """Not changed by the tests, except for what they add."""
+    root = tmp_path_factory.mktemp("lib")
+    F.figures(root)
+    T.make(root, ("shirt",))
+    F.figures(root)                                     # make() writes the first figure again
+    upgrade._BODIES.clear(), upgrade._WAYS.clear(), upgrade_item._HAVE.clear(), upgrade_shape._LISTS.clear()
+    yield str(root)
+    upgrade._BODIES.clear(), upgrade._WAYS.clear(), upgrade_item._HAVE.clear(), upgrade_shape._LISTS.clear()
+
+
+@pytest.mark.parametrize("order", ["XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"])
+def test_turns_and_angles_are_each_others_opposite(order):
+    a = np.array([20.0, -35.0, 50.0])
+    assert np.allclose(upgrade.angles(upgrade.turn(a, order), order), a)
+    # the first letter is applied first
+    want = np.eye(3)
+    for k in order:
+        want = upgrade.turn([a["XYZ".index(k)] if x == k else 0 for x in "XYZ"]) @ want
+    assert np.allclose(upgrade.turn(a, order), want)
+
+
+def test_the_second_figure_stands_like_the_first(lib):
+    b = upgrade.body(G8, [lib])
+    assert np.abs(b.posed - b.hub).max() < 1.0          # the clone files bring its arms down
+
+
+def test_a_shirt_fits_the_other_figure_and_nothing_else_changes(lib):
+    item = os.path.join(lib, G9_SHIRT)
+    old = F.before(lib)
+    p = upgrade_item.look(item, [lib])
+    assert (p.kind, p.source, p.targets) == ("wear", G9, [G8])
+    path, _notes = upgrade_item.make(item, G8, [lib])
+    assert os.path.relpath(path, lib).replace(os.sep, "/") == "People/Genesis 8 Female/Clothing/Loom/Loom Shirt/Upgraded/Loom Shirt for Genesis 8 Female.duf"
+    now = F.before(lib)
+    assert all(now[k] == v for k, v in old.items())
+    doc = dazfile.load_json(path)
+    piece = upgrade_save.pieces(doc, [lib])[0]
+    v = np.array(piece.geo["vertices"]["values"], float)
+    first = upgrade_save.pieces(dazfile.load_json(item), [lib])[0]
+    a, b = upgrade.body(G9, [lib]), upgrade.body(G8, [lib])
+    was = upgrade._above(a, np.array(first.geo["vertices"]["values"], float))
+    up = upgrade._above(b, v)
+    assert (up > 0).mean() > .99                        # outside of the body
+    assert abs(np.median(up) - np.median(was)) < .5     # and as far away as before
+    # on the raised arms, not where the arms of the first figure are
+    hand = np.array([c["value"] for c in b.nodes["lHand"]["center_point"]])
+    assert np.linalg.norm(v - hand, axis=1).min() < 7
+    lib_nodes = piece.dsf["node_library"]
+    assert {"lShldrBend", "lForearmBend", "chestLower"} <= {n["id"] for n in lib_nodes}
+    assert not any(str(n["id"]).startswith("l_") for n in lib_nodes)
+    assert upgrade_item._made_for(piece) == G8
+    assert upgrade_item.look(path, [lib]).kind == "" and "made this one for" in upgrade_item.look(path, [lib]).text
+    assert upgrade_item.make(item, G8, [lib])[0] == path        # a second time gives the same one
+
+
+def test_a_pose_there_and_back(lib):
+    turns = {"l_upperarm": (0, 0, 35), "r_upperarm": (0, 0, -10), "r_forearm": (0, 0, 30), "l_thigh": (-40, 0, 5), "head": (10, 20, 0)}
+    item = F.pose(lib, G9, turns)
+    assert upgrade_item.look(item, [lib]).kind == "pose"
+    path, _n = upgrade_item.make(item, G8, [lib])
+    a, b = upgrade.body(G9, [lib]), upgrade.body(G8, [lib])
+    one, _h = _stand(a, item)
+    two, _h = _stand(b, path)
+    names = upgrade.way(G9, G8, [lib]).names
+    for bone in ("l_upperarm", "l_forearm", "r_forearm", "l_thigh", "l_shin", "head"):
+        way = lambda f, m, x: (lambda s, e: (m[:3, :3] @ (e - s)) / np.linalg.norm(e - s))(upgrade.vec(f.nodes[x], "center_point"), upgrade.vec(f.nodes[x], "end_point"))
+        cos = way(a, one[bone], bone) @ way(b, two[names[bone]], names[bone])
+        assert cos > np.cos(np.radians(3)), bone
+
+
+def _stand(body, path):
+    """(the matrix of each bone in a pose file, how far the figure is moved)"""
+    turns = {}
+    for k in dazfile.load_json(path)["scene"]["animations"]:
+        s = upgrade_pose.split(k["url"])
+        if s and s[0] and not s[1] and "rotation" in s[2]:
+            turns.setdefault(s[0], [0, 0, 0])["xyz".index(s[2].split("/")[1])] = k["keys"][0][1]
+    out = {}
+    for b, n in body.nodes.items():                     # parents come first
+        m = upgrade.about(upgrade.turn(turns.get(b, (0, 0, 0)), n.get("rotation_order", "XYZ")), upgrade.vec(n, "center_point"))
+        out[b] = out.get(body.up.get(b), np.eye(4)) @ m
+    return out, None
+
+
+def test_things_that_need_no_upgrade_say_why(lib):
+    p = upgrade_item.look(os.path.join(lib, "People", "nothing.duf"), [lib])
+    assert not p.kind and p.text
+    free = T._write(lib, "/Props/Box.duf", {"asset_info": {"type": "prop"}, "scene": {"nodes": [{"id": "Box", "url": "/data/x.dsf#Box"}]}})
+    p = upgrade_item.look(free, [lib])
+    assert not p.kind and p.text
+
+
+def test_a_model_that_is_not_installed_is_named(lib):
+    item = F.pose(lib, "Genesis 3 Male", {"lShldrBend": (0, 0, 20)})
+    p = upgrade_item.look(item, [lib])
+    assert not p.kind and "Genesis 3 Male" in p.text
+
+
+def test_the_helper_answers_in_lines(lib, tmp_path):
+    item = os.path.join(lib, G9_SHIRT)
+    jobs = [{"do": "look", "n": 0, "item": item, "roots": [lib], "picture": ""},
+            {"do": "make", "n": 0, "item": item, "to": G8, "roots": [lib], "picture": ""}]
+    p = subprocess.Popen([sys.executable, "-m", "assetloom.upgrade_item"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                         encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    p.stdin.write("".join(json.dumps(j) + "\n" for j in jobs))
+    p.stdin.flush()                                     # closing it means that the window is gone
+    said = []
+    for line in p.stdout:
+        said.append(json.loads(line))
+        if "done" in said[-1] or "failed" in said[-1]:
+            break
+    p.stdin.close()
+    assert p.wait(30) == 0
+    p.stdout.close()
+    assert next(d["plan"] for d in said if "plan" in d)["targets"] == [G8]
+    assert os.path.isfile(next(d["done"] for d in said if "done" in d))
+
+
+# ------------------------------------------------------------------ the tab
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    lib = str(tmp_path / "library")
+    F.figures(lib)
+    T.make(lib, ("shirt", "shorts"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom import config
+    from assetloom.scanner import scan_root
+    from assetloom.ui import main_window as M
+    config.ensure_dirs()
+    monkeypatch.setattr(M.MainWindow, "first_run", lambda s: None, raising=False)
+    w = M.MainWindow()
+    w.index.replace_library_assets(w.index.add_library(lib), scan_root(lib))
+    w.refresh()
+    yield app, w
+    w.close()
+
+
+def _until(app, f, s=90):
+    end = time.time() + s
+    while not f():
+        assert time.time() < end, "timed out"
+        app.processEvents()
+        time.sleep(.01)
+
+
+def test_the_tab_from_the_list_to_the_new_item(win, tmp_path, monkeypatch):
+    app, w = win
+    w.show_page(5)
+    page, lib = w.upgrade, os.path.normpath(str(tmp_path / "library"))
+    mine = lambda: [r for r in page._rows if r.primary_path.startswith(lib)]       # other tests leave items of their own
+    _until(app, lambda: len(mine()) == 2)
+    sent = []
+    monkeypatch.setattr(w, "send_rows", lambda rows, host: sent.append((rows, host)))
+    row = next(r for r in mine() if r.name.startswith("Loom Shirt"))
+    page.start(row)
+    d = page.dlg
+    _until(app, lambda: d.plans and d.to.count())
+    assert [d.to.itemText(i) for i in range(d.to.count())] == [G8]
+    d.start(True)
+    _until(app, lambda: d.found and sent)
+    new, host = sent[0][0][0], sent[0][1]
+    assert host == "daz" and new.name.lower().endswith("for genesis 8 female")
+    assert new.meta.get("figure") == G8
+    assert not page.openable(new)
+    d.helper.close()

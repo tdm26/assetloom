@@ -1327,7 +1327,7 @@ Checked again on a real 238,000-item DAZ library:
 - **Create > Model.** Seven primitives (plane, cube, rounded cube, sphere, cylinder, cone, torus) with UVs and any library material, plus heightmap reliefs and image cards (cut-outs and posters). Models are written as OBJ with their textures, ready for Blender or DAZ Studio (File > Import).
 
 ### Text and designs on clothing
-- Take a printed text or logo off a shirt or another item, and put your own design on it. Right-click an item and choose *Remove text or add a design...*, press **Design...** on its page, or use *Create > Text and designs on clothing*.
+- Take a printed text or logo off a shirt or another item, and put your own design on it. Right-click an item and choose *Change this item > Remove text or add a design...*, press **Design...** on its page, or use *Create > Text and designs on clothing*.
 - **Find it for me** looks for prints and fills the place with matching fabric. You can also draw a box around one yourself.
 - Add a picture of your own (a plain background can be cut out), text in any font with outline and curve, or one of the ten examples. It goes over seams, and the fabric shows through it.
 - **Move, resize and turn** a design right on the 3D item: drag it, drag a corner of its frame, or drag the round handle. The arrow keys move it a little; + and - change its size.
@@ -1344,12 +1344,21 @@ Checked again on a real 238,000-item DAZ library:
 - The result is saved as a new style of the item in its *Custom Designs* folder. The maker's files are never changed. It is on the item's page and goes to DAZ Studio like any other style, together with the item. Open it again with *Design...* to go on with it.
 
 ### Shape and fit of clothing
-- Change the cut of a piece of clothing without losing its design: right-click it and choose *Change shape and fit...*, press **Shape...** on its page, or open the **Tailor** tab.
+- Change the cut of a piece of clothing without losing its design: right-click it and choose *Change this item > Change shape and fit...*, press **Shape...** on its page, or open the **Tailor** tab.
 - **Length.** Drag a sleeve, a leg or the hem, or pick a mark such as *Elbow*, *Knee*, *Ankle* or *Belly button*. Long becomes short and short becomes long; cuffs, ribbing and lace move along. Left and right can be different.
 - **Fit.** Tighter or looser, for the whole piece or for the chest, waist, hips, sleeves and legs. Sleeves and legs can also flare.
 - **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
-- It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change shape and fit...* to go on with it.
+- It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change this item > Change shape and fit...* to go on with it.
+
+### Items for another Genesis model (the Upgrade tab)
+
+- Open the **Upgrade** tab, find something that was made for an older or newer Genesis model, and double-click it. You see it on the model it was made for. Pick your model, press **Upgrade**, and you see it there too. *Upgrade and send to DAZ Studio* also loads it.
+- It works in both directions between Genesis 9, 8.1, 8, 3, 2 and the first Genesis, for clothing, shoes, hair, accessories, anatomy, characters, skins, make-up, shapes, poses and expressions.
+- Hold Ctrl or Shift to upgrade several items at once (up to 200). It also works from the library: right-click an item and choose *Change this item > Upgrade for another Genesis model...*
+- You get a new item in a folder called *Upgraded* on the shelf of your model. The item you have is never changed.
+- It needs Genesis 9 in your library, because Genesis 9 comes with the shapes of the older models ("Genesis 9 Starter Essentials", free with DAZ Studio).
+- What stays behind: the finest HD details of characters. Eyes, teeth and lashes keep the look they have on the new model.
 
 ### The lists in the Design and Tailor tabs
 - Both tabs show everything that fits, 120 items on a page. Use *Previous* and *Next*, or type a page number. Searches have pages too.
@@ -1431,6 +1440,10 @@ assetloom/
   design_art.py      the example designs, and pictures of the user's own
   fabric.py          finds prints on cloth and fills the place with matching fabric
   tailor.py          changes the cut and fit of clothing: finds sleeves, legs and hems, cuts, lengthens, loosens
+  upgrade.py         fits a mesh to another Genesis model (Genesis 9 knows the shapes of the older ones)
+  upgrade_item.py    what an item is and who it was made for; makes the new one; the helper process of the Upgrade tab
+  upgrade_save.py    writes fitted items; upgrade_pose.py, upgrade_shape.py, upgrade_skin.py: poses, shapes, skins
+  upgrade_view.py    the pictures before and after
   tailor_parts.py    zipper, buttons, pockets and cords for it
   tailor_save.py     saves the result as a new DAZ item with its bones, morphs and UVs
   meshview.py        reads the mesh of a DAZ item and draws small pictures of it
