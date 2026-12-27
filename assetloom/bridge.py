@@ -174,7 +174,7 @@ def waiting(host: str, queue_dir: str | None = None) -> list[dict]:
         return []
     try:
         with open(os.path.join(root, host + ".working"), encoding="utf-8") as fh:
-            now = fh.read().strip()
+            now = (fh.read().splitlines() or [""])[0].strip()
     except (OSError, ValueError):
         now = ""
     out = []

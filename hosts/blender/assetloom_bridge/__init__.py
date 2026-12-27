@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 35),
+    "version": (0, 10, 36),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -214,16 +214,74 @@ def sign_of_life():
         pass
 
 
+# The job being loaded is named in this file, so that one that crashed Blender is not loaded at every start.
+def _working_file():
+    return os.path.join(home_dir(), "queue", "blender.working")
+
+
+def _working_on(name=""):
+    try:
+        if name:
+            with open(_working_file(), "w", encoding="utf-8") as fh:
+                fh.write("%s\n%d" % (name, os.getpid()))
+        else:
+            os.remove(_working_file())
+    except OSError:
+        pass
+
+
+def _runs(pid):
+    """Is that program still there?"""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    handle = k.OpenProcess(0x100000, False, pid)        # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return k.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102       # WAIT_TIMEOUT: it runs
+    finally:
+        k.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _left_working():
+    """(the job another Blender did not finish, whether that Blender still runs)."""
+    try:
+        with open(_working_file(), encoding="utf-8") as fh:
+            name, pid = fh.read().split("\n")
+        old = time.time() - os.path.getmtime(_working_file()) > 3600     # by then the number can be another program's
+        pid = int(pid)
+    except (OSError, ValueError):
+        return "", False
+    return name, pid != os.getpid() and not old and _runs(pid)
+
+
 def process_queue():
     qdir = queue_dir()
     if not os.path.isdir(qdir):
         return 0
     done = 0
-    for name in sorted(os.listdir(qdir)):
-        if not name.endswith(".json"):
-            continue
+    names = [n for n in sorted(os.listdir(qdir)) if n.endswith(".json")]
+    if not names:
+        return 0
+    crashed, busy = _left_working()
+    if busy:
+        return 0                        # a second Blender is open and loads it
+    for name in names:
         path = os.path.join(qdir, name)
         try:
+            if name == crashed:
+                raise RuntimeError("Blender was closed or crashed while it loaded this, so it is not loaded again. "
+                                   "Send it again to retry")
+            _working_on(name)
             _state["last"] = run_job(path)
             tell_app(path, True, _state["last"])
             done += 1
@@ -237,6 +295,7 @@ def process_queue():
             os.remove(path)
         except OSError:
             pass
+    _working_on()
     if done:
         _state["count"] += done
         print("[AssetLoom]", _state["last"])
