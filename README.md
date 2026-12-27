@@ -1,8 +1,12 @@
-# AssetLoom 0.12.23
+# AssetLoom 0.12.24
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.24
+
+- **Characters that are only a shape bring their Genesis figure along.** Some characters, such as "Ivie Full Apply", are not a person of their own but a shape for a Genesis figure. Sent to an empty scene, DAZ Studio and Blender had nobody to put them on. Now the right Genesis figure is loaded first. A person who is in the scene already is used instead.
 
 ## New in 0.12.23
 

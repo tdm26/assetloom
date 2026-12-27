@@ -666,19 +666,24 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     if kind == "material" and bases:
         return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
                               bases, person, [b for b in others if os.path.isfile(b)], dirs, joints)
+    first = ""
+    if kind == "shape" and person and bases and (rig is None or rig.type != "ARMATURE"):
+        # a character that is only a shape for the Genesis figure: the figure comes first
+        first = _import_complete(bases[0], context, dirs, joints, False) + " "
+        rig = find_rig(context)
     if rig is None or rig.type != "ARMATURE":
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
         return _import_complete(path, context, dirs, joints, thing)
     mod = {"kind": kind, "path": path, "dirs": list(dirs)}
-    if kind == "shape":                         # often for clothing or hair: a longer skirt, a shorter fringe
+    if kind == "shape" and not person:          # often for clothing or hair: a longer skirt, a shorter fringe
         mod["meshes"] = _in_scene([*bases, *others], context, rig) or \
             [o for o in [context.object] if o and o.type == "MESH" and o.parent == rig]
     r = apply_mod(mod, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
-        raise TransferError(r["message"])
-    return r["message"]                       # imported but not put on: the message says why
+        raise TransferError(first + r["message"])
+    return first + r["message"]               # imported but not put on: the message says why
 
 
 # ------------------------------------------------------------------ apply one modification
