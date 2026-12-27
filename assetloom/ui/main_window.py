@@ -4867,6 +4867,8 @@ class MainWindow(QMainWindow):
         self.model.memory = gpumem.sizes(self.index) if asked["sort"] == "memory" else {}
         self.model.lighter = with_copies(self.index) if asked["sort"] == "memory" else {}
         step("marks")
+        if self.outfit.ids:
+            self.outfit.look()              # files can have come in since
         self.model.set_rows(rows)
         self._win_timer.start()
         if keep and keep in self.model.pos:
