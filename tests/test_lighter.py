@@ -177,6 +177,37 @@ w.show_heaviest()
 until(lambda: w.model.lighter and w.model.rowCount(), "list")
 said = [w.model.data(w.model.index(i, 0), M.SUBTITLE_ROLE) for i in range(w.model.rowCount())]
 assert any("89 MB (has a 2K copy)" in t for t in said) and sum("copy)" in t for t in said) == 1, said
+# sending a very heavy item offers the lighter copy first
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox
+from assetloom import texmem
+from assetloom.ui import lighter as L
+texmem.card = lambda: ("Card", 16 << 30)
+def ask(rows, press, never=False):
+    said = []
+    def answer():
+        box = app.activeModalWidget()
+        said.append(box.text())
+        if never: box.checkBox().setChecked(True)
+        next(b for b in box.buttons() if press in b.text()).click()
+    QTimer.singleShot(0, answer)
+    got = L.before_send(w, rows)
+    return said, None if got is None else [r.id for r in got]
+orig, light = w.index.get(first), w.index.get(copy)
+assert L.before_send(w, [orig]) == [orig]                     # not heavy: no question
+gpumem.keep(w.index, orig, 5 << 30); gpumem.keep(w.index, light, 1 << 30)
+said, got = ask([orig], "Send the lighter copy")
+assert got == [copy] and "5.0 GB" in said[0] and "16.0 GB" in said[0] and "(2K) takes 1.0 GB" in said[0], (said, got)
+assert ask([orig], "Send as it is")[1] == [first] and ask([orig], "Cancel")[1] is None
+assert L.before_send(w, [light]) == [light]
+gpumem.keep(w.index, light, 0)                                # nothing known of the copy: another is offered
+made = []
+w.make_lighter = lambda path="", paths=(): made.append(list(paths))
+assert ask([orig], "Make a lighter copy")[1] is None and made == [[orig.primary_path]]
+assert ask([orig], "Send as it is", never=True)[1] == [first] and L.before_send(w, [orig]) == [orig]
+assert not w.ask_heavy.isChecked()
+w.ask_heavy.click()
+assert w.settings["daz_heavy_window"] is True
 s = SceneDialog(w, [duf])
 until(lambda: s.uses, "scene")
 assert s.b_lighter.isEnabled()

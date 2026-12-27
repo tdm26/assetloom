@@ -4112,6 +4112,12 @@ class MainWindow(QMainWindow):
         self.show_transfer.setChecked(bool(self.settings.get("daz_transfer_window", True)))
         self.show_transfer.toggled.connect(self.set_transfer_window)
         lay.addWidget(self.show_transfer)
+        self.ask_heavy = QCheckBox("Offer the lighter copy of very heavy items")
+        self.ask_heavy.setToolTip("Asks before an item goes to DAZ Studio whose pictures take a quarter of your\n"
+                                  "graphics card or more. Off: it is sent as it is.")
+        self.ask_heavy.setChecked(bool(self.settings.get("daz_heavy_window", True)))
+        self.ask_heavy.toggled.connect(self.set_heavy_window)
+        lay.addWidget(self.ask_heavy)
         hint = QLabel("Tip: drag tiles onto objects in Blender, or onto the DAZ window "
                       "(pick the app under 'Drag to').", wordWrap=True)
         hint.setStyleSheet("color:#777;font-size:11px")
@@ -5730,6 +5736,9 @@ class MainWindow(QMainWindow):
         if host == "daz" and not self._daz_listener_ok():
             return
         if host == "daz":
+            ok = lighter.before_send(self, ok)
+            if ok is None:
+                return
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 need_base = any(bases.is_variation(r) or bases.pose_of_a_thing(r) for r in ok)
@@ -5845,6 +5854,12 @@ class MainWindow(QMainWindow):
             self.settings["daz_transfer_window"] = bool(on)
             config.save(self.settings)
         self.show_transfer.setChecked(bool(on))
+
+    def set_heavy_window(self, on: bool):
+        if bool(self.settings.get("daz_heavy_window", True)) != bool(on):
+            self.settings["daz_heavy_window"] = bool(on)
+            config.save(self.settings)
+        self.ask_heavy.setChecked(bool(on))
 
     def _daz_listener_ok(self) -> bool:
         """A listener started before an update keeps running the old scripts, and those would load

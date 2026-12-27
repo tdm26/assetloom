@@ -1475,6 +1475,11 @@ class Index:
         """The items with these ids that are still there."""
         return [r for r in self.get_many(list(ids)) if r.library_id]
 
+    def memory_of(self, asset_id: str) -> int:
+        """The graphics memory that an item's pictures take in a render, or 0 when it was not measured."""
+        r = self.conn.execute("SELECT bytes FROM asset_memory WHERE asset_id = ?", (asset_id,)).fetchone()
+        return r[0] or 0 if r else 0
+
     def get(self, asset_id: str) -> Row | None:
         r = self.conn.execute("SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                               "ON u.asset_id=a.id WHERE a.id=?", (asset_id,)).fetchone()
