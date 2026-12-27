@@ -30,7 +30,7 @@ def ix(tmp_path):
 
 ASKED = [dict(text=t) for t in ("g9", "genesis 9 dress", "g8f", "dress -g9", "-red g8m", "figure:g9", 'figure:"genesis 8" hair',
                                 "gender:female shirt", '"red dress"', "hair or lamp", "clothes g9", "dress -blue -g8f")] + [
-    dict(figure="gender:male"), dict(figure="gender:female", text="hair"), dict(figure="Genesis 9"),
+    dict(figure="gender:male"), dict(figure="gender:female", text="hair"), dict(figure="Genesis 9"), dict(figure="Genesis 8 Female", text="hair"),
     dict(missing="only"), dict(missing="complete"), dict(missing="own")]
 
 

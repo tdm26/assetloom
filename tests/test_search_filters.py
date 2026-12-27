@@ -74,3 +74,5 @@ def test_what_a_figure_can_wear(tmp_path):
         for lazy in (False, True):
             got = "".join(sorted(r.name[4:] for r in ix.search(text, lazy=lazy)))
             assert got == want, (text, lazy, got)
+            # the "Fits" box above the list
+            assert "".join(sorted(r.name[4:] for r in ix.search("", figure="Genesis 8 Female", lazy=lazy))) == "BCE"

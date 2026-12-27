@@ -1118,6 +1118,8 @@ class Index:
         figs = list(q.figures)
         if figure and figure.startswith("gender:"):
             q.genders.append(figure[7:])
+        elif figure and spelling.wearable_by(figure):        # "Fits" above the list: with what it can wear of others
+            q.fits.append(spelling.wearable_by(figure))
         elif figure:
             where.append("json_extract(a.meta, '$.figure') = ?")
             args.append(figure)
