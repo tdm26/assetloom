@@ -271,13 +271,13 @@ class DuplicatesDialog(QDialog):
         self.bar.show()
 
         def work(task):                         # thousands of files take minutes
-            from send2trash import send2trash
+            from ..fileops import trash         # stops when Windows would delete a file for good
             failed = 0
             for i, p in enumerate(todo):
                 if task.stop:
                     break
                 try:
-                    send2trash(p)
+                    trash([p])
                     self.removed.append(p)
                 except Exception:
                     failed += 1

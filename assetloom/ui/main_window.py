@@ -182,6 +182,7 @@ class ScanWorker(QThread):
         self.quick = quick or {}
         self.hide_copies = hide_copies       # the counts are made ready for what the window shows
         self.include_dsf = include_dsf
+        self.expected: set[str] = set()      # ids of items that were only renamed or moved: they are back at once
         self._stop = False
         self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
         self.new_items: list[str] = []       # DAZ items that came in since the scan before
@@ -275,7 +276,7 @@ class ScanWorker(QThread):
         import time as _t
         t0 = _t.time()
         try:
-            n = idx.add_early(lib_id, assets)
+            n = idx.add_early(lib_id, assets, self.expected)
             if n:                           # what the list asks for, worked out here so the window does not wait
                 idx.hide_copies = self.hide_copies
                 idx._newest_first()
@@ -2053,6 +2054,7 @@ class MainWindow(QMainWindow):
         self.remove_worker = None
         self._face_tasks: dict = {}
         self.scan_queue: set[int] = set()
+        self._moved_ids: set[str] = set()                # renamed or moved here, until a scan has read them
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
         self.watcher = None
@@ -5012,8 +5014,11 @@ class MainWindow(QMainWindow):
             dest = data[1] if data[0] == "dir" else self._lib_path(data[1])
         try:
             if clip["kind"] == "folder":
+                if clip["cut"] and not self._daz_folder_ok(clip["path"], "move"):
+                    return
+                along = clip["path"] if clip["cut"] else None
                 out = fileops.paste_folder(clip["path"], dest, cut=clip["cut"])
-                self._after_fileop([clip["path"], out])
+                self._after_fileop([clip["path"], out], moved=self._files_moved_along(along, out) if along else ())
             else:
                 rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
                 if clip["cut"]:
@@ -5655,18 +5660,21 @@ class MainWindow(QMainWindow):
         return self.index.search(collection_id=cid)
 
     # ------------------------------------------------------------ folder management
-    def _after_fileop(self, paths):
-        """Rescan just the libraries touched by a file operation."""
-        libs = set()
+    def _after_fileop(self, paths, gone=(), moved=()):
+        """Files were changed here: ``paths`` (files or folders), of which the items ``gone`` were deleted and those in
+        ``moved`` (old file, new file) have another place or name. The list shows it at once; the scan that brings
+        the rest up to date runs in the background."""
+        self.index.gone |= set(gone)
+        if moved:
+            self._moved_ids |= self.index.files_moved(moved)
+        libs: dict[int, set] = {}
         for p in paths:
             lib = self.index.library_for_path(p)
             if lib is not None:
-                libs.add(lib["id"])
-        for lib_id in libs:
-            services.rescan_library(self.index, lib_id, bool(self.settings.get("include_dsf")))
-        self.model.invalidate()
-        self.reload_sidebar()
-        self.refresh()
+                libs.setdefault(lib["id"], set()).update({p, os.path.dirname(p)} if os.path.isdir(p) else {os.path.dirname(p)})
+        for lib_id, folders in libs.items():
+            self.rescan(only=lib_id, quick=folders)
+        viewstate.refresh_in_place(self)
 
     def new_folder(self, parent):
         name, ok = QInputDialog.getText(self, "New folder", "Folder name:")
@@ -5680,23 +5688,46 @@ class MainWindow(QMainWindow):
     def rename_folder(self, path):
         name, ok = QInputDialog.getText(self, "Rename folder", "New name:", text=os.path.basename(path))
         if ok and name.strip() and name != os.path.basename(path):
+            if not self._daz_folder_ok(path, "rename"):
+                return
             try:
-                fileops.rename_folder(path, name)
+                new = fileops.rename_folder(path, name)
             except (fileops.FileOpError, OSError) as exc:
                 QMessageBox.warning(self, APP_NAME, str(exc))
                 return
-            self._after_fileop([path])
+            self._after_fileop([path, new], moved=self._files_moved_along(path, new))
+
+    def _files_moved_along(self, old, new):
+        """(old file, new file) of the items in a folder that got another place."""
+        old = old.rstrip("\\/")
+        return [(p, new.rstrip("\\/") + p[len(old):]) for _i, p in self.index.files_in(old)]
+
+    def _daz_folder_ok(self, path, what) -> bool:
+        """Asks before a folder that DAZ Studio looks for by its name gets another one."""
+        return not fileops.needed_by_daz(path) or QMessageBox.warning(
+            self, APP_NAME, "DAZ Studio looks for this folder by its name:\n\n%s\n\nIf you %s it, items that use its files "
+            "no longer load correctly. Do it anyway?" % (path, what), QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No) == QMessageBox.Yes
 
     def delete_folder(self, path):
-        if QMessageBox.question(self, APP_NAME, "Move this folder and everything in it to the "
-                                "Recycle Bin?\n\n%s" % path) != QMessageBox.Yes:
+        if not self._daz_folder_ok(path, "delete"):
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            n, size = fileops.folder_size(path)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if QMessageBox.question(self, APP_NAME, "Move this folder with %s file%s (%s) to the Recycle Bin?\n\n%s" % (
+                _n(n), "" if n == 1 else "s", human_size(size), path), QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
+            return
+        gone = [i for i, _p in self.index.files_in(path)]
         try:
             fileops.trash([path])
         except (fileops.FileOpError, OSError) as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return
-        self._after_fileop([path])
+        self._after_fileop([path], gone=gone)
 
     def rename_selected(self):
         rows = self.selected_rows()
@@ -5713,11 +5744,11 @@ class MainWindow(QMainWindow):
                 "Continue?") != QMessageBox.Yes:
             return
         try:
-            fileops.rename_asset(r, name)
+            plan = fileops.rename_asset(r, name)
         except (fileops.FileOpError, OSError) as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return
-        self._after_fileop([r.primary_path])
+        self._after_fileop([r.primary_path], moved=[(old, new) for old, new in plan if old == r.primary_path])
 
     def move_rows(self, rows, dest):
         if not rows:
@@ -5733,15 +5764,15 @@ class MainWindow(QMainWindow):
         errors, moved = [], []
         for r in rows:
             try:
-                fileops.move_asset(r, dest)
-                moved.append(r)
+                plan = fileops.move_asset(r, dest)
+                moved += [x for x in plan if x[0] == r.primary_path]
             except (fileops.FileOpError, OSError) as exc:
                 errors.append("%s: %s" % (r.name, exc))
         if errors:
             QMessageBox.warning(self, APP_NAME, "\n".join(errors[:10]))
         if self.index.library_for_path(dest) is None:
             services.ensure_library(self.index, dest)
-        self._after_fileop([r.primary_path for r in moved] + [dest])
+        self._after_fileop([old for old, _new in moved] + [dest], moved=moved)
         self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
 
     def delete_selected(self):
@@ -5752,13 +5783,16 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, APP_NAME, "Move %d asset(s) (%d files) to the Recycle Bin?"
                                 % (len(rows), n_files)) != QMessageBox.Yes:
             return
+        gone = []
         try:
             for r in rows:
                 fileops.delete_asset(r)
+                gone.append(r)
         except (fileops.FileOpError, OSError) as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
-        self.current = None
-        self._after_fileop([r.primary_path for r in rows])
+        if gone:
+            self.current = None
+            self._after_fileop([r.primary_path for r in gone], gone=[r.id for r in gone])
 
     # ------------------------------------------------------------ libraries / scan
     def add_library(self, path: str | None = None, kind: str = "general"):
@@ -5893,6 +5927,7 @@ class MainWindow(QMainWindow):
         self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")), quick,
                                       bool(self.settings.get("hide_copies", True)))
         self.scan_worker.products = self.group_combo.currentData() == "products"
+        self.scan_worker.expected = set(self._moved_ids)
         self._scan_workers.append(self.scan_worker)
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
         self._set_progress(-1, "Assets syncing...")
@@ -5914,6 +5949,8 @@ class MainWindow(QMainWindow):
             self._start_scan([r for r in self.index.libraries() if r["id"] in ids], quick)
             return
         self.rescan_btn.setEnabled(True)
+        self.index.gone.clear()
+        self._moved_ids.clear()
         import time as _t
         self._scan_ended = _t.time()
         self._roots_kept = None

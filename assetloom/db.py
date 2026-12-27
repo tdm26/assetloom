@@ -12,7 +12,7 @@ from typing import Iterable
 
 from . import spelling
 from .query import fts_terms, parse as parse_query
-from .scanner import Asset
+from .scanner import Asset, item_id
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS libraries (
@@ -271,6 +271,7 @@ class Index:
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
         self._early: dict[str, tuple] = {}      # what add_early put in since the last whole scan
+        self.gone: set[str] = set()             # deleted, renamed or moved in this window; until the scan after it
         self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -457,6 +458,22 @@ class Index:
             for o in others + [old]:
                 self._set_mirror(o, lib_id)
 
+    def files_moved(self, pairs) -> set[str]:
+        """The user's marks, tags and collections go along with files that got another place or name: an item is known
+        by its file. ``pairs``: (old file, new file). Returns the new ids."""
+        ids = [(item_id(new), item_id(old)) for old, new in pairs]
+        with self.conn:
+            for table in ("user_data", "collection_items"):
+                self.conn.executemany("UPDATE OR REPLACE %s SET asset_id=? WHERE asset_id=?" % table, ids)
+        self.gone |= {old for _new, old in ids}
+        self.gone -= {new for new, _old in ids}
+        return {new for new, _old in ids}
+
+    def files_in(self, folder: str) -> list[tuple[str, str]]:
+        """(id, main file) of all items in a folder and below it."""
+        cond, args = self._inside(folder.rstrip("\\/"))
+        return [tuple(r) for r in self.conn.execute("SELECT id, primary_path FROM assets WHERE " + cond, args)]
+
     def mirror_count(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM assets WHERE library_id IN "
                                  "(SELECT id FROM libraries WHERE mirror_of IS NOT NULL)").fetchone()[0]
@@ -467,10 +484,11 @@ class Index:
                 if r["id"] not in gone]
 
     # ------------------------------------------------------------ assets
-    def add_early(self, lib_id: int, assets: Iterable[Asset]) -> int:
+    def add_early(self, lib_id: int, assets: Iterable[Asset], expected=()) -> int:
         """Put new main items (clothing, hair, props, pictures...) in the library while the scan still goes through
         the rest; replace_library_assets gives them their final name and product afterwards. Styles and poses wait
-        for that: which item they belong to is not known yet. Returns how many were added."""
+        for that: which item they belong to is not known yet, except those in ``expected`` (ids of items that were
+        only renamed or moved). Returns how many were added."""
         from . import bases, parts
         from .adult import mark
         self._early = {}
@@ -481,7 +499,8 @@ class Index:
         waits = set(bases.NOT_LOADERS + parts.STYLES + parts.POSES + parts.HELPERS)
         new = {}
         for a in assets:
-            if not a.meta.get("copy_of") and a.type != "material" and not (a.type == "daz" and a.subtype in waits):
+            if a.id in expected or not a.meta.get("copy_of") and a.type != "material" and not (
+                    a.type == "daz" and a.subtype in waits):
                 new.setdefault(a.id, a)
         for part in _chunks(list(new), 500):
             for r in self.conn.execute("SELECT id FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part):
@@ -859,7 +878,7 @@ class Index:
         that are looked at, which keeps a 250,000-item library instant to browse."""
         q = parse_query(text)
         # taken out at the end, so the sorted list of the whole library stays usable
-        hidden = set() if with_hidden or q.hidden else self.marked_ids("hidden")
+        hidden = set() if with_hidden else set(self.gone) if q.hidden else self.marked_ids("hidden") | self.gone
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
@@ -1607,7 +1626,7 @@ class Index:
                 ids += [r[0] for r in self.conn.execute(
                     "SELECT id FROM assets WHERE json_extract(meta, '$.%s') = ? AND id != ? "
                     "ORDER BY subtype, name COLLATE NOCASE LIMIT ?" % other, (v, row.id, limit))]
-        seen: set[str] = self.marked_ids("hidden")
+        seen: set[str] = self.marked_ids("hidden") | self.gone
         ids = [i for i in ids if not (i in seen or seen.add(i))][:limit]
         return self.get_many(ids)
 

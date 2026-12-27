@@ -81,13 +81,13 @@ def test_window_ticks_only_those(tmp_path):
 def test_moving_them_does_not_hold_the_window(tmp_path, monkeypatch):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     import threading
-    import send2trash
+    from assetloom import fileops
     from PySide6.QtWidgets import QApplication, QMessageBox
     app = QApplication.instance() or QApplication([])
     from assetloom.ui.tools import DuplicatesDialog
     ix, coat, wood = library(tmp_path)
     gone = []
-    monkeypatch.setattr(send2trash, "send2trash", lambda p: gone.append((p, threading.current_thread())))
+    monkeypatch.setattr(fileops, "send2trash", lambda p: gone.append((p, threading.current_thread())))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     w = DuplicatesDialog(ix)
 
