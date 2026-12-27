@@ -1,0 +1,98 @@
+"""Poses, tattoos and shaders that came as a pack are one card in the list of main items, with a page of their own."""
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+CODE = r'''
+import os, sys, time
+from PySide6.QtWidgets import QApplication
+from assetloom import config
+from assetloom.scanner import scan_root
+root = sys.argv[1]
+config.ensure_dirs()
+app = QApplication([])
+from assetloom.ui import itempage, main_window as M, viewstate
+M.MainWindow.first_run = lambda s: None
+w = M.MainWindow()
+w.index.replace_library_assets(w.index.add_library(root), scan_root(root))
+w.show()
+def sort(by):
+    w.sort_combo.setCurrentIndex(w.sort_combo.findData(by))
+def names():
+    return [r.name for r in w.model.rows]
+def wait(ready):
+    end = time.time() + 20
+    while not ready() and time.time() < end:
+        app.processEvents(); time.sleep(.01)
+    assert ready(), names()
+def at(name):
+    return w.model.index(names().index(name))
+
+sort("name"); w.refresh()
+wait(lambda: names() == ["Chair", "Nice Walks", "Solo", "Zebra"])
+card = next(r for r in w.model.rows if r.name == "Nice Walks")
+assert card.type == "product" and card.meta["count"] == 5
+for by in ("newest", "added", "size", "type", "random"):
+    sort(by); assert sorted(names()) == ["Chair", "Nice Walks", "Solo", "Zebra"], (by, names())
+sort("name")
+# a search and a category show every single pose
+w.search.setText("walk"); w.refresh(); assert len(names()) == 5 and "Nice Walks" not in names(), names()
+w.search.clear(); w.refresh()
+w.cat_combo.setCurrentIndex(w.cat_combo.findData("Pose")); assert len(names()) == 5, names()
+w.cat_combo.setCurrentIndex(0); assert len(names()) == 4
+# its page
+w._default_action(at("Nice Walks"))
+page = itempage.shown(w)
+assert page is not None and itempage.base(w) is None and len(names()) == 5
+assert [b.text() for b in w.item_chips] == ["All (5)", "Shaders (1)", "Poses (4)"], [b.text() for b in w.item_chips]
+assert not any(b.isVisibleTo(w.item_bar) for b in w.item_tools)
+assert [w.item_folders.itemText(i) for i in range(w.item_folders.count())] == ["Folder: Any", "Faces", "Men", "Women"]
+w.item_chips[1].click(); assert names() == ["Walk Smile"], names()
+w.reset_filters(); w.item_folders.setCurrentIndex(2); assert names() == ["Men Walk M1", "Men Walk M2"], names()
+w.reset_filters()
+sent = []
+w.send_rows = lambda rows, host: sent.append(rows[0].name)
+w._default_action(at("Men Walk M1")); assert sent == ["Men Walk M1"]
+w.item_back.click(); assert len(names()) == 4 and w.item_bar.isHidden()
+# a folder with nothing but this pack shows the poses, and one that has more shows its card
+base = os.path.dirname(w.index.search("M1")[0].dir)
+w.filter = dict(w._blank_filter(), dir_prefix=os.path.join(base, "Men")); w.refresh()
+assert names() == ["Men Walk M1", "Men Walk M2"], names()
+w.filter = dict(w._blank_filter(), dir_prefix=os.path.dirname(base)); w.refresh()
+assert names() == ["Nice Walks", "Solo"], names()
+w.filter = w._blank_filter(); w.refresh()
+# marks of single poses show on the card, removed ones are not counted
+one = w.index.search("M1")[0]
+w.index.set_favorite(one.id, True)
+w._mark_ids([w.index.search("M2")[0].id], "hidden", True); w.refresh()
+card = next(r for r in w.model.rows if r.name == "Nice Walks")
+assert card.favorite and card.meta["count"] == 4, (card.favorite, card.meta["count"])
+w._default_action(at("Nice Walks")); assert len(names()) == 4, names()
+w.item_back.click()
+w.group_combo.setCurrentIndex(w.group_combo.findData("all")); assert len(names()) == 7, names()
+print("fine", flush=True)
+os._exit(0)
+'''
+
+
+def test_a_pack_is_one_card(tmp_path):
+    lib = tmp_path / "lib"
+    (lib / "data").mkdir(parents=True)
+
+    def put(path, kind, **scene):
+        f = lib / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"asset_info": {"type": kind}, "scene": scene}))
+    poses = "People/Genesis 9/Poses/V/Nice Walks/"
+    for name in ("Women/Walk W1", "Women/Walk W2", "Men/Walk M1", "Men/Walk M2"):
+        put(poses + name + ".duf", "preset_pose")
+    put(poses + "Faces/Walk Smile.duf", "preset_shader")
+    put("People/Genesis 9/Poses/V/Solo/Solo.duf", "preset_pose")
+    for name in ("Chair", "Zebra"):
+        put("Props/V/%s/%s.duf" % (name, name), "scene_subset")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
+    r = subprocess.run([sys.executable, "-c", CODE, str(lib)], env=env, capture_output=True, text=True, timeout=120)
+    assert "fine" in r.stdout, r.stdout + r.stderr

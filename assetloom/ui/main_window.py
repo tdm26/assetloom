@@ -258,6 +258,7 @@ class ScanWorker(QThread):
                 idx.hide_copies = self.hide_copies
                 idx.warm_counts(rest=False)     # only works out what is not up to date
                 parts.part_ids(idx)
+                itempage.packs(idx)
                 if self.products:               # they are on screen: ready before the window asks for them
                     warm_products(idx)
         except Exception as exc:
@@ -357,6 +358,7 @@ class AnalyzeWorker(QThread):
                 if self.new_addons:     # they leave the main list
                     parts.forget(idx)
                     parts.part_ids(idx)
+                    itempage.packs(idx)
         except Exception as exc:
             applog.log("add-ons: %r" % exc)
         idx.conn.close()
@@ -1146,7 +1148,7 @@ class AssetModel(QAbstractListModel):
         if self.library is not None and not raw and not daz:
             try:
                 win = self.parent()
-                page = itempage.shown(win) if isinstance(win, MainWindow) else None
+                page = itempage.base(win) if isinstance(win, MainWindow) else None
                 made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
@@ -2406,7 +2408,7 @@ class MainWindow(QMainWindow):
         self.group_combo.addItem("Show: Everything", "all")
         self.group_combo.addItem("Show: Products", "products")
         self.group_combo.setToolTip("Main items leaves out colors, materials, shapes and poses that belong to an item:\n"
-                                    "double-click the item to see them on its own page.\nProducts shows one card per DAZ product (or folder for "
+                                    "double-click the item to see them on its own page. A pack of poses, tattoos or shaders is one item.\nProducts shows one card per DAZ product (or folder for "
                                     "content without product info); double-click to open it")
         self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "main"))))
         self.group_combo.currentIndexChanged.connect(self.refresh)
@@ -4784,7 +4786,7 @@ class MainWindow(QMainWindow):
         pr = ix.data(Qt.UserRole) if ix.isValid() else None
         if pr is not None and pr.type == "product":
             menu = QMenu(self)
-            menu.addAction("Open product (%d items)" % pr.meta["count"], lambda: self.open_product(pr))
+            menu.addAction("Open %s (%d items)" % ("pack" if pr.meta.get("pack") else "product", pr.meta["count"]), lambda: self.open_product(pr))
             menu.addAction("Show in Explorer", lambda: bridge.reveal(pr.dir))
             rm = menu.addMenu("Rate all items")
             for n in range(6):
@@ -4968,6 +4970,9 @@ class MainWindow(QMainWindow):
 
     def open_product(self, r):
         """Products view: show the items of one product."""
+        if r.meta.get("pack"):
+            itempage.open_pack(self, r)
+            return
         self.group_combo.setCurrentIndex(0)
         if r.meta.get("product") and not r.meta.get("folder"):
             self.search.setText('product:"%s"' % r.meta["product"].replace('"', ""))
@@ -5401,7 +5406,7 @@ class MainWindow(QMainWindow):
     def send_selected(self, host: str):
         sel = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
         if any(r is not None and r.type == "product" for r in sel):
-            QMessageBox.information(self, APP_NAME, "That's a whole product. Double-click it to see "
+            QMessageBox.information(self, APP_NAME, "That's a whole pack or product. Double-click it to see "
                                     "its items, then send the ones you want.")
             return
         self.send_rows(self.selected_rows(), host)
@@ -5449,7 +5454,7 @@ class MainWindow(QMainWindow):
         if host == "blender" and any(bases.is_variation(r) for r in ok):
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                made_for = bases.for_blender(self.index, ok, itempage.shown(self))
+                made_for = bases.for_blender(self.index, ok, itempage.base(self))
             finally:
                 QApplication.restoreOverrideCursor()
         first, rest = bridge.send_order(ok, host)
@@ -6487,15 +6492,15 @@ class MainWindow(QMainWindow):
         for wdg in (self.b_blender, self.b_daz, self.d_fav, self.d_tags, self.d_rating):
             wdg.setEnabled(False)
         self.d_name.setText(r.name)
-        self.d_sub.setText("DAZ product \u00b7 %d items%s" % (
-            m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
+        self.d_sub.setText("%s \u00b7 %d items%s" % (
+            "Pack" if m.get("pack") else "DAZ product", m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
         self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, _breakable(r.dir)))
         self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
         self.d_size.setText(human_size(r.size))
         self.d_formats.setText("DUF")
         self.d_tile.setText("-")
         self.d_src.setText(" \u00b7 ".join(x for x in (m.get("store"), ("SKU " + m["sku"]) if m.get("sku") else "") if x) or "Local")
-        self.d_product.setText('<a style="color:#d9822b" href="open">Open this product</a>')
+        self.d_product.setText('<a style="color:#d9822b" href="open">Open this %s</a>' % ("pack" if m.get("pack") else "product"))
         self.d_figure.setText(m.get("figure") or "-")
         for w in (self.d_product, self.d_figure):
             w.setVisible(True)

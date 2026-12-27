@@ -19,6 +19,7 @@ _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
 _KEY = "parts7"             # another number when the rules below change
 _LEADS = "leads1"
+PACKS = "packs1"            # the cards of loose() (ui/itempage.py makes them)
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
@@ -104,13 +105,13 @@ def part_ids(index) -> set[str]:
     return index._cached(_KEY, both)
 
 
-def before(index):
+def before(index, what: str = "parts"):
     """What was worked out last, by an older version or before something changed; None when there is nothing. Good
     enough to show until part_ids is ready: the list would hold everything for the first half minute after an update."""
     import pickle
     try:
         r = index.conn.execute("SELECT value FROM count_cache WHERE key LIKE ? ORDER BY key DESC LIMIT 1",
-                               ("parts%%|%d" % bool(index.hide_copies),)).fetchone()
+                               ("%s%%|%d" % (what, bool(index.hide_copies)),)).fetchone()
         return pickle.loads(r[0]) if r else None
     except Exception:           # nothing readable: the list waits, as without it
         return None
@@ -125,10 +126,32 @@ def forget(index, saved: bool = True) -> None:
     """Something the parts depend on was found without a scan. ``saved`` False: another connection saved the new ones."""
     index._count_mem.pop(_KEY, None)
     index._count_mem.pop(_LEADS, None)
+    index._count_mem.pop(PACKS, None)
     if not saved:
         return
     with index.conn:
-        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ? OR key LIKE ?", (_KEY + "|%", _LEADS + "|%"))
+        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ? OR key LIKE ? OR key LIKE ?",
+                           (_KEY + "|%", _LEADS + "|%", PACKS + "|%"))
+
+
+def loose(index) -> list[str]:
+    """Ids of the poses, materials, shapes and the like that belong to no item: they came as a pack."""
+    kinds = STYLES + POSES + HELPERS
+    off = part_ids(index) | leads(index) | {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
+    return [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'daz' AND subtype IN (%s)"
+                                             % ",".join("?" * len(kinds)), kinds) if r[0] not in off]
+
+
+def rest_of_pack(index, card) -> list[str]:
+    """What the product of a pack has besides: the chair that its poses are for."""
+    product = card.meta.get("product")
+    if not product:
+        return []
+    have = set(card.meta["item_ids"])
+    return [r[0] for r in index.conn.execute(
+        "SELECT a.id FROM assets a WHERE json_extract(a.meta, '$.product') = ? AND +a.library_id = ? AND +a.type = 'daz' "
+        "AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+        "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 5000", (product, card.library_id)) if r[0] not in have]
 
 
 def _work_out(index) -> tuple[set[str], set[str]]:
