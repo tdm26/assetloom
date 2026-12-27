@@ -6,10 +6,11 @@ import html
 from collections import Counter
 
 from PySide6.QtCore import QSize, Qt, QThreadPool
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
+from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, config, lighter, texmem, upgrade
+from .. import APP_NAME, applog, config, lighter, suggest, texmem, upgrade
+from ..db import Index
 from . import itempage
 from .workflow import plural
 
@@ -33,9 +34,10 @@ def models(rows) -> list[str]:
     """The Genesis models of the people in the outfit, or without a person the one that most things were made for."""
     def model(r):
         return (r.meta or {}).get("figure") or ""
-    people = {model(r) for r in rows if r.subtype in ("Character", "Figure") and model(r).startswith("Genesis")}
-    return sorted(people) or [m for m, _n in Counter(
-        model(r) for r in rows if r.subtype in WORN and model(r).startswith("Genesis")).most_common(1)]
+    rows = [r for r in rows if model(r).startswith("Genesis")]
+    people = {model(r) for r in rows if r.subtype in ("Character", "Figure")}
+    return sorted(people) or [m for m, _n in Counter(       # a character can be only a preset: "Buffy Apply"
+        model(r) for r in [r for r in rows if r.subtype in WORN] or rows).most_common(1)]
 
 
 def for_another_model(rows) -> tuple[str, list]:
@@ -87,20 +89,29 @@ class OutfitBar(QWidget):
         self.win = win
         self.ids: list[str] = []
         self.asking = None
+        self.suggested: list[str] = []           # what "Surprise me" put in: the next press replaces it
+        self.pool = None                         # (for what, a suggest.Pool)
         self.need = self.has = 0                 # bytes of graphics memory: of all pieces, and of the card
         self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(3)
-        top = QHBoxLayout()
+        from .main_window import FlowLayout
+        holder = QWidget()
+        top = FlowLayout(holder, spacing=6)         # wraps onto a second line in a narrow window
         self.info = QLabel()
         self.info.setTextFormat(Qt.PlainText)
-        self.info.setMinimumWidth(40)
-        top.addWidget(self.info, 1)
+        self.info.setMinimumHeight(self.info.fontMetrics().height() + 8)
+        top.addWidget(self.info)
         self.b_more = QPushButton("Find more")
         self.b_more.setMenu(QMenu(self))
         self.b_more.menu().aboutToShow.connect(self._fill_more)
         top.addWidget(self.b_more)
+        self.b_idea = QPushButton("Surprise me")
+        self.b_idea.setToolTip("Hair, clothing and shoes from your library that fit the person. Press again for others.\n"
+                               "What you put in yourself stays. Ctrl+Z brings the one before back")
+        self.b_idea.clicked.connect(self.surprise)
+        top.addWidget(self.b_idea)
         self.b_daz = QPushButton("Send to DAZ")
         self.b_daz.setToolTip("Everything in the outfit, in the right order: the person first, then hair and clothing, each with its colors")
         self.b_daz.clicked.connect(lambda: self.send("daz"))
@@ -114,7 +125,7 @@ class OutfitBar(QWidget):
         self.b_clear.clicked.connect(lambda: self.put([]))
         for b in (self.b_daz, self.b_blender, self.b_save, self.b_clear):
             top.addWidget(b)
-        lay.addLayout(top)
+        lay.addWidget(holder)
         self.note = QLabel(wordWrap=True)
         self.note.setTextFormat(Qt.RichText)
         self.note.linkActivated.connect(self._note_link)
@@ -190,6 +201,7 @@ class OutfitBar(QWidget):
         """What to know before it is sent: missing files, and things made for another Genesis model."""
         rows, lines = self.rows(), []
         self.b_more.setVisible(bool(models(rows)))
+        self.b_idea.setVisible(bool(models(rows)))
         link = " <a style='color:#d9822b' href='%s'>%s</a>"
 
         def names(some):
@@ -213,6 +225,82 @@ class OutfitBar(QWidget):
                 lines[-1] += link % ("upgrade", "Make a version for it instead")
         self.note.setText("<br>".join(lines))
         self.note.setVisible(bool(lines))
+
+    def surprise(self) -> None:
+        """Hair, clothing and shoes that fit the person. Reading what there is takes a moment, so not in the window."""
+        people = models(self.rows())
+        if not people or not self.b_idea.isEnabled():
+            return
+        who = {suggest.sex(r.primary_path) for r in self.rows() if r.subtype in ("Character", "Figure")} - {""}
+        who = _sex(people[0]) or (who.pop() if len(who) == 1 else "")
+        adult = "hide" if self.win.adult_combo.currentData() == "hide" else None
+        lost = set(self.win.model.missing_ids)
+        what = people[0], who, adult, len(lost), self.win.index._stamp()
+        if self.pool and self.pool[0] == what:
+            self._idea()
+            return
+        from .tools import _Task
+
+        def work(_task):
+            index = Index(config.DB_PATH)
+            try:
+                some = [index.search('fits:"%s" cat:%s' % (people[0], kind), adult=adult) for kind in ("wardrobe", "hair")]
+                return suggest.Pool(*([r for r in rows if possible(r) and r.id not in lost] for rows in some), who)
+            finally:
+                index.conn.close()
+
+        def done(res):
+            self.b_idea.setEnabled(True)
+            if isinstance(res, Exception):
+                applog.log("surprise me: %r" % res)
+                self.win.statusBar().showMessage("Could not look through your library: %s" % res, 6000)
+                return
+            self.pool = what, res
+            if people == models(self.rows()):       # not emptied or changed to someone else meanwhile
+                self._idea()
+        self.b_idea.setEnabled(False)
+        task = self._idea_task = _Task(work)
+        task.sig.done.connect(done)
+        QThreadPool.globalInstance().start(task)
+
+    def _idea(self) -> None:
+        rows, before = self.rows(), (list(self.ids), list(self.suggested))
+        places = {suggest.place(r) for r in rows if r.id in self.suggested}
+        keep = [r for r in rows if r.id not in self.suggested and not (      # a color of what goes out goes with it
+            r.subtype not in WORN + ("Character", "Figure") and any(suggest.place(r).startswith(p + "/") or suggest.place(r) == p for p in places))]
+        worn = [r for r in keep if r.subtype in WORN]
+        need = {"hair", "clothing", "shoes"}
+        if any(r.subtype == "Hair" for r in worn):
+            need.discard("hair")
+        if any(suggest.is_shoe(r) for r in worn):
+            need.discard("shoes")
+        if any(r.subtype in ("Wardrobe", "dForce") and suggest.is_clothing(r) for r in worn):
+            need.discard("clothing")
+        said = self.win.statusBar().showMessage
+        if not need:
+            said("The outfit has hair, clothing and shoes already. Take one out to get an idea for it", 7000)
+            return
+        size, card = self.win.index.memory_of, texmem.card()[1] if texmem.card.cache_info().currsize else 0
+        room = card * FULL - sum(size(r.id) for r in keep)
+        there, new = {r.id for r in keep}, []
+        for _ in range(12):                         # one that the graphics card can hold, when there is one
+            some = [r for r in self.pool[1].pick(need) if r.id not in there]
+            if some and (not new or sum(size(r.id) for r in some) < sum(size(r.id) for r in new)):
+                new = some
+            if new and (not card or sum(size(r.id) for r in new) <= room):
+                break
+        if not new or len(keep) + len(new) > MOST:
+            said("There is nothing in your library that fits %s for this" % models(rows)[0] if not new
+                 else "An outfit holds up to %d items" % MOST, 6000)
+            return
+
+        def back():
+            self.put(before[0])
+            self.suggested = before[1]
+        self.win.remember_step("Surprise me", back)
+        self.put([r.id for r in keep + new])
+        self.suggested = [r.id for r in new]
+        said("%s. Press Surprise me again for another idea" % ", ".join(r.name for r in new[:4]), 9000)
 
     def _fill_more(self) -> None:
         menu, people = self.b_more.menu(), models(self.rows())

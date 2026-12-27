@@ -1,8 +1,12 @@
-# AssetLoom 0.12.22
+# AssetLoom 0.12.23
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.23
+
+- **Get outfit ideas from your own library.** Put a person in the outfit bar and press "Surprise me": it adds hair, clothing and shoes that fit, and that have no missing files. Press again for others. What you picked yourself stays, and Ctrl+Z brings back the idea before. The buttons of the outfit bar also wrap onto a second line in a narrow window, so its text is no longer cut off.
 
 ## New in 0.12.22
 
@@ -1529,6 +1533,8 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.23: **Get outfit ideas from your own library.** "Surprise me" in the outfit bar.
+- 0.12.22: **Pick a color for a piece of your outfit.** Double-click the piece in the outfit bar.
 - 0.12.19: **Find what fits the person in your outfit.** "Find more" in the outfit bar.
 - 0.12.14: **Put a whole outfit together and send it at once.** Press *+ Outfit* on each item, from as many searches as you like, then *Send to DAZ* in the bar under the list.
 - 0.12.12: **Colors for a lighter copy are lighter too.** Send a color as always; when the item in your scene is a lighter copy, the color comes with small pictures.
