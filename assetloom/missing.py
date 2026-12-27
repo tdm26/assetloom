@@ -723,6 +723,14 @@ def missing_ids(index) -> set:
     return {r[0] for r in index.conn.execute("SELECT asset_id FROM missing_files WHERE n > 0")} - off_ids(index)
 
 
+def away(index) -> list[str]:
+    """The library folders with DAZ items that can't be reached now. What another item needs may lie there."""
+    from .scanner import gone_away
+    return [p for i, p in index.conn.execute("SELECT id, path FROM libraries WHERE mirror_of IS NULL").fetchall()
+            if gone_away(p) and index.conn.execute(
+                "SELECT 1 FROM assets WHERE library_id = ? AND type = 'daz' LIMIT 1", (i,)).fetchone()]
+
+
 def with_arrived_files(index, resolver: Resolver, stopped=lambda: False) -> list[tuple[str, str]]:
     """[(asset id, path)] of the flagged items of which at least one missing file is there now. Only looks
     for the missing files, folder by folder; no item is read."""

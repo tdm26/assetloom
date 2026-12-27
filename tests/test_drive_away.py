@@ -117,3 +117,70 @@ def test_a_file_that_does_not_open_stays_what_it_was(setup, monkeypatch):
     ix = Index(":memory:")
     cache = DufCache(ix)
     assert cache(str(root / "gone.duf"), (1, 1)) == {} and cache.failed and not cache.new
+
+
+def test_no_blank_card_is_kept_for_a_drive_that_is_off(tmp_path):
+    from PIL import Image
+
+    from assetloom import thumbs
+    root, cards = tmp_path / "Library", str(tmp_path / "cards")
+    _make(root, 1)
+    f = root / "People/Genesis 9/Clothing/Maker/Dress 0/Dress 0.duf"
+    Image.new("RGB", (91, 91), (250, 10, 10)).save(str(f)[:-4] + ".png")
+    ix = Index(":memory:")
+    ix.replace_library_assets(ix.add_library(str(root)), scanner.scan_root(str(root)))
+    row = next(r for r in ix.search("") if r.primary_path == str(f))
+    os.rename(root, str(root) + " away")
+    with pytest.raises(FileNotFoundError):
+        thumbs.make_thumbnail(row, cards)
+    assert not os.path.exists(cards) or not os.listdir(cards)
+    os.rename(str(root) + " away", root)
+    assert Image.open(thumbs.make_thumbnail(row, cards)).getpixel((128, 128))[0] > 200
+    os.remove(str(f)[:-4] + ".png")                     # an item without a picture still gets its stand-in
+    row.preview = ""
+    os.remove(thumbs.thumb_path(cards, row.id, 256))
+    assert os.path.isfile(thumbs.make_thumbnail(row, cards))
+
+
+def test_what_lies_on_a_drive_that_is_off_is_not_missing(setup, tmp_path):
+    from assetloom import config, missing
+    from assetloom.ui.main_window import MissingWorker
+    root = tmp_path / "Shared"
+    _make(root, 1)
+    (root / "data/Maker").mkdir()
+    (root / "data/Maker/Box.dsf").write_text("{}")
+    item = setup[0] / "Box.duf"
+    use = lambda *files: item.write_text(json.dumps({"asset_info": {"type": "prop"}, "scene": {"nodes": [
+        {"id": "b%d" % i, "url": "/data/Maker/%s#b" % f} for i, f in enumerate(files)]}}))
+    ix = Index(config.DB_PATH)
+    ix.replace_library_assets(ix.add_library(str(root), kind="daz"), scanner.scan_root(str(root)))
+
+    def check():
+        got = []
+        w = MissingWorker([("a", str(item))], [r for r in (str(setup[0]), str(root)) if os.path.isdir(r)])
+        w.batch.connect(lambda b: got.extend(b))
+        w.run()
+        return [x[1]["missing"] for x in got], w.away
+    use("Box.dsf")
+    assert check() == ([[]], []) and missing.away(ix) == []
+    os.rename(root, str(root) + " away")
+    assert check() == ([], [str(root)])
+    os.rename(str(root) + " away", root)
+    use("Box.dsf", "None.dsf")
+    assert check() == ([["data/Maker/None.dsf"]], [])
+    ix.conn.close()
+
+
+def test_the_scan_of_the_mcp_server_keeps_them_too(setup, monkeypatch):
+    from assetloom import config, services
+    root, _scan, state = setup
+    before, real = state(), services.scan_root
+    ix = Index(config.DB_PATH)
+
+    def pulled(*a, **k):
+        os.rename(root, str(root) + " away")
+        return real(*a, **k)
+    monkeypatch.setattr(services, "scan_root", pulled)
+    services.rescan_library(ix, ix.libraries()[0]["id"])
+    assert state() == before
+    ix.conn.close()
