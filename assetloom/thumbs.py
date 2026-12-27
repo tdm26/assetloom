@@ -151,22 +151,22 @@ def renew_exr(index, thumb_dir: str) -> int:
 
 
 def renew_pictures(index, thumb_dir: str) -> int:
-    """Once: forget the cards of pictures and clips, some of which could not be read by older versions."""
-    mark = os.path.join(thumb_dir, "pictures-read-1")
-    if os.path.exists(mark):
-        return 0
-    ids = [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'video' OR type IN ('image', 'material') "
-                                            "AND exts NOT LIKE '%.exr%' AND exts NOT LIKE '%.hdr%'")]
+    """Once each: forget the cards that older versions could not read, or drew worse."""
     n = 0
-    for i in ids:
-        for size in (256, 320, 640):
-            try:
-                os.remove(thumb_path(thumb_dir, i, size))
-                n += size == 256
-            except OSError:
-                pass
-    os.makedirs(thumb_dir, exist_ok=True)
-    open(mark, "w").close()
+    for name, which in (("pictures-read-1", "type = 'video' OR type IN ('image', 'material') AND exts NOT LIKE '%.exr%' AND exts NOT LIKE '%.hdr%'"),
+                        ("models-drawn-1", "type = 'model'")):
+        mark = os.path.join(thumb_dir, name)
+        if os.path.exists(mark):
+            continue
+        for (i,) in index.conn.execute("SELECT id FROM assets WHERE " + which).fetchall():
+            for size in (256, 320, 640):
+                try:
+                    os.remove(thumb_path(thumb_dir, i, size))
+                    n += size == 256
+                except OSError:
+                    pass
+        os.makedirs(thumb_dir, exist_ok=True)
+        open(mark, "w").close()
     return n
 
 
@@ -358,8 +358,8 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
         img = placeholder(row.type, label, size)
     img = img.convert("RGBA") if img.mode != "RGBA" else img
     canvas = Image.new("RGB", (size, size), (40, 40, 40))
-    if row.type in ("daz", "poser", "product") and max(img.size) < size:
-        # DAZ icons are 91x91 (tooltips 256): fill the tile instead of a postage stamp
+    if row.type in ("daz", "poser", "product", "model") and max(img.size) < size:
+        # DAZ icons are 91x91 (tooltips 256), the picture in a .blend file 128x128: fill the tile instead of a postage stamp
         k = size / max(img.size)
         img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
     img.thumbnail((size, size), Image.LANCZOS)
