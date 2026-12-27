@@ -25,6 +25,11 @@ RUNTIME_SUPPORT = {"textures", "support", "geometries", "weblinks", "templates"}
 TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", "sourceimages"}
 
 
+def item_id(primary: str) -> str:
+    """The id of the item with this main file."""
+    return hashlib.sha1(os.path.normcase(primary).encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class Asset:
     type: str                      # material | model | hdri | image | daz | poser
@@ -45,7 +50,7 @@ class Asset:
 
     @property
     def id(self) -> str:
-        return hashlib.sha1(os.path.normcase(self.primary).encode("utf-8")).hexdigest()[:16]
+        return item_id(self.primary)
 
     def _stat(self, f: str) -> tuple[int, float]:
         st = self.stats.get(f)

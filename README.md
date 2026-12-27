@@ -1,8 +1,15 @@
-# AssetLoom 0.11.81
+# AssetLoom 0.11.82
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.82
+
+- **Rename, move and delete without waiting.** The list shows the change at once. Before, the window stood still until the whole library was read again.
+- **A renamed or moved item keeps your marks**: favorite, rating, tags, notes and collections go along with it, also when you rename or move its folder.
+- **Nothing is deleted for good.** Windows skips the Recycle Bin on network drives and for very big files. AssetLoom now stops there and tells you.
+- **A question before you rename, move or delete a folder that DAZ Studio looks for by name**, such as "data", "Runtime" or "People".
 
 ## New in 0.11.81
 
