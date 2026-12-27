@@ -159,6 +159,24 @@ assert "With 1K" in d.v_then.text()
 d.sizes[2048].click()
 d.b_make.click()
 until(lambda: w.current is not None and w.current.name == "Coat Lighter 2K", lambda: (w.current and w.current.name, [r.name for r in w.index.search()], w.statusBar().currentMessage()))
+# from the copy to the original, and from there the copy is sent
+copy = w.current.id
+until(lambda: "Show the original" in w.d_lighter.text(), "original")
+first = w.d_lighter.text().split("show:")[1].split("'")[0]
+w.d_lighter.linkActivated.emit("show:" + first)
+until(lambda: w.current.id == first and "send:" + copy in w.d_lighter.text(), lambda: w.d_lighter.text())
+assert "Send its 2K copy" in w.d_lighter.text() and "Make another lighter copy" in w.d_lighter.text(), w.d_lighter.text()
+sent = []
+w.send_rows = lambda rows, host: sent.append((rows[0].id, host))
+w.d_lighter.linkActivated.emit("send:" + copy)
+assert sent == [(copy, "daz")]
+# the list by graphics memory says which items have one
+from assetloom import gpumem
+gpumem.keep(w.index, w.index.get(first), 89 << 20)
+w.show_heaviest()
+until(lambda: w.model.lighter and w.model.rowCount(), "list")
+said = [w.model.data(w.model.index(i, 0), M.SUBTITLE_ROLE) for i in range(w.model.rowCount())]
+assert any("89 MB (has a 2K copy)" in t for t in said) and sum("copy)" in t for t in said) == 1, said
 s = SceneDialog(w, [duf])
 until(lambda: s.uses, "scene")
 assert s.b_lighter.isEnabled()

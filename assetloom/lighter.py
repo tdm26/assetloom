@@ -16,6 +16,7 @@ from urllib.parse import quote, unquote
 from PIL import Image, ImageChops, ImageFilter
 
 from . import classify, dazfile, texmem
+from .scanner import item_id
 
 FOLDER = "Runtime/Textures/AssetLoom/Lighter"
 SIZES = {4096: "4K", 2048: "2K", 1024: "1K"}
@@ -196,6 +197,42 @@ def _smaller(src: str, dst: str, size: int) -> None:
     finally:
         if os.path.exists(part):
             os.remove(part)
+
+
+def copies_of(index, path: str) -> list[tuple[str, str, int]]:
+    """The lighter copies of an item that are in the library, smallest pictures last: (id, "2K", its graphics memory or 0)."""
+    stem = os.path.splitext(path)[0]
+    if MARK.search(stem):
+        return []
+    files = {os.path.normpath("%s lighter %s.duf" % (stem, s)): s for s in SIZES.values()}
+    rows = index.conn.execute(
+        "SELECT a.primary_path, a.id, COALESCE(m.bytes, 0) FROM assets a LEFT JOIN asset_memory m ON m.asset_id = a.id "
+        "WHERE a.id IN (?,?,?)", tuple(map(item_id, files))).fetchall()
+    found = {files[p]: (i, files[p], n) for p, i, n in rows}
+    return [found[s] for s in SIZES.values() if s in found]
+
+
+def original_of(index, path: str) -> str:
+    """The id of the item that a lighter copy was made from, or ""."""
+    stem, new = os.path.splitext(path)[0], ""
+    if MARK.search(stem):
+        new = os.path.normpath(MARK.sub("", stem) + ".duf")
+    r = new and index.conn.execute("SELECT id FROM assets WHERE id = ?", (item_id(new),)).fetchone()
+    return r[0] if r else ""
+
+
+def with_copies(index) -> dict[str, str]:
+    """Every item that has lighter copies: its file -> "2K" or "4K, 2K"."""
+    out: dict[str, list[str]] = {}
+    for (p,) in index.conn.execute("SELECT primary_path FROM assets WHERE type = 'daz' AND primary_path LIKE '% lighter _K%.duf'"):
+        stem = os.path.splitext(p)[0]
+        m = MARK.search(stem)
+        if m:
+            size = m.group().split()[1].upper()
+            have = out.setdefault(stem[:m.start()] + ".duf", [])
+            if size not in have:
+                have.append(size)
+    return {p: ", ".join(s for s in SIZES.values() if s in have) for p, have in out.items()}
 
 
 def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stopped=lambda: False) -> str:

@@ -41,6 +41,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
+from ..lighter import copies_of, original_of, with_copies
 from . import cutoff, formulacheck, itempage, lighter, lockout, look, room, searches, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
@@ -1035,6 +1036,7 @@ class AssetModel(QAbstractListModel):
         self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
         self.missing_ids: set[str] = set()  # DAZ items that need files which are not installed
         self.memory: dict[str, int] = {}    # what they need in a render, while the list is sorted by it
+        self.lighter: dict[str, str] = {}   # and which of them have lighter copies
         self.blurred: dict[str, QIcon] = {}
         self._prod_blur: dict[str, bool] = {}
         self._prio = 0
@@ -1137,7 +1139,8 @@ class AssetModel(QAbstractListModel):
             return r
         if role == SUBTITLE_ROLE:
             size = self.memory.get(r.id)
-            return ("%s \u00b7 " % texmem.size_text(size) if size else "") + card_subtitle(r)
+            has = self.lighter.get(r.primary_path) if size else ""
+            return ("%s%s \u00b7 " % (texmem.size_text(size), " (has a %s copy)" % has if has else "") if size else "") + card_subtitle(r)
         return None
 
     ICON_CACHE = 1500        # about 400 MB; a picture that is needed again is read from the thumbnail folder
@@ -4253,9 +4256,9 @@ class MainWindow(QMainWindow):
         self.d_upgrade.setToolTip("Makes a new item that fits an older or a newer Genesis model")
         self.d_upgrade.linkActivated.connect(lambda _href: self.open_upgrade())
         lay.addWidget(self.d_upgrade)
-        self.d_lighter = QLabel("<a style='color:#d9822b' href='lighter'>Make a lighter copy</a>")
-        self.d_lighter.setToolTip("Makes a copy with smaller pictures, which takes less graphics memory in a render")
-        self.d_lighter.linkActivated.connect(lambda _href: self.make_lighter())
+        self.d_lighter = QLabel(wordWrap=True)
+        self.d_lighter.setToolTip("A copy with smaller pictures, which takes less graphics memory in a render")
+        self.d_lighter.linkActivated.connect(self._lighter_link)
         lay.addWidget(self.d_lighter)
         self._show_memory("")
         self.d_related = InnerList()
@@ -4844,6 +4847,7 @@ class MainWindow(QMainWindow):
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
         self.model.memory = gpumem.sizes(self.index) if asked["sort"] == "memory" else {}
+        self.model.lighter = with_copies(self.index) if asked["sort"] == "memory" else {}
         step("marks")
         self.model.set_rows(rows)
         self._win_timer.start()
@@ -5019,6 +5023,10 @@ class MainWindow(QMainWindow):
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
+        if len(rows) == 1 and lighter.possible(r):
+            for i, size, n in copies_of(self.index, r.primary_path):
+                menu.addAction("Send its lighter copy to DAZ Studio (%s)" % ", ".join([size] + [texmem.size_text(n)] * bool(n)),
+                               lambda i=i: self._lighter_link("send:" + i))
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
         change = []
         if len(rows) == 1 and can_design(r):
@@ -5419,6 +5427,34 @@ class MainWindow(QMainWindow):
             dlg.setAttribute(Qt.WA_DeleteOnClose)
             dlg.open()
 
+    def _lighter_link(self, href: str):
+        """Makes a lighter copy, sends one that is there, or shows what one was made from."""
+        what, _, asset_id = href.partition(":")
+        if what == "show":
+            self.reveal_asset(asset_id)
+        elif what == "send":
+            r = self.index.get(asset_id)
+            if r is None or not os.path.isfile(r.primary_path):
+                self.statusBar().showMessage("The lighter copy is not there any more.", 8000)
+            else:
+                self.send_rows([r], "daz")
+        else:
+            self.make_lighter()
+
+    def _show_lighter(self, r, large: bool):
+        link = "<a style='color:#d9822b' href='%s'>%s</a>"
+        lines = []
+        if lighter.possible(r):
+            first = original_of(self.index, r.primary_path)
+            if first:
+                lines.append("This is a lighter copy. " + link % ("show:" + first, "Show the original"))
+            for i, size, n in copies_of(self.index, r.primary_path):
+                lines.append(link % ("send:" + i, "Send its %s copy to DAZ Studio" % size) + (" (%s)" % texmem.size_text(n) if n else ""))
+            if large and not first:
+                lines.append(link % ("make", "Make another lighter copy" if lines else "Make a lighter copy"))
+        self.d_lighter.setText("<br>".join(lines))
+        self.d_lighter.setVisible(bool(lines))
+
     def _show_memory(self, text: str):
         self.d_lighter.hide()
         self.d_memory.setText(text)
@@ -5448,7 +5484,7 @@ class MainWindow(QMainWindow):
                 self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res[0])))
             self._show_memory(texmem.text(res[1]))
             gpumem.keep(self.index, r, res[1]["bytes"])
-            self.d_lighter.setVisible(max(res[1]["largest"][:2]) > 1024 and lighter.possible(r))
+            self._show_lighter(r, max(res[1]["largest"][:2]) > 1024)
         if r.id not in self._face_tasks:
             self._face_tasks[r.id] = task = _Task(work)
             task.sig.done.connect(done)
