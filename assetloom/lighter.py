@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 
 from . import classify, dazfile, texmem
 
@@ -24,6 +24,7 @@ MODES = {"L", "LA", "RGB", "RGBA", "P", "1"}
 MARK = re.compile(r"(?i) lighter [124]k(?: \d+)?$")
 _ALREADY = re.compile(r"(?i)^runtime/textures/assetloom/lighter/[124]k/")
 SPARE = 1024 ** 3                            # bytes that stay free on a drive
+LOOKED_AT = 3                                # pictures that a close-up is chosen from
 BIGGEST = 200_000_000                        # bytes of a .duf
 
 
@@ -133,6 +134,48 @@ def name_for(path: str, size: int) -> str:
         n += 1
         out = "%s %d" % (stem, n)
     return out + ".duf"
+
+
+def _spot(im: Image.Image) -> tuple[int, int, int, float]:
+    """(left, top, side, how much there is to see) of the square with the finest details, a twelfth of the picture wide."""
+    side = max(im.size) // 12
+    gray = im.convert("L")
+    gray = gray.resize((max(1, im.width // 2), max(1, im.height // 2)), Image.BOX)
+    fine = ImageChops.difference(gray, gray.filter(ImageFilter.BoxBlur(2)))
+    step = max(1, side // 2)
+    rows = fine.resize((max(1, im.width // step), max(1, im.height // step)), Image.BOX)
+    best = max(range(rows.width * rows.height), key=rows.tobytes().__getitem__)
+    x, y = best % rows.width * step - side // 4, best // rows.width * step - side // 4
+    return (max(0, min(x, im.width - side)), max(0, min(y, im.height - side)), side, rows.tobytes()[best])
+
+
+def close_up(plan: Plan, show: int = 240) -> dict:
+    """{0: a piece of one of its pictures as it is, 2048: the same piece when it is made smaller, ...}, to see before
+    a copy is made what a size does. The piece is where the finest details are, such as lettering. {} when it has none."""
+    big = plan.larger(min(SIZES))
+    colors = [p for p in big if classify.detect_map(os.path.splitext(os.path.basename(p))[0])[0] in (None, "basecolor")]
+    best = None
+    for p in sorted(colors or big, key=lambda p: -max(_size(p)[:2]))[:LOOKED_AT]:
+        try:
+            with Image.open(p) as im:
+                im = im.convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+        if min(im.size) < max(im.size) // 12:
+            continue
+        at = _spot(im)
+        if best is None or at[3] > best[1][3]:
+            best = im, at
+    if best is None or best[1][3] < 4:           # plain leather or paint: nothing that a smaller size could lose
+        return {}
+    im, (x, y, side, _n) = best
+    out = {0: im.crop((x, y, x + side, y + side)).resize((show, show), Image.LANCZOS)}
+    for size in SIZES:
+        if max(im.size) > size:
+            f = size / max(im.size)
+            out[size] = im.resize(_fit(*im.size, size), Image.LANCZOS).resize(
+                (show, show), Image.BICUBIC, box=(x * f, y * f, (x + side) * f, (y + side) * f))
+    return out
 
 
 def _smaller(src: str, dst: str, size: int) -> None:

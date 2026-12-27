@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageStat
 
 from assetloom import bases, dazfile, lighter, missing
 from assetloom.db import Index
@@ -23,7 +23,9 @@ def lib(tmp_path):
     (root / CLO).mkdir(parents=True)
     (root / "data/V/Coat").mkdir(parents=True)
     (root / "data/V/Coat/coat.dsf").write_text("{}")
-    Image.new("RGB", (4096, 2048), (200, 10, 10)).save(root / TEX / "Red Color.jpg")
+    red = Image.new("RGB", (4096, 2048), (200, 10, 10))
+    red.paste(Image.effect_noise((300, 300), 90).convert("RGB"), (900, 900))
+    red.save(root / TEX / "Red Color.jpg")
     Image.new("L", (4096, 4096), 7).save(root / TEX / "Bump.png")
     Image.new("RGBA", (512, 512)).save(root / TEX / "Small.png")
     Image.new("RGB", (4096, 4096)).save(root / TEX / "Tattoo.jpg")
@@ -150,6 +152,11 @@ w.make_lighter()
 d = w.findChild(LighterDialog)
 until(lambda: d.b_make.isEnabled(), "looked")
 assert d.group.checkedId() == 2048 and "take 89 MB" in d.info.text(), d.info.text()
+until(lambda: not d.v_then.isHidden(), "close-up")
+assert "With 2K" in d.v_then.text() and "Close up now" in d.v_now.text() and 4096 not in d.near
+d.sizes[1024].click()
+assert "With 1K" in d.v_then.text()
+d.sizes[2048].click()
 d.b_make.click()
 until(lambda: w.current is not None and w.current.name == "Coat Lighter 2K", lambda: (w.current and w.current.name, [r.name for r in w.index.search()], w.statusBar().currentMessage()))
 s = SceneDialog(w, [duf])
@@ -165,6 +172,23 @@ def test_in_the_window(tmp_path):
     r = subprocess.run([sys.executable, "-c", CODE, str(root), str(duf)], cwd=ROOT, capture_output=True, text=True, timeout=90,
                        env={**os.environ, "ASSETLOOM_HOME": str(tmp_path / "home"), "QT_QPA_PLATFORM": "offscreen"})
     assert "fine" in r.stdout, r.stdout + r.stderr
+
+
+def test_the_close_up_shows_the_finest_details(tmp_path):
+    im = Image.new("RGB", (4096, 2048), (120, 120, 120))
+    im.paste(Image.effect_noise((200, 200), 90).convert("RGB"), (3000, 1500))
+    im.save(tmp_path / "Shirt Color.png")
+    Image.effect_noise((4096, 4096), 90).convert("RGB").save(tmp_path / "Shirt Normal.png")
+    plan = lighter.Plan("x", {}, pictures={n: str(tmp_path / n) for n in ("Shirt Color.png", "Shirt Normal.png")})
+    near = lighter.close_up(plan)
+    assert set(near) == {0, 2048, 1024} and {x.size for x in near.values()} == {(240, 240)}
+    spread = {k: ImageStat.Stat(x.convert("L")).stddev[0] for k, x in near.items()}
+    assert spread[0] > spread[2048] > spread[1024] > 1, spread          # the noise, and less of it when smaller
+    x, y, side, _n = lighter._spot(im)
+    assert x < 3100 < x + side and y < 1600 < y + side
+    assert lighter.close_up(lighter.Plan("x", {})) == {}
+    Image.new("RGB", (4096, 4096), (30, 20, 10)).save(tmp_path / "Leather Color.png")
+    assert lighter.close_up(lighter.Plan("x", {}, pictures={"a": str(tmp_path / "Leather Color.png")})) == {}
 
 
 def test_a_full_drive_is_seen_before_anything_is_written(tmp_path, monkeypatch):
