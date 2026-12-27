@@ -301,3 +301,23 @@ def test_marks_on_many_items_at_once(win):
     assert all(r.favorite for r in win.index.rows_of(ids)) and win.index.rows_of(["none"]) == []
     from assetloom import picfix
     assert picfix.fixed_ids(win.index) == set()
+
+
+def test_what_is_left_to_analyze_is_looked_up_in_the_background(win, monkeypatch):
+    import threading
+    from assetloom import addons, motion
+    win.wait(lambda: win.rescan_btn.isEnabled() and not (win.analyze_worker and win.analyze_worker.isRunning()))
+    where, began, left = [], [], [False]
+    monkeypatch.setattr(motion, "left", lambda ix: where.append(threading.current_thread() is threading.main_thread()) or left[0])
+    monkeypatch.setattr(addons, "left", lambda ix: False)
+    monkeypatch.setattr(win, "start_analyze", lambda: began.append(1))
+    win.index.conn.execute("INSERT OR IGNORE INTO asset_colors(asset_id, r, g, b) SELECT id, 0, 0, 0 FROM assets")
+    win.index.conn.commit()
+    for left[0] in (False, True):
+        win._analyzed_once = False
+        win.resume_analyze()
+        win.wait(lambda: not win._analysis_look.running and bool(began) == left[0])     # the answer comes as an event
+    assert where == [False, False] and began == [1]
+    win._analyzed_once = True                               # it runs already
+    win.resume_analyze()
+    assert where == [False, False]
