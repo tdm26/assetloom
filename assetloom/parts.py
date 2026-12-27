@@ -89,11 +89,7 @@ def _lead(shapes) -> str | None:
 
 def leads(index) -> set[str]:
     """Ids of the presets that stand for a character without a file of its own."""
-    def both():
-        out, lead = _work_out(index)
-        index._cached(_KEY, lambda: out)        # asked for right after this one
-        return lead
-    return index._cached(_LEADS, both)
+    return index._cached(_LEADS, lambda: _both(index, _KEY)[1])
 
 
 def is_main(row, index=None) -> bool:
@@ -105,11 +101,17 @@ def is_main(row, index=None) -> bool:
 
 def part_ids(index) -> set[str]:
     """Ids of everything that belongs to another item of the library. Kept until a scan changes something."""
-    def both():
-        out, lead = _work_out(index)
-        index._cached(_LEADS, lambda: lead)
-        return out
-    return index._cached(_KEY, both)
+    return index._cached(_KEY, lambda: _both(index, _LEADS)[0])
+
+
+def _both(index, other: str) -> tuple[set[str], set[str]]:
+    """The parts and the leads come from one look at the library. The one that was not asked for is kept too, unless
+    something changed meanwhile: it would count as up to date then, and the main list showed everything."""
+    before = index._stamp()
+    got = _work_out(index)
+    if index._stamp() == before:
+        index._cached(other, lambda: got[0 if other == _KEY else 1])
+    return got
 
 
 def before(index, what: str = "parts"):
