@@ -1,6 +1,7 @@
 """The Design tab of the main window: pick a piece of clothing, then the Design Studio (designer.py) for it."""
 from __future__ import annotations
 
+import json
 import os
 
 from types import SimpleNamespace
@@ -168,11 +169,14 @@ class StudioPage(QWidget):
     def _look(self, index, text: str, mine: bool, how: str) -> list:
         """The ids of everything in the list, the newest first."""
         said = index.listed(self.LIST)
+        never = bases.NOT_LOADERS + bases.VARIATIONS        # most of a library: left out here, only what the user made or put in counts
         rows = {r[0]: SimpleNamespace(id=r[0], type="daz", subtype=r[1] or "", name=r[2], dir=r[3], primary_path=r[4],
                                       meta={"category": r[5], "smart": r[6]})
                 for r in index.conn.execute(
                     "SELECT id, subtype, name, dir, primary_path, json_extract(meta, '$.category'), json_extract(meta, '$.smart') "
-                    "FROM assets WHERE type = 'daz' AND primary_path LIKE '%.duf'")}
+                    "FROM assets WHERE type = 'daz' AND primary_path LIKE '%%.duf' AND (COALESCE(subtype, '') NOT IN (%s) OR instr(dir, ?) "
+                    "OR id IN (SELECT value FROM json_each(?)))" % ",".join("?" * len(never)),
+                    (*never, self.FOLDER, json.dumps(list(said))))}
         any_kind = not any(r.subtype in CLOTHES for r in rows.values())
         first, rest = [], []
         for i in index.search(text, types=["daz"], sort="newest", lazy=True).ids:
