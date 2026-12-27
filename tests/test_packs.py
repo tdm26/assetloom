@@ -78,6 +78,37 @@ os._exit(0)
 '''
 
 
+LIGHTS = r'''
+import sys
+from assetloom import config, parts
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+from assetloom.ui import itempage
+config.ensure_dirs()
+ix = Index(config.DB_PATH)
+ix.replace_library_assets(ix.add_library(sys.argv[1]), scan_root(sys.argv[1]))
+got = {c.name: (c.meta["count"], [g[1] for g in parts.groups(ix, c.meta["item_ids"])]) for c in itempage.packs(ix)}
+assert got == {"Moods": (2, ["Lights"]), "Night Slayers / Shirt": (2, ["Poser materials"]), "Walks": (2, ["Poser poses and settings"])}, got
+print("fine")
+'''
+
+
+def test_lights_and_poser_presets_are_packs_too(tmp_path):
+    lib = tmp_path / "lib"
+    (lib / "data").mkdir(parents=True)
+    for path in ("Light Presets/V/Moods/Dawn.duf", "Light Presets/V/Moods/Dusk.duf"):
+        (lib / path).parent.mkdir(parents=True, exist_ok=True)
+        (lib / path).write_text(json.dumps({"asset_info": {"type": "preset_light"}, "scene": {}}))
+    for path in ("Materials/EI/Night Slayers/Shirt/Red.mc6", "Materials/EI/Night Slayers/Shirt/Blue.mc6", "Pose/Walks/W1.pz2",
+                 "Pose/Walks/W2.pz2", "Props/Chair/Chair.pp2"):
+        f = lib / "Runtime" / "Libraries" / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{\n version { number 6 }\n}\n// " + path)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
+    r = subprocess.run([sys.executable, "-c", LIGHTS, str(lib)], env=env, capture_output=True, text=True, timeout=120)
+    assert "fine" in r.stdout, r.stdout + r.stderr
+
+
 def test_a_pack_is_one_card(tmp_path):
     lib = tmp_path / "lib"
     (lib / "data").mkdir(parents=True)

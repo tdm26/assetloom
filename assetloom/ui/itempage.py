@@ -3,6 +3,7 @@ folders to filter by, and a way back to the list as it was. And the list that sh
 from __future__ import annotations
 
 import os
+import re
 from bisect import bisect_left
 from dataclasses import replace
 
@@ -47,12 +48,21 @@ class _Mixed(LazyRows):
             yield self.cards.get(aid, row)
 
 
+_POSER_DIR = re.compile(r"(?i)[\\/]libraries[\\/][^\\/]+[\\/](?:.*[\\/])?([^\\/]+)[\\/]([^\\/]+)$")
+
+
+def _pack_name(card) -> str:
+    """Poser folders are called "Mats" or "51 Shirt": the folder above says of what."""
+    m = None if card.meta.get("product") else _POSER_DIR.search(card.dir.rstrip("\\/"))
+    return "%s / %s" % m.groups() if m else card.name
+
+
 def packs(index) -> list:
-    """One card for each pack: a product (or a folder, without product info) of poses, shaders, tattoos... that
+    """One card for each pack: a product (or a folder, without product info) of poses, shaders, tattoos, lights... that
     has no item they belong to. Kept until a scan changes something."""
     from .main_window import group_products_fast
     return index._cached(parts.PACKS, lambda: [
-        replace(c, meta=dict(c.meta, pack=True)) for c in group_products_fast(index, parts.loose(index))
+        replace(c, name=_pack_name(c), meta=dict(c.meta, pack=True)) for c in group_products_fast(index, parts.loose(index))
         if c.type == "product" and c.meta["count"] > 1])
 
 
