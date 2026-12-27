@@ -33,20 +33,6 @@ jobs:
       - run: pip install -e .[dev] pytest pytest-timeout
       - run: pytest -q --timeout=180 tests
 
-  stress:
-    runs-on: windows-latest
-    timeout-minutes: 16
-    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]}}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.14"}
-      - run: pip install -e .[dev] pytest pytest-timeout
-      - shell: bash
-        timeout-minutes: 11
-        env: {STILL_HERE: "1"}
-        run: pytest -v -s --timeout=0 -o faulthandler_timeout=0 tests
-
   windows:
     needs: test
     runs-on: windows-latest

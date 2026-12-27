@@ -139,7 +139,8 @@ def arrange(win, rows, q, f, subtype):
     return (LazyRows(win.index, main), len(ids) - len(main)) if main else (rows, 0)
 
 
-def _work_out(win, tries: int = 3) -> None:
+def _work_out(win, tries: int = 6) -> None:
+    from PySide6.QtCore import QTimer
     from .tools import _Task
     # a scan has them ready when it ends; asking before that would only slow it down
     if getattr(getattr(win, "_parts_task", None), "running", False) or (win.scan_worker and win.scan_worker.isRunning()):
@@ -160,8 +161,10 @@ def _work_out(win, tries: int = 3) -> None:
             applog.log("main items: %r" % res)
         elif parts.known(win.index) is not None and win.index._known(parts.PACKS) is not None:
             viewstate.refresh_in_place(win)
-        elif tries:                 # the library changed meanwhile
-            _work_out(win, tries - 1)
+        elif tries:                 # the library changed meanwhile, or was busy: a little later each time
+            QTimer.singleShot((6 - tries) * 500, win, lambda: _work_out(win, tries - 1))
+        else:
+            applog.log("main items: not ready, the library keeps changing")
     win._parts_task = _Task(work)
     win._parts_task.sig.done.connect(done)
     QThreadPool.globalInstance().start(win._parts_task)
