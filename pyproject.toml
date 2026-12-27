@@ -19,3 +19,4 @@ packages = ["assetloom", "assetloom.ui"]
 assetloom-mcp = "assetloom.mcp_server:main"
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]
+faulthandler_timeout = 120       # a test that stands still: write what every thread is doing
