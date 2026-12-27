@@ -41,7 +41,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
-from . import cutoff, formulacheck, itempage, lockout, look, room, transfer, viewstate
+from . import cutoff, formulacheck, itempage, lighter, lockout, look, room, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -4182,7 +4182,6 @@ class MainWindow(QMainWindow):
             wid.setMinimumWidth(50)
             form.addRow(label, wid)
         self.d_form = form
-        self._show_memory("")
         self.d_tags = QLineEdit(placeholderText="tags, comma separated")
         self.d_tags.editingFinished.connect(self._save_tags)
         form.addRow("Tags", self.d_tags)
@@ -4224,6 +4223,11 @@ class MainWindow(QMainWindow):
         self.d_upgrade.setToolTip("Makes a new item that fits an older or a newer Genesis model")
         self.d_upgrade.linkActivated.connect(lambda _href: self.open_upgrade())
         lay.addWidget(self.d_upgrade)
+        self.d_lighter = QLabel("<a style='color:#d9822b' href='lighter'>Make a lighter copy</a>")
+        self.d_lighter.setToolTip("Makes a copy with smaller pictures, which takes less graphics memory in a render")
+        self.d_lighter.linkActivated.connect(lambda _href: self.make_lighter())
+        lay.addWidget(self.d_lighter)
+        self._show_memory("")
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4957,6 +4961,8 @@ class MainWindow(QMainWindow):
         if ups:
             change.append(("Upgrade for another Genesis model..." if len(ups) == 1 else
                            "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
+        if len(rows) == 1 and lighter.possible(r):
+            change.append(("Make a lighter copy...", lambda: self.make_lighter(r.primary_path)))
         into = menu.addMenu("Change this item") if len(change) > 1 else menu
         for text, do in change:
             into.addAction(text, do)
@@ -5332,7 +5338,16 @@ class MainWindow(QMainWindow):
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
 
+    def make_lighter(self, path: str = ""):
+        """A copy of an item or scene with smaller pictures."""
+        path = path or (self.current.primary_path if lighter.possible(self.current) else "")
+        if path:
+            dlg = lighter.LighterDialog(self, path)
+            dlg.setAttribute(Qt.WA_DeleteOnClose)
+            dlg.open()
+
     def _show_memory(self, text: str):
+        self.d_lighter.hide()
         self.d_memory.setText(text)
         for w in (self.d_memory, self.d_form.labelForField(self.d_memory)):
             w.setVisible(bool(text))
@@ -5359,6 +5374,7 @@ class MainWindow(QMainWindow):
             if res[0]:
                 self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res[0])))
             self._show_memory(texmem.text(res[1]))
+            self.d_lighter.setVisible(max(res[1]["largest"][:2]) > 1024 and lighter.possible(r))
         if r.id not in self._face_tasks:
             self._face_tasks[r.id] = task = _Task(work)
             task.sig.done.connect(done)

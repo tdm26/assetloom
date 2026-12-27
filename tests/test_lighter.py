@@ -1,0 +1,167 @@
+"""A copy of an item or scene with smaller pictures."""
+import gzip
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from PIL import Image
+
+from assetloom import bases, dazfile, lighter, missing
+from assetloom.db import Index
+from assetloom.scanner import scan_root
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEX = "Runtime/Textures/V/Coat"
+CLO = "People/Genesis 9/Clothing/V/Coat"
+
+
+def lib(tmp_path):
+    root = tmp_path / "lib"
+    (root / TEX).mkdir(parents=True)
+    (root / CLO).mkdir(parents=True)
+    (root / "data/V/Coat").mkdir(parents=True)
+    (root / "data/V/Coat/coat.dsf").write_text("{}")
+    Image.new("RGB", (4096, 2048), (200, 10, 10)).save(root / TEX / "Red Color.jpg")
+    Image.new("L", (4096, 4096), 7).save(root / TEX / "Bump.png")
+    Image.new("RGBA", (512, 512)).save(root / TEX / "Small.png")
+    Image.new("RGB", (4096, 4096)).save(root / TEX / "Tattoo.jpg")
+    u = "/" + TEX + "/"
+
+    def image(i, *names):
+        return {"id": i, "name": i, "map_gamma": 0, "map": [{"url": u + n, "label": n} for n in names]}
+    doc = {"file_version": "0.6.0.0", "asset_info": {"id": "/People/x.duf", "type": "wearable"},
+           "image_library": [image("a", "Red%20Color.jpg"), image("b", "Small.png"), image("c", "Small.png", "Tattoo.jpg")],
+           "material_library": [{"id": "m", "extra": [{"channels": [{"channel": {"id": "Bump", "image_file": u + "Bump.png"}}]}]}],
+           "scene": {"nodes": [{"id": "Coat", "name": "Coat", "url": "/data/V/Coat/coat.dsf#Coat", "x": 0.1234567890123}],
+                     "animations": [{"url": "#m:?diffuse/image_file", "keys": [[0, u + "Red%20Color.jpg"]]}]}}
+    duf = root / CLO / "Coat.duf"
+    duf.write_bytes(gzip.compress(json.dumps(doc).encode()))
+    (root / CLO / "Coat.duf.png").write_bytes(b"\x89PNG icon")
+    return root, duf
+
+
+def _all(root):
+    return {os.path.relpath(os.path.join(d, f), root).replace("\\", "/"): os.stat(os.path.join(d, f)).st_mtime_ns
+            for d, _s, fs in os.walk(root) for f in fs}
+
+
+def test_the_copy(tmp_path):
+    root, duf = lib(tmp_path)
+    before = _all(root)
+    plan = lighter.look(str(duf), missing.Resolver([str(root)]))
+    mb = 1024 ** 2
+    assert plan.now == 4096 * 2048 * 3 + 16 * mb + 512 * 512 * 4 + 48 * mb and plan.kept == 2
+    assert plan.after(2048) == 2048 * 1024 * 3 + 4 * mb + mb + 48 * mb and len(plan.larger(2048)) == 2
+    seen = []
+    new = lighter.make(plan, 2048, [str(root)], lambda i, n: seen.append((i, n)))
+    assert os.path.basename(new) == "Coat lighter 2K.duf" and seen[-1] == (2, 2)
+    L = "Runtime/Textures/AssetLoom/Lighter/2K/V/Coat/"
+    after = _all(root)
+    assert {k: after[k] for k in before} == before                 # the original and its pictures are not touched
+    assert set(after) - set(before) == {CLO + "/Coat lighter 2K.duf", CLO + "/Coat lighter 2K.duf.png", L + "Red Color.jpg", L + "Bump.png"}
+    with Image.open(root / L / "Red Color.jpg") as a, Image.open(root / L / "Bump.png") as b:
+        assert (a.size, a.mode, b.size, b.mode) == ((2048, 1024), "RGB", (2048, 2048), "L") and a.getpixel((5, 5))[0] > 190
+    doc, old = dazfile.load_json(new), dazfile.load_json(str(duf))
+    assert doc["image_library"][0]["map"][0]["url"] == "/" + L + "Red%20Color.jpg" == doc["scene"]["animations"][0]["keys"][0][1]
+    assert doc["image_library"][1:] == old["image_library"][1:] and doc["scene"]["nodes"] == old["scene"]["nodes"]
+    assert doc["asset_info"]["id"] == "/People/Genesis%209/Clothing/V/Coat/Coat%20lighter%202K.duf"
+    got = missing.check_file(new, missing.Resolver([str(root)]))
+    assert got["missing"] == [] and {g["product"] for g in missing.needs(missing.references(new))} == {"Coat"}
+    # once more: the pictures are there already; and a lighter one of the lighter one
+    stamp = os.stat(root / L / "Bump.png").st_mtime_ns
+    again = lighter.make(plan, 2048, [str(root)])
+    assert os.path.basename(again) == "Coat lighter 2K 2.duf" and os.stat(root / L / "Bump.png").st_mtime_ns == stamp
+    small = lighter.make(lighter.look(new, missing.Resolver([str(root)])), 1024, [str(root)])
+    assert os.path.basename(small) == "Coat lighter 1K.duf" and (root / L.replace("2K", "1K") / "Bump.png").exists()
+
+
+def test_nothing_is_left_when_it_is_stopped_or_fails(tmp_path, monkeypatch):
+    root, duf = lib(tmp_path)
+    before = _all(root)
+    plan = lighter.look(str(duf), missing.Resolver([str(root)]))
+    with pytest.raises(lighter.CantDo):
+        lighter.make(plan, 2048, [str(root)], stopped=lambda: True)
+    real = lighter._smaller
+
+    def full(src, dst, size):
+        if src.endswith("Bump.png"):
+            raise OSError(28, "No space left on device")
+        real(src, dst, size)
+    monkeypatch.setattr(lighter, "_smaller", full)
+    with pytest.raises(lighter.CantDo, match="No space"):
+        lighter.make(plan, 2048, [str(root)])
+    assert _all(root) == before and not (root / "Runtime/Textures/AssetLoom").exists()
+    with pytest.raises(lighter.CantDo, match="larger than 4096"):
+        lighter.make(plan, 4096, [str(root)])
+    (tmp_path / "bad.duf").write_text("{")
+    with pytest.raises(lighter.CantDo, match="damaged"):
+        lighter.look(str(tmp_path / "bad.duf"), missing.Resolver([str(root)]))
+
+
+def test_a_scene_outside_the_library(tmp_path):
+    root, duf = lib(tmp_path)
+    scene = tmp_path / "Scenes" / "Party.duf"
+    scene.parent.mkdir()
+    scene.write_bytes(duf.read_bytes())
+    new = lighter.make(lighter.look(str(scene), missing.Resolver([str(root)])), 1024, [str(root)])
+    assert new == str(scene.parent / "Party lighter 1K.duf")
+    assert (root / "Runtime/Textures/AssetLoom/Lighter/1K/V/Coat/Red Color.jpg").exists()
+
+
+def test_a_color_goes_on_the_original(tmp_path):
+    root, duf = lib(tmp_path)
+    lighter.make(lighter.look(str(duf), missing.Resolver([str(root)])), 2048, [str(root)])
+    (root / CLO / "Materials").mkdir()
+    (root / CLO / "Materials/Blue.duf").write_text(json.dumps({"asset_info": {"type": "preset_material"}, "scene": {
+        "materials": [{"id": "Cloth", "url": "#Cloth", "geometry": "/data/V/Coat/coat.dsf#Coat", "groups": ["Cloth"]}]}}))
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root), kind="daz"), scan_root(str(root)))
+    blue, = (r for r in ix.search() if r.primary_path.endswith("Blue.duf"))
+    groups, _left = bases.plan(ix, [blue])
+    assert [b.name for g in groups for b in g.bases] == ["Coat"], [(g.status, g.bases) for g in groups]
+
+
+CODE = r'''
+import os, sys, time
+from PySide6.QtWidgets import QApplication
+from assetloom import config
+from assetloom.scanner import scan_root
+config.ensure_dirs()
+app = QApplication([])
+from assetloom.ui import main_window as M
+from assetloom.ui.lighter import LighterDialog
+from assetloom.ui.workflow import SceneDialog
+M.MainWindow.first_run = lambda s: None
+w = M.MainWindow()
+root, duf = sys.argv[1:]
+w.index.replace_library_assets(w.index.add_library(root, kind="daz"), scan_root(root))
+w.show(); w.reload_sidebar(); w.refresh()
+def until(f, what=""):
+    end = time.time() + 20
+    while not f() and time.time() < end:
+        app.processEvents(); time.sleep(.01)
+    assert f(), what() if callable(what) else what
+assert w.d_lighter.isHidden()
+w.view.setCurrentIndex(w.model.index(0, 0))
+until(lambda: not w.d_lighter.isHidden(), "link")
+w.make_lighter()
+d = w.findChild(LighterDialog)
+until(lambda: d.b_make.isEnabled(), "looked")
+assert d.group.checkedId() == 2048 and "take 89 MB" in d.info.text(), d.info.text()
+d.b_make.click()
+until(lambda: w.current is not None and w.current.name == "Coat Lighter 2K", lambda: (w.current and w.current.name, [r.name for r in w.index.search()], w.statusBar().currentMessage()))
+s = SceneDialog(w, [duf])
+until(lambda: s.uses, "scene")
+assert s.b_lighter.isEnabled()
+print("fine", flush=True)
+os._exit(0)
+'''
+
+
+def test_in_the_window(tmp_path):
+    root, duf = lib(tmp_path)
+    r = subprocess.run([sys.executable, "-c", CODE, str(root), str(duf)], cwd=ROOT, capture_output=True, text=True, timeout=90,
+                       env={**os.environ, "ASSETLOOM_HOME": str(tmp_path / "home"), "QT_QPA_PLATFORM": "offscreen"})
+    assert "fine" in r.stdout, r.stdout + r.stderr
