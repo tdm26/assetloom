@@ -711,6 +711,16 @@ function alLookOf(nodes) {
 	return { known: count > 0, text: parts.join("\n") };
 }
 
+// The file of a preset for this item: with smaller pictures when what is in the scene is a lighter copy
+// ("light": { "2K": file, ... }), so that a color does not bring the large pictures back.
+function alFileFor(preset, nodes) {
+	if (preset.light) {
+		var size = /assetloom[\/\\]lighter[\/\\]([124]k)[\/\\]/i.exec(alLookOf(nodes).text);
+		if (size && preset.light[size[1].toUpperCase()]) { return preset.light[size[1].toUpperCase()]; }
+	}
+	return preset.asset.primary;
+}
+
 function alMaterialText(mat) {
 	var parts = [], total = 0;
 	try { total = Math.min(mat.getNumProperties(), 300); } catch (e) { return ""; }
@@ -926,7 +936,7 @@ function alLoadSet(set) {
 				if (whole) { on = [person]; }
 				alSelectOnly(on);
 				var seen = whole ? copies[c].concat([person]) : copies[c], was = alLookOf(seen);
-				if (App.getContentMgr().openFile(look[p].asset.primary, true)) {
+				if (App.getContentMgr().openFile(alFileFor(look[p], copies[c]), true)) {
 					opened = true;
 					if (!was.known) { known = false; }
 					else if (alLookOf(seen).text != was.text) { changed = true; }

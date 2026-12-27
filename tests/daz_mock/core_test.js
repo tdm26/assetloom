@@ -191,6 +191,14 @@ M.scene.sel = fig;
   const eve = new M.Node('Genesis 9'); eve.kind = 'DzFigure'; const mk = (who) => { const x = new M.Node('Pants_6076', [new M.Mat('Metal'), new M.Mat('Fabric')]); x.kind = 'DzFigure'; x.follow = who; return x; };
   const pa = mk(g9), pb = mk(eve); M.scene.nodes = [g9, eve, pa, pb]; M.scene.sel = eve;
   alLoadSet(set(style)); assert.equal(pb.mats[1].props['Base Color'].v, 'new'); assert.equal(pa.mats[1].props['Base Color'].v, null);
+  // a lighter copy in the scene gets the color with the smaller pictures, the original gets the color itself
+  { const opened = [], was = App.getContentMgr; App.getContentMgr = () => ({ openFile: (p) => { opened.push(p); return true; }, findFile: () => '' });
+    const lights = [[{ asset: { type: 'daz', name: 'Red', primary: '/l/Red.duf' }, nodes: ['Pants_6076'], light: { '2K': '/l/2K/Red.duf' } }]];
+    const wear = (file) => { const x = mk(g9), c = x.mats[1].props['Base Color']; c.isMappable = () => true; c.getMapValue = () => ({ getFilename: () => file });
+      M.scene.nodes = [g9, x]; M.scene.sel = g9; alLoadSet(set(lights)); return opened.pop(); };
+    assert.equal(wear('E:/Lib/Runtime/Textures/AssetLoom/Lighter/2K/V/a.jpg'), '/l/2K/Red.duf');
+    assert.equal(wear('E:/Lib/Runtime/Textures/AssetLoom/Lighter/1K/V/a.jpg'), '/l/Red.duf');
+    assert.equal(wear('E:/Lib/Runtime/Textures/V/a.jpg'), '/l/Red.duf'); App.getContentMgr = was; }
   // shells all have the same name: the label tells them apart
   const shell = (label) => { const x = new M.Node(label, [new M.Mat('Legs'), new M.Mat('Torso')]); x.name = 'Geometry Shell 1'; x.follow = g9; return x; };
   const b1 = shell('Bandage 01 Legs'), b2 = shell('Bandage 02 Legs (2)'); M.scene.nodes = [g9, b1, b2]; M.scene.sel = g9;
