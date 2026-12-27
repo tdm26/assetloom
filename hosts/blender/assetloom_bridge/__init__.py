@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 37),
+    "version": (0, 10, 38),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -77,6 +77,13 @@ def queue_dir():
 
 
 # ------------------------------------------------------------------ apply
+def _for_a_thing(asset):
+    """Is this a prop, or something made for one, such as a chair's own poses?"""
+    made_for = asset.get("made_for") or ""
+    return asset.get("subtype") in ("Prop", "Accessory", "Environment") or asset.get("subtype") in ("Pose", "Animation") \
+        and bool(made_for) and not made_for.startswith(("Genesis", "Victoria", "Michael"))
+
+
 def apply_asset(asset, context, *, target=None, slot=None, location=None, resolution="",
                 mapping="UV", disp_mode="NORMAL", scale=1.0, reuse=True, assign="selected"):
     kind = asset.get("type")
@@ -103,7 +110,7 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         try:
             return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints,
                                     asset.get("bases") or (), bool(asset.get("base_person")),
-                                    on=target, slot=slot, others=asset.get("others") or ())
+                                    on=target, slot=slot, others=asset.get("others") or (), thing=_for_a_thing(asset))
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)

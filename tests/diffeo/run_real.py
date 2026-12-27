@@ -231,6 +231,16 @@ assert bpy.ops.assetloom.drop_asset("EXEC_DEFAULT", filepath=drop, target=dt.mai
 on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other)}
 assert on == {rig.name: 1, other.name: 2}, on
 
+# an outfit for the second of two characters, with a chair that has bones of its own in between
+C.view_layer.objects.active = dt.main_mesh(other)
+panel.apply_asset({"type": "daz", "subtype": "Wardrobe", "primary": shirt_path}, C)
+panel.apply_asset({"type": "daz", "subtype": "Prop", "primary": P["figure_duf"]}, C)
+chair = C.object
+assert chair not in (rig, other) and dt.find_rig(C) == other and dt.find_rig(C, thing=True) == chair, chair
+panel.apply_asset({"type": "daz", "subtype": "Accessory", "primary": shirt_path}, C)
+on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other, chair)}
+assert on == {rig.name: 1, other.name: 4, chair.name: 1}, on
+
 C.view_layer.objects.active = None
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

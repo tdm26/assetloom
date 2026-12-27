@@ -160,18 +160,35 @@ def set_content_dirs(dirs):
 
 
 # ------------------------------------------------------------------ finding the character
-def find_rig(context, name=""):
+THING = "assetloom_thing"          # on the bones of a chair, car or weapon: they wear nothing and take no person's pose
+_last = {"rig": ""}                # who the last send was for
+
+
+def _rig_of(ob):
+    if ob is None:
+        return None
+    return ob if ob.type == "ARMATURE" else ob.parent if ob.parent and ob.parent.type == "ARMATURE" else None
+
+
+def _note_person(context):
+    """The pieces of an outfit come one after another, and a prop in between becomes the active object: the rest
+    still goes on the one who is being dressed."""
+    rig = _rig_of(context.object)
+    if rig is not None and not rig.get(THING):
+        _last["rig"] = rig.name
+
+
+def find_rig(context, name="", thing=False):
+    """The character to work on: the active one, else the last one something was sent to, else the first.
+    ``thing``: the bones of an active prop will do too, as for a chair's own poses."""
     if name and name in bpy.data.objects:
         ob = bpy.data.objects[name]
         return ob if ob.type == "ARMATURE" else (ob.parent if ob.parent and ob.parent.type == "ARMATURE" else ob)
-    ob = context.object
-    if ob is not None:
-        if ob.type == "ARMATURE":
-            return ob
-        if ob.parent is not None and ob.parent.type == "ARMATURE":
-            return ob.parent
-    rigs = [o for o in context.scene.objects if o.type == "ARMATURE"]
-    return rigs[0] if rigs else None
+    rig = _rig_of(context.object)
+    if rig is not None and (thing or not rig.get(THING)):
+        return rig
+    rigs = [o for o in context.scene.objects if o.type == "ARMATURE" and (thing or not o.get(THING))]
+    return next((o for o in rigs if o.name == _last["rig"]), rigs[0] if rigs else None)
 
 
 def _daz_file(ob):
@@ -498,7 +515,7 @@ def set_size(context, r):
     context.view_layer.update()
 
 
-def _import_complete(path, context, dirs, joints):
+def _import_complete(path, context, dirs, joints, thing=False):
     """Import a figure with all that DAZ Studio adds to it: the parts a script loads, and the joint
     corrections of each character when ``joints``. ``dirs``: the DAZ libraries; a character whose
     shape is in a parked morph pack gets it too. Props and figures without all that stay as they are."""
@@ -514,6 +531,8 @@ def _import_complete(path, context, dirs, joints):
                 traceback.print_exc()
                 shape = ", but its own shape could not be worked out"
             done, failed = add_script_parts(path, context, r["rig"])
+    for rig in r["rigs"] if thing else ():
+        rig[THING] = True
     if r["rig"] is not None:
         note = " with its eyes, mouth and other parts" if done else ""
         if failed:
@@ -617,10 +636,20 @@ def _light_scene(path, context, dirs=()):
                                            " As in DAZ Studio, the picture itself doesn't show in the render.")
 
 
-def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=()):
+def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=(), thing=False):
+    """See _send. Remembers who it was for."""
+    _note_person(context)
+    try:
+        return _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
+    finally:
+        _note_person(context)
+
+
+def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
     (the selected one, else the first); everything else is imported. ``bases``, ``person``, ``others``: see
-    _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
+    _send_material. ``on``, ``slot``: the object and material slot it was dropped on. ``thing``: it is a prop, or
+    made for one. Returns the message."""
     kind = duf_kind(path)
     if kind == "settings":
         return _light_scene(path, context, dirs)
@@ -632,7 +661,7 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
             raise TransferError("%s is selected, and this shader would cover all of it. Select the clothing, or drop "
                                 "the shader on one part." % ob.name)
         return shade(path, ob, slot)
-    rig = find_rig(context) if kind else None
+    rig = find_rig(context, thing=thing and kind in ("pose", "animation")) if kind else None
     bases = [b for b in bases if os.path.isfile(b)]
     if kind == "material" and bases:
         return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
@@ -641,7 +670,7 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
-        return _import_complete(path, context, dirs, joints)
+        return _import_complete(path, context, dirs, joints, thing)
     mod = {"kind": kind, "path": path, "dirs": list(dirs)}
     if kind == "shape":                         # often for clothing or hair: a longer skirt, a shorter fringe
         mod["meshes"] = _in_scene([*bases, *others], context, rig) or \
