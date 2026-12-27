@@ -6,7 +6,9 @@ import math
 import os
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
+
+from .nearfiles import near_file
 
 NON_COLOR = {"normal", "roughness", "gloss", "metallic", "specular", "ao", "height",
              "opacity", "arm", "translucency"}
@@ -253,6 +255,7 @@ def _append_blend(path):
     with bpy.data.libraries.load(path, link=False) as (src, dst):
         if src.collections:
             dst.collections = list(src.collections)
+            dst.scenes = list(src.scenes)           # for what lies in the scene itself, in no collection
         else:
             dst.objects = list(src.objects)
     coll = bpy.context.collection or bpy.context.scene.collection
@@ -262,7 +265,15 @@ def _append_blend(path):
         for col in dst.collections:
             if col and col not in children:
                 coll.children.link(col)
-                new += list(col.all_objects)
+                new += [o for o in col.all_objects if o not in new]
+        for scene in dst.scenes:
+            for o in list(scene.collection.objects) if scene else ():
+                if o not in new:
+                    coll.objects.link(o)
+                    new.append(o)
+        for scene in dst.scenes:
+            if scene:
+                bpy.data.scenes.remove(scene)
     else:
         for o in dst.objects:
             if o:
@@ -300,11 +311,80 @@ def import_file(path):
     return [o for o in bpy.data.objects if o not in before]
 
 
+def _has_file(img):
+    """False for an image whose file is not there."""
+    if img.source not in {"FILE", "SEQUENCE", "MOVIE", "TILED"} or img.packed_file or "<" in img.filepath:
+        return True
+    return os.path.isfile(bpy.path.abspath(img.filepath, library=img.library))
+
+
 def _material_has_images(mat):
     if not mat or not mat.use_nodes:
         return False
-    return any(n.type == "TEX_IMAGE" and n.image and n.image.has_data is not False
+    return any(n.type == "TEX_IMAGE" and n.image and _has_file(n.image)
                for n in mat.node_tree.nodes)
+
+
+def find_near_images(images, path):
+    """Give images without a file the one of the same name near the model at ``path``.
+    Returns (how many were found, how many are still missing)."""
+    found = lost = 0
+    for img in images:
+        if _has_file(img):
+            continue
+        near = near_file(os.path.dirname(path), img.filepath) or near_file(os.path.dirname(path), img.name)
+        if near:
+            img.filepath = near
+            img.reload()
+            found += 1
+        else:
+            lost += 1
+    return found, lost
+
+
+def _bounds(objs):
+    """The lowest and highest corner of the objects that have a surface, or None."""
+    pts = [o.matrix_world @ Vector(c) for o in objs
+           if o.type in {"MESH", "CURVE", "SURFACE", "FONT", "META", "CURVES"} for c in o.bound_box]
+    if not pts:
+        return None
+    return Vector([min(p[k] for p in pts) for k in range(3)]), Vector([max(p[k] for p in pts) for k in range(3)])
+
+
+CM_OBJ = 20.0               # an OBJ does not say its unit; nothing is this many meters long as often as centimeters
+
+
+def _centimeters_to_meters(context, objs):
+    """An OBJ from DAZ Studio counts in centimeters: a chair would be 90 meters high."""
+    context.view_layer.update()
+    box = _bounds(objs)
+    if box is None or max(box[1] - box[0]) <= CM_OBJ:
+        return False
+    done = set()
+    for o in objs:
+        o.location *= 0.01
+        if o.data is not None and hasattr(o.data, "transform") and o.data not in done:
+            o.data.transform(Matrix.Scale(0.01, 4))
+            done.add(o.data)
+    return True
+
+
+def _without_studio(context, objs):
+    """Leave out what a .blend file has for its own picture: cameras, and lights outside of the model."""
+    context.view_layer.update()
+    box = _bounds(objs)
+    if box is None:
+        return objs
+    edge = (box[1] - box[0]) * 0.1
+    out = []
+    for o in objs:
+        at = o.matrix_world.translation
+        outside = any(at[k] < box[0][k] - edge[k] or at[k] > box[1][k] + edge[k] for k in range(3))
+        if not o.children and (o.type == "CAMERA" or o.type == "LIGHT" and (o.data.type == "SUN" or outside)):
+            bpy.data.objects.remove(o)
+        else:
+            out.append(o)
+    return out
 
 
 def _roots(objs):
@@ -348,7 +428,7 @@ def import_model(asset, context, location=None, reuse=False):
     """Import a model (or a linked copy of one already in the scene) and place it."""
     coll = context.collection or context.scene.collection
     aid = asset.get("id", "")
-    new = []
+    new, notes = [], []
     if reuse and aid:
         roots = [o for o in bpy.data.objects
                  if o.get("assetloom_id") == aid and o.parent is None and o.users_scene]
@@ -358,7 +438,18 @@ def import_model(asset, context, location=None, reuse=False):
     path = None
     if not new:
         path = _pick_model_file(asset)
+        had = set(bpy.data.images)
         new = import_file(path)
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".blend":
+            new = _without_studio(context, new)
+        elif ext == ".obj" and _centimeters_to_meters(context, new):
+            notes.append("made 100 times smaller, because its size is in centimeters")
+        found, lost = find_near_images([i for i in bpy.data.images if i not in had], path)
+        if found:
+            notes.append("%d picture%s found in a folder near it" % (found, "" if found == 1 else "s"))
+        if lost:
+            notes.append("%d picture%s missing" % (lost, " is" if lost == 1 else "s are"))
         for r in _roots(new):
             r["assetloom_id"] = aid
         meshes = [o for o in new if o.type == "MESH"]
@@ -384,7 +475,7 @@ def import_model(asset, context, location=None, reuse=False):
     if new:
         context.view_layer.objects.active = _roots(new)[0]
     what = os.path.basename(path) if path else "a linked copy of " + asset["name"]
-    return "Imported %s (%d object(s))" % (what, len(new))
+    return "Imported %s (%d object(s))" % (what, len(new)) + "".join("; " + n for n in notes)
 
 
 # ------------------------------------------------------------------ hdri
