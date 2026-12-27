@@ -2431,7 +2431,7 @@ class MainWindow(QMainWindow):
         self.tile_combo = QComboBox()
         for key, label in ((None, "Tiling: Any"), (True, "Tileable"), (False, "Not tileable")):
             self.tile_combo.addItem(label, key)
-        self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
+        self.tile_combo.setToolTip("Seamless textures, measured from the color map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
         self.adult_combo = QComboBox()
         for key, label in ((None, "Content: All"), ("blur", "All, blur adult content"),
@@ -3818,7 +3818,7 @@ class MainWindow(QMainWindow):
                 rows.append("<p>The first 25 are behind %s of the items, so start at the top.</p>" % _n(top))
         elif not found and not old:
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
-                        "Check for missing files to check more.</p>")
+                        "Missing files &gt; Check the whole library to check more.</p>")
         head = len(rows)             # what comes before the products
         text = []
         roots = self.missing_roots()

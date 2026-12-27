@@ -7,7 +7,7 @@ can run in background threads while the user browses.
 
 Formats: glTF/GLB, OBJ, STL, PLY, OFF, 3MF (whatever trimesh reads). A
 .blend file shows the picture it holds, if it has one; the others and FBX need
-Blender (Tools > Render thumbnails).
+Blender (Tools > Pictures).
 """
 from __future__ import annotations
 
