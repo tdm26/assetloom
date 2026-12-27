@@ -44,6 +44,12 @@ w.search.clear(); w.refresh()
 wait(lambda: w.cat_combo.findData("Pose") > 0)      # the categories are worked out in the background
 w.cat_combo.setCurrentIndex(w.cat_combo.findData("Pose")); assert len(names()) == 5, names()
 w.cat_combo.setCurrentIndex(0); assert len(names()) == 4
+# complete files: still main items only
+with w.index.conn:
+    w.index.conn.executemany("INSERT OR REPLACE INTO missing_files (asset_id, n, refs, needs, mtime, checked) VALUES (?, 0, 0, '[]', ?, 0)",
+                             w.index.conn.execute("SELECT id, mtime FROM assets").fetchall())
+w.missing_combo.setCurrentIndex(w.missing_combo.findData("complete")); assert names() == ["Chair", "Nice Walks", "Solo", "Zebra"], names()
+w.missing_combo.setCurrentIndex(0); assert len(names()) == 4
 # its page
 w._default_action(at("Nice Walks"))
 page = itempage.shown(w)

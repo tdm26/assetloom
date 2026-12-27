@@ -978,6 +978,12 @@ class Index:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" OR ".join(ex))
             nots.append(lambda: self._ids_from(match, [" OR ".join(ex)]))
+        for x in q.without:                     # -cat:pose, -in:Downloads: whatever that finds stays out
+            out = self.search(x, sort=sort if sort in ("name", "added") else "name", lazy=True, hide_copies=hide_copies, with_hidden=True).ids
+            where.append("a.id NOT IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(out))
+            nots.append(lambda out=out: set(out))
+        adult, missing = q.adult or adult, q.missing or missing
         types = list(types or []) + q.types
         if types:
             where.append("a.type IN (%s)" % ",".join("?" * len(types)))
@@ -1029,8 +1035,12 @@ class Index:
                     ["(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?"] * len(any_of)))
                 args += ["%," + x + "%" for x in any_of]
         for au in q.authors:
-            where.append("LOWER(a.meta) LIKE ?")
-            args.append('%"author": "%' + au.lower() + '%')
+            where.append(self._AUTHOR + " LIKE ?")
+            args.append("%" + au.lower() + "%")
+        for x in q.makers:              # as its files say, or by the folder that makers put their things in
+            where.append("(%s LIKE ? OR LOWER(json_extract(a.meta, '$.store')) LIKE ? "
+                         "OR REPLACE(LOWER(a.dir), '\\', '/') LIKE ?)" % self._AUTHOR)
+            args += ["%" + x.lower() + "%"] * 2 + ["%/" + x.lower() + "%"]
         for pth in q.paths:
             where.append("LOWER(a.dir) LIKE ?")
             args.append("%" + pth.lower() + "%")
@@ -1047,6 +1057,9 @@ class Index:
         if q.max_size is not None:
             where.append("a.size <= ?")
             args.append(q.max_size)
+        if (q.min_memory, q.max_memory) != (None, None):
+            where.append("a.id IN (SELECT asset_id FROM asset_memory WHERE bytes > 0 AND bytes >= ? AND bytes <= ?)")
+            args += [q.min_memory or 0, 2 ** 62 if q.max_memory is None else q.max_memory]
         spans = [(q.min_length, q.max_length)] if (q.min_length, q.max_length) != (None, None) else []
         if length:
             spans.append(tuple(float(x) if x else None for x in length.split("-")))
@@ -1222,6 +1235,8 @@ class Index:
                 ids = run()
             return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
+
+    _AUTHOR = "LOWER(COALESCE(json_extract(a.meta, '$.author'), '') || ' ' || COALESCE(json_extract(a.meta, '$.artists'), ''))"
 
     # An item is for a figure, or its name or your tags say so. What its product is called only counts when the figure is
     # not known: "Curled Up Poses for Genesis 9 and 8 Female" holds both, and each pose is for one of them.
