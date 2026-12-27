@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS asset_props (      -- facts measured from the images
 CREATE TABLE IF NOT EXISTS asset_motion (     -- how long a preset moves (motion.py); 0: it does not
     asset_id TEXT PRIMARY KEY, mtime REAL, seconds REAL
 );
+CREATE TABLE IF NOT EXISTS asset_memory (     -- bytes of graphics memory an item's pictures take (gpumem.py)
+    asset_id TEXT PRIMARY KEY, mtime REAL, bytes INTEGER
+);
 CREATE TABLE IF NOT EXISTS asset_copies (     -- "Name (2).duf" next to "Name.duf"
     asset_id TEXT PRIMARY KEY, library_id INTEGER
 );
@@ -1143,6 +1146,7 @@ class Index:
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
                  "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
+                 "memory": "COALESCE((SELECT bytes FROM asset_memory m WHERE m.asset_id = a.id), 0) DESC, " + NAME_ORDER,
                  "product": "json_extract(a.meta, '$.product') IS NULL, "
                             "json_extract(a.meta, '$.product') COLLATE NOCASE, a.name COLLATE NOCASE"}.get(sort, "a.name")
         if q.color:
@@ -1291,7 +1295,7 @@ class Index:
         sorting 250,000 names again for each filter takes seconds. None: sort it the usual way
         (no such list yet, or a scan is changing the library)."""
         base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
-        if limit < 1000000 or sort not in (base, "recent", "rating", "added"):
+        if limit < 1000000 or sort not in (base, "recent", "rating", "added", "memory"):
             return None
         full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
         if full is None:
@@ -1307,10 +1311,11 @@ class Index:
                 return None
         else:
             out = full
-        if sort not in (base, "added"):      # the few items that were used or rated go first
-            rank = {"recent": "last_used", "rating": "rating"}[sort]
+        if sort not in (base, "added"):      # the items that were used, rated or measured go first
+            table, rank = {"recent": ("user_data", "last_used"), "rating": ("user_data", "rating"),
+                           "memory": ("asset_memory", "bytes")}[sort]
             marks = dict(self.conn.execute(
-                "SELECT asset_id, %s FROM user_data WHERE COALESCE(%s, 0) > 0" % (rank, rank)))
+                "SELECT asset_id, %s FROM %s WHERE COALESCE(%s, 0) > 0" % (rank, table, rank)))
             first = sorted((i for i in out if i in marks), key=lambda i: -marks[i])
             out = first + [i for i in out if i not in marks]
         return out
