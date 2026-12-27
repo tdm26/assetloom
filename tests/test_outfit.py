@@ -21,6 +21,7 @@ def item(rel, kind):
     p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
     json.dump({"file_version": "0.6.0.0", "asset_info": {"id": "/" + rel, "type": kind}, "scene": {"nodes": []}}, open(p, "w"))
 item("People/Genesis 9/Clothing/V/Coat/Coat.duf", "wearable")
+item("People/Genesis 9/Clothing/V/Coat/Materials/Coat Red.duf", "preset_material")
 item("People/Genesis 9/Hair/V/Bob/Bob.duf", "wearable")
 item("People/Genesis 9/Characters/Ann.duf", "character")
 w = M.MainWindow()
@@ -43,6 +44,22 @@ sent = []
 w.send_rows = lambda r, host: sent.append(([x.name for x in r], host)) or True
 bar.b_daz.click(); bar.b_blender.click()
 assert sent == [(["Coat", "Bob", "Ann"], "daz"), (["Coat", "Bob", "Ann"], "blender")], sent
+# a double-click on clothing opens the page with its colors, and one of them goes in the outfit from there
+def wait(what):
+    end = time.time() + 20
+    while not what():
+        app.processEvents(); time.sleep(.01)
+        assert time.time() < end
+from assetloom.ui import itempage
+bar.list.itemDoubleClicked.emit(bar.list.item(0))
+wait(lambda: not w._page_busy)
+assert itempage.shown(w).id == coat.id and [r.name for r in map(w.index.get, w._page_ids)] == ["Coat", "Coat Red"], w._page_ids
+w.view.setCurrentIndex(w.model.index(w.model.pos[w._page_ids[1]])); w.add_to_outfit()
+assert bar.list.item(3).text() == "Coat Red" and bar.isVisible()
+assert "colors" in bar.list.item(0).toolTip() and "colors" not in bar.list.item(3).toolTip()
+bar.list.itemDoubleClicked.emit(bar.list.item(3))           # a color has no page: it is shown
+assert w.current.name == "Coat Red"
+bar.take_out([bar.ids[3]])
 # sent again as it is: all of it. With one more piece: it asks, and offers that piece alone
 bar.take_out([bob.id])
 bar.b_daz.click()
@@ -79,7 +96,7 @@ assert set(bar.ids) == {coat.id, bob.id, ann.id} and bar.isVisible()
 # more for the person in it: from the button, in the whole library again
 assert not bar.b_more.isHidden()
 w.fit_combo.setCurrentIndex(w.fit_combo.count() - 1)
-assert w.fit_combo.currentText() == "Genesis 9  (3)" and w.fit_combo.currentData() == "Genesis 9", w.fit_combo.currentText()
+assert w.fit_combo.currentText() == "Genesis 9  (4)" and w.fit_combo.currentData() == "Genesis 9", w.fit_combo.currentText()
 bar._fill_more()
 menu = bar.b_more.menu()
 assert [x.text() for x in menu.actions()][:3] == ["That fits Genesis 9", "Hair", "Clothing"], [x.text() for x in menu.actions()]
