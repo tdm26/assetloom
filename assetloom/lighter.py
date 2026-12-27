@@ -1,0 +1,251 @@
+"""A lighter copy of a DAZ item or scene: the same file with smaller pictures, for a graphics card that is too small for
+the whole scene, or for things that stand far away. The original and its pictures are only read."""
+from __future__ import annotations
+
+import datetime
+import gzip
+import json
+import os
+import re
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from urllib.parse import quote, unquote
+
+from PIL import Image
+
+from . import classify, dazfile, texmem
+
+FOLDER = "Runtime/Textures/AssetLoom/Lighter"
+SIZES = {4096: "4K", 2048: "2K", 1024: "1K"}
+KINDS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
+MODES = {"L", "LA", "RGB", "RGBA", "P", "1"}
+MARK = re.compile(r"(?i) lighter [124]k(?: \d+)?$")
+_ALREADY = re.compile(r"(?i)^runtime/textures/assetloom/lighter/[124]k/")
+BIGGEST = 200_000_000                        # bytes of a .duf
+
+
+class CantDo(Exception):
+    """With words for the user."""
+
+
+@dataclass
+class Plan:
+    path: str
+    doc: dict = field(repr=False)
+    packed: bool = True
+    pictures: dict = field(default_factory=dict)     # the address in the file -> its picture on the drive
+    now: int = 0                                     # bytes of graphics memory of all its pictures
+    kept: int = 0                                    # pictures that stay as they are: several layers, or a kind like EXR
+
+    def after(self, size: int) -> int:
+        """The graphics memory with no picture larger than ``size``."""
+        out, seen = self.now, set()
+        for p in self.pictures.values():
+            if p in seen:
+                continue
+            seen.add(p)
+            w, h, n = _size(p)
+            if max(w, h) > size:
+                out -= n - n * _fit(w, h, size)[0] * _fit(w, h, size)[1] // (w * h)
+        return out
+
+    def larger(self, size: int) -> list[str]:
+        return sorted({p for p in self.pictures.values() if max(_size(p)[:2]) > size})
+
+
+def _size(p: str):
+    return texmem._in_file(p, os.path.getmtime(p))
+
+
+def _fit(w: int, h: int, size: int) -> tuple[int, int]:
+    f = size / max(w, h)
+    return max(1, round(w * f)), max(1, round(h * f))
+
+
+def _addresses(obj, key=""):
+    """Every text in the file that is the address of a picture, but not the icons."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k not in ("asset_info", "source_file", "icon_large", "location"):
+                yield from _addresses(v, k)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _addresses(v, key)
+    elif isinstance(obj, str) and obj.startswith("/") and obj.lower().endswith(KINDS):
+        yield obj
+
+
+def _layered(image: dict) -> bool:
+    """Several pictures on top of each other are laid out by their number of pixels: those are not touched."""
+    layers = image.get("map")
+    return isinstance(layers, list) and (len(layers) > 1 or any(isinstance(m, dict) and m.get("mask") for m in layers))
+
+
+def look(path: str, resolver) -> Plan:
+    """What can be made smaller in this item or scene."""
+    try:
+        if os.path.getsize(path) > BIGGEST:
+            raise CantDo("This file is too large to copy.")
+        with open(path, "rb") as fh:
+            packed = fh.read(2) == b"\x1f\x8b"
+    except OSError as e:
+        raise CantDo("The file can't be read: %s" % (e.strerror or e)) from e
+    doc = dazfile.load_json(path)
+    if not isinstance(doc, dict):
+        raise CantDo("The file can't be read. It may be damaged.")
+    plan = Plan(path, doc, packed)
+    leave = {a.lower() for im in doc.get("image_library") or [] if _layered(im) for a in _addresses(im.get("map"))}
+    everything = {unquote(a).strip("/").lower(): a for a in _addresses(doc)}
+    plan.now = texmem.of_item(path, resolver)["bytes"]
+    for a in set(_addresses(doc)):
+        rel = unquote(a).strip("/")
+        p = "" if a.lower() in leave else resolver_path(resolver, rel)
+        if p and _size(p)[0]:
+            with Image.open(p) as im:
+                fine = im.mode in MODES
+            if fine:
+                plan.pictures[a] = p
+                continue
+        if everything.pop(rel.lower(), None):
+            plan.kept += 1
+    return plan
+
+
+def resolver_path(resolver, rel: str) -> str:
+    for root in resolver.roots:
+        p = os.path.join(root, *rel.split("/"))
+        if os.path.isfile(p):
+            return p
+        p = resolver.locate(root, rel)
+        if p:
+            return p
+    return ""
+
+
+def name_for(path: str, size: int) -> str:
+    """The new file, beside the original."""
+    stem = MARK.sub("", os.path.splitext(path)[0]) + " lighter " + SIZES[size]
+    out, n = stem, 1
+    while os.path.exists(out + ".duf"):
+        n += 1
+        out = "%s %d" % (stem, n)
+    return out + ".duf"
+
+
+def _smaller(src: str, dst: str, size: int) -> None:
+    part = "%s.%d.assetloom-part" % (dst, threading.get_ident())
+    try:
+        with Image.open(src) as im:
+            icc, kind = im.info.get("icc_profile"), im.format
+            if im.mode in ("P", "1"):
+                im = im.convert("RGBA" if "transparency" in im.info else "RGB" if im.mode == "P" else "L")
+            im.thumbnail((size, size), Image.LANCZOS)
+            more = {"quality": 95, "subsampling": 0} if kind in ("JPEG", "MPO") else {}
+            im.save(part, "JPEG" if kind == "MPO" else kind, **({"icc_profile": icc} if icc else {}), **more)
+        os.replace(part, dst)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stopped=lambda: False) -> str:
+    """Writes the copy and returns its file. When something goes wrong or it is stopped, what was written is taken away."""
+    big = plan.larger(size)
+    if not big:
+        raise CantDo("None of its pictures is larger than %d pixels." % size)
+    root = classify.daz_library_root(plan.path) or next(iter(roots), "")
+    if not root:
+        raise CantDo("There is no DAZ library to put the smaller pictures in.")
+    where = {}
+    for a, p in plan.pictures.items():
+        if p in big:
+            rel = _ALREADY.sub("Runtime/Textures/", unquote(a).strip("/"))
+            rel = re.sub(r"(?i)^runtime/textures/", "", rel)
+            where.setdefault(p, "%s/%s/%s" % (FOLDER, SIZES[size], rel))
+    new: list[str] = []
+    dirs: list[str] = []
+    out = name_for(plan.path, size)
+    try:
+        if shutil.disk_usage(root).free < sum(os.path.getsize(p) for p in big) + 500_000_000:
+            raise CantDo("There is not enough room on the drive of your DAZ library.")
+        todo = []
+        for p, rel in where.items():
+            dst = os.path.join(root, *rel.split("/"))
+            try:
+                with Image.open(dst) as im:      # made for another item already
+                    if max(im.size) == size and os.path.getmtime(dst) >= os.path.getmtime(p):
+                        continue
+            except OSError:
+                pass
+            missing, d = [], os.path.dirname(dst)
+            while not os.path.isdir(d):
+                missing.append(d)
+                d = os.path.dirname(d)
+            for d in reversed(missing):
+                os.mkdir(d)
+                dirs.append(d)
+            todo.append((p, dst))
+        done = []
+
+        def one(job):
+            if stopped():
+                return
+            if not os.path.exists(job[1]):
+                new.append(job[1])
+            _smaller(*job, size)
+            done.append(job)
+            progress(len(done), len(todo))
+        with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
+            jobs = [pool.submit(one, j) for j in todo]
+            try:
+                for j in jobs:
+                    j.result()
+            except BaseException:
+                for j in jobs:
+                    j.cancel()
+                raise
+        if stopped():
+            raise CantDo("Stopped")
+        to = {a: "/" + quote(where[p]) for a, p in plan.pictures.items() if p in where}
+        doc = _changed(plan.doc, to)
+        info = doc.get("asset_info")
+        if isinstance(info, dict):
+            if classify.daz_library_root(out):
+                info = {**info, "id": quote("/" + os.path.relpath(out, root).replace("\\", "/"))}
+            doc["asset_info"] = {**info, "modified": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with open(out, "xb") as fh:
+            new.append(out)
+            fh.write(gzip.compress(data, 5) if plan.packed else data)
+        old, stem = os.path.splitext(plan.path)[0], os.path.splitext(out)[0]
+        for a, b in ((old + ".duf.png", out + ".png"), (old + ".png", stem + ".png"), (old + ".tip.png", stem + ".tip.png")):
+            if os.path.isfile(a) and not os.path.exists(b):
+                new.append(b)
+                shutil.copyfile(a, b)
+        return out
+    except BaseException as e:
+        for p in new:
+            if os.path.isfile(p):
+                os.remove(p)
+        for d in reversed(dirs):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+        if isinstance(e, PermissionError):
+            raise CantDo("Windows does not let AssetLoom write there:\n%s" % (e.filename or root)) from e
+        if isinstance(e, OSError):
+            raise CantDo("The copy could not be written: %s" % (e.strerror or e)) from e
+        raise
+
+
+def _changed(obj, to: dict, key=""):
+    if key in ("asset_info", "source_file", "icon_large", "location"):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _changed(v, to, k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_changed(v, to, key) for v in obj]
+    return to.get(obj, obj) if isinstance(obj, str) else obj

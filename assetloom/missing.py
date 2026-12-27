@@ -472,12 +472,15 @@ def _is_figure(g: dict) -> bool:
     return g["vendor"].lower() == "daz 3d" and bool(re.match(r"genesis\b", g["product"], re.I))
 
 
+_LIGHTER = re.compile(r"(?i)^runtime/textures/assetloom/lighter/[^/]+/(?=[^/]+/)")
+
+
 def needs(missing: list[str]) -> list[dict]:
     """Group missing files by the product they belong to. DAZ keeps a product's own files
     under data/<vendor>/<product>/... and Runtime/Textures/<vendor>/<product>/..."""
     groups: dict[tuple, dict] = {}
     for rel in missing:
-        parts = rel.split("/")
+        parts = _LIGHTER.sub("Runtime/Textures/", rel).split("/")        # a smaller copy belongs to the same product
         low = [p.lower() for p in parts]
         # "R_Characters/Runtime/Textures/...": the maker's folder was one level too high
         at = next((i for i in range(1, min(4, len(low) - 1))

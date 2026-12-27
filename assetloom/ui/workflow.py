@@ -813,8 +813,12 @@ class SceneDialog(_Window):
         self.b_copy = QPushButton("Copy product list")
         self.b_copy.setToolTip("For the credits of a render, or to rebuild the scene on another computer")
         self.b_copy.clicked.connect(self.copy)
+        self.b_lighter = QPushButton("Make a lighter copy...")
+        self.b_lighter.setToolTip("Makes a copy of this scene with smaller pictures, which takes less graphics memory in a render")
+        self.b_lighter.clicked.connect(lambda: self.win.make_lighter(self.paths[0]))
         row.addWidget(self.b_coll)
         row.addWidget(self.b_copy)
+        row.addWidget(self.b_lighter)
         row.addStretch(1)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
@@ -826,6 +830,7 @@ class SceneDialog(_Window):
 
     def _buttons(self):
         self.b_copy.setEnabled(bool(self.uses))
+        self.b_lighter.setEnabled(len(self.paths) == 1 and any(u.memory.get("largest", (0,))[0] > 1024 for u in self.uses))
         self.b_coll.setEnabled(any(u.items for u in self.uses))
 
     def pick(self):

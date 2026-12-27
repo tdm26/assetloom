@@ -377,6 +377,9 @@ class Group:
     part: bool = False                             # picked on the base's page: a piece of an outfit in the scene will do
 
 
+_LIGHTER = re.compile(r"(?i) lighter [124]k(?: \d+)?$")       # lighter.py: a color goes on the original
+
+
 def _file_name(row) -> str:
     """The name the item came with; the shown one can have its product in front (naming.py)."""
     return (row.meta or {}).get("own_name") or row.name
@@ -469,7 +472,7 @@ class Finder:
         def key(c):
             m = c.meta or {}
             sub = c.subtype
-            return (c.id not in self.selected, not (c.primary_path == own if own else fits and m.get("item_id") == fits),
+            return (c.id not in self.selected, bool(_LIGHTER.search(_file_name(c))), not (c.primary_path == own if own else fits and m.get("item_id") == fits),
                     want_figure and not self._has_body(c),
                     not (prod and m.get("product") == prod),
                     # a whole-scene file is the last choice; for skins the plain figure is the first
