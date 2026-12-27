@@ -761,7 +761,100 @@ def _save(rec: dict) -> None:
     tmp = os.path.join(d, "install.json.tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(rec, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, os.path.join(d, "install.json"))
+
+
+class _Notes:
+    """What an install did so far, one line for each file, written before the file is put in its place.
+    Without it nobody would know which files came in when AssetLoom or the PC stops halfway."""
+    NAME = "sofar.txt"
+
+    def __init__(self, rec: dict):
+        self.fh = open(os.path.join(records_dir(), rec["id"], self.NAME), "w", encoding="utf-8")
+        self.safe = time.monotonic()
+
+    def add(self, *row) -> None:
+        self.fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.fh.flush()
+        if time.monotonic() - self.safe > 2:         # also there after a power cut
+            os.fsync(self.fh.fileno())
+            self.safe = time.monotonic()
+
+    def close(self) -> None:
+        self.fh.close()
+
+    @classmethod
+    def read_into(cls, rec: dict) -> None:
+        try:
+            with open(os.path.join(records_dir(), rec["id"], cls.NAME), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        kind, *row = json.loads(line)
+                        if kind in ("created", "replaced"):
+                            rel, size, crc = row
+                            rec[kind].append([rel, size, crc])
+                        elif kind == "folder":
+                            rec["folders"].append(row[0])
+                        elif kind == "part":
+                            rec["part"] = row[0]
+                    except (ValueError, TypeError, IndexError):
+                        continue                     # the last line may be cut off
+        except OSError:
+            return
+        part = str(rec.get("part") or "")
+        if part and os.path.exists(os.path.join(rec["root"], *part.split("/"))):     # noted, but not put in its place
+            for kind in ("created", "replaced"):
+                rec[kind] = [r for r in rec[kind] if r[0] + PART != part]
+
+
+_running: set = set()                # ids of the installs that are going on right now
+
+
+def cut_off() -> list[dict]:
+    """Installs that AssetLoom or the PC stopped in the middle of, newest first."""
+    return [r for r in installs() if not r.get("done") and r["id"] not in _running]
+
+
+def leave_cut_off(rec: dict) -> None:
+    """Keep what came in and do not ask about it again."""
+    with open(os.path.join(records_dir(), rec["id"], "left"), "w"):
+        pass
+
+
+def _drop_part(rec: dict) -> None:
+    if str(rec.get("part") or "").endswith(PART):
+        _quiet_remove(os.path.join(rec["root"], *rec["part"].split("/")))
+
+
+def _take_over(rec: dict) -> None:
+    """The same download was cut off earlier: what came in then belongs to this install, so that
+    undoing it takes everything out again."""
+    for old in cut_off():
+        if any(os.path.normcase(old[k]) != os.path.normcase(rec[k]) for k in ("zip", "root")):
+            continue
+        same = {r.lower() for r in rec["same"]}
+        mine = {r[0].lower() for k in ("created", "replaced") for r in rec[k]}
+        for kind in ("created", "replaced"):
+            for row in old[kind]:
+                low = row[0].lower()
+                if low not in same or low in mine:
+                    continue
+                if kind == "replaced":
+                    was, keep = (os.path.join(records_dir(), r["id"], "replaced", *row[0].split("/")) for r in (old, rec))
+                    if not os.path.exists(was):
+                        continue
+                    os.makedirs(os.path.dirname(keep), exist_ok=True)
+                    shutil.move(was, keep)
+                mine.add(low)
+                rec[kind].append(row)
+        rec["same"] = [r for r in rec["same"] if r.lower() not in mine]
+        rec["folders"] += [f for f in old["folders"] if f not in rec["folders"]]
+        _drop_part(old)
+        old_dir = os.path.join(records_dir(), old["id"])
+        _save(rec)
+        shutil.rmtree(old_dir, ignore_errors=True)
 
 
 _ROWS = ("created", "replaced", "same", "kept", "folders", "damaged")
@@ -830,6 +923,9 @@ class SameAsset:
         return low not in self.others and self._own_folder(low.rpartition("/")[0])
 
 
+PART = ".assetloom-part"             # a file that is still being written
+
+
 def install(pkg: Package, root: str, replace: bool | str = False, progress=None, cancelled=None) -> dict:
     """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
     swapped (the old one is stored with the record); ``replace="own"`` swaps only files of the same
@@ -852,13 +948,15 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
            "mended": list(pkg.mended),
            "damaged_in": [], "asked": replace == "own"}
     _save(rec)
+    _running.add(rid)
     store = os.path.join(records_dir(), rid, "replaced")
     folders, total, did = Folders(), pkg.size or 1, 0
     real_root = os.path.realpath(root)
     same_asset = SameAsset(pkg, root, Folders()) if replace == "own" else None
-    outer = None
+    outer = notes = None
     part = ""
     try:
+        notes = _Notes(rec)
         outer = zipfile.ZipFile(pkg.source or pkg.path)
         counts: dict[str, int] = {}
         for e in pkg.entries:
@@ -892,9 +990,13 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                     rp = os.path.realpath(d)
                     if rp != real_root and not rp.startswith(real_root.rstrip("\\/") + os.sep):
                         raise InstallError("This folder leads outside the library: %s" % d)
+                    made = [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
+                    for x in made:
+                        notes.add("folder", x)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    rec["folders"] += [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
-                    part = dest + ".assetloom-part"
+                    rec["folders"] += made
+                    part = dest + PART
+                    notes.add("part", rel + PART)
                     begun = did
                     try:
                         with z.open(e.arc) as src, open(part, "wb") as out:
@@ -927,8 +1029,10 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                         os.makedirs(os.path.dirname(keep), exist_ok=True)
                         shutil.copy2(dest, keep)
                         rec["replaced"].append([rel, e.size, e.crc])
+                        notes.add("replaced", rel, e.size, e.crc)
                     else:
                         rec["created"].append([rel, e.size, e.crc])
+                        notes.add("created", rel, e.size, e.crc)
                     os.replace(part, dest)
                     part = ""
             except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error,
@@ -949,22 +1053,30 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                     z.close()
         if rec["broken"] and not any(rec[k] for k in _ROWS if k != "damaged"):
             raise InstallError("; ".join("%s: %s" % tuple(b) for b in rec["broken"]))
+        _take_over(rec)
         rec["done"] = True
+        notes.close()
         if not rec["created"] and not rec["replaced"] and was_installed(pkg.path, installed_files()):
             # nothing new: the earlier install stays the one to undo
             shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
         else:
             _save(rec)
+            _quiet_remove(os.path.join(records_dir(), rid, _Notes.NAME))
         return rec
     except BaseException as exc:
         if part:
             _quiet_remove(part)
         _take_back(rec, delete=_quiet_remove, protected=set())
+        if notes is not None:
+            notes.close()                # Windows does not remove an open file
         shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
         if isinstance(exc, (InstallError, KeyboardInterrupt, SystemExit)):
             raise
         raise InstallError(reason(exc)) from exc
     finally:
+        _running.discard(rid)
+        if notes is not None:
+            notes.close()
         if outer is not None:
             outer.close()
 
@@ -1021,6 +1133,9 @@ def installs() -> list[dict]:
             with open(os.path.join(records_dir(), n, "install.json"), encoding="utf-8") as fh:
                 rec = json.load(fh)
             if rec.get("id") == n and rec.get("root"):
+                if not rec.get("done"):
+                    _Notes.read_into(rec)
+                    rec["left"] = os.path.exists(os.path.join(records_dir(), n, "left"))
                 out.append(rec)
         except (OSError, ValueError, AttributeError):
             continue
@@ -1210,6 +1325,7 @@ def undo(rec: dict, delete=None) -> dict:
         if other["id"] != rec["id"] and os.path.normcase(other["root"]) == os.path.normcase(rec["root"]):
             protected.update(r.lower() for r in other.get("same", []))
             protected.update(r[0].lower() for r in other.get("replaced", []))
+    _drop_part(rec)
     out = _take_back(rec, delete, protected)
     shutil.rmtree(os.path.join(records_dir(), rec["id"]), ignore_errors=True)
     return out
