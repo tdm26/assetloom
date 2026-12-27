@@ -42,7 +42,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
 from ..lighter import copies_of, original_of, with_copies
-from . import cutoff, formulacheck, itempage, lighter, lockout, look, room, searches, transfer, viewstate
+from . import cutoff, formulacheck, itempage, lighter, lockout, look, outfit, room, searches, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -1315,6 +1315,9 @@ class AssetView(QListView):
             if e.key() == Qt.Key_F:
                 self.main._toggle_fav_selected()
                 return
+            if e.key() == Qt.Key_O:
+                self.main.add_to_outfit()
+                return
         super().keyPressEvent(e)
 
     def startDrag(self, actions):
@@ -2136,6 +2139,7 @@ class MainWindow(QMainWindow):
         self.reload_sidebar()
         view = viewstate.load()             # as it was left, also after an update
         viewstate.restore(self, view)
+        self.outfit.put(self.settings.get("outfit") or [], save=False)
         self.refresh()
         viewstate.go_back(self, view)
         self._settings_saved = dict(self.settings)
@@ -2795,6 +2799,8 @@ class MainWindow(QMainWindow):
         ml.setSpacing(0)
         ml.addWidget(self._build_filter_bar())
         ml.addWidget(self.view, 1)
+        self.outfit = outfit.OutfitBar(self)
+        ml.addWidget(self.outfit)
         self.count_label = QLabel("")
         self.count_label.setAlignment(Qt.AlignCenter)
         self.count_label.setStyleSheet("color:#aaa; padding:4px; border-top:1px solid #333;")
@@ -4104,6 +4110,11 @@ class MainWindow(QMainWindow):
         self.b_daz.clicked.connect(lambda: self.send_selected("daz"))
         btns.addWidget(self.b_blender)
         btns.addWidget(self.b_daz)
+        self.b_outfit = QPushButton("+ Outfit")
+        self.b_outfit.setToolTip("Put it in the outfit bar under the list, together with what you pick from other searches, and send "
+                                 "it all at once (O)")
+        self.b_outfit.clicked.connect(lambda: self.current and self.outfit.add([self.current]))
+        btns.addWidget(self.b_outfit)
         lay.addLayout(btns)
         self.show_transfer = QCheckBox("Show what goes to DAZ before sending")
         self.show_transfer.setToolTip("Before a material or style is sent, a window lists its item and every style.\n"
@@ -4733,6 +4744,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Rename collection...", lambda: self.rename_collection(val))
             menu.addAction("Send all to Blender", lambda: self.send_rows(self._coll_rows(val), "blender"))
             menu.addAction("Send all to DAZ", lambda: self.send_rows(self._coll_rows(val), "daz"))
+            menu.addAction("Open in the outfit bar", lambda: self.outfit.open_saved(val))
             menu.addAction("Export as asset pack...", lambda: self.export_pack(self._coll_rows(val)))
             if self.settings.get("team_dir"):
                 menu.addAction("Publish to team folder", lambda: self.publish_team(self._coll_rows(val)))
@@ -5029,6 +5041,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
+        if few and any(outfit.possible(x) for x in few):
+            menu.addAction("Add to the outfit  (O)", self.add_to_outfit)
         if len(rows) == 1 and lighter.possible(r):
             for i, size, n in copies_of(self.index, r.primary_path):
                 menu.addAction("Send its lighter copy to DAZ Studio (%s)" % ", ".join([size] + [texmem.size_text(n)] * bool(n)),
@@ -5277,7 +5291,7 @@ class MainWindow(QMainWindow):
         self._lap("scenes")
         self._show_missing(r if has and r.type != "product" else None)
         self._lap("missing files")
-        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
+        for wdg in (self.b_blender, self.b_daz, self.b_outfit, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
                     self.d_rating):
             wdg.setEnabled(has)
         self.b_light.setVisible(bool(has and r.type == "hdri"))
@@ -5311,6 +5325,7 @@ class MainWindow(QMainWindow):
             return
         self.b_blender.setEnabled(r.type in BLENDER_TYPES)
         self.b_daz.setEnabled(r.type in DAZ_TYPES)
+        self.b_outfit.setVisible(outfit.possible(r))
         self.d_name.setText(r.name)
         noun = {"material": "Texture"}.get(r.type, TYPE_NOUN.get(r.type, r.type))
         cat = (r.meta or {}).get("category") or r.subtype
@@ -7046,6 +7061,7 @@ class MainWindow(QMainWindow):
         m = r.meta
         for wdg in (self.b_blender, self.b_daz, self.d_fav, self.d_tags, self.d_rating):
             wdg.setEnabled(False)
+        self.b_outfit.hide()
         self.d_name.setText(r.name)
         self.d_sub.setText("%s \u00b7 %d items%s" % (
             "Pack" if m.get("pack") else "DAZ product", m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
@@ -7356,11 +7372,19 @@ class MainWindow(QMainWindow):
                 ("Enter / double-click", "Open the page of an item with its colors, materials and poses. On that page, and for "
                  "anything without a page: send it to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
                 ("0 - 5", "Rate the selected items"), ("F", "Favorite / unfavorite"),
+                ("O", "Add the selected DAZ items to the outfit bar"),
                 ("Ctrl+A", "Select everything shown"),
                 ("Drag a tile", "Drop onto Blender or the DAZ window"),
                 ("Shift + drag", "Drag the raw files instead")]
         QMessageBox.information(self, "Keyboard shortcuts", "<table cellpadding=4>%s</table>" % "".join(
             "<tr><td><b>%s</b></td><td>%s</td></tr>" % (html.escape(k), html.escape(v)) for k, v in rows))
+
+    def add_to_outfit(self):
+        rows = self._chosen()
+        if len(rows) > outfit.MOST:
+            self.statusBar().showMessage("An outfit holds up to %d items" % outfit.MOST, 6000)
+        elif rows:
+            self.outfit.add(rows)
 
     def _toggle_fav_selected(self):
         ids = self._ids_of(self._chosen())

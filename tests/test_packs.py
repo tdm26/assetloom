@@ -95,7 +95,7 @@ assert isinstance(lazy, M.LazyRows) and sorted(lazy.ids) == sorted(r.id for r in
 assert [r.name for r in more] == names() and w._ids_of(more) == lazy.ids and w._ids_of(cards) == w._ids_of(more)
 menu = w._items_menu(lazy)
 many = texts(menu)
-assert {k for k in few if "tab's list" not in k and "Upgrade" not in k and "lighter copies" not in k} == set(many), set(few) ^ set(many)
+assert {k for k in few if "tab's list" not in k and "Upgrade" not in k and "lighter copies" not in k and "outfit" not in k} == set(many), set(few) ^ set(many)
 many["Rating>" + "\u2605" * 2 + "\u2606" * 3].trigger()
 assert sorted(r.name for r in w.index.search("rating>=2")) == sorted(r.name for r in rows)
 assert all(r.rating == 2 for r in w.model.rows), [(r.name, r.rating) for r in w.model.rows]    # the card of the pack too
