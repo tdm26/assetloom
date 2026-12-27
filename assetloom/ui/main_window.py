@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, texmem, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -4165,7 +4165,8 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
             CopyLabel(wordWrap=True) for _ in range(6))
-        self.d_product, self.d_figure = CopyLabel(wordWrap=True), CopyLabel(wordWrap=True)
+        self.d_product, self.d_figure, self.d_memory = (CopyLabel(wordWrap=True) for _ in range(3))
+        self.d_memory.setToolTip(texmem.HINT)
         self.d_product.setTextFormat(Qt.RichText)
         self.d_figure.setTextFormat(Qt.PlainText)
         self.d_product.linkActivated.connect(self._product_link)
@@ -4173,7 +4174,7 @@ class MainWindow(QMainWindow):
         self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
         self.d_src.setOpenExternalLinks(True)
         for label, wid in (("Location", self.d_loc), ("Maps", self.d_maps), ("Size", self.d_size),
-                           ("Formats", self.d_formats), ("Tiling", self.d_tile),
+                           ("In a render", self.d_memory), ("Formats", self.d_formats), ("Tiling", self.d_tile),
                            ("Source", self.d_src), ("Product", self.d_product),
                            ("Fits", self.d_figure)):
             # long paths must wrap, not widen the panel and push buttons off screen
@@ -4181,6 +4182,7 @@ class MainWindow(QMainWindow):
             wid.setMinimumWidth(50)
             form.addRow(label, wid)
         self.d_form = form
+        self._show_memory("")
         self.d_tags = QLineEdit(placeholderText="tags, comma separated")
         self.d_tags.editingFinished.connect(self._save_tags)
         form.addRow("Tags", self.d_tags)
@@ -5198,6 +5200,7 @@ class MainWindow(QMainWindow):
             self.d_preview.setText("Select an item in the grid\nto see more detailed information")
             self.d_name.setText("")
             self.d_sub.setText("")
+            self._show_memory("")
             for l in (self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src,
                       self.d_product, self.d_figure):
                 l.setText("")
@@ -5249,6 +5252,7 @@ class MainWindow(QMainWindow):
             r.primary_path, _breakable(r.dir)))
         self.d_maps.setText(", ".join(MAP_LABELS.get(m, m) for m in sorted(r.maps)) or "-")
         self.d_size.setText(human_size(r.size))
+        self._show_memory("")
         if r.type == "daz":
             QTimer.singleShot(200, lambda: self._count_faces(r))
         self.d_formats.setText(", ".join(f[1:].upper() for f in r.formats) or "-")
@@ -5328,20 +5332,35 @@ class MainWindow(QMainWindow):
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
 
+    def _show_memory(self, text: str):
+        self.d_memory.setText(text)
+        for w in (self.d_memory, self.d_form.labelForField(self.d_memory)):
+            w.setVisible(bool(text))
+
     def _count_faces(self, r):
-        """Add to the size how many faces the item has. Reading its meshes takes a moment: in the background."""
+        """Add how many faces the item has, and what its pictures take in a render. That is read in the background."""
         from .tools import _Task
         still = lambda: self.current is not None and self.current.id == r.id        # noqa: E731
         if not still():                      # only passed by on the way to another item
             return
         roots = self.daz_library_roots()
 
+        def work(_t):
+            try:
+                count = faces.of_item(r.primary_path, roots)
+            except Exception:                # its pictures can still be read
+                count = 0
+            return count, texmem.of_item(r.primary_path, missing.Resolver(roots))
+
         def done(res):
             self._face_tasks.pop(r.id, None)
-            if isinstance(res, int) and res and still():
-                self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res)))
+            if not isinstance(res, tuple) or not still():
+                return
+            if res[0]:
+                self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res[0])))
+            self._show_memory(texmem.text(res[1]))
         if r.id not in self._face_tasks:
-            self._face_tasks[r.id] = task = _Task(lambda _t: faces.of_item(r.primary_path, roots))
+            self._face_tasks[r.id] = task = _Task(work)
             task.sig.done.connect(done)
             QThreadPool.globalInstance().start(task)
 
@@ -6846,6 +6865,7 @@ class MainWindow(QMainWindow):
         self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, _breakable(r.dir)))
         self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
         self.d_size.setText(human_size(r.size))
+        self._show_memory("")
         self.d_formats.setText("DUF")
         self.d_tile.setText("-")
         self.d_src.setText(" \u00b7 ".join(x for x in (m.get("store"), ("SKU " + m["sku"]) if m.get("sku") else "") if x) or "Local")
