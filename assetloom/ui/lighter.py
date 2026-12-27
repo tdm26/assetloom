@@ -1,6 +1,8 @@
 """Make a copy of an item or scene with smaller pictures: choose the size, see what it saves."""
 from __future__ import annotations
 
+import base64
+import io
 import os
 
 from PySide6.QtCore import Qt
@@ -12,6 +14,12 @@ from .workflow import _Window, plural
 
 NEAR = {4096: "4K: hardly any difference, also close up", 2048: "2K: fine for a whole person or a room in the picture",
         1024: "1K: for things in the background"}
+
+
+def _png(im) -> str:
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return base64.b64encode(out.getvalue()).decode()
 
 
 def possible(row) -> bool:
@@ -38,6 +46,15 @@ class LighterDialog(_Window):
             b.hide()
             self.group.addButton(b, size)
             lay.addWidget(b)
+        self.near, self.views = {}, QHBoxLayout()
+        self.v_now, self.v_then = QLabel(), QLabel()
+        for v in (self.v_now, self.v_then):
+            v.setTextFormat(Qt.RichText)
+            v.hide()
+            self.views.addWidget(v)
+        self.views.addStretch(1)
+        lay.addLayout(self.views)
+        self.group.idToggled.connect(lambda _i, on: on and self._show_near())
         self.note = QLabel("The copy is saved beside the original, its pictures in \"%s\" of your library. A color that you "
                            "put on it later brings its own pictures in full size." % lighter.FOLDER, wordWrap=True)
         self.note.setStyleSheet("color:#999")
@@ -83,6 +100,26 @@ class LighterDialog(_Window):
             return
         self.sizes[2048 if 2048 in there else there[-1]].setChecked(True)
         self.b_make.setEnabled(True)
+        self.run(lambda _t: lighter.close_up(plan), self._close_up)
+
+    def _close_up(self, near):
+        if isinstance(near, Exception):              # the copy can be made without it
+            applog.log("lighter copy, close-up: %r" % near)
+            return
+        self.near = near
+        self._show_near()
+
+    def _show_near(self):
+        """A piece of one of its pictures now, and with the chosen size."""
+        size = self.group.checkedId()
+        for v, key, title in ((self.v_now, 0, "Close up now"), (self.v_then, size, "With %s" % lighter.SIZES.get(size, ""))):
+            im = self.near.get(key) if size in self.near else None
+            v.setVisible(im is not None)
+            if im is not None:
+                v.setText("%s<br><img src='data:image/png;base64,%s'>" % (title, _png(im)))
+        if self.near:                               # room for the pieces, without making a larger window small
+            self.layout().activate()
+            self.resize(self.size().expandedTo(self.sizeHint()).expandedTo(self.layout().totalMinimumSize()))
 
     def make(self):
         size, plan, roots = self.group.checkedId(), self.plan, self.win.daz_library_roots()
