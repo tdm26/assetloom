@@ -32,3 +32,13 @@ def _no_windows_left():
                 w.close()
             w.deleteLater()
             QCoreApplication.sendPostedEvents(w, QEvent.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _still_here(request):       # temporary: what a freeze on Windows is doing
+    import faulthandler
+    if os.environ.get("STILL_HERE"):
+        faulthandler.dump_traceback_later(45, exit=True)
+    yield
+    if os.environ.get("STILL_HERE"):
+        faulthandler.dump_traceback_later(45, exit=True)
