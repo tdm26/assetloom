@@ -97,6 +97,14 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
         w._empty_link("free:cat_combo")
         w._refresh()
         assert box.currentData() is None and w.model.rowCount() == 2 and not w._kept_out
+        # nothing has all the words: without one of them there is something
+        w.search.setText("bob zeppelin")
+        w._refresh()
+        until(lambda: getattr(w, "_fewer", None))
+        assert w._fewer[0][1:] == ("zeppelin", "bob") and "Without \"zeppelin\": " in re.sub(r"<[^>]+>", "", w.empty_label.text()).replace("&quot;", '"')
+        w._empty_link("words:bob")
+        w._refresh()
+        assert w.search.text() == "bob" and w.model.rowCount() and not w._fewer
         # the length is asked for with animations only, and never stays on unseen
         w.search.setText("")
         assert w.length_combo.isHidden()

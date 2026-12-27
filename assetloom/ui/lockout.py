@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QThreadPool, QUrl
 
 from .. import applog, config, kinds, spelling
 from ..db import Index
@@ -33,15 +33,18 @@ def _set(win) -> list:
 
 def look(win, query: str, args: dict, q, found: int) -> None:
     """Count in the background what the filters keep out of this search. ``args``: what Index.search was asked."""
-    win._kept_out = []
+    win._kept_out, win._fewer = [], []
     old = getattr(win, "_lockout_task", None)
     if old is not None:
         old.stop = True
     on = [f for f in _set(win) if not found or f[0] in ALWAYS]
-    if not on or q.picked or not (q.words or q.phrases or q.either):
+    # nothing has all the words: what is there without one of them
+    drop = list(dict.fromkeys(q.words)) if not found and 2 <= len(q.words) <= 6 else []
+    if not (on or drop) or q.picked or not (q.words or q.phrases or q.either):
         return
     from .tools import _Task
     hide, fuzzy = win.index.hide_copies, win.index.fuzzy
+    fewer: list = []
 
     def work(task):
         index = Index(config.DB_PATH)
@@ -60,6 +63,13 @@ def look(win, query: str, args: dict, q, found: int) -> None:
                 n = len(index.search(text=query, **free))
                 if n:
                     out.append(("all", "without these filters", n))
+            for w in drop if not out else ():
+                if task.stop:
+                    return []
+                rest = " ".join(re.sub(r"(?<!\S)%s(?!\S)" % re.escape(w), " ", query, flags=re.I).split())
+                n = len(index.search(text=rest, **args)) if rest and rest != query else 0
+                if n:
+                    fewer.append((n, w, rest))
             return out
         finally:
             index.conn.close()
@@ -70,8 +80,8 @@ def look(win, query: str, args: dict, q, found: int) -> None:
         if isinstance(res, Exception):
             applog.log("filters: %r" % res)
             return
-        win._kept_out = res
-        if res:
+        win._kept_out, win._fewer = res, sorted(fewer)[:3]      # the fewest say the most
+        if res or fewer:
             win._update_crumbs(bool(win.search.text().strip()))
             win._update_empty(True)
     task = win._lockout_task = _Task(work)
@@ -138,6 +148,11 @@ def _other_words(win) -> list[str]:
 def empty(win) -> str:
     """In the middle of an empty list."""
     got = _links(win)
+    fewer = ['Without &quot;%s&quot;: <a style="color:#d9822b" href="words:%s">%s item%s</a>' % (
+        html.escape(w), bytes(QUrl.toPercentEncoding(rest)).decode(), "{:,}".format(n), "" if n == 1 else "s")
+        for n, w, rest in getattr(win, "_fewer", [])]
+    if fewer and not got:
+        return "No item has all of these words.<br>%s<br><br>" % "<br>".join(fewer)
     return "" if not got else "But there %s:<br>%s<br><br>" % ("is" if win._kept_out[0][2] == 1 else "are", "<br>".join(got))
 
 
@@ -145,6 +160,9 @@ def clicked(win, href: str) -> bool:
     if href.startswith("only:"):
         w = href[5:]
         win.search.setText(re.sub(r"(?<![\w\":-])%s(?![\w\":-])" % re.escape(w), '"%s"' % w, win.search.text(), flags=re.I))
+        return True
+    if href.startswith("words:"):
+        win.search.setText(QUrl.fromPercentEncoding(href[6:].encode()))
         return True
     if not href.startswith("free:"):
         return False
