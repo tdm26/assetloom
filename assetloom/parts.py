@@ -14,12 +14,13 @@ HELPERS = ("dForce", "Simulation", "Preset", "Script", "Support")       # "Sim A
 # A room's cameras and lights, a character's "4K Portrait". They are on the page too, but only the render settings of
 # people and clothing leave the list: cameras and lights are also looked for by themselves.
 VIEWS = ("Camera", "Light", "Render Settings")
+POSER = ("PZ2", "MC6", "MT5", "CM2", "LT2", "HD2", "FC2")     # what is not a thing by itself in a Poser library
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
 _KEY = "parts7"             # another number when the rules below change
 _LEADS = "leads1"
-PACKS = "packs1"            # the cards of loose() (ui/itempage.py makes them)
+PACKS = "packs2"            # the cards of loose() (ui/itempage.py makes them)
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
@@ -27,7 +28,9 @@ GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"),
           ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
           ("Visibility Preset", "Visibility"), ("dForce", "dForce settings"), ("Simulation", "Simulation settings"),
           ("Preset", "Other settings"), ("Script", "Scripts and tips"), ("Support", "Extras and tips"),
-          ("Camera", "Cameras"), ("Light", "Lights"), ("Render Settings", "Render settings"))
+          ("Camera", "Cameras"), ("Light", "Lights"), ("Render Settings", "Render settings"),
+          ("PZ2", "Poser poses and settings"), ("MC6", "Poser materials"), ("MT5", "Poser materials (single)"), ("CM2", "Poser cameras"),
+          ("LT2", "Poser lights"), ("HD2", "Poser hands"), ("FC2", "Poser faces"))
 
 
 # Makers put a character loose in "Characters" and its parts in a folder named after it: "Characters/V3D Agnes 8.1.duf"
@@ -135,11 +138,11 @@ def forget(index, saved: bool = True) -> None:
 
 
 def loose(index) -> list[str]:
-    """Ids of the poses, materials, shapes and the like that belong to no item: they came as a pack."""
-    kinds = STYLES + POSES + HELPERS
+    """Ids of the poses, materials, lights and the like that belong to no item: they came as a pack."""
+    kinds = STYLES + POSES + HELPERS + VIEWS
     off = part_ids(index) | leads(index) | {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
-    return [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'daz' AND subtype IN (%s)"
-                                             % ",".join("?" * len(kinds)), kinds) if r[0] not in off]
+    return [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'daz' AND subtype IN (%s) OR type = 'poser' AND subtype IN (%s)"
+                                             % (",".join("?" * len(kinds)), ",".join("?" * len(POSER))), kinds + POSER) if r[0] not in off]
 
 
 def rest_of_pack(index, card) -> list[str]:
