@@ -38,7 +38,7 @@ from .tailor import can_tailor, open_tailor
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
-from .media import MediaView, fitted
+from .media import MediaView, fitted, picture
 from . import formulacheck, itempage, lockout, look, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
@@ -258,6 +258,7 @@ class ScanWorker(QThread):
                 idx.hide_copies = self.hide_copies
                 idx.warm_counts(rest=False)     # only works out what is not up to date
                 parts.part_ids(idx)
+                itempage.packs(idx)
                 if self.products:               # they are on screen: ready before the window asks for them
                     warm_products(idx)
         except Exception as exc:
@@ -357,6 +358,7 @@ class AnalyzeWorker(QThread):
                 if self.new_addons:     # they leave the main list
                     parts.forget(idx)
                     parts.part_ids(idx)
+                    itempage.packs(idx)
         except Exception as exc:
             applog.log("add-ons: %r" % exc)
         idx.conn.close()
@@ -974,6 +976,9 @@ class AssetModel(QAbstractListModel):
         self._prio = 0
         self.window = (0, 1 << 30)     # rows on screen, set by the view as it scrolls
         self.pool = QThreadPool.globalInstance()
+        # Qt opens clips in the global pool: with a clip's card waiting in each of its threads, none would ever open
+        self.clip_pool = QThreadPool(self)
+        self.clip_pool.setMaxThreadCount(2)
         self.signals = _ThumbSignals()
         self.signals.done.connect(self._thumb_ready)
         blank = QPixmap(self.THUMB_RES, self.THUMB_RES)
@@ -1024,7 +1029,8 @@ class AssetModel(QAbstractListModel):
                     self.requested.add(r.id)
                     # newest request first: the tiles on screen now beat ones scrolled past
                     self._prio = min(self._prio + 1, 2 ** 30)
-                    self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
+                    (self.clip_pool if picfix.clip_for(r) else self.pool).start(
+                        ThumbJob(r, self.THUMB_RES, self.signals, self), self._prio)
                 return self.blank
             self.icons.move_to_end(r.id)
             if self.is_blurred(r):
@@ -1076,7 +1082,7 @@ class AssetModel(QAbstractListModel):
         tells when it is there."""
         icon = self.icons.get(r.id)
         if icon is None:
-            self.pool.start(ThumbJob(r, self.THUMB_RES, self.signals), 2 ** 30)
+            (self.clip_pool if picfix.clip_for(r) else self.pool).start(ThumbJob(r, self.THUMB_RES, self.signals), 2 ** 30)
             return self.blank
         return blurred_icon(icon, 64) if self.is_blurred(r) else icon
 
@@ -1146,7 +1152,7 @@ class AssetModel(QAbstractListModel):
         if self.library is not None and not raw and not daz:
             try:
                 win = self.parent()
-                page = itempage.shown(win) if isinstance(win, MainWindow) else None
+                page = itempage.base(win) if isinstance(win, MainWindow) else None
                 made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
@@ -1326,7 +1332,7 @@ class QuickLook(QDialog):
         box = QSize(int(scr.width() * 0.6), int(scr.height() * 0.7))
         path = quick_look_image(r)
         clip = picfix.clip_for(r)
-        pm = QPixmap(path) if path else QPixmap()
+        pm = picture(path) if path else QPixmap()
         self.img.setMinimumSize(0, 0)
         if self.win.d_preview.is_playing():       # one clip at a time
             self.win.d_preview.toggle()
@@ -1341,6 +1347,9 @@ class QuickLook(QDialog):
             if pm.width() < 512 and pm.height() < 512:     # small DAZ icons: scale up a bit
                 pm = pm.scaled(pm.size() * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.img.setPixmap(fitted(pm, box, self.devicePixelRatioF()))
+        self._row = r.id
+        if r.type in ("hdri", "image") and not picfix.fixed_picture(r.id) and path == thumbs.thumb_path(config.THUMB_DIR, r.id, 256):
+            self._read_big(r, box)
         m = r.meta or {}
         bits = [(m.get("category") or r.subtype or r.type).replace("/", " / "), m.get("figure"), m.get("product")]
         self.cap.setText("<b>%s</b><br>%s" % (html.escape(r.name),
@@ -1351,6 +1360,24 @@ class QuickLook(QDialog):
         self.move(g.topLeft())
         self.show()
         self.raise_()
+
+    def _read_big(self, r, box):
+        """An EXR or HDR picture takes a moment to read: the small one is shown until then."""
+        from .tools import _Task
+
+        def done(path):
+            if self._row != r.id or not self.isVisible() or isinstance(path, Exception) or not path:
+                return
+            pm = picture(path)
+            if not pm.isNull():
+                self.img.setPixmap(fitted(pm, box, self.devicePixelRatioF()))
+                self.adjustSize()
+                g = self.frameGeometry()
+                g.moveCenter(self.win.frameGeometry().center())
+                self.move(g.topLeft())
+        self._big_task = _Task(lambda task: thumbs.big_copy(r.primary_path, config.THUMB_DIR, r.id))
+        self._big_task.sig.done.connect(done)
+        QThreadPool.globalInstance().start(self._big_task)
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -2406,7 +2433,7 @@ class MainWindow(QMainWindow):
         self.group_combo.addItem("Show: Everything", "all")
         self.group_combo.addItem("Show: Products", "products")
         self.group_combo.setToolTip("Main items leaves out colors, materials, shapes and poses that belong to an item:\n"
-                                    "double-click the item to see them on its own page.\nProducts shows one card per DAZ product (or folder for "
+                                    "double-click the item to see them on its own page. A pack of poses, tattoos or shaders is one item.\nProducts shows one card per DAZ product (or folder for "
                                     "content without product info); double-click to open it")
         self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "main"))))
         self.group_combo.currentIndexChanged.connect(self.refresh)
@@ -2610,9 +2637,9 @@ class MainWindow(QMainWindow):
         self.tree.assets_dropped.connect(self._assets_dropped)
         split.addWidget(self.tree)
         try:
-            n = thumbs.renew_exr(self.index, config.THUMB_DIR)
+            n = thumbs.renew_exr(self.index, config.THUMB_DIR) + thumbs.renew_pictures(self.index, config.THUMB_DIR)
             if n:
-                applog.log("EXR files can be read now: %d pictures are made again" % n)
+                applog.log("more kinds of pictures can be read now: %d cards are made again" % n)
         except Exception as exc:         # a busy database: at the next start
             applog.log("EXR pictures: %r" % exc)
         self.model = AssetModel(self)
@@ -4153,12 +4180,9 @@ class MainWindow(QMainWindow):
                 self.d_prev_label.setText("Clip %d of %d  (click to pause)" % (self.preview_i + 1, n))
                 self.d_preview.show_clip(self.previews[self.preview_i], QSize(320, 320))
             elif n and self.preview_i > 0:
-                pm = QPixmap(self.previews[self.preview_i])
+                pm = picture(self.previews[self.preview_i], 1024)
                 if pm.isNull():
-                    # e.g. .tif and old Poser .rsr previews Qt can't open
-                    tmp = os.path.join(config.THUMB_DIR, "_preview.png")
-                    thumbs._open_any(self.previews[self.preview_i]).convert("RGB").save(tmp)
-                    pm = QPixmap(tmp)
+                    raise ValueError("This picture can't be read: " + os.path.basename(self.previews[self.preview_i]))
                 self.d_preview.setPixmap(fitted(pm, QSize(320, 320), ratio) if max(pm.width(), pm.height()) > 320 else
                                          pm.scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
@@ -4784,7 +4808,7 @@ class MainWindow(QMainWindow):
         pr = ix.data(Qt.UserRole) if ix.isValid() else None
         if pr is not None and pr.type == "product":
             menu = QMenu(self)
-            menu.addAction("Open product (%d items)" % pr.meta["count"], lambda: self.open_product(pr))
+            menu.addAction("Open %s (%d items)" % ("pack" if pr.meta.get("pack") else "product", pr.meta["count"]), lambda: self.open_product(pr))
             menu.addAction("Show in Explorer", lambda: bridge.reveal(pr.dir))
             rm = menu.addMenu("Rate all items")
             for n in range(6):
@@ -4968,6 +4992,9 @@ class MainWindow(QMainWindow):
 
     def open_product(self, r):
         """Products view: show the items of one product."""
+        if r.meta.get("pack"):
+            itempage.open_pack(self, r)
+            return
         self.group_combo.setCurrentIndex(0)
         if r.meta.get("product") and not r.meta.get("folder"):
             self.search.setText('product:"%s"' % r.meta["product"].replace('"', ""))
@@ -5210,7 +5237,7 @@ class MainWindow(QMainWindow):
         presets may have to be read: that is done in the background."""
         from .tools import _Task
         r = r or self.current
-        if r is not None and parts.is_main(r):
+        if r is not None and parts.is_main(r, self.index):
             itempage.open_item(self, r)
             return
         if r is None or getattr(getattr(self, "_styles_task", None), "running", False):
@@ -5289,6 +5316,7 @@ class MainWindow(QMainWindow):
             if ext.lower() in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
                 from PySide6.QtGui import QImageReader
                 rd = QImageReader(f)
+                rd.setAutoTransform(True)
                 sz = rd.size()
                 if sz.isValid() and sz.width() > 0:
                     rd.setScaledSize(sz.scaled(36, 36, Qt.KeepAspectRatio))
@@ -5401,7 +5429,7 @@ class MainWindow(QMainWindow):
     def send_selected(self, host: str):
         sel = [ix.data(Qt.UserRole) for ix in self.view.selectionModel().selectedIndexes()]
         if any(r is not None and r.type == "product" for r in sel):
-            QMessageBox.information(self, APP_NAME, "That's a whole product. Double-click it to see "
+            QMessageBox.information(self, APP_NAME, "That's a whole pack or product. Double-click it to see "
                                     "its items, then send the ones you want.")
             return
         self.send_rows(self.selected_rows(), host)
@@ -5449,7 +5477,7 @@ class MainWindow(QMainWindow):
         if host == "blender" and any(bases.is_variation(r) for r in ok):
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                made_for = bases.for_blender(self.index, ok, itempage.shown(self))
+                made_for = bases.for_blender(self.index, ok, itempage.base(self))
             finally:
                 QApplication.restoreOverrideCursor()
         first, rest = bridge.send_order(ok, host)
@@ -6487,15 +6515,15 @@ class MainWindow(QMainWindow):
         for wdg in (self.b_blender, self.b_daz, self.d_fav, self.d_tags, self.d_rating):
             wdg.setEnabled(False)
         self.d_name.setText(r.name)
-        self.d_sub.setText("DAZ product \u00b7 %d items%s" % (
-            m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
+        self.d_sub.setText("%s \u00b7 %d items%s" % (
+            "Pack" if m.get("pack") else "DAZ product", m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
         self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, _breakable(r.dir)))
         self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
         self.d_size.setText(human_size(r.size))
         self.d_formats.setText("DUF")
         self.d_tile.setText("-")
         self.d_src.setText(" \u00b7 ".join(x for x in (m.get("store"), ("SKU " + m["sku"]) if m.get("sku") else "") if x) or "Local")
-        self.d_product.setText('<a style="color:#d9822b" href="open">Open this product</a>')
+        self.d_product.setText('<a style="color:#d9822b" href="open">Open this %s</a>' % ("pack" if m.get("pack") else "product"))
         self.d_figure.setText(m.get("figure") or "-")
         for w in (self.d_product, self.d_figure):
             w.setVisible(True)

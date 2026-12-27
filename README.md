@@ -1,8 +1,25 @@
-# AssetLoom 0.11.68
+# AssetLoom 0.11.72
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.72
+
+- **More pictures and clips show properly.** 16K textures, height maps with decimals, photos taken sideways and downloads that were cut off had a blank, black or turned card, and an empty preview. *Quick look* (Space) shows EXR and HDR pictures large and sharp instead of a small blurry one.
+- **Clips next to each other all get a picture.** With several clips on screen, their cards could block each other and stay empty. A clip that starts black gets a picture from further on.
+
+## New in 0.11.71
+
+- **Light sets, cameras and Poser poses and materials are packs too.** Those without an item of their own are one item in the list now, like packs of poses. Poser folders with a name that says little ("Mats") also show the folder above it. Searches and categories still show every single one.
+
+## New in 0.11.70
+
+- **A pack of poses, tattoos or shaders is one item in the list now.** Double-click it to see everything in it, with buttons for each kind and a list of its folders. The list used to show every single pose between your clothing, hair and props. A search, the categories and the folder of a pack still show every single one. *Show: Everything* lists it all as before.
+
+## New in 0.11.69
+
+- **Characters without a file of their own are one item now.** Some characters are only shapes and skins for the figure in your scene, such as "Venya 01 Apply All". That shape now stands for the character: it is in the *Character* category, and a double-click shows its skins, make-up and other shapes. They no longer fill the list.
 
 ## New in 0.11.68
 

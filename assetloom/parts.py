@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import re
 
-from . import addons, bases
+from . import addons, bases, spelling
 
 STYLES = bases.STYLES + ("Morph", "UV Set", "Visibility Preset")
 POSES = ("Pose", "Expression", "Animation")
@@ -14,10 +14,13 @@ HELPERS = ("dForce", "Simulation", "Preset", "Script", "Support")       # "Sim A
 # A room's cameras and lights, a character's "4K Portrait". They are on the page too, but only the render settings of
 # people and clothing leave the list: cameras and lights are also looked for by themselves.
 VIEWS = ("Camera", "Light", "Render Settings")
+POSER = ("PZ2", "MC6", "MT5", "CM2", "LT2", "HD2", "FC2")     # what is not a thing by itself in a Poser library
 _WORN = ("Hair", "Wardrobe", "Accessory", "Prop", "Anatomy")        # poses in their folder are their own
 _PEOPLE = ("Genesis", "Victoria", "Michael")
 _MADE_HERE = re.compile(r"[\\/]Custom Designs[\\/][^\\/]+$")            # design.FOLDER
-_KEY = "parts6"             # another number when the rules below change
+_KEY = "parts7"             # another number when the rules below change
+_LEADS = "leads1"
+PACKS = "packs2"            # the cards of loose() (ui/itempage.py makes them)
 
 # what the buttons on an item's page are called, in this order
 GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"), ("Shader Preset", "Shaders"),
@@ -25,13 +28,16 @@ GROUPS = (("Material Preset", "Materials"), ("Layered Image", "Layered images"),
           ("Expression", "Expressions"), ("Animation", "Animations"), ("UV Set", "UV sets"),
           ("Visibility Preset", "Visibility"), ("dForce", "dForce settings"), ("Simulation", "Simulation settings"),
           ("Preset", "Other settings"), ("Script", "Scripts and tips"), ("Support", "Extras and tips"),
-          ("Camera", "Cameras"), ("Light", "Lights"), ("Render Settings", "Render settings"))
+          ("Camera", "Cameras"), ("Light", "Lights"), ("Render Settings", "Render settings"),
+          ("PZ2", "Poser poses and settings"), ("MC6", "Poser materials"), ("MT5", "Poser materials (single)"), ("CM2", "Poser cameras"),
+          ("LT2", "Poser lights"), ("HD2", "Poser hands"), ("FC2", "Poser faces"))
 
 
 # Makers put a character loose in "Characters" and its parts in a folder named after it: "Characters/V3D Agnes 8.1.duf"
 # and "Characters/Vicey3D/V3D Agnes/Materials/...".
 _PERSON = ("Character", "Figure", "Scene Subset")
 _PEOPLE_DIR = re.compile(r"(?i)(^|[\\/])people[\\/]")
+_SHAPES = ("Shape Preset", "Properties Preset")
 _CHARACTERS = re.compile(r"(?i)(^|[\\/])characters([\\/]|$)")
 _NO_NAME = re.compile(r"(?i)\b(?:for|genesis|female|male|g?\d+[fm]?|hd|character)\b")
 
@@ -53,23 +59,62 @@ def _named_folders(d: str, most: int = 3):
                 yield d[:cut[j]], key
 
 
-def is_main(row) -> bool:
+# Some characters have no file that loads a person, only "Venya 01 Apply All", "Venya 02 Head Apply" and materials for the
+# Genesis figure that is in the scene. The first of these stands for the character then.
+_WHOLE = {"full": 0, "all": 0, "fbm": 0, "shape": 1, "morph": 1, "morphs": 1, "body": 2, "head": 3}
+_ON = {"apply", "app", "apl", "on"}
+_OFF = {"remove", "rem", "rmv", "off", "reset", "zero", "default", "restore", "clear"}
+
+
+def _who(name: str) -> tuple[str, int] | None:
+    """("venya", how much of the person it changes, 0 is most) for a preset that puts a character's shape on."""
+    words = [w.lower() for t in re.split(r"[_\W]+", name) for w in spelling.pieces(t)]
+    if _OFF & set(words):
+        return None
+    key = _name(" ".join(w for w in words if not w.isdigit() and w not in _WHOLE and w not in _ON))
+    size = min((_WHOLE[w] for w in words if w in _WHOLE), default=9 if _ON & set(words) else None)
+    return (key, size) if key and size is not None else None
+
+
+def _lead(shapes) -> str | None:
+    """Which of these (id, file) stands for the character; None for a pack with the shapes of several people."""
+    found = [(w[1], path.lower(), w[0], aid) for aid, path in shapes if (w := _who(_stem(path)))]
+    found = [f for f in found if f[0] < 9] or found         # "Nails Apply" says nothing next to "Body Apply"
+    if len({f[2] for f in found}) != 1:
+        return None
+    best = min(found)
+    beside = [f for f in found if f[0] == best[0] and os.path.dirname(f[1].replace("\\", "/")) == os.path.dirname(best[1].replace("\\", "/"))]
+    return best[-1] if len(beside) == 1 else None           # "Body 01 Apply", "Body 02 Apply": a pack as well
+
+
+def leads(index) -> set[str]:
+    """Ids of the presets that stand for a character without a file of its own."""
+    return index._cached(_LEADS, lambda: _work_out(index)[1])
+
+
+def is_main(row, index=None) -> bool:
     """Does this item have a page of its own?"""
+    if index is not None and row.subtype in _SHAPES and row.id in (index._known(_LEADS) or ()):
+        return True
     return row.type == "daz" and row.subtype not in bases.NOT_LOADERS and row.subtype not in STYLES + POSES + HELPERS
 
 
 def part_ids(index) -> set[str]:
     """Ids of everything that belongs to another item of the library. Kept until a scan changes something."""
-    return index._cached(_KEY, lambda: _work_out(index))
+    def both():
+        out, lead = _work_out(index)
+        index._cached(_LEADS, lambda: lead)
+        return out
+    return index._cached(_KEY, both)
 
 
-def before(index):
+def before(index, what: str = "parts"):
     """What was worked out last, by an older version or before something changed; None when there is nothing. Good
     enough to show until part_ids is ready: the list would hold everything for the first half minute after an update."""
     import pickle
     try:
         r = index.conn.execute("SELECT value FROM count_cache WHERE key LIKE ? ORDER BY key DESC LIMIT 1",
-                               ("parts%%|%d" % bool(index.hide_copies),)).fetchone()
+                               ("%s%%|%d" % (what, bool(index.hide_copies)),)).fetchone()
         return pickle.loads(r[0]) if r else None
     except Exception:           # nothing readable: the list waits, as without it
         return None
@@ -83,17 +128,41 @@ def known(index):
 def forget(index, saved: bool = True) -> None:
     """Something the parts depend on was found without a scan. ``saved`` False: another connection saved the new ones."""
     index._count_mem.pop(_KEY, None)
+    index._count_mem.pop(_LEADS, None)
+    index._count_mem.pop(PACKS, None)
     if not saved:
         return
     with index.conn:
-        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ?", (_KEY + "|%",))
+        index.conn.execute("DELETE FROM count_cache WHERE key LIKE ? OR key LIKE ? OR key LIKE ?",
+                           (_KEY + "|%", _LEADS + "|%", PACKS + "|%"))
 
 
-def _work_out(index) -> set[str]:
+def loose(index) -> list[str]:
+    """Ids of the poses, materials, lights and the like that belong to no item: they came as a pack."""
+    kinds = STYLES + POSES + HELPERS + VIEWS
+    off = part_ids(index) | leads(index) | {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
+    return [r[0] for r in index.conn.execute("SELECT id FROM assets WHERE type = 'daz' AND subtype IN (%s) OR type = 'poser' AND subtype IN (%s)"
+                                             % (",".join("?" * len(kinds)), ",".join("?" * len(POSER))), kinds + POSER) if r[0] not in off]
+
+
+def rest_of_pack(index, card) -> list[str]:
+    """What the product of a pack has besides: the chair that its poses are for."""
+    product = card.meta.get("product")
+    if not product:
+        return []
+    have = set(card.meta["item_ids"])
+    return [r[0] for r in index.conn.execute(
+        "SELECT a.id FROM assets a WHERE json_extract(a.meta, '$.product') = ? AND +a.library_id = ? AND +a.type = 'daz' "
+        "AND a.id NOT IN (SELECT asset_id FROM asset_copies) "
+        "AND a.id NOT IN (SELECT asset_id FROM user_data WHERE hidden = 1) LIMIT 5000", (product, card.library_id)) if r[0] not in have]
+
+
+def _work_out(index) -> tuple[set[str], set[str]]:
+    """(the parts, the leads)"""
     rows = index.conn.execute(
         "SELECT id, library_id, dir, subtype, json_extract(meta, '$.product'), json_extract(meta, '$.fits_name'), "
         "json_extract(meta, '$.fits_item'), json_extract(meta, '$.item_id'), "
-        "CASE WHEN subtype IN ('Character', 'Figure', 'Scene Subset') THEN primary_path END FROM assets WHERE type = 'daz'").fetchall()
+        "CASE WHEN subtype IN ('Character', 'Figure', 'Scene Subset', 'Shape Preset', 'Properties Preset') THEN primary_path END FROM assets WHERE type = 'daz'").fetchall()
     copies = {r[0] for r in index.conn.execute("SELECT asset_id FROM asset_copies")}
     products, dirs, worn, items, people = set(), set(), set(), set(), set()
     for aid, lib, d, sub, product, _made_for, _fits, item, path in rows:
@@ -140,7 +209,16 @@ def _work_out(index) -> set[str]:
         elif sub in POSES:
             if (fits and fits in items and not str(name or "").startswith(_PEOPLE)) or inside(lib, d, worn, "worn"):
                 out.add(aid)
-    return out
+    alone: dict = {}            # characters without a main item: {(library, product): [(id, file)]}
+    for aid, lib, d, sub, product, _made_for, _fits, _item, path in rows:
+        if sub in _SHAPES and product and aid not in out and aid not in copies and _CHARACTERS.search(d) and _PEOPLE_DIR.search(d):
+            alone.setdefault((lib, product), []).append((aid, path))
+    found = {k: lead for k, shapes in alone.items() if (lead := _lead(shapes))}
+    if found:
+        kinds = STYLES + POSES + HELPERS
+        out.update(r[0] for r in rows if (r[1], r[4]) in found and _CHARACTERS.search(r[2]) and r[3] in kinds)
+        out.difference_update(found.values())
+    return out, set(found.values())
 
 
 def _stem(path: str) -> str:
@@ -159,6 +237,8 @@ def _own_folders(index, row) -> list[str]:
 
 def of_item(index, row, stop=lambda: False) -> list[str]:
     """Ids of all that belongs to a main item: its styles, and its own poses, morphs, settings and the like."""
+    if is_main(row, index) and row.subtype in _SHAPES:          # all of its product is for this character
+        return rest_of(index, row, ())
     out = dict.fromkeys(bases.styles_of(index, row, stop=stop))
     kinds = [s for s in STYLES + POSES + HELPERS + VIEWS if s not in bases.STYLES]
     marks = ",".join("?" * len(kinds))
