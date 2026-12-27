@@ -77,10 +77,11 @@ def export_state(index, author: str) -> dict:
         colls[c["name"]] = {"color": c["color"],
                             "items": sorted(id_to_key[a] for a in index.collection_assets(c["id"])
                                             if a in id_to_key)}
-    searches = {r["name"]: r["query"] for r in index.saved_searches()}
+    saved = index.saved_searches()
+    searches = {r["name"]: r["query"] for r in saved}
     return {"version": SYNC_VERSION, "author": author, "device": device_name(),
             "written": time.time(), "assets": assets, "collections": colls,
-            "searches": searches}
+            "searches": searches, "search_views": {r["name"]: r["view"] for r in saved if r["view"]}}
 
 
 def merge_state(index, state: dict, key_to_id: dict | None = None) -> dict:
@@ -121,7 +122,7 @@ def merge_state(index, state: dict, key_to_id: dict | None = None) -> dict:
     existing = {r["name"] for r in index.saved_searches()}
     for name, q in (state.get("searches") or {}).items():
         if name not in existing:
-            index.save_search(name, q)
+            index.save_search(name, q, (state.get("search_views") or {}).get(name))
             stats["searches"] += 1
     return stats
 

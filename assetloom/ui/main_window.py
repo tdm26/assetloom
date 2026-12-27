@@ -41,7 +41,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
-from . import cutoff, formulacheck, itempage, lighter, lockout, look, room, transfer, viewstate
+from . import cutoff, formulacheck, itempage, lighter, lockout, look, room, searches, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -2384,7 +2384,7 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self._search_typed)
         tb.addWidget(self.search)
         star = QToolButton(text="\u2606")
-        star.setToolTip("Save this search")
+        star.setToolTip("Save this search with its filters")
         star.clicked.connect(self.save_search)
         tb.addWidget(star)
         helpb = QToolButton(text="?")
@@ -2601,8 +2601,23 @@ class MainWindow(QMainWindow):
         self.undo_action.setEnabled(bool(self._undo))
         self.undo_action.setText("Undo: " + self._undo[-1][0] if self._undo else "Undo")
 
+    def remember_step(self, what: str, back):
+        """Call before a change that is not about marks of items. ``back`` takes it back."""
+        self._undo.append((what, {"back": back}))
+        del self._undo[:-30]
+        self._show_undo()
+
     def undo(self):
         if not self._undo:
+            return
+        if "back" in self._undo[-1][1]:
+            text, state = self._undo.pop()
+            self._show_undo()
+            state["back"]()
+            applog.log("undo: " + text.split(" (")[0])
+            self.reload_sidebar()
+            self.refresh()
+            self.statusBar().showMessage("Undone: " + text, 8000)
             return
         if "files" in self._undo[-1][1]:
             self._undo_files(*self._undo[-1])
@@ -2726,6 +2741,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemSelectionChanged.connect(self._sidebar_changed)
+        self.tree.itemClicked.connect(self._sidebar_clicked)
         self.tree.itemExpanded.connect(self._fill_node)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
@@ -4418,13 +4434,14 @@ class MainWindow(QMainWindow):
             it.setData(0, Qt.UserRole, ("coll", c["id"]))
             it.setIcon(0, self._dot(c["color"]))
         QTreeWidgetItem(colls, ["+ New collection"]).setData(0, Qt.UserRole, ("newcoll", None))
-        searches = self.index.saved_searches()
+        saved_ones = self.index.saved_searches()
         ss = None
-        if searches:
+        if saved_ones:
             ss = self._section("Saved searches")
-            for s in searches:
+            for s in saved_ones:
                 it = QTreeWidgetItem(ss, [s["name"]])
-                it.setToolTip(0, s["query"])
+                view = searches._view_of(s)
+                it.setToolTip(0, searches.words_for(self, view) if view else s["query"])
                 it.setData(0, Qt.UserRole, ("search", (s["id"], s["query"])))
         folders = self._section("Folders")
         for r in self.index.libraries():
@@ -4654,10 +4671,16 @@ class MainWindow(QMainWindow):
             self.filter["types"] = ["daz"]
             self.filter["extra"] = val
         elif kind == "search":
-            self.search.blockSignals(True)
-            self.search.setText(val[1])
-            self.search.blockSignals(False)
+            note = searches.open_(self, *val)
         self.refresh()
+        if kind == "search" and note:
+            self.statusBar().showMessage(note, 10000)
+
+    def _sidebar_clicked(self, it):
+        """A saved search that is chosen already brings its filters back when they were changed since."""
+        kind, val = it.data(0, Qt.UserRole) or ("", None)
+        if kind == "search" and it.isSelected() and searches.again(self, *val):
+            self._sidebar_changed()
 
     def _lib_path(self, lib_id):
         return next((r["path"] for r in self.index.libraries() if r["id"] == lib_id), None)
@@ -4709,8 +4732,10 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction("Delete collection (keeps assets)", lambda: self.delete_collection(val))
         elif kind == "search":
-            menu.addAction("Delete saved search", lambda: (self.index.delete_search(val[0]),
-                                                           self.reload_sidebar()))
+            menu.addAction("Change it to what the list shows now", lambda: searches.update(self, val[0]))
+            menu.addAction("Rename...", lambda: searches.rename(self, val[0]))
+            menu.addSeparator()
+            menu.addAction("Delete saved search", lambda: searches.delete(self, val[0]))
         else:
             return
         menu.exec(self.tree.viewport().mapToGlobal(pos))
@@ -4719,9 +4744,7 @@ class MainWindow(QMainWindow):
         rows = self.index.rows_of(ids)
         kind, val = data
         if kind == "coll":
-            self.index.add_to_collection(val, [r.id for r in rows])
-            self.statusBar().showMessage("Added %d asset(s) to the collection" % len(rows), 4000)
-            self.reload_sidebar()
+            self.add_to_collection(val, [r.id for r in rows])
             return
         dest = val if kind == "dir" else self._lib_path(val)
         if dest and QMessageBox.question(self, APP_NAME, "Move %d asset(s) to\n%s?" % (len(rows), dest)) \
@@ -5026,8 +5049,7 @@ class MainWindow(QMainWindow):
         tm.addAction("Auto-tag...", self.auto_tag)
         cm = menu.addMenu("Add to collection")
         for c in self.index.collections():
-            cm.addAction(c["name"], lambda cid=c["id"]: (self.index.add_to_collection(cid, ids),
-                                                         self.reload_sidebar()))
+            cm.addAction(c["name"], lambda cid=c["id"]: self.add_to_collection(cid, ids))
         cm.addSeparator()
         cm.addAction("New collection...", lambda: self.new_collection(every()))
         fits = [x for x in few if addable(x)]
@@ -5811,34 +5833,56 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ search
     def save_search(self):
-        q = self.search.text().strip()
-        if not q:
-            QMessageBox.information(self, APP_NAME, "Type a search first, then save it.")
-            return
-        name, ok = QInputDialog.getText(self, "Save search", "Name:", text=q[:40])
-        if ok and name.strip():
-            self.index.save_search(name, q)
-            self.reload_sidebar()
+        searches.save(self)
 
     # ------------------------------------------------------------ collections
     def new_collection(self, rows=None):
         name, ok = QInputDialog.getText(self, "New collection", "Collection name:")
         if ok and name.strip():
-            cid = self.index.add_collection(name)
+            old = self._collection_called(name)
+            cid = old["id"] if old else self.index.add_collection(name)
             if rows:
-                self.index.add_to_collection(cid, [r.id for r in rows])
+                self.add_to_collection(cid, self._ids_of(rows))
+                return
+            if old:
+                self.statusBar().showMessage("You already have a collection called \"%s\"" % old["name"], 6000)
         self.reload_sidebar()
 
+    def _collection_called(self, name, but=None):
+        return next((c for c in self.index.collections() if c["name"].casefold() == name.strip().casefold() and c["id"] != but), None)
+
+    def add_to_collection(self, cid, ids):
+        ids, had = list(ids), set(self.index.collection_assets(cid))
+        new = [i for i in ids if i not in had]
+        name = next((c["name"] for c in self.index.collections() if c["id"] == cid), "")
+        if new:
+            self._remember("add to a collection", new)
+            self.index.add_to_collection(cid, new)
+        self.reload_sidebar()
+        if self.filter["collection_id"] == cid:
+            self.refresh()
+        self.statusBar().showMessage("%s item%s added to \"%s\"%s" % (
+            _n(len(new)), "" if len(new) == 1 else "s", name,
+            ", %s were in it already" % _n(len(ids) - len(new)) if len(new) < len(ids) else ""), 6000)
+
     def rename_collection(self, cid):
-        name, ok = QInputDialog.getText(self, "Rename collection", "New name:")
+        now = next((c["name"] for c in self.index.collections() if c["id"] == cid), "")
+        name, ok = QInputDialog.getText(self, "Rename collection", "New name:", text=now)
         if ok and name.strip():
+            if self._collection_called(name, but=cid):
+                QMessageBox.information(self, APP_NAME, "You already have a collection called \"%s\"." % name.strip())
+                return
             self.index.rename_collection(cid, name)
             self.reload_sidebar()
 
     def delete_collection(self, cid):
         if QMessageBox.question(self, APP_NAME, "Delete this collection? The assets stay in "
-                                "your library.") == QMessageBox.Yes:
+                                "your library. Ctrl+Z brings it back.") == QMessageBox.Yes:
+            state = self.index.collection_state(cid)
+            self.remember_step("delete a collection (%s)" % state[0][1], lambda: self.index.put_collection_back(state))
             self.index.remove_collection(cid)
+            if self.filter["collection_id"] == cid:         # it would show nothing
+                self.filter["collection_id"] = None
             self.reload_sidebar()
             self.refresh()
 
