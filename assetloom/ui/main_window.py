@@ -6077,15 +6077,34 @@ class MainWindow(QMainWindow):
         self.start_analyze()
 
     def resume_analyze(self):
-        """At start: carry on with the colour pass an earlier run did not finish."""
-        if self._analyzed_once or (self.scan_worker and self.scan_worker.isRunning()):
+        """At start: carry on with the colour pass an earlier run did not finish. Whether there is one takes seconds to
+        find out in a big library, just when someone begins to use the window: in the background."""
+        def busy():
+            return self._analyzed_once or bool(self.scan_worker and self.scan_worker.isRunning())
+
+        def look(_task):
+            index = Index(config.DB_PATH)
+            try:
+                return index.conn.execute(
+                    "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
+                    "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1"
+                ).fetchone() is not None or motion.left(index) or addons.left(index)
+            finally:
+                index.conn.close()
+
+        def looked(left):
+            if isinstance(left, Exception):
+                applog.log("library analysis: %r" % left)
+            elif left and not busy():
+                applog.log("resuming library analysis")
+                self.start_analyze()
+        if busy():
             return
-        left = self.index.conn.execute(
-            "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
-            "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
-        if left or motion.left(self.index) or addons.left(self.index):
-            applog.log("resuming library analysis")
-            self.start_analyze()
+        from .tools import _Task
+        self._analysis_look = task = _Task(look)
+        task.setAutoDelete(False)
+        task.sig.done.connect(looked)
+        QThreadPool.globalInstance().start(task)
 
     def start_analyze(self):
         self._analyzed_once = True
