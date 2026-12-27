@@ -1,8 +1,13 @@
-# AssetLoom 0.12.4
+# AssetLoom 0.12.5
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.5
+
+- **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?* lists your library with the heaviest items first, and each card says how much its pictures (textures) take in a render, such as "1.5 GB". The same is under *Sort by > Graphics memory*, so it works with any search or filter. For an item that is too heavy, *Make a lighter copy...* makes one with smaller pictures.
+- AssetLoom measures your clothing, hair, props, characters and scenes once, quietly in the background. On a large library that takes about half an hour, and it goes on where it was after a restart. New items are measured after each scan.
 
 ## New in 0.12.4
 
@@ -1449,6 +1454,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.5: **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?*, or *Sort by > Graphics memory*.
 - 0.12.2: **Install products from folders you unpacked yourself.** They are listed in *Install downloads*.
 - 0.11.99: **Lighter copies for a full graphics card.** Right-click a DAZ item or scene and choose *Make a lighter copy...*.
 - 0.11.98: **How much graphics memory an item or a scene needs.** In the details of an item, and in *Tools > What does this scene use?*.

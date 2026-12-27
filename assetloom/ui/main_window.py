@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, texmem, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, gpumem, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, texmem, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
@@ -320,6 +320,7 @@ class AnalyzeWorker(QThread):
     """After a scan: pre-build thumbnails (cached locally, so network libraries browse
     fast) and record each asset's dominant colour for color: searches."""
     progress = Signal(int, int)
+    found = Signal()                    # animations and add-ons are known; measuring the items goes on for a while
 
     def __init__(self, hide_copies: bool = True):
         super().__init__()
@@ -327,6 +328,7 @@ class AnalyzeWorker(QThread):
         self.hide_copies = hide_copies
         self._counting = None           # the connection, while a long count runs on it
         self.new_moving = 0             # animations that were found by their movement
+        self.new_measured = 0           # items whose graphics memory is known now
 
     def stop(self):
         self._stop = True
@@ -401,6 +403,12 @@ class AnalyzeWorker(QThread):
                     itempage.packs(idx)
         except Exception as exc:
             applog.log("add-ons: %r" % exc)
+        self.found.emit()
+        try:
+            if not self._stop:
+                self.new_measured = gpumem.look(idx, missing.Resolver(services.daz_roots(idx)), lambda: self._stop)
+        except Exception as exc:
+            applog.log("graphics memory: %r" % exc)
         idx.conn.close()
 
 
@@ -1026,6 +1034,7 @@ class AssetModel(QAbstractListModel):
         self._failed: dict[str, int] = {}
         self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
         self.missing_ids: set[str] = set()  # DAZ items that need files which are not installed
+        self.memory: dict[str, int] = {}    # what they need in a render, while the list is sorted by it
         self.blurred: dict[str, QIcon] = {}
         self._prod_blur: dict[str, bool] = {}
         self._prio = 0
@@ -1127,7 +1136,8 @@ class AssetModel(QAbstractListModel):
         if role == Qt.UserRole:
             return r
         if role == SUBTITLE_ROLE:
-            return card_subtitle(r)
+            size = self.memory.get(r.id)
+            return ("%s \u00b7 " % texmem.size_text(size) if size else "") + card_subtitle(r)
         return None
 
     ICON_CACHE = 1500        # about 400 MB; a picture that is needed again is read from the thumbnail folder
@@ -2284,6 +2294,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+Shift+D"))
         self._act(m, "Morph packs (park and restore)...", self.show_morph_packs)
         self._act(m, "DAZ library report...", self.daz_report)
+        self._act(m, "What needs the most graphics memory?", self.show_heaviest)
         m.addSeparator()
         self._act(m, "Repair \"Duplicate Formulas Found\" now", lambda: formulacheck.start(self, asked=True))
         self._act(m, "Put repaired morph files back...", lambda: formulacheck.put_back(self))
@@ -2524,7 +2535,7 @@ class MainWindow(QMainWindow):
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("added", "Recently added"), ("name", "Name"), ("size", "Size"),
                            ("type", "Type"), ("recent", "Recently used"), ("rating", "Rating"), ("random", "Surprise me"),
-                           ("product", "DAZ product")):
+                           ("product", "DAZ product"), ("memory", "Graphics memory")):
             self.sort_combo.addItem(label, key)
         self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
         self.sort_combo.currentIndexChanged.connect(self.refresh)
@@ -4809,6 +4820,7 @@ class MainWindow(QMainWindow):
         self._showing = showing
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
+        self.model.memory = gpumem.sizes(self.index) if asked["sort"] == "memory" else {}
         step("marks")
         self.model.set_rows(rows)
         self._win_timer.start()
@@ -5407,6 +5419,7 @@ class MainWindow(QMainWindow):
             if res[0]:
                 self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res[0])))
             self._show_memory(texmem.text(res[1]))
+            gpumem.keep(self.index, r, res[1]["bytes"])
             self.d_lighter.setVisible(max(res[1]["largest"][:2]) > 1024 and lighter.possible(r))
         if r.id not in self._face_tasks:
             self._face_tasks[r.id] = task = _Task(work)
@@ -6252,7 +6265,8 @@ class MainWindow(QMainWindow):
                 return index.conn.execute(
                     "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
                     "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1"
-                ).fetchone() is not None or motion.left(index) or addons.left(index)
+                ).fetchone() is not None or motion.left(index) or addons.left(index) \
+                    or gpumem.left(index) > 0
             finally:
                 index.conn.close()
 
@@ -6282,10 +6296,25 @@ class MainWindow(QMainWindow):
             return                          # it starts again when the scan is done
         self.analyze_worker = AnalyzeWorker(bool(self.settings.get("hide_copies", True)))
         self.analyze_worker.progress.connect(self._analyze_progress)
-        self.analyze_worker.finished.connect(lambda w=self.analyze_worker: (self._set_progress(None), self._found_moving(w),
-                                                      self.export_daz_index()))
+        self.analyze_worker.found.connect(lambda w=self.analyze_worker: (self._set_progress(None), self._found_moving(w),
+                                                                         self.export_daz_index()))
+        self.analyze_worker.finished.connect(lambda w=self.analyze_worker: self._measured(w))
         self._set_progress(0, "Analyzing library 0%")
         self.analyze_worker.start()
+
+    def _measured(self, worker):
+        self._set_progress(None)
+        if worker.new_measured and self.sort_combo.currentData() == "memory":
+            viewstate.refresh_in_place(self)
+
+    def show_heaviest(self):
+        """The whole library, what needs the most graphics memory first."""
+        self.filter = self._blank_filter()
+        self.tree.clearSelection()
+        self.search.clear()
+        self.reset_filters()
+        self.sort_combo.setCurrentIndex(self.sort_combo.findData("memory"))
+        self.view.scrollToTop()
 
     def _found_moving(self, worker):
         if getattr(worker, "new_addons", 0):
@@ -7606,6 +7635,10 @@ class MainWindow(QMainWindow):
                 n = self._copy_count = self.index.copy_count()
             if n:
                 msg += "   |   %s duplicate copies hidden (Tools > Library folders to show)" % _n(n)
+        if self.sort_combo.currentData() == "memory":
+            n = gpumem.left(self.index)
+            if n:
+                msg += "   |   still measuring in the background: %s items to go" % _n(n)
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
         if (pb or pd) and not self._sent:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)

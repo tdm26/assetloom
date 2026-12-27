@@ -41,6 +41,7 @@ sort("name")
 # a search and a category show every single pose
 w.search.setText("walk"); w.refresh(); assert len(names()) == 5 and "Nice Walks" not in names(), names()
 w.search.clear(); w.refresh()
+wait(lambda: w.cat_combo.findData("Pose") > 0)      # the categories are worked out in the background
 w.cat_combo.setCurrentIndex(w.cat_combo.findData("Pose")); assert len(names()) == 5, names()
 w.cat_combo.setCurrentIndex(0); assert len(names()) == 4
 # its page
