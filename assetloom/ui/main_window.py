@@ -5637,7 +5637,10 @@ class MainWindow(QMainWindow):
             self.send_rows(rows, "blender")
 
     def _look_for_arrivals(self):
-        """Every two seconds while something is on its way to DAZ Studio or Blender."""
+        """Every two seconds: is something on its way to DAZ Studio or Blender, also from before this start?"""
+        for host in arrivals.HOSTS:
+            if host not in self._sent and bridge.pending(host):
+                self._sent[host] = arrivals.Watch(host)
         for host, watch in list(self._sent.items()):
             waiting = watch.look()
             kind, text = arrivals.summary(watch, waiting)
@@ -5661,15 +5664,28 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(30000, lambda s=shown: self._sent_shown == s and self.sent_label.hide())
 
     def _show_arrivals(self, host: str):
-        watch = self._sent_last
-        waiting = bridge.pending(host)
-        lines = ["%s  %s" % ("\u2713" if ok else "\u2717", t) for ok, t in watch.results]
-        if waiting and host in self._sent:
-            lines.append("%d still waiting." % waiting)
+        watch, name = self._sent.get(host) or self._sent_last, arrivals.HOSTS[host]
+        waiting = bridge.waiting(host)
+        lines = ["%s  %s" % ("\u2713" if ok else "\u2717", t) for ok, t in watch.results][-20:]
+        if waiting:
+            lines.append("Still waiting for %s:\n%s" % (name, arrivals.list_waiting(waiting)))
             if not watch.results and not watch.listening():
                 lines.append(arrivals.how_to_listen(host))
-        QMessageBox.information(self, "Sent to " + arrivals.HOSTS[host], "\n\n".join(lines[-20:]) or
-                                arrivals.HOSTS[host] + " took it and said nothing more.")
+            box = QMessageBox(QMessageBox.Information, "Sent to " + name, "\n\n".join(lines), parent=self)
+            box.addButton("Keep waiting", QMessageBox.RejectRole)
+            off = box.addButton("Don't send " + ("it" if len(waiting) == 1 else "these %d" % len(waiting)), QMessageBox.DestructiveRole)
+            off.setEnabled(any(not j["working"] for j in waiting))
+            box.exec()
+            if box.clickedButton() is off:
+                n = bridge.call_off(waiting)
+                applog.log("sent to %s: %d called off" % (name, n))
+                self.statusBar().showMessage("%d item%s will not be sent to %s" % (n, "" if n == 1 else "s", name), 6000)
+                if not bridge.pending(host):
+                    self._sent.pop(host, None)
+                    self._sent_shown = None
+                    self.sent_label.hide()
+            return
+        QMessageBox.information(self, "Sent to " + name, "\n\n".join(lines) or name + " took it and said nothing more.")
         if host not in self._sent:
             self.sent_label.hide()
 

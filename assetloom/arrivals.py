@@ -93,13 +93,29 @@ def summary(watch: Watch, waiting: int) -> tuple[str, str]:
         return "bad", "%s: %s" % (name, text)
     if waiting:
         if watch.nobody_there():
-            return "wait", "%s has not taken it yet. Is it open and listening?" % name
+            return "wait", "%s has not taken it yet%s. Is it open and listening?" % (
+                name, " (%d wait)" % waiting if waiting > 1 else "")
         if watch.quiet() >= 2:
             return "wait", "%s is on it for %d minutes now. Look there: it may be asking you something." % (name, watch.quiet())
         return "wait", "%s is working on it (%d left)..." % (name, waiting)
     if good:
         return "good", "%s: %s" % (name, watch.results[0][1] if good == 1 else "all %d arrived" % good)
     return "good", "%s took it" % name
+
+
+def ago(when: float, now: float | None = None) -> str:
+    m = max(0, int(((now or time.time()) - when) // 60))
+    if m < 1:
+        return "just now"
+    n, unit = (m, "minute") if m < 60 else (m // 60, "hour") if m < 48 * 60 else (m // 1440, "day")
+    return "%d %s%s ago" % (n, unit, "" if n == 1 else "s")
+
+
+def list_waiting(jobs, most: int = 12) -> str:
+    out = ["%s  (%s)" % (j["name"], "being loaded now" if j["working"] else "sent " + ago(j["sent"])) for j in jobs[:most]]
+    if len(jobs) > most:
+        out.append("... and %d more" % (len(jobs) - most))
+    return "\n".join(out)
 
 
 def how_to_listen(host: str) -> str:

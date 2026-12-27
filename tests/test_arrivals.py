@@ -111,6 +111,34 @@ before = len(os.listdir(q))
 w._answer_blender()
 w._answer_blender()
 assert len(os.listdir(q)) == before + 1 and os.listdir(ask) == [], os.listdir(q)
+# what waited since before this start shows too, and can be called off
+w._sent.clear(); w.sent_label.hide()
+for n in os.listdir(q):
+    os.remove(os.path.join(q, n))
+one = w.model.rows[0]
+for _ in range(3):
+    bridge.send(one, "daz")
+first = bridge.waiting("daz")[0]
+with open(os.path.join(config.QUEUE_DIR, "daz.working"), "w") as fh:
+    fh.write(os.path.basename(first["file"]))
+w._look_for_arrivals()
+assert w.sent_label.isVisibleTo(w) and "3 left" in w.sent_label.text(), w.sent_label.text()
+boxes, pick = [], "Keep"
+def ask(box):
+    boxes.append(box.text())
+    box._b = next(b for b in box.buttons() if b.text().startswith(pick))
+    return 0
+QMessageBox.exec = ask
+QMessageBox.clickedButton = lambda box: box._b
+w.sent_label.linkActivated.emit("daz")
+assert bridge.pending("daz") == 3 and "(being loaded now)" in boxes[0] and "(sent just now)" in boxes[0], boxes
+pick = "Don't send these 3"
+w.sent_label.linkActivated.emit("daz")
+assert [j["file"] for j in bridge.waiting("daz")] == [first["file"]]        # the one that DAZ Studio has begun
+os.remove(os.path.join(config.QUEUE_DIR, "daz.working"))
+pick = "Don't send it"
+w.sent_label.linkActivated.emit("daz")
+assert bridge.pending("daz") == 0 and not w.sent_label.isVisibleTo(w) and not w._sent
 print("fine", flush=True)
 os._exit(0)
 '''
@@ -123,6 +151,20 @@ def test_the_line_in_the_window(tmp_path):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ASSETLOOM_HOME=str(tmp_path / "home"), PYTHONPATH=ROOT)
     r = subprocess.run([sys.executable, "-c", CODE, str(lib)], env=env, capture_output=True, text=True, timeout=120)
     assert "fine" in r.stdout, r.stdout + r.stderr
+
+
+def test_the_age_of_a_send():
+    assert [arrivals.ago(0, s) for s in (5, 60, 300, 3600, 47 * 3600, 3 * 86400)] == [
+        "just now", "1 minute ago", "5 minutes ago", "1 hour ago", "47 hours ago", "3 days ago"]
+
+
+def test_a_broken_job_is_listed_too(tmp_path):
+    (tmp_path / "daz").mkdir()
+    (tmp_path / "daz" / "1.json").write_text("{ no")
+    (tmp_path / "daz" / "2.json").write_text("[]")
+    got = bridge.waiting("daz", str(tmp_path))
+    assert [j["name"] for j in got] == ["An item"] * 2 and bridge.call_off(got) == 2 and not bridge.pending("daz", str(tmp_path))
+    assert bridge.call_off(got) == 0
 
 
 def test_an_old_send_does_not_hold_up_a_restart(tmp_path):
