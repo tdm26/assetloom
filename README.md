@@ -1319,6 +1319,11 @@ Checked again on a real 238,000-item DAZ library:
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
 - It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change shape and fit...* to go on with it.
 
+### The lists in the Design and Tailor tabs
+- Both tabs show everything that fits, 120 items on a page. Use *Previous* and *Next*, or type a page number. Searches have pages too.
+- **Add items...** shows what is not in the list, such as shoes, props or items you took out. Click one to put it in. **Remove items...** takes items out with a click. Nothing is deleted from your library or your drive.
+- It also works from the library: right-click one or more items and choose *Add to collection > Add to the Design tab's list* (or the Tailor tab's). Ctrl+Z undoes it.
+
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.

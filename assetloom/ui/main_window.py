@@ -33,6 +33,7 @@ from ..listing import Listing
 from ..query import parse as parse_query
 from ..scanner import is_network_path, scan_root
 from .designer import can_design, open_designer
+from .studio import addable
 from .tailor import can_tailor, open_tailor
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
@@ -2502,6 +2503,9 @@ class MainWindow(QMainWindow):
                 self.d_tags.setText(fresh.tags)
                 self._show_missing(fresh)
         self._missing_status_done()
+        for page in (self.studio, self.tailor):
+            if page.isVisible():
+                page.edit(page._edit) if page._edit else page.entered()
         self.statusBar().showMessage("Undone: " + text, 8000)
 
     # ---- items the user does not want to see, or not as missing
@@ -4829,6 +4833,13 @@ class MainWindow(QMainWindow):
                                                          self.reload_sidebar()))
         cm.addSeparator()
         cm.addAction("New collection...", lambda: self.new_collection(rows))
+        fits = [x for x in rows if addable(x)]
+        if fits:                                # what the Design and Tailor tabs offer
+            cm.addSeparator()
+            for page in (self.studio, self.tailor):
+                on = not page.holds(*fits)
+                cm.addAction("%s the %s tab's list" % ("Add to" if on else "Remove from", page.NAME),
+                             lambda page=page, on=on: page.put_in(fits, on))
         if self.filter["collection_id"]:
             cid = self.filter["collection_id"]
             menu.addAction("Remove from this collection", lambda: (
@@ -5943,7 +5954,7 @@ class MainWindow(QMainWindow):
     def open_designer(self, row=None):
         """Takes a print off a piece of clothing and puts own designs on it."""
         row = row or self.current
-        if can_design(row) and self.studio.may_leave():
+        if self.studio.openable(row) and self.studio.may_leave():
             open_designer(self, row)
         else:
             self.show_page(3)                             # pick an item there
@@ -5951,7 +5962,7 @@ class MainWindow(QMainWindow):
     def open_tailor(self, row=None):
         """Changes the shape of a piece of clothing: its lengths, how tight it is, zipper, buttons and pockets."""
         row = row or self.current
-        if can_tailor(row) and self.tailor.may_leave():
+        if self.tailor.openable(row) and self.tailor.may_leave():
             open_tailor(self, row)
         else:
             self.show_page(4)
