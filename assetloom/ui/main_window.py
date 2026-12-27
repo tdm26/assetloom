@@ -5750,6 +5750,8 @@ class MainWindow(QMainWindow):
                 if got is None:
                     return
                 groups, ok, copies = got
+                if not lighter.colors_to_fit(self, groups, resolver):
+                    return
             if not self.restore_parked_for(ok + [r for g, vs in groups for r in g.bases + [v.row for v in vs]]):
                 return
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),

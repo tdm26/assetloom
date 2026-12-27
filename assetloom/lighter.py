@@ -235,8 +235,34 @@ def with_copies(index) -> dict[str, str]:
     return {p: ", ".join(s for s in SIZES.values() if s in have) for p, have in out.items()}
 
 
-def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stopped=lambda: False) -> str:
-    """Writes the copy and returns its file. When something goes wrong or it is stopped, what was written is taken away."""
+def size_of(path: str) -> int:
+    """4096, 2048 or 1024 for a lighter copy, 0 for any other file."""
+    m = MARK.search(os.path.splitext(path)[0])
+    return next((n for n, s in SIZES.items() if m and m.group().split()[1].upper() == s), 0)
+
+
+def for_copy(path: str, size: int, roots, resolver, progress=lambda done, total: None, stopped=lambda: False) -> str:
+    """The file to send for a color that goes on a lighter copy: the same color with pictures no larger than the copy's.
+    It lies with the smaller pictures, where the library does not list it. The color itself when its pictures are small."""
+    plan = look(path, resolver)
+    if not plan.larger(size):
+        return path
+    root = classify.daz_library_root(path) or next(iter(roots), "")
+    if not root:
+        raise CantDo("There is no DAZ library to put the smaller pictures in.")
+    try:
+        rel = os.path.relpath(path, root)
+    except ValueError:                           # on another drive
+        rel = ".."
+    if rel.startswith(".."):
+        rel = os.path.join(item_id(path), os.path.basename(path))
+    out = os.path.join(root, *FOLDER.split("/"), SIZES[size], "Colors", rel)
+    return make(plan, size, roots, progress, stopped, out)
+
+
+def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stopped=lambda: False, out: str = "") -> str:
+    """Writes the copy and returns its file: beside the original, or ``out``, which is written again when it is there.
+    When something goes wrong or it is stopped, what was written is taken away."""
     big = plan.larger(size)
     if not big:
         raise CantDo("None of its pictures is larger than %d pixels." % size)
@@ -251,7 +277,16 @@ def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stoppe
             where.setdefault(p, "%s/%s/%s" % (FOLDER, SIZES[size], rel))
     new: list[str] = []
     dirs: list[str] = []
-    out = name_for(plan.path, size)
+    beside, out = not out, out or name_for(plan.path, size)
+
+    def folder(d):
+        missing = []
+        while not os.path.isdir(d):
+            missing.append(d)
+            d = os.path.dirname(d)
+        for d in reversed(missing):
+            os.mkdir(d)
+            dirs.append(d)
     try:
         # nothing is written before there is room for all of it. A scene can lie on another drive than the library
         for d, needed in ((root, sum(os.path.getsize(p) for p in big)), (os.path.dirname(plan.path), 2 * os.path.getsize(plan.path))):
@@ -268,13 +303,7 @@ def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stoppe
                         continue
             except OSError:
                 pass
-            missing, d = [], os.path.dirname(dst)
-            while not os.path.isdir(d):
-                missing.append(d)
-                d = os.path.dirname(d)
-            for d in reversed(missing):
-                os.mkdir(d)
-                dirs.append(d)
+            folder(os.path.dirname(dst))
             todo.append((p, dst))
         done = []
 
@@ -305,9 +334,18 @@ def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stoppe
                 info = {**info, "id": quote("/" + os.path.relpath(out, root).replace("\\", "/"))}
             doc["asset_info"] = {**info, "modified": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        data = gzip.compress(data, 5) if plan.packed else data
+        if not beside:
+            folder(os.path.dirname(out))
+            part = "%s.%d.assetloom-part" % (out, threading.get_ident())
+            new.append(part)
+            with open(part, "wb") as fh:
+                fh.write(data)
+            os.replace(part, out)
+            return out
         with open(out, "xb") as fh:
             new.append(out)
-            fh.write(gzip.compress(data, 5) if plan.packed else data)
+            fh.write(data)
         old, stem = os.path.splitext(plan.path)[0], os.path.splitext(out)[0]
         for a, b in ((old + ".duf.png", out + ".png"), (old + ".png", stem + ".png"), (old + ".tip.png", stem + ".tip.png")):
             if os.path.isfile(a) and not os.path.exists(b):
