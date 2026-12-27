@@ -176,13 +176,13 @@ FTS_WORDS_SQL = "a.subtype" + "".join(
     " || ' ' || COALESCE(json_extract(a.meta, '$.%s'), '')" % k for k in _FTS_KEYS)
 
 
-def _fts_words(subtype: str, meta: dict) -> str:
-    parts = [subtype or ""]
+def _fts_words(subtype: str, meta: dict, name: str = "", folder: str = "") -> str:
+    parts = [subtype or "", spelling.apart(name, folder)]
     for k in _FTS_KEYS:
         v = (meta or {}).get(k)
         if v:
             parts.append(" ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v))
-    return " ".join(parts)
+    return " ".join(p for p in parts if p)
 
 
 def _fts_tags(tags, note) -> str:
@@ -191,6 +191,8 @@ def _fts_tags(tags, note) -> str:
 
 
 FTS_TAGS_SQL = "COALESCE(u.tags, '') || CASE WHEN COALESCE(u.note, '') = '' THEN '' ELSE char(10) || u.note END"
+_WORDS_AGAIN = ("INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + " || ' ' || apart(a.name, a.dir), a.dir, "
+                + FTS_TAGS_SQL + " FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id ")
 
 
 class LazyRows:
@@ -273,6 +275,7 @@ class Index:
                 self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         except (OSError, sqlite3.Error):
             pass
+        self.conn.create_function("apart", 2, lambda name, folder: spelling.apart(name or "", folder or ""), deterministic=True)
         self.conn.executescript(SCHEMA)
         from .picfix import ensure_table
         ensure_table(self)
@@ -495,7 +498,7 @@ class Index:
                 if prev[9] != a.preview:
                     self.picture_changed.add(aid)      # its cached thumbnail is out of date
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
-            fts.append((aid, a.name, _fts_words(a.subtype, a.meta), a.dir, tags.get(aid, "")))
+            fts.append((aid, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
         # In short steps: a star or a tag set in the window meanwhile gets its turn. In one go a big scan
         # held the database for longer than the window waits (5 s), and that change was lost.
@@ -1107,9 +1110,17 @@ class Index:
             for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
                                ("type_id", "type, id")):
                 self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
+        if self.get_state("words_apart", "") != "1":        # an older version wrote the search words without them
+            ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE apart(name, dir) != ''")]
+            rows = self._word_rows([(i,) for i in ids])
+            for _first, part in self._short_writes([ids[i:i + 200] for i in range(0, len(ids), 200)]):
+                self.conn.executemany("DELETE FROM assets_fts WHERE rowid=? AND id=?", [(rows[i], i) for i in part if i in rows])
+                self.conn.executemany(_WORDS_AGAIN + "WHERE a.id = ?", [(i,) for i in part if i in rows])
+            self.set_state("words_apart", "1")
 
     def sped_up(self) -> bool:
-        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
+        return self.get_state("words_apart", "") == "1" and self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""
@@ -1428,10 +1439,7 @@ class Index:
         self.conn.execute("DELETE FROM _ids")
         self.conn.executemany("INSERT OR IGNORE INTO _ids VALUES (?)", ids)
         self.conn.execute("DELETE FROM assets_fts WHERE id IN (SELECT id FROM _ids)")
-        self.conn.execute(
-            "INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL + ", a.dir, " + FTS_TAGS_SQL + " "
-            "FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id "
-            "WHERE a.id IN (SELECT id FROM _ids)")
+        self.conn.execute(_WORDS_AGAIN + "WHERE a.id IN (SELECT id FROM _ids)")
 
     def all_tags(self) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}

@@ -27,6 +27,26 @@ def singular(word: str) -> str:
     return w[:-1]
 
 
+_PIECE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+_ONE_WORD = {"dforce", "3delight", "assetloom"}
+
+
+def apart(name: str, folder: str = "") -> str:
+    """The words that a maker wrote together: "FSD_GoldBikini", "SYbedCouch" -> "Gold Bikini", "SY bed Couch".
+    The search finds words by how they begin, so nobody finds these as a bikini or a couch. ``folder``: the whole
+    path, its last part is looked at as well. '' when nothing is hidden that way."""
+    seen = [t.lower() for t in _SPLIT.split(name + " " + folder) if t]
+    out = []
+    for t in _parts(name) + _parts(re.split(r"[\\/]", folder.rstrip("\\/"))[-1]):
+        pieces = _PIECE.findall(t)
+        if len(pieces) > 1 and t.lower() not in _ONE_WORD and any(
+                len(p) > 2 and p.isalpha() and not any(s.startswith(p.lower()) for s in seen) for p in pieces):
+            text = " ".join(pieces)
+            if text not in out:
+                out.append(text)
+    return " ".join(out)
+
+
 # Words for the same thing: each finds all of its group
 _SAME = [g.split(",") for g in (
     "gray,grey", "armor,armour", "jewelry,jewellery", "color,colour", "sofa,couch,settee", "purse,handbag", "trousers,pants",
@@ -92,6 +112,9 @@ def _one(word: str) -> str:
             alts.append('"%s %s"%s' % (word[:i], word[i:], "*" if len(word) - i > 2 else ""))
             if s and len(tail) - i >= 2:
                 alts.append('"%s %s"' % (tail[:i], tail[i:]))
+    pieces = re.findall(r"[^\W\d]+|\d+", word)
+    if len(pieces) > 1 and max(map(len, pieces)) > 2:       # "genesis9" also finds "Genesis 9"
+        alts.append('"%s"*' % " ".join(pieces))
     alts += _others(word)
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 
@@ -104,25 +127,22 @@ def expand(words: list[str], fuzzy: bool = True) -> str:
             toks.append((t, i > 0))
     if not fuzzy:
         return " AND ".join('"%s"*' % t for t, _ in toks)
-    out, i = [], 0
-    while i < len(toks):
-        t = toks[i][0]
-        nxt = toks[i + 1] if i + 1 < len(toks) else None
-        also = _others("%s %s" % (t, nxt[0])) if nxt else []
-        # "sci-fi" and "sci fi" also find "SciFi". Two long words are not glued together
-        # unless a hyphen says they belong together.
+    pairs = []              # what may stand for a word and the next one together
+    for i, (t, _joined) in enumerate(toks[:-1]):
+        n, joined = toks[i + 1]
+        also = _others("%s %s" % (t, n))
+        # "sci-fi" and "sci fi" also find "SciFi", "folder 05" also "Folder05". Two long words are not glued
+        # together unless a hyphen says they belong together.
         # Nor in "red bathing suit", where the second word belongs to the third.
-        if nxt and not also and not nxt[1] and i + 2 < len(toks) and other_words("%s %s" % (nxt[0], toks[i + 2][0])):
-            nxt = None
-        if nxt and t.isalpha() and nxt[0].isalpha() and len(t) + len(nxt[0]) >= 5 \
-                and (nxt[1] or min(len(t), len(nxt[0])) <= 4):
-            also.insert(0, '"%s%s"*' % (t, nxt[0]))
-        if also:
-            out.append("((%s AND %s) OR %s)" % (_one(t), _one(nxt[0]), " OR ".join(also)))
-            i += 2
-            continue
-        out.append(_one(t))
-        i += 1
+        if joined or also or i + 2 == len(toks) or not other_words("%s %s" % (n, toks[i + 2][0])):
+            if t[-1].isalpha() != n[0].isalpha() or (
+                    t.isalpha() and n.isalpha() and len(t) + len(n) >= 5 and (joined or min(len(t), len(n)) <= 4)):
+                also.insert(0, '"%s%s"*' % (t, n))
+        pairs.append(also)
+    out = []
+    for i, (t, _joined) in enumerate(toks):     # each word itself, or together with the one before or after it
+        alts = [_one(t)] + (pairs[i - 1] if i else []) + (pairs[i] if i < len(pairs) else [])
+        out.append(alts[0] if len(alts) == 1 else "(%s)" % " OR ".join(alts))
     return " AND ".join(out)
 
 
