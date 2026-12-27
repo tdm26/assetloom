@@ -330,6 +330,20 @@ def is_directx_normal(name: str) -> bool:
 
 
 @functools.lru_cache(maxsize=20000)
+def hdr_size(path: str) -> tuple[int, int] | None:
+    """(width, height) from the head of a Radiance .hdr file."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return None
+    m = re.search(rb"\n[-+]([XY]) +(\d+) +[-+][XY] +(\d+)\s", head) if head[:2] == b"#?" else None
+    if not m:
+        return None
+    a, b = int(m.group(2)), int(m.group(3))
+    return (b, a) if m.group(1) == b"Y" else (a, b)
+
+
 def exr_size(path: str) -> tuple[int, int] | None:
     """(width, height) from the head of an EXR file."""
     try:

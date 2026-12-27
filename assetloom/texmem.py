@@ -10,7 +10,7 @@ import sys
 from PIL import Image
 
 from . import missing
-from .classify import exr_size
+from .classify import exr_size, hdr_size
 
 PICTURES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".tga", ".webp", ".exr", ".hdr")
 _BYTES = {"1": 1, "L": 1, "P": 3, "LA": 2, "RGB": 3, "RGBA": 4, "CMYK": 3, "YCbCr": 3, "I;16": 2, "I;16B": 2, "I": 4, "F": 4}
@@ -23,11 +23,14 @@ def _in_file(path: str, _mtime: float) -> tuple[int, int, int]:
     if path.lower().endswith(".exr"):
         w, h = exr_size(path) or (0, 0)
         return w, h, w * h * 6
+    if path.lower().endswith(".hdr"):
+        w, h = hdr_size(path) or (0, 0)
+        return w, h, w * h * 12
     try:
         with Image.open(path) as im:
             w, h = im.size
             deep = 2 if im.mode == "RGB" and getattr(im, "tag_v2", {}).get(258, (8,))[0] == 16 else 1
-            return w, h, w * h * (12 if path.lower().endswith(".hdr") else _BYTES.get(im.mode, 4) * deep)
+            return w, h, w * h * _BYTES.get(im.mode, 4) * deep
     except Exception:                # damaged, or a kind that Pillow does not know
         return 0, 0, 0
 

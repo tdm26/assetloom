@@ -15,13 +15,27 @@ _TODO = ("FROM assets a LEFT JOIN asset_memory m ON m.asset_id = a.id WHERE a.ty
          "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL)" % ",".join("?" * len(KINDS)))
 
 
+REV = "2"                           # 2: .hdr skies are counted, since 0.12.9
+
+
+def _renew(index) -> None:
+    """What an older version measured wrongly is measured again, once."""
+    if index.get_state("memory_rev") != REV:
+        with index.conn:
+            index.conn.execute("DELETE FROM asset_memory WHERE asset_id IN (SELECT id FROM assets WHERE subtype IN "
+                               "('Environment', 'Scene', 'Scene Subset', 'DAZ Asset'))")
+        index.set_state("memory_rev", REV)
+
+
 def left(index) -> int:
     """How many items were not measured yet."""
+    _renew(index)
     return index.conn.execute("SELECT COUNT(*) %s" % _TODO, KINDS).fetchone()[0]
 
 
 def look(index, resolver, stopped=lambda: False) -> int:
     """Measures what was not measured yet. Returns how many items that were."""
+    _renew(index)
     todo = index.conn.execute("SELECT a.id, a.primary_path, a.mtime %s" % _TODO, KINDS).fetchall()
     if not todo:
         return 0
