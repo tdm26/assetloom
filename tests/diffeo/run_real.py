@@ -430,6 +430,14 @@ msg = dt.send(dialled("Longer shirt", "preset_shape", Longer=1), C, [root], base
 assert "came along" in msg and dt._moved(was, dt._mesh_positions(shirt, C)) == n, msg
 assert dt._moved(stays, dt._mesh_positions(body, C)) == 0
 
+# a character that is only a shape for the Genesis figure: in an empty scene the figure comes along, once
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+for big in (0.3, 0.5):
+    msg = dt.send(dialled("Ivie Apply %s" % big, "preset_shape", ctrl_Big=big), C, [root], bases=[P["figure_duf"]], person=True)
+    rigs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    assert len(rigs) == 1 and width(dt.main_mesh(rigs[0])) > plain * (1 + big / 3), (msg, rigs)
+
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

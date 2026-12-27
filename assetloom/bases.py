@@ -62,6 +62,8 @@ _BONE = re.compile(r"^(hip|pelvis|spine\d?|abdomen\w*|chest\w*|neck\w*|head|[lr]
                    r"eye|bigtoe|smalltoe|ear)\w*)$", re.I)
 _BODY_DIR = re.compile(r"^/data/daz 3d/genesis( \d)?/(base|(fe)?male[^/]*)$", re.I)
 _PLAIN_FIGURE = re.compile(r"^genesis[ \d.]*(( basic)? (fe)?male)?( 8\.1)?( basic)?$", re.I)
+_CHARACTERS = re.compile(r"[\\/]characters?[\\/]", re.I)
+_TAKES_OFF = re.compile(r"(?i)(\b|_)(remove|reset|zero|delete|off)(\b|_)")
 _WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anatomy|wardrobe)[\\/]", re.I)
 # what DAZ Studio calls a new shell or primitive: in a scene that name can be anything
 _NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cylinder|cone|torus|group|instance|primitive)"
@@ -619,6 +621,13 @@ class Finder:
         body = self._body_for(row, need, only) if need.type in MATERIAL_TYPES and not fits else []
         if body:
             return "ready", body[:1], "It changes the skin of this figure", body[1:12]
+        # 7: a character that is only a shape for the Genesis figure ("Buffy Apply")
+        if need.type in ("preset_shape", "preset_properties") and need.morphs and not need.surfaces and not need.names \
+                and not fits and _CHARACTERS.search(row.dir + "/") and not _WORN.search(row.dir + "/") \
+                and not _TAKES_OFF.search(_file_name(row)):
+            body = self._plain_figures(row)
+            if body:
+                return "ready", body[:1], "This character is a shape for this figure", body[1:12]
         return "unknown", [], "", near[:30]
 
     def other_side(self, row, need: Need, bases) -> tuple[bool, list]:
@@ -779,10 +788,17 @@ class Finder:
         if not need.surfaces or not gen or (_WORN.search(row.dir + "/") and len(need.surfaces) < (5 if worn else 2)) \
                 or any(need.surfaces & set(i["surfaces"]) for c in worn for i in self.items(c)):
             return []
+        return self._plain_figures(row, lambda c: self._covers(c, need))
+
+    def _plain_figures(self, row, also=lambda c: True) -> list:
+        """The Genesis figures this preset can be for, the one it was made for first. One that is sent along wins."""
+        gen, sex = dazmeta.figure_key(row.meta or {})
+        if not gen:
+            return []
         people = [n for x, n in (("f", "female"), ("m", "male")) if sex in ("", x)]
         keys = ["d:/data/daz 3d/genesis 9/base"] if gen == "9" else [
             "d:/data/daz 3d/genesis %s/%s%s" % (gen, n, v) for n in people for v in ("", " 8_1")]
-        got = [c for c in self.by_keys(keys) if _PLAIN_FIGURE.match(_file_name(c).strip()) and self._covers(c, need)]
+        got = [c for c in self.by_keys(keys) if (_PLAIN_FIGURE.match(_file_name(c).strip()) or c.id in self.selected) and also(c)]
         same = (row.meta or {}).get("figure")
         return sorted(got, key=lambda c: (c.id not in self.selected, (c.meta or {}).get("figure") != same,
                                           len(_file_name(c)), _file_name(c)))
