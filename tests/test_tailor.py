@@ -301,7 +301,12 @@ def test_pages_and_the_users_own_list(lib, monkeypatch):
     ready()
     assert sorted(names()) == sorted(all_of)
     # from the menu, with undo
+    p.find.setText("x")
+    p.find.clear()                                              # its search is still waiting: it must not take the link away
     p.put_in([shirt], False)
+    ready()
+    end = time.time() + .5
+    _until(app, lambda: time.time() > end)
     ready()
     assert "Undo" in p.note.text() and "Loom Shirt" not in names()
     p._undo()
