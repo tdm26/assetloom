@@ -89,7 +89,11 @@ def _lead(shapes) -> str | None:
 
 def leads(index) -> set[str]:
     """Ids of the presets that stand for a character without a file of its own."""
-    return index._cached(_LEADS, lambda: _work_out(index)[1])
+    def both():
+        out, lead = _work_out(index)
+        index._cached(_KEY, lambda: out)        # asked for right after this one
+        return lead
+    return index._cached(_LEADS, both)
 
 
 def is_main(row, index=None) -> bool:

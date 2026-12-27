@@ -255,3 +255,20 @@ def test_what_the_name_of_a_worn_item_says():
             ("Prop", "/Environments/Shop", "Chair03", set()), ("Prop", "/Environments/Shop", "High Heels01", set()),
             ("Wardrobe", worn, "Red Dress", set()), ("Material Preset", worn, "Black Hair", set()), ("Wardrobe", worn, "02", set())):
         assert kinds.also(own, folder, name) == want, name
+
+
+def test_counting_again_reads_the_library_once(lib, tmp_path):
+    """The names come from an index in their order, and the parts and leads from one look at the items."""
+    from assetloom import parts
+    from assetloom.db import NAME_ORDER
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(lib), scan_root(lib))
+    plain = ix.search("", sort="name", lazy=True).ids
+    ix.speed_up()
+    plan = " ".join(r[3] for r in ix.conn.execute("EXPLAIN QUERY PLAN SELECT a.id FROM assets a ORDER BY %s, a.id" % NAME_ORDER))
+    assert "ix_assets_byname" in plan and "TEMP B-TREE" not in plan
+    ix._count_mem.clear()
+    ix.conn.execute("DELETE FROM count_cache")
+    assert ix.search("", sort="name", lazy=True).ids == plain
+    lead = parts.leads(ix)
+    assert parts.known(ix) == parts._work_out(ix)[0] and lead == parts._work_out(ix)[1]

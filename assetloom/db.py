@@ -1285,7 +1285,7 @@ class Index:
         """Indexes that a list needs; without them every item is read from the drive. Takes seconds on a big library."""
         with self.conn:
             for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
-                               ("type_id", "type, id")):
+                               ("type_id", "type, id"), ("byname", NAME_ORDER.replace("a.name", "name") + ", id")):
                 self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
         if self.get_state("words_apart", "") != "1":        # an older version wrote the search words without them
             ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE apart(name, dir) != ''")]
@@ -1297,7 +1297,7 @@ class Index:
 
     def sped_up(self) -> bool:
         return self.get_state("words_apart", "") == "1" and self.conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
+            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_byname'").fetchone() is not None
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""
