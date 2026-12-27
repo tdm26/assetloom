@@ -57,6 +57,23 @@ def test_measured_once(tmp_path):
     assert gpumem.look(ix, res) == 0 and gpumem.left(ix) == 1
 
 
+def test_hdr_skies_count(tmp_path):
+    root = make(tmp_path)
+    sky = root / "Runtime/Textures/V/Sky.hdr"
+    sky.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 512 +X 1024\n" + bytes(64))
+    (root / "Props/V/Lamp/Lamp.duf").write_text(json.dumps({"asset_info": {"type": "scene"}, "scene": {}, "extra": [
+        {"value": "/Runtime/Textures/V/Sky.hdr"}]}))
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root)), scan_root(str(root)))
+    lamp = next(r for r in ix.search("") if r.name == "Lamp")
+    gpumem.keep(ix, lamp, 0)                            # as 0.12.8 measured it
+    assert lamp.subtype == "Scene", lamp.subtype
+    ix.set_state("memory_rev", "")
+    assert gpumem.left(ix) == 4
+    gpumem.look(ix, missing.Resolver([str(root)]))
+    assert gpumem.sizes(ix)[lamp.id] == 6 * MB and gpumem.left(ix) == 0
+
+
 CODE = r'''
 import os, sys, threading, time
 from PySide6.QtWidgets import QApplication
@@ -79,7 +96,7 @@ names = lambda: [r.name for r in w.model.rows]
 assert w.search.text() == "" and "still measuring in the background: 4 items to go" in w.statusBar().currentMessage(), w.statusBar().currentMessage()
 w.start_analyze()
 end = time.time() + 40
-while (names()[:3] != ["Sofa", "Table", "Chair"] or gpumem.left(w.index)) and time.time() < end:
+while (names()[:3] != ["Sofa", "Table", "Chair"] or gpumem.left(w.index) or not where) and time.time() < end:
     app.processEvents(); time.sleep(.01)
 assert names()[:3] == ["Sofa", "Table", "Chair"] and where and all(where), (names(), where)
 under = [w.model.index(i).data(M.SUBTITLE_ROLE) for i in range(4)]
