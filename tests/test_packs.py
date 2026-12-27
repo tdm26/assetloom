@@ -72,6 +72,31 @@ card = next(r for r in w.model.rows if r.name == "Nice Walks")
 assert card.favorite and card.meta["count"] == 4, (card.favorite, card.meta["count"])
 w._default_action(at("Nice Walks")); assert len(names()) == 4, names()
 w.item_back.click()
+# a right-click with very many selected loads nothing before something is chosen, and offers and does the same
+from PySide6.QtWidgets import QMenu
+def texts(menu):
+    out = {}
+    for a in menu.actions():
+        out.update({a.menu().title() + ">" + k: v for k, v in texts(a.menu()).items()} if a.menu() else {a.text(): a})
+    return out
+w.view.selectAll()
+rows, cards = w._chosen(), w._chosen(cards=True)
+assert isinstance(rows, list) and len(rows) == 7 and len(cards) == 4
+few, w.MANY = texts(w._items_menu(rows)), 1
+lazy, more = w._chosen(), w._chosen(cards=True)
+assert isinstance(lazy, M.LazyRows) and sorted(lazy.ids) == sorted(r.id for r in rows) and not lazy._pages
+assert [r.name for r in more] == names() and w._ids_of(more) == lazy.ids and w._ids_of(cards) == w._ids_of(more)
+menu = w._items_menu(lazy)
+many = texts(menu)
+assert {k for k in few if "tab's list" not in k and "Upgrade" not in k} == set(many), set(few) ^ set(many)
+many["Rating>" + "\u2605" * 2 + "\u2606" * 3].trigger()
+assert sorted(r.name for r in w.index.search("rating>=2")) == sorted(r.name for r in rows)
+flagged = []
+w.flag_pictures = lambda rows, *a: flagged.append(([r.name for r in rows], a))
+menu = QMenu(); w._add_fix_menu(menu, more)
+next(v for k, v in texts(menu).items() if "sharper" in k).trigger()
+assert flagged == [(names(), ())], flagged
+w.MANY = 2000; w.view.clearSelection()
 w.group_combo.setCurrentIndex(w.group_combo.findData("all")); assert len(names()) == 7, names()
 print("fine", flush=True)
 os._exit(0)

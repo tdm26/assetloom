@@ -1,6 +1,7 @@
 """SQLite index of libraries and assets, with FTS5 search."""
 from __future__ import annotations
 
+import copy
 import json
 from collections import OrderedDict
 import os
@@ -204,6 +205,17 @@ _WORDS_AGAIN = ("INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL +
                 + FTS_TAGS_SQL + " FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id ")
 
 
+_scan_json = json.JSONDecoder().scan_once
+
+
+def _decoded(text: str):
+    """json.loads for what AssetLoom wrote itself: half the time, which counts for a list of 100,000 items."""
+    try:
+        return _scan_json(text, 0)[0]
+    except StopIteration:            # a space in front, or no JSON
+        return json.loads(text)
+
+
 class LazyRows:
     """A read-only list of search results that loads rows a page at a time."""
     PAGE = 256
@@ -212,6 +224,7 @@ class LazyRows:
     def __init__(self, index: "Index", ids: list[str]):
         self.index, self.ids = index, ids
         self.everything = False        # the whole library, no filter
+        self.cards: dict[str, Row] = {}            # a card that stands for several items, by the id in its place
         self._pages: "OrderedDict[int, list[Row]]" = OrderedDict()
 
     def __len__(self) -> int:
@@ -239,6 +252,12 @@ class LazyRows:
         if not 0 <= i < len(self.ids):
             raise IndexError(i)
         return self._page(i // self.PAGE)[i % self.PAGE]
+
+    def part(self, places: list[int]) -> "LazyRows":
+        """The rows at these places, as a list that is not loaded yet either."""
+        out = copy.copy(self)
+        out.ids, out.everything, out._pages = [self.ids[n] for n in places], False, OrderedDict()
+        return out
 
     def renew(self, rows: dict, pos: dict) -> list[int]:
         """Put changed rows ({id: Row}) in place of the loaded ones; pos is {id: place in the list}.
@@ -871,8 +890,8 @@ class Index:
         hit = self._json_cache.get(r["id"])
         if hit is not None and hit[0] == key:
             return hit[1]
-        val = (json.loads(key[0] or "[]"), json.loads(key[1] or "{}"),
-               json.loads(key[2] or "[]"), json.loads(key[3] or "{}"))
+        val = (_decoded(key[0]) if key[0] else [], _decoded(key[1]) if key[1] else {},
+               _decoded(key[2]) if key[2] else [], _decoded(key[3]) if key[3] else {})
         if len(self._json_cache) > 60000:      # huge libraries: don't keep every row forever
             self._json_cache.clear()
         self._json_cache[r["id"]] = (key, val)
