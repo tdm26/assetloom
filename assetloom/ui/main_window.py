@@ -31,6 +31,7 @@ from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
 from ..query import parse as parse_query
+from .. import scanner
 from ..scanner import is_network_path, scan_root
 from .designer import can_design, open_designer
 from .studio import addable
@@ -188,6 +189,7 @@ class ScanWorker(QThread):
         self.new_items: list[str] = []       # DAZ items that came in since the scan before
         self.mirrors_found = False
         self.products = False
+        self.away: list[str] = []            # libraries that could not be reached
 
     def stop(self):
         self._stop = True
@@ -212,7 +214,7 @@ class ScanWorker(QThread):
             if self._stop:
                 break
             if not os.path.isdir(path):
-                self.progress.emit("Missing folder: " + path)
+                self.away.append(path)
                 continue
             import time as _t
             t0 = _t.time()
@@ -222,12 +224,22 @@ class ScanWorker(QThread):
             listing = Listing.load(saved, path, self.include_dsf) if filled and lib_id in self.quick else None
             quick = listing is not None
             listing = listing or Listing(path, self.include_dsf)
+            scanner.UNREAD.clear()
+            cache.failed.clear()
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
                                cancelled=lambda: self._stop, duf_reader=cache,
                                listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx,
                                early=(lambda some, i=lib_id: self._first(idx, i, some)) if quick else None)
             if self._stop:
                 break
+            if filled and scanner.gone_away(path):      # the drive went off meanwhile: its items are not deleted
+                self.away.append(path)
+                continue
+            # those that were deleted since are really gone
+            unread, failed = [d for d in scanner.UNREAD if os.path.lexists(d)], set(cache.failed)
+            if unread or failed:
+                applog.log("could not open %d folders and %d files, what was known of them stays: %s"
+                           % (len(unread), len(failed), "; ".join((unread + sorted(failed))[:3])))
             how = "looked at %d changed folders of" % listing.opened if quick else "scanned"
             if assets is None:
                 self.diffs[lib_id] = 0
@@ -240,7 +252,7 @@ class ScanWorker(QThread):
                 dsx.save(path)
             except Exception as exc:
                 applog.log("product files not remembered: %r" % exc)
-            n = idx.replace_library_assets(lib_id, assets, quick=quick)
+            n = idx.replace_library_assets(lib_id, assets, quick=quick, unread=unread, failed=failed)
             self.diffs[lib_id] = idx.last_diff
             self.new_items += idx.new_daz
             if idx.diff_samples:
@@ -253,7 +265,8 @@ class ScanWorker(QThread):
                 idx.picture_changed.clear()
             applog.log("%s %s: %d items in %.0fs (%.0fs reading), %d changed" % (
                 how, path, n, _t.time() - t0, read_took, idx.last_diff))
-            self._keep(listing, saved)       # only now: the library holds what the listing says
+            if not (unread or failed):       # else the next scan looks there again
+                self._keep(listing, saved)   # only now: the library holds what the listing says
             self.library_done.emit(lib_id, n)
         try:        # sidebar counts, worked out here so the window does not freeze for them
             if not self._stop:
@@ -6072,6 +6085,9 @@ class MainWindow(QMainWindow):
             for lib_id, diff in w.diffs.items():
                 self._scan_diffs[lib_id] = self._scan_diffs.get(lib_id, 0) + diff
             self._scan_mirrors = self._scan_mirrors or w.mirrors_found
+        away = list(dict.fromkeys(p for w in self._scan_workers for p in w.away))
+        if away:
+            applog.log("not reached, their items stay in the list: " + "; ".join(away))
         diffs, self._scan_diffs, self._scan_workers = self._scan_diffs, {}, []
         changed = self._scan_mirrors or any(diffs.values())
         self._scan_mirrors = False
@@ -6086,6 +6102,8 @@ class MainWindow(QMainWindow):
             viewstate.refresh_in_place(self)
         else:                           # same library as before: leave the window alone
             self.statusBar().showMessage("Library is up to date", 4000)
+        if away:
+            self.statusBar().showMessage("Can't reach %s. Is the drive connected? Its items stay in your list." % ", ".join(away), 20000)
         for fn in todo:
             try:
                 fn()

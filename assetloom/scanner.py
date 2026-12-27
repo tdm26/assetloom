@@ -113,6 +113,18 @@ def _in_daz_library(d: str) -> bool:
     return False
 
 
+UNREAD: list[str] = []          # folders that the scan which runs now could not open
+
+
+def gone_away(root: str) -> bool:
+    """Is a library's folder out of reach, or empty because its drive is not there?"""
+    try:
+        with os.scandir(root) as it:
+            return next(it, None) is None
+    except OSError:
+        return True
+
+
 def _list_dir(d: str, include_dsf: bool):
     """One directory listing: files with (size, mtime) from the listing itself."""
     files, stats, subdirs = [], {}, []
@@ -120,6 +132,7 @@ def _list_dir(d: str, include_dsf: bool):
         with os.scandir(d) as it:
             entries = list(it)
     except OSError:
+        UNREAD.append(d)
         return d, files, stats, subdirs
     daz_root = None
     lows = {x.name.lower() for x in entries}
