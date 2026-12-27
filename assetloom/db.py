@@ -249,6 +249,16 @@ class LazyRows:
             yield from self.index.get_many(self.ids[n:n + 2000])
 
 
+def _chunks(items: list, n: int):
+    return (items[i:i + n] for i in range(0, len(items), n))
+
+
+def _body(a: Asset, formats: str) -> tuple:
+    """An item as it is written in the table, from "type" to "meta"."""
+    return (a.type, a.subtype, a.name, a.dir, a.primary, json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}",
+            formats, " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
+
+
 class Index:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -260,6 +270,7 @@ class Index:
         self.new_daz: list[str] = []
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
+        self._early: dict[str, tuple] = {}      # what add_early put in since the last whole scan
         self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -456,6 +467,52 @@ class Index:
                 if r["id"] not in gone]
 
     # ------------------------------------------------------------ assets
+    def add_early(self, lib_id: int, assets: Iterable[Asset]) -> int:
+        """Put new main items (clothing, hair, props, pictures...) in the library while the scan still goes through
+        the rest; replace_library_assets gives them their final name and product afterwards. Styles and poses wait
+        for that: which item they belong to is not known yet. Returns how many were added."""
+        from . import bases, parts
+        from .adult import mark
+        self._early = {}
+        assets = list(assets)
+        lib = self.conn.execute("SELECT path, mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()
+        if not lib or lib["mirror_of"]:         # a copy of another library is hidden as a whole
+            return 0
+        waits = set(bases.NOT_LOADERS + parts.STYLES + parts.POSES + parts.HELPERS)
+        new = {}
+        for a in assets:
+            if not a.meta.get("copy_of") and a.type != "material" and not (a.type == "daz" and a.subtype in waits):
+                new.setdefault(a.id, a)
+        for part in _chunks(list(new), 500):
+            for r in self.conn.execute("SELECT id FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part):
+                del new[r[0]]
+        if not new:
+            return 0
+        # 18+ is known before they show: from everything in the changed folders and what was around them already
+        places = self._adult_places(lib_id, lib["path"], {a.dir for a in new.values()})
+        if places is None:
+            return 0
+        n = len(lib["path"].rstrip("\\/")) + 1
+        around = {r[0]: (r[0], (r[1] or "")[n:]) + tuple(r)[2:8] for r in self._adult_rows(lib_id, places)}
+        for a in assets:
+            around[a.id] = (a.id, a.primary[n:], a.name, a.subtype) + tuple(
+                a.meta.get(k) for k in ("product", "store", "smart", "category"))
+        adult = mark(list(around.values()))
+        now = time.time()
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO assets (id, library_id, type, subtype, name, dir, primary_path, files, maps, formats, "
+                "exts, preview, resolution, size, mtime, meta, added, adult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [(i, lib_id) + _body(a, json.dumps(a.formats)) + (now, 1 if i in adult else 0) for i, a in new.items()])
+            tags = {r[0]: _fts_tags(r[1], r[2]) for r in self.conn.execute(
+                "SELECT asset_id, tags, note FROM user_data") if r[0] in new}
+            self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", [
+                (i, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(i, "")) for i, a in new.items()])
+            self._hide_new(set(new))
+            self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
+        self._early = {i: (a.primary, a.type) for i, a in new.items()}
+        return len(new)
+
     def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False) -> int:
         """Swap a library's assets for a fresh scan result (user data is kept).
 
@@ -483,9 +540,7 @@ class Index:
             formats = kinds.get(tuple(a.formats))
             if formats is None:
                 formats = kinds[tuple(a.formats)] = json.dumps(a.formats)
-            body = (a.type, a.subtype, a.name, a.dir, a.primary,
-                    json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}", formats,
-                    " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
+            body = _body(a, formats)
             prev = old.get(aid)
             if prev is not None and prev[:-1] == body:
                 continue
@@ -494,7 +549,7 @@ class Index:
                     "SELECT asset_id, tags, note FROM user_data")}
             if prev is not None:
                 changed.append((aid,))
-                if len(self.diff_samples) < 3:      # for the log: what a rescan saw differently
+                if len(self.diff_samples) < 3 and aid not in self._early:      # for the log: what a rescan saw differently
                     cols = ("type", "subtype", "name", "dir", "primary", "files", "maps", "formats",
                             "exts", "preview", "resolution", "size", "mtime", "meta")
                     self.diff_samples.append("%s (%s)" % (a.primary, ", ".join(
@@ -542,10 +597,14 @@ class Index:
                                       [(i, lib_id) for i in copies])
         for i, in gone + changed:
             self._json_cache.pop(i, None)
-        self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
+        early, self._early = self._early, {}
+        written = {r[0] for r in rows}
+        kept = [(i, p, t) for i, (p, t) in early.items() if i in seen and i not in written]     # right at once
+        self.last_diff = len(rows) + len(gone) + len(kept)      # 0: the scan found nothing new
         # DAZ items that came in since the last scan; a library that is read for the first time has none
-        self.new_daz = [r[6] for r in rows if r[0] not in old and r[2] == "daz"] if old else []
-        self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} if quick else None)
+        self.new_daz = [r[6] for r in rows if (r[0] not in old or r[0] in early) and r[2] == "daz"] if old else []
+        self.new_daz += [p for _i, p, t in kept if t == "daz"]
+        self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} | {old[k[0]][3] for k in kept} if quick else None)
         return len(seen)
 
     def _word_rows(self, ids) -> dict[str, int]:
@@ -597,6 +656,14 @@ class Index:
             ranges.append((" AND (dir = ? OR (dir > ? AND dir < ?))", [d, d + sep, d + chr(ord(sep) + 1)]))
         return ranges
 
+    def _adult_rows(self, lib_id: int, places):
+        """What adult.mark() wants to know of the items in these places, and their mark now."""
+        for where, args in places:
+            yield from self.conn.execute(
+                "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
+                "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
+                "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?" + where, [lib_id] + args)
+
     def mark_adult(self, lib_id: int, dirs=None) -> int:
         """Work out which items of a library are adult content (see adult.py). Kept apart
         from the scan result, so it never counts as a change. Returns how many are.
@@ -606,14 +673,10 @@ class Index:
         n = len((lib["path"] if lib else "").rstrip("\\/")) + 1
         items, was = [], {}
         places = self._adult_places(lib_id, lib["path"], dirs) if lib and dirs is not None else None
-        for where, args in [("", [])] if places is None else places:
-            for r in self.conn.execute(
-                    "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
-                    "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
-                    "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?" + where, [lib_id] + args):
-                if r[0] not in was:
-                    items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
-                    was[r[0]] = 1 if r[8] else 0
+        for r in self._adult_rows(lib_id, [("", [])] if places is None else places):
+            if r[0] not in was:
+                items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
+                was[r[0]] = 1 if r[8] else 0
         adult = mark(items)
         diff = [(1 if i in adult else 0, i) for i, w in was.items() if w != (1 if i in adult else 0)]
         if diff:

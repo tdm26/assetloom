@@ -130,9 +130,12 @@ def test_scan_worker_quick_scan(tmp_path, monkeypatch):
     idx.add_library(root)
     lib = idx.libraries()[0]
 
+    first = []
+
     def scan(quick=None):
-        del lines[:]
+        del lines[:], first[:]
         w = M.ScanWorker([lib], False, quick)
+        w.first_items.connect(first.append)
         w.run()
         return w.diffs[lib["id"]], " | ".join(lines)
 
@@ -145,6 +148,7 @@ def test_scan_worker_quick_scan(tmp_path, monkeypatch):
     new = put(root, "Props/Table/Table.duf", duf("prop"))
     n, log = scan({lib["id"]: set()})
     assert n == 1 and "looked at" in log and set(ids()) - set(before) == {new}
+    assert first == [1] and "1 new items shown first" in log
     assert scan()[0] == 0                             # the full scan agrees
 
 

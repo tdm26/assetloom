@@ -605,13 +605,18 @@ def _name_after_owner(out: list, root: str) -> None:
             a.meta["own_name"], a.name = a.name, name
 
 
+EARLY_FOLDERS = 400      # with more changed folders the first look takes about as long as the whole scan
+
+
 def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
               duf_reader: Callable[[str], dict] = C.read_duf_info,
-              listing=None, named: Iterable[str] = (), dsx_cache=None) -> list[Asset] | None:
+              listing=None, named: Iterable[str] = (), dsx_cache=None,
+              early: Callable[[list[Asset]], None] | None = None) -> list[Asset] | None:
     """All assets below root. With ``listing`` (see listing.py) only folders that changed since it
-    was made, and those in ``named``, are opened; None when nothing changed at all."""
+    was made, and those in ``named``, are opened; None when nothing changed at all. ``early`` gets what is in
+    the changed folders before the whole library is gone through, with names and products that may still change."""
     root = os.path.abspath(root)
     out: list[Asset] = []
     stats: dict = {}
@@ -645,6 +650,13 @@ def scan_root(root: str, include_dsf: bool = False,
                                   workers=16 if is_network_path(root) else 4))
         if not first and not listing.changed and not (cancelled and cancelled()):
             return None
+        if early and 0 < len(listing.fresh) <= EARLY_FOLDERS and not (cancelled and cancelled()):
+            some = [a for d, names in listing.fresh for a in group_directory(d, names, root, reader, include_dsf)]
+            for a in some:
+                a.stats = stats
+            DM.enrich(some, root, products)
+            early([a for a in some if a.type != "daz" or (stats.get(a.primary) or (1,))[0] != 0])
+            skipped[0] = 0
     else:
         pairs = walk(root, include_dsf, progress, cancelled, stats_out=stats)
     for d, names in pairs:

@@ -172,6 +172,7 @@ def human_size(n: int) -> str:
 class ScanWorker(QThread):
     progress = Signal(str)
     library_done = Signal(int, int)
+    first_items = Signal(int)            # so many new items are in the list already, the scan goes on
 
     def __init__(self, lib_rows, include_dsf: bool, quick: dict | None = None, hide_copies: bool = True):
         """``quick``: library id -> folders that changed. Those libraries get a quick scan (see
@@ -222,7 +223,8 @@ class ScanWorker(QThread):
             listing = listing or Listing(path, self.include_dsf)
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
                                cancelled=lambda: self._stop, duf_reader=cache,
-                               listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx)
+                               listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx,
+                               early=(lambda some, i=lib_id: self._first(idx, i, some)) if quick else None)
             if self._stop:
                 break
             how = "looked at %d changed folders of" % listing.opened if quick else "scanned"
@@ -266,6 +268,23 @@ class ScanWorker(QThread):
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
         idx.conn.close()
+
+    def _first(self, idx, lib_id, assets):
+        """New clothing, hair, props and pictures go in the list at once: the rest of the scan takes half a minute
+        on a big library."""
+        import time as _t
+        t0 = _t.time()
+        try:
+            n = idx.add_early(lib_id, assets)
+            if n:                           # what the list asks for, worked out here so the window does not wait
+                idx.hide_copies = self.hide_copies
+                idx._newest_first()
+                parts.part_ids(idx)
+                itempage.packs(idx)
+                applog.log("%d new items shown first, in %.1fs" % (n, _t.time() - t0))
+                self.first_items.emit(n)
+        except Exception as exc:            # the scan itself still brings them
+            applog.log("new items not shown first: %r" % exc)
 
     @staticmethod
     def _keep(listing, path):
@@ -5879,8 +5898,13 @@ class MainWindow(QMainWindow):
         self._set_progress(-1, "Assets syncing...")
         self.scan_worker.library_done.connect(
             lambda lib_id, n: self.statusBar().showMessage("Indexed %d assets" % n, 4000))
+        self.scan_worker.first_items.connect(self._first_items)
         self.scan_worker.finished.connect(self._scan_finished)
         self.scan_worker.start()
+
+    def _first_items(self, n):
+        viewstate.refresh_in_place(self)
+        self.statusBar().showMessage("%d new item%s added, still syncing..." % (n, "" if n == 1 else "s"), 6000)
 
     def _scan_finished(self):
         if self.scan_queue:

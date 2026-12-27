@@ -39,6 +39,7 @@ class Listing:
         self.support: list[float] = []
         self.opened = 0                       # folders the last walk had to open
         self.changed = 0                      # those that were really different
+        self.fresh: list[tuple] = []          # their (folder, files), when there was a listing before
 
     # ---------------------------------------------------------------- file
     def save(self, path: str) -> None:
@@ -91,7 +92,7 @@ class Listing:
                 d = os.path.dirname(d)
                 named.add(d)
         support = [_mtime(d) for d in _support_dirs(self.root)]
-        self.opened = 0
+        self.opened, self.fresh = 0, []
         self.changed = int(bool(self.dirs) and support != self.support)
         if any("%ssupport" % os.sep in d + os.sep and "%sruntime%s" % (os.sep, os.sep) in d for d in named):
             self.changed += 1        # a product file was rewritten
@@ -115,6 +116,8 @@ class Listing:
                             old = self.dirs.get(d)
                             if old is None or not _same(old, entry):
                                 self.changed += 1
+                                if self.dirs:
+                                    self.fresh.append((d, entry[1]))
                             if progress:
                                 progress(d)
                         seen[d] = entry
