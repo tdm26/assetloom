@@ -1,8 +1,12 @@
-# AssetLoom 0.11.89
+# AssetLoom 0.11.90
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.11.90
+
+- **A damaged library list repairs itself.** A power cut or a failing drive can damage the file that holds your list, and AssetLoom would then no longer open. It now notices this at the start, keeps everything that can still be read, scans for the rest, and takes lost tags, stars and collections from the daily backup. Your asset files are never touched, and the damaged list is kept for 14 days.
 
 ## New in 0.11.89
 

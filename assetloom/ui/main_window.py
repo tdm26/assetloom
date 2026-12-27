@@ -2104,6 +2104,7 @@ class MainWindow(QMainWindow):
         self._offer_news()
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
+        QTimer.singleShot(3000, self._after_repair)
         QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
@@ -5956,6 +5957,25 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("DAZ libraries: %d found, %d new" % (len(found), len(new)), 8000)
         if new:
             self.rescan()
+
+    def _after_repair(self):
+        """The library list was damaged and made again: a scan finds what it lost, then tags and stars come back."""
+        from .. import listfix
+        if not self.index.get_state(listfix.STATE):
+            return
+
+        def done():
+            if self.scan_worker is not None and self.scan_worker._stop:
+                return                          # again at the next start
+            got = listfix.finish(self.index)
+            if got:
+                self.model.invalidate()
+                self.reload_sidebar()
+                viewstate.refresh_in_place(self)
+            self.statusBar().showMessage("Your library list was damaged. It is repaired" + (
+                ", with tags, stars and collections from the last backup." if got else "."), 30000)
+        self.statusBar().showMessage("Your library list was damaged and has been repaired. Looking for items that were lost...", 15000)
+        self.rescan(then=done)
 
     def rescan_after_update(self):
         """A new version that reads libraries differently rescans them once, so its

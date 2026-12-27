@@ -101,6 +101,10 @@ def main() -> int:
     from assetloom.ui.main_window import apply_theme
     apply_theme(app)
     from assetloom.ui.tidy import Tidy, in_use
+    from assetloom import listfix
+    if not listfix.at_start(app, config.DB_PATH):
+        applog.running_mark(False)
+        return 1
     w = MainWindow()
     tidy = Tidy(app, idle=lambda: not in_use(app.applicationState() == Qt.ApplicationActive),      # noqa: F841
                 busy=lambda: w.scan_worker is not None and w.scan_worker.isRunning(), window=w)

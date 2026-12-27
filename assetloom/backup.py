@@ -57,6 +57,7 @@ def snapshot(index) -> dict:
         for c in index.collections()}
     return {"assetloom_backup": VERSION, "written": time.time(), "assets": assets, "collections": colls,
             "hidden_dirs": index.hidden_dirs(),
+            "libraries": [{"path": r["path"], "name": r["name"], "kind": r["kind"]} for r in index.libraries()],
             "searches": {r["name"]: r["query"] for r in index.saved_searches()}}
 
 
