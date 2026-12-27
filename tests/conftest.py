@@ -38,7 +38,7 @@ def _no_windows_left():
 def _still_here(request):       # temporary: what a freeze on Windows is doing
     import faulthandler
     if os.environ.get("STILL_HERE"):
-        faulthandler.dump_traceback_later(45, exit=True)
+        faulthandler.dump_traceback_later(150, exit=True)
     yield
     if os.environ.get("STILL_HERE"):
-        faulthandler.dump_traceback_later(45, exit=True)
+        faulthandler.dump_traceback_later(150, exit=True)
