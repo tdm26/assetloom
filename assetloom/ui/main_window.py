@@ -35,6 +35,7 @@ from ..scanner import is_network_path, scan_root
 from .designer import can_design, open_designer
 from .studio import addable
 from .tailor import can_tailor, open_tailor
+from .upgrade import MANY as UPGRADE_MANY, can_upgrade, open_upgrade
 from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDialog, SearchHelpDialog,
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
@@ -2163,6 +2164,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+M"))
         self._act(c, "Text and designs on clothing...", lambda: self.open_designer())
         self._act(c, "Shape and fit of clothing...", lambda: self.open_tailor())
+        self._act(c, "Upgrade for another Genesis model...", lambda: self.open_upgrade())
         o = self.menuBar().addMenu("&Online")
         self._act(o, "Browse online libraries...", self.open_online,
                   QKeySequence("Ctrl+Shift+L"))      # Ctrl+L is "Show in list"
@@ -2281,7 +2283,8 @@ class MainWindow(QMainWindow):
         self.page_actions = []
         for i, (label, icon) in enumerate((("Local", "library"),
                                            ("Online", "online"),
-                                           ("Create", "create"), ("Design", "design"), ("Tailor", "tailor"))):
+                                           ("Create", "create"), ("Design", "design"), ("Tailor", "tailor"),
+                                           ("Upgrade", "upgrade"))):
             act = QAction(look.line_icon(icon), label, self, checkable=True)
             act.setChecked(i == 0)
             act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
@@ -2703,6 +2706,9 @@ class MainWindow(QMainWindow):
         from .tailor import TailorPage
         self.tailor = TailorPage(self)                    # 4 Tailor
         self.stack.addWidget(self.tailor)
+        from .upgrade import UpgradePage
+        self.upgrade = UpgradePage(self)                  # 5 Upgrade
+        self.stack.addWidget(self.upgrade)
         self.setCentralWidget(self._with_restart_bar(self.stack))
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
@@ -2869,6 +2875,8 @@ class MainWindow(QMainWindow):
             self.studio.entered()
         if i == 4:
             self.tailor.entered()
+        if i == 5:
+            self.upgrade.entered()
         self.stack.setCurrentIndex(i)
         self.page_actions[i].setChecked(True)
 
@@ -3507,7 +3515,7 @@ class MainWindow(QMainWindow):
     def _report_completed(self):
         """Say which items have everything they need since the last time."""
         now = set(self.model.missing_ids)
-        gone = self._miss_before - now - missing.off_ids(self.index)
+        gone = getattr(self, "_miss_before", set()) - now - missing.off_ids(self.index)
         self._miss_before = now
         there = [i for i in gone if self.index.get(i) is not None] if gone else []
         if not there:
@@ -4113,6 +4121,10 @@ class MainWindow(QMainWindow):
         self.d_tailor.setToolTip("Shorter or longer sleeves, legs and hems, tighter or looser, with a zipper, buttons or pockets")
         self.d_tailor.linkActivated.connect(lambda _href: self.open_tailor())
         lay.addWidget(self.d_tailor)
+        self.d_upgrade = QLabel("<a style='color:#d9822b' href='upgrade'>Make it work on another Genesis model</a>")
+        self.d_upgrade.setToolTip("Makes a new item that fits an older or a newer Genesis model")
+        self.d_upgrade.linkActivated.connect(lambda _href: self.open_upgrade())
+        lay.addWidget(self.d_upgrade)
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4837,10 +4849,18 @@ class MainWindow(QMainWindow):
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
+        change = []
         if len(rows) == 1 and can_design(r):
-            menu.addAction("Remove text or add a design...", lambda: self.open_designer(r))
+            change.append(("Remove text or add a design...", lambda: self.open_designer(r)))
         if len(rows) == 1 and can_tailor(r):
-            menu.addAction("Change shape and fit...", lambda: self.open_tailor(r))
+            change.append(("Change shape and fit...", lambda: self.open_tailor(r)))
+        ups = [x for x in rows if self.upgrade.openable(x)]
+        if ups:
+            change.append(("Upgrade for another Genesis model..." if len(ups) == 1 else
+                           "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
+        into = menu.addMenu("Change this item") if len(change) > 1 else menu
+        for text, do in change:
+            into.addAction(text, do)
         menu.addSeparator()
         menu.addAction("Remove favorite" if r.favorite else "Add to favorites",
                        lambda: self._set_fav_rows(rows, not r.favorite))
@@ -5224,6 +5244,7 @@ class MainWindow(QMainWindow):
     def _styles_link(self, r, busy=False):
         self.d_design.setVisible(can_design(r))
         self.d_tailor.setVisible(can_tailor(r))
+        self.d_upgrade.setVisible(can_upgrade(r) and self.upgrade.openable(r))
         ok = r is not None and bases.may_have_styles(self.index, r)
         self.d_styles.setVisible(ok)
         if ok:
@@ -5994,6 +6015,18 @@ class MainWindow(QMainWindow):
             open_tailor(self, row)
         else:
             self.show_page(4)
+
+    def open_upgrade(self, rows=None):
+        """Makes new items that work on another Genesis model than the one they were made for."""
+        rows = [r for r in (rows or [self.current]) if self.upgrade.openable(r)]
+        if len(rows) > UPGRADE_MANY:
+            self.statusBar().showMessage("The first %d of the %s items are taken: upgrading more at once would take very long." % (
+                UPGRADE_MANY, _n(len(rows))), 10000)
+            rows = rows[:UPGRADE_MANY]
+        if rows and self.upgrade.may_leave():
+            open_upgrade(self, rows)
+        else:
+            self.show_page(5)
 
     def create_model(self):
         mats = self.index.search(types=["material"], limit=2000)
@@ -7129,6 +7162,8 @@ class MainWindow(QMainWindow):
             return "a design that is not saved yet"
         if self.tailor.unsaved():
             return "clothing with a new shape that is not saved yet"
+        if self.upgrade.unsaved():
+            return "an item that is being upgraded"
         for x in QApplication.topLevelWidgets():
             if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
                     t.document().isModified() for t in x.findChildren(QPlainTextEdit))):      # something is typed in
@@ -7203,11 +7238,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
-        if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave()):     # a restart has asked already
+        if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave() and
+                                               self.upgrade.may_leave()):     # a restart has asked already
             e.ignore()
             return
         self.studio.close_design()
         self.tailor.close_design()
+        self.upgrade.close_design()
         self._settings_saved = None
         self._keep_view()
         self.view_timer.stop()
