@@ -124,6 +124,31 @@ def _one(word: str) -> str:
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 
 
+_FIGURE = re.compile(r"(?<!\S)(?:genesis[\s_-]*|gen[\s_-]*|g)(9|8\.1|81|8|3|2)(?:[\s_-]*(female|male|f|m))?(?!\S)", re.I)
+
+
+def figure(words: list[str]) -> tuple[list[str], str, list[str]] | None:
+    """The Genesis figure that typed words name: "g9 hair" and "genesis 9 hair" ask for the same.
+    (the figures, a search for the ways makers write it, the other words), or None. Letter by letter, "g9" misses what
+    only has it as the figure it is for, and "genesis 9" finds every Genesis 8 item with a 9 somewhere."""
+    text = " ".join(words)
+    m = _FIGURE.search(text)
+    if not m:
+        return None
+    n, sex = m.group(1).replace("81", "8.1"), (m.group(2) or "")[:1].lower()
+    rest = text[:m.start()] + " " + text[m.end():]
+    if n == "9":                        # one figure for both: "g9 female" asks for the word as well
+        rest += " " + m.group(2) if len(m.group(2) or "") > 1 else ""
+        sex = ""
+    ends = {"f": [" Female"], "m": [" Male"], "": ["", " Female", " Male"]}[sex]
+    versions = ["8", "8.1"] if n == "8" else [n]        # what fits 8 fits 8.1
+    names = ["Genesis " + v + e for v in versions for e in ends]
+    said = {"f": ["f", " f", " female"], "m": ["m", " m", " male"], "": ["", "f", "m"]}[sex]
+    texts = ['"%s%s%s"' % (head, v, e) for head in ("genesis ", "genesis", "g") for x in versions
+             for v in ([x] if x != "8.1" else ["8 1", "81"]) for e in said]
+    return names, " OR ".join(texts), rest.split()
+
+
 def expand(words: list[str], fuzzy: bool = True) -> str:
     """An FTS5 expression for the typed words; every word must match in one of its spellings."""
     toks: list[tuple[str, bool]] = []       # (token, joined to the one before by - ' . _)

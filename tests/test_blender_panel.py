@@ -19,7 +19,7 @@ def panel(tmp_path):
     tree = ast.parse(open(ADDON, encoding="utf-8").read())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Library")
     names = {"os": os, "re": re, "json": json, "Query": query.Query, "fts_terms": query.fts_terms,
-             "parse_query": query.parse, "expand": spelling.expand, "sqlite3": sqlite3, "home_dir": lambda: str(tmp_path)}
+             "parse_query": query.parse, "expand": spelling.expand, "figure": spelling.figure, "sqlite3": sqlite3, "home_dir": lambda: str(tmp_path)}
     exec(compile(ast.Module([cls], []), ADDON, "exec"), names)
     lib = tmp_path / "lib" / "People" / "Genesis 9" / "Clothing" / "Set"
     lib.mkdir(parents=True)
@@ -93,7 +93,7 @@ def test_filters_in_the_search_box(panel):
     for text in ("hat or scarf", "coat|scarf", '"scarf"', "genesis -hat", "tag:hero", "tag:hero,villain", "figure:g9",
                  "figure:g8", "figure:g8f", "figure:g8m", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
                  "in:clothing scarf", "is:fav", "rating>=1", "has:normal", "res:4k", "coll:none", "author:nobody",
-                 'product:"set"', "cat:clothing"):
+                 'product:"set"', "cat:clothing", "g9", "g8f scarf", "genesis 9 coat"):
         app = [r.primary_path.rsplit(os.sep, 1)[1][:-4] for r in ix.search(text, hide_copies=True)]
         assert sorted(shown(lib, text)) == sorted(app), text
     assert shown(lib, "figure:g8f") == ["Scarf"] and shown(lib, "hat or scarf") == ["Hat", "Scarf"]

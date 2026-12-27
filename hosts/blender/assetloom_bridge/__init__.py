@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 31),
+    "version": (0, 10, 32),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -37,7 +37,7 @@ from . import dazdrape
 from . import daztransfer
 from . import lighten
 from .query import Query, fts_terms, parse as parse_query
-from .spelling import expand
+from .spelling import expand, figure
 from .core import (build_material, import_file, import_hdri, _pick_model_file,  # noqa: F401
                    _material_has_images)
 
@@ -523,7 +523,16 @@ class Library:
         if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'assets_fts'").fetchone():
             def spelled(w):
                 return '"%s"' % w.replace('"', "") if " " in w else expand([w])
-            terms = [expand(q.words)] + [spelled(p) for p in q.phrases]
+            named, plain = figure(q.words), q.words
+            if named:                   # "g9 hair" is for Genesis 9, also when only the item's figure says so
+                where.append(
+                    "a.id IN (SELECT id FROM assets WHERE json_extract(meta, '$.figure') IN (SELECT value FROM json_each(?)) "
+                    "UNION ALL SELECT id FROM assets_fts WHERE assets_fts MATCH ? "
+                    "UNION ALL SELECT id FROM assets_fts WHERE assets_fts MATCH ? AND id IN "
+                    "(SELECT id FROM assets WHERE json_extract(meta, '$.figure') IS NULL))")
+                args += [json.dumps(named[0]), "{name tags} : (%s)" % named[1], named[1]]
+                plain = named[2]
+            terms = [expand(plain)] + [spelled(p) for p in q.phrases]
             for group in q.either:
                 terms.append(" OR ".join("(%s)" % t for t in map(spelled, group) if t))
             terms = ["(%s)" % t for t in terms if t]
