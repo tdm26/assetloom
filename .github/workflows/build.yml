@@ -35,15 +35,15 @@ jobs:
 
   stress:
     runs-on: windows-latest
-    timeout-minutes: 14
-    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4]}}
+    timeout-minutes: 13
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6, 7, 8]}}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.14"}
       - run: pip install -e .[dev] pytest pytest-timeout
       - shell: bash
-        run: for i in $(seq 1 25); do echo "round $i"; pytest -q -x --timeout=60 -o faulthandler_timeout=40 tests/test_tailor.py -k "window or pages or list" || exit 1; done
+        run: pytest -q -s --timeout=200 -o faulthandler_timeout=100 tests
 
   windows:
     needs: test
