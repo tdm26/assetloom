@@ -31,6 +31,11 @@ _PIECE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _ONE_WORD = {"dforce", "3delight", "assetloom"}
 
 
+def pieces(word: str) -> list[str]:
+    """"AubreyHeadApply" -> ["Aubrey", "Head", "Apply"]"""
+    return _PIECE.findall(word)
+
+
 def apart(name: str, folder: str = "") -> str:
     """The words that a maker wrote together: "FSD_GoldBikini", "SYbedCouch" -> "Gold Bikini", "SY bed Couch".
     The search finds words by how they begin, so nobody finds these as a bikini or a couch. ``folder``: the whole
@@ -38,10 +43,10 @@ def apart(name: str, folder: str = "") -> str:
     seen = [t.lower() for t in _SPLIT.split(name + " " + folder) if t]
     out = []
     for t in _parts(name) + _parts(re.split(r"[\\/]", folder.rstrip("\\/"))[-1]):
-        pieces = _PIECE.findall(t)
-        if len(pieces) > 1 and t.lower() not in _ONE_WORD and any(
-                len(p) > 2 and p.isalpha() and not any(s.startswith(p.lower()) for s in seen) for p in pieces):
-            text = " ".join(pieces)
+        some = pieces(t)
+        if len(some) > 1 and t.lower() not in _ONE_WORD and any(
+                len(p) > 2 and p.isalpha() and not any(s.startswith(p.lower()) for s in seen) for p in some):
+            text = " ".join(some)
             if text not in out:
                 out.append(text)
     return " ".join(out)
@@ -112,9 +117,9 @@ def _one(word: str) -> str:
             alts.append('"%s %s"%s' % (word[:i], word[i:], "*" if len(word) - i > 2 else ""))
             if s and len(tail) - i >= 2:
                 alts.append('"%s %s"' % (tail[:i], tail[i:]))
-    pieces = re.findall(r"[^\W\d]+|\d+", word)
-    if len(pieces) > 1 and max(map(len, pieces)) > 2:       # "genesis9" also finds "Genesis 9"
-        alts.append('"%s"*' % " ".join(pieces))
+    some = re.findall(r"[^\W\d]+|\d+", word)
+    if len(some) > 1 and max(map(len, some)) > 2:       # "genesis9" also finds "Genesis 9"
+        alts.append('"%s"*' % " ".join(some))
     alts += _others(word)
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 

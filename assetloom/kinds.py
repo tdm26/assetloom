@@ -10,7 +10,7 @@ import re
 from . import motion
 
 BIG = 20000                 # a library with more items than this takes seconds
-_KEY = "also2"              # another number when the rules below change
+_KEY = "also3"              # another number when the rules below change
 
 _MOTION = {"Pose", "Expression", "Animation", "Properties Preset", "Shape Preset", "Morph", "Preset"}
 _SHAPE = {"Shape Preset", "Morph", "Properties Preset", "Preset"}
@@ -90,6 +90,10 @@ def _work_out(index) -> dict[str, list[str]]:
         kinds = also(sub, folder[roots.get(lib, 0):], name, smart)
         for kind in kinds | {"Animation"} if aid in moves and sub != "Animation" else kinds:
             out.setdefault(kind, []).append(aid)
+    from . import parts
+    lead = sorted(parts.leads(index) - set(out.get("Character", ())))
+    if lead:                            # "Venya 01 Apply All" is all there is of that character
+        out.setdefault("Character", []).extend(lead)
     return out
 
 
@@ -157,4 +161,7 @@ def of_row(index, row) -> list[str]:
     out = also(row.subtype, (row.dir or "")[root:], row.name, (row.meta or {}).get("smart") or "")
     if row.subtype != "Animation" and motion.of_item(index, row.id):
         out = out | {"Animation"}
+    from . import parts
+    if parts.is_main(row, index) and row.subtype in ("Shape Preset", "Properties Preset"):
+        out = out | {"Character"}
     return sorted(out)

@@ -1,7 +1,7 @@
 """A character that lies loose beside a folder of its parts owns what is in there."""
 import os
 
-from assetloom import parts
+from assetloom import kinds, parts
 from test_bases import FULL, _loader, _mat, _more, lib, rows, stem  # noqa: F401
 
 C = "People/Genesis 8 Female/Characters/"
@@ -79,3 +79,37 @@ def test_until_it_is_worked_out_the_list_is_as_before(lib):
         ix.conn.execute("UPDATE count_cache SET key = replace(key, ?, 'parts1'), stamp = 'old' WHERE key LIKE 'parts%'", (parts._KEY,))
     ix._count_mem.clear()
     assert parts.known(ix) is None and parts.before(ix) == old
+
+
+def test_a_character_without_a_file_of_its_own_is_one_item(lib):
+    """Its shape is a preset for the figure in the scene, and stands for it: in the list, with a page, as a character."""
+    ix, _res, root = lib
+
+    def shape():
+        return {"asset_info": {"type": "preset_shape"}, "scene": {}}
+    files = {C + "Jadyn/Venya/%s.duf" % n: shape() for n in (
+        "Venya 01 Apply All", "Venya 01 Rem All", "Venya 02 Head Apply", "Venya 03 Body Apply", "Venya 03Nails Apply")}
+    files[C + "Jadyn/Venya/Materials/Venya Skin.duf"] = _mat("Face", FULL)
+    files.update({C + "Pack/Bellas/%s Head Apply.duf" % n: shape() for n in ("Amatista", "Juliana")})      # several people
+    _more(root, ix, files)
+    with ix.conn:           # as DAZ's product data says
+        for name, sub in (("Venya", "Venya"), ("Bellas", "Bellas")):
+            ix.conn.execute("UPDATE assets SET meta = json_set(COALESCE(meta, '{}'), '$.product', ?) WHERE dir LIKE ?", (name, "%" + sub + "%"))
+    parts.forget(ix)
+    kinds.forget(ix)
+    whole, skin, nails = (rows(ix, n)[0] for n in ("Venya 01 Apply All", "Venya Skin", "Venya 03Nails Apply"))
+    assert parts.leads(ix) == {whole.id}
+    out = parts.part_ids(ix)
+    assert {skin.id, nails.id} <= out and whole.id not in out
+    assert not {r.id for r in ix.search("Bellas")} & out
+    assert parts.is_main(whole, ix) and not parts.is_main(nails, ix) and not parts.is_main(whole)
+    assert set(parts.of_item(ix, whole)) == {r.id for r in ix.search("Venya")} - {whole.id}
+    assert whole.id in {r.id for r in ix.search(subtype="Character")} and kinds.of_row(ix, whole).count("Character") == 1
+
+
+def test_who_a_preset_is():
+    assert parts._who("!!AubreyHeadApply") == ("aubrey", 3) and parts._who("Aphrena Full Morph") == ("aphrena", 0)
+    assert parts._who("00 Buffy Monica Apply") == ("buffy monica", 9)
+    assert parts._who("Venya 01 Rem All") is None is parts._who("Aubrey Lips")
+    assert parts._lead([("a", "x/Bodies 01 Body Apply.duf"), ("b", "x/Bodies 02 Body Apply.duf")]) is None
+    assert parts._lead([("a", "x/Ivie Body Apply.duf"), ("b", "x/Ivie Head Apply.duf"), ("c", "x/Ivie Body Remove.duf")]) == "a"
