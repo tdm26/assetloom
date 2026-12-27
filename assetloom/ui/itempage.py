@@ -3,6 +3,8 @@ folders to filter by, and a way back to the list as it was. And the list that sh
 from __future__ import annotations
 
 import os
+from bisect import bisect_left
+from dataclasses import replace
 
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
@@ -23,6 +25,83 @@ def _wants_parts(win, q, f, subtype) -> bool:
                 or q.min_length is not None or q.max_length is not None or win.missing_combo.currentData())
 
 
+class _Mixed(LazyRows):
+    """Items from the library with the cards of packs in between."""
+
+    def __init__(self, index, ids, cards: dict):
+        super().__init__(index, ids)
+        self.cards = cards
+
+    def _page(self, n: int):
+        page = self._pages.get(n)
+        if page is None:
+            super()._page(n)
+            page = self._pages[n]
+            for i, aid in enumerate(self.ids[n * self.PAGE:(n + 1) * self.PAGE]):
+                if aid in self.cards:
+                    page[i] = self.cards[aid]
+        return page
+
+    def __iter__(self):
+        for aid, row in zip(self.ids, super().__iter__()):
+            yield self.cards.get(aid, row)
+
+
+def packs(index) -> list:
+    """One card for each pack: a product (or a folder, without product info) of poses, shaders, tattoos... that
+    has no item they belong to. Kept until a scan changes something."""
+    from .main_window import group_products_fast
+    return index._cached(parts.PACKS, lambda: [
+        replace(c, meta=dict(c.meta, pack=True)) for c in group_products_fast(index, parts.loose(index))
+        if c.type == "product" and c.meta["count"] > 1])
+
+
+def _plain(name: str) -> tuple:
+    """The key that lists by name are sorted with (db.NAME_ORDER)."""
+    name = name.lstrip(" !_-.#@~+*()[]")
+    return not name, "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
+
+
+def _pack_up(win, ids):
+    """``ids`` with one card in place of what belongs to the same pack; None when there is nothing to put together."""
+    index = win.index
+    cards = index._known(parts.PACKS)
+    if cards is None:                       # being worked out: the ones from before do meanwhile
+        cards = getattr(win, "_packs_last", None) or parts.before(index, "packs")
+        if cards is None:
+            return None
+    if getattr(win, "_packs_last", None) is not cards or not hasattr(win, "_pack_of"):
+        win._packs_last = cards
+        win._pack_of = {i: n for n, c in enumerate(cards) for i in c.meta["item_ids"]}
+    of, found, out = win._pack_of, {}, []
+    for i in ids:
+        n = of.get(i)
+        if n is None:
+            out.append(i)
+        elif n in found:
+            found[n].append(i)
+        else:                               # where its first item would be
+            found[n] = [i]
+            out.append(cards[n].id)
+    if not found or len(out) == 1:          # only this pack: a folder of it was opened
+        return None
+    marks = {r[0]: (r[1], r[2]) for r in index.conn.execute(
+        "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE favorite = 1 OR rating > 0")}
+    shown_cards = {}
+    for n, own in found.items():
+        c = cards[n]
+        rated = [marks[i] for i in own if i in marks] if marks else ()
+        shown_cards[c.id] = replace(c, meta=dict(c.meta, item_ids=own, count=len(own)), favorite=any(x[0] for x in rated),
+                                    rating=max((x[1] for x in rated), default=0))
+    if (win.sort_combo.currentData() or "name") == "name":      # by the name on the card, not by that of its first pose
+        out = [i for i in out if i not in shown_cards]
+        name = lambda i: _plain(index.conn.execute("SELECT name FROM assets WHERE id = ?", (i,)).fetchone()[0])     # noqa: E731
+        places = sorted((bisect_left(out, _plain(c.name), key=name), _plain(c.name), c.id) for c in shown_cards.values())
+        for at, _key, cid in reversed(places):
+            out.insert(at, cid)
+    return _Mixed(index, out, shown_cards)
+
+
 def arrange(win, rows, q, f, subtype):
     """(the rows to show, how many parts of items were left out)"""
     ids = getattr(rows, "ids", None)
@@ -34,13 +113,18 @@ def arrange(win, rows, q, f, subtype):
     if not ids or win.group_combo.currentData() != "main" or _wants_parts(win, q, f, subtype):
         return rows, 0
     out = parts.known(win.index)
-    if out is None:                         # takes a moment on a big library: the list is there meanwhile
+    if out is None or win.index._known(parts.PACKS) is None:    # takes a moment on a big library: the list is there meanwhile
         _work_out(win)
+    if out is None:
         out = getattr(win, "_parts_last", None) or parts.before(win.index)      # as it was, until that is done
         if out is None:
             return rows, 0
     win._parts_last = out
     main = [i for i in ids if i not in out]
+    if main and not (win.search.text().strip() or win.folder_search.text().strip() or f.get("extra")):
+        packed = _pack_up(win, main)        # not for a search: that shows every single pose it finds
+        if packed is not None:
+            return packed, len(ids) - len(packed)
     # only colors match, or this is a folder with nothing else: better those than an empty list
     return (LazyRows(win.index, main), len(ids) - len(main)) if main else (rows, 0)
 
@@ -56,14 +140,15 @@ def _work_out(win, tries: int = 3) -> None:
         index = Index(config.DB_PATH)
         index.hide_copies = hide
         try:
-            return len(parts.part_ids(index))
+            parts.part_ids(index)
+            return len(packs(index))
         finally:
             index.conn.close()
 
     def done(res):
         if isinstance(res, Exception):
             applog.log("main items: %r" % res)
-        elif parts.known(win.index) is not None:
+        elif parts.known(win.index) is not None and win.index._known(parts.PACKS) is not None:
             viewstate.refresh_in_place(win)
         elif tries:                 # the library changed meanwhile
             _work_out(win, tries - 1)
@@ -75,8 +160,8 @@ def _work_out(win, tries: int = 3) -> None:
 def note(win) -> str:
     n = getattr(win, "_parts_out", 0)
     return "" if not n else (
-        '<span style="color:#777">+ {:,} styles and poses on the pages of their items '
-        '(double-click an item) &nbsp;</span><a style="color:#d9822b" href="everything">Show everything</a>'.format(n))
+        '<span style="color:#777">+ {:,} styles and poses on the pages of their items and packs '
+        '(double-click one) &nbsp;</span><a style="color:#d9822b" href="everything">Show everything</a>'.format(n))
 
 
 # ------------------------------------------------------------------ the page of an item
@@ -85,6 +170,36 @@ def shown(win):
     if win.filter.get("extra") != viewstate.PICKED or win.search.text().strip():
         return None
     return getattr(win, "_item_page", None)
+
+
+def base(win):
+    """The item that things on the open page are for: None for a pack, whose poses fit any person."""
+    page = shown(win)
+    return None if page is None or page.type == "product" else page
+
+
+def _parts_shown(win) -> list:
+    """What is on the page besides the item itself."""
+    page = shown(win)
+    return win._page_ids if page is not None and page.type == "product" else win._page_ids[1:]
+
+
+def open_pack(win, card) -> None:
+    """The page of a pack: all of it, also when the list was filtered."""
+    old = getattr(win, "_page_task", None)
+    if old is not None:
+        old.stop = True
+    whole = next((c for c in win.index._known(parts.PACKS) or () if c.id == card.id), card)
+    ids = list(whole.meta["item_ids"])
+    win._page_busy, win._page_kind = False, None
+    win._page_ids, win._page_rest = ids, parts.rest_of_pack(win.index, whole)
+    hidden = win.index.marked_ids("hidden")
+    if hidden:
+        win._page_ids = ids = [i for i in ids if i not in hidden]
+    win._page_kinds = parts.groups(win.index, ids)
+    viewstate.show_picked(win, ids, card.name, card)
+    _fill_folders(win, card)
+    update_bar(win)
 
 
 def opens(win, row) -> bool:
@@ -154,10 +269,12 @@ def build_bar(win) -> QWidget:
     bar.layout().addWidget(back)
     draw = QPushButton("Design\u2026", bar)
     draw.setToolTip("Remove a printed text or logo from this item, or put your own design on it")
+    win.item_tools = [draw]
     draw.clicked.connect(lambda: shown(win) and win.open_designer(shown(win)))
     bar.layout().addWidget(draw)
     fit = QPushButton("Shape\u2026", bar)
     fit.setToolTip("Change the shape of this item: longer or shorter, tighter or looser, with a zipper, buttons or pockets")
+    win.item_tools.append(fit)
     fit.clicked.connect(lambda: shown(win) and win.open_tailor(shown(win)))
     bar.layout().addWidget(fit)
     win.item_chips = []
@@ -182,8 +299,10 @@ def _fill_folders(win, row) -> None:
     box.clear()
     box.addItem("Folder: Any", None)
     dirs = [r[0] for r in win.index.conn.execute(
-        "SELECT DISTINCT dir FROM assets WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(win._page_ids[1:] + win._page_rest),))]
+        "SELECT DISTINCT dir FROM assets WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(_parts_shown(win) + win._page_rest),))]
     base = row.dir.rstrip("\\/")
+    while row.type == "product" and base and not all(d.startswith(base) and d[len(base):][:1] in ("", "\\", "/") for d in dirs):
+        base = base[:max(base.rfind("\\"), base.rfind("/"), 0)]          # the folder that all of the pack is in
     named = []
     for d in dirs:
         tail = d[len(base):].strip("\\/") if d.startswith((base + "\\", base + "/")) else os.path.join(
@@ -221,6 +340,8 @@ def update_bar(win) -> None:
     win.folder_search.setPlaceholderText("Search on this page..." if page else "Search folder...")
     if page is None:
         return
+    for b in win.item_tools:
+        b.setVisible(page.type != "product")
     lay = win.item_bar.layout()
     for b in win.item_chips:
         lay.removeWidget(b)
@@ -241,7 +362,8 @@ def update_bar(win) -> None:
         b.setChecked(sub == now and not busy)
         b.setEnabled(not busy)
         if sub == REST:
-            b.setToolTip("For the other pieces of the product or folder, or AssetLoom could not tell which piece they are for")
+            b.setToolTip("The other items of the product" if page.type == "product" else
+                         "For the other pieces of the product or folder, or AssetLoom could not tell which piece they are for")
         b.clicked.connect(lambda _c=False, sub=sub: _kind_chosen(win, sub))
         lay.addWidget(b)
         b.show()
