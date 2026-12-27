@@ -233,3 +233,17 @@ def test_a_typed_category_word_finds_the_category(lib, tmp_path):
     ix.fuzzy = False
     assert find("gala clothes") == gala
     assert kinds.of_word("Lights") == "Light" and kinds.of_word("lightning") is None
+
+
+def test_what_the_name_of_a_worn_item_says():
+    """Many makers save hair, eyebrows and earrings as clothing."""
+    worn = r"\People\Genesis 8 Female\Clothing\X"
+    for own, folder, name, want in (
+            ("Wardrobe", worn, "SelenaHair", {"Hair"}), ("Scene Subset", "/People/A/A Objects", "A Objects Hair", {"Hair"}),
+            ("Wardrobe", worn, "Leon Beard 02", {"Hair"}), ("Wardrobe", worn, "Alexa Pubic Hair", {"Anatomy"}),
+            ("Wardrobe", worn, "Diana Eyebrows Load", {"Anatomy"}), ("Wardrobe", worn, "LJ_EarRings", {"Accessory"}),
+            ("Wardrobe", worn, "MN1 Hat Genesis 8 Female", {"Accessory"}), ("Prop", "/Props/Jewels", "JE Bracelet 02", {"Accessory"}),
+            ("Accessory", "/People/Genesis 9/Accessories", "Kasia Hair Clip G9", set()), ("Prop", "/Props/Yoga", "Bean Bag", set()),
+            ("Prop", "/Environments/Shop", "Chair03", set()), ("Prop", "/Environments/Shop", "High Heels01", set()),
+            ("Wardrobe", worn, "Red Dress", set()), ("Material Preset", worn, "Black Hair", set()), ("Wardrobe", worn, "02", set())):
+        assert kinds.also(own, folder, name) == want, name
