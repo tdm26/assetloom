@@ -82,6 +82,37 @@ assert bar.note.isHidden()
 again.model.missing_ids = {coat.id}
 bar.look()
 assert not bar.note.isHidden() and "Files are missing" in bar.note.text() and "Coat" in bar.note.text()
+# too much for the card: lighter copies are offered, and put in when they are there
+import shutil
+from assetloom.ui import outfit as O
+again.model.missing_ids = set()
+class Card:
+    def __call__(self): return "Card", 16 << 30
+    def cache_info(self): return NS(currsize=1)
+texmem.card = Card()
+gpumem.keep(again.index, coat, 13 << 30)
+bar.put([coat.id, ann.id])
+assert "13.0 GB of your 16.0 GB" in bar.info.text(), bar.info.text()
+assert "too much" in bar.note.text() and "make" in bar.note.text(), bar.note.text()
+made = []
+again.make_lighter = lambda path="", paths=(): made.append(list(paths))
+bar.note.linkActivated.emit("make")
+assert made == [[coat.primary_path]]
+shutil.copy(coat.primary_path, coat.primary_path[:-4] + " lighter 2K.duf")
+again.index.replace_library_assets(again.index.libraries()[0]["id"], scan_root(root))
+small, = (r for r in again.index.search() if "ighter" in r.name)
+bar.say()
+assert "swap" in bar.note.text()                          # also when it is not measured yet
+gpumem.keep(again.index, small, 1 << 30)
+shutil.copy(coat.primary_path, coat.primary_path[:-4] + " lighter 4K.duf")
+again.index.replace_library_assets(again.index.libraries()[0]["id"], scan_root(root))
+large, = (r for r in again.index.search() if "ighter 4" in r.name)
+gpumem.keep(again.index, large, 5 << 30)
+assert list(bar._lighter().values()) == [large.id]        # the best that fits
+gpumem.keep(again.index, large, 125 << 27)
+assert list(bar._lighter().values()) == [small.id]
+bar.note.linkActivated.emit("swap")
+assert bar.ids == [small.id, ann.id] and bar.note.isHidden(), (bar.ids, bar.note.text())
 print("fine", flush=True)
 os._exit(0)
 '''

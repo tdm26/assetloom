@@ -9,10 +9,11 @@ from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, config, texmem, upgrade
+from .. import APP_NAME, config, lighter, texmem, upgrade
 from .workflow import plural
 
 MOST = 60
+FULL = 0.75              # of the graphics card: the scene, its light and the render itself need room too
 WORN = ("Wardrobe", "dForce", "Hair", "Accessory", "Anatomy")
 
 
@@ -78,6 +79,7 @@ class OutfitBar(QWidget):
         self.win = win
         self.ids: list[str] = []
         self.asking = None
+        self.need = self.has = 0                 # bytes of graphics memory: of all pieces, and of the card
         self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 4)
@@ -133,9 +135,9 @@ class OutfitBar(QWidget):
                 r.name, r.subtype or "", "\nFits: " + fits if fits else ""))
             self.list.addItem(it)
         self.setVisible(bool(rows))
-        self._say()
+        self.say()
 
-    def _say(self) -> None:
+    def say(self) -> None:
         need = sum(map(self.win.index.memory_of, self.ids))
         text = "Outfit: %s" % plural(len(self.ids), "item")
         if need:
@@ -145,11 +147,29 @@ class OutfitBar(QWidget):
             elif need >= 1024 ** 3 and self.asking is None:         # the driver takes a moment to answer
                 from .tools import _Task
                 self.asking = _Task(lambda _t: texmem.card())
-                self.asking.sig.done.connect(lambda _r: self._say())
+                self.asking.sig.done.connect(lambda _r: self.say())
                 QThreadPool.globalInstance().start(self.asking)
             text += ", about %s of%s graphics memory" % (texmem.size_text(need), " your %s of" % texmem.size_text(has) if has else "")
         self.info.setText(text)
+        self.need, self.has = need, has if need else 0
         self.look()
+
+    def _lighter(self) -> dict:
+        """{a piece: its lighter copy}: the best looking copies, or the smallest when those would still be too much.
+        One that was just made is not measured yet and counts as 0."""
+        have = {}
+        for r in self.rows():
+            now = self.win.index.memory_of(r.id)
+            copies = [c for c in lighter.copies_of(self.win.index, r.primary_path) if c[2] < now]       # 4K, 2K, 1K
+            if copies:
+                have[r.id] = now, copies
+        after = self.need - sum(now - copies[0][2] for now, copies in have.values())
+        return {i: copies[-1 if after > self.has * FULL else 0][0] for i, (_n, copies) in have.items()}
+
+    def _heavy(self) -> list[str]:
+        """The files that take most of the memory and are no lighter copies yet, the heaviest first."""
+        rows = [(self.win.index.memory_of(r.id), r.primary_path) for r in self.rows() if not lighter.size_of(r.primary_path)]
+        return [p for n, p in sorted(rows, reverse=True) if n >= max(300 * 1024 ** 2, self.need // 20)]
 
     def look(self) -> None:
         """What to know before it is sent: missing files, and things made for another Genesis model."""
@@ -162,6 +182,13 @@ class OutfitBar(QWidget):
         if lost:
             lines.append("<span style='color:#e57373'>Files are missing:</span> %s." % names(lost)
                          + link % ("show:" + lost[0].id, "See which"))
+        if self.has and self.need > self.has * FULL:
+            line = "<span style='color:#e57373'>This may be too much for your graphics card</span>, and a render would then be very slow."
+            if self._lighter():
+                line += link % ("swap", "Use the lighter copies you have")
+            elif self._heavy():
+                line += link % ("make", "Make lighter copies...")
+            lines.append(line)
         want, other = for_another_model(rows)
         if other:
             lines.append("<span style='color:#e0a84e'>Not made for %s:</span> %s. DAZ Studio fits it when it loads." % (
@@ -175,6 +202,13 @@ class OutfitBar(QWidget):
         what, _, aid = href.partition(":")
         if what == "show":
             self._show(aid)
+        elif what == "swap":
+            new = self._lighter()
+            self.put(new.get(i, i) for i in self.ids)
+            self.win.statusBar().showMessage("%s in the outfit replaced by %s" % (
+                plural(len(new), "piece"), "its lighter copy" if len(new) == 1 else "their lighter copies"), 8000)
+        elif what == "make":
+            self.win.make_lighter(paths=self._heavy())
         else:
             self.win.open_upgrade(for_another_model(self.rows())[1])
 
