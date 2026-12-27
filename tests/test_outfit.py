@@ -60,6 +60,21 @@ assert "colors" in bar.list.item(0).toolTip() and "colors" not in bar.list.item(
 bar.list.itemDoubleClicked.emit(bar.list.item(3))           # a color has no page: it is shown
 assert w.current.name == "Coat Red"
 bar.take_out([bar.ids[3]])
+# Surprise me: what was put in stays, what it added is replaced by the next press, Ctrl+Z goes back
+mine, sent_before = list(bar.ids), w.settings['outfit_sent']
+bar.b_idea.click(); wait(lambda: bar.b_idea.isEnabled())
+assert bar.ids == mine and "nothing" in w.statusBar().currentMessage()     # only shoes are wanted, and there are none
+bar.put(mine)
+person = [r.id for r in bar.rows() if r.subtype == "Figure" or r.subtype == "Character"]
+bar.put(person); bar.suggested = []
+bar.b_idea.click(); wait(lambda: bar.b_idea.isEnabled() and bar.suggested)
+one = list(bar.ids)
+assert one[:len(person)] == person and coat.id in one and len(one) == len(person) + 2, one
+bar.b_idea.click()
+assert len(bar.ids) == len(one) and set(bar.ids) == set(one)
+w.undo(); w.undo()
+assert bar.ids == person and not bar.suggested
+bar.put(mine); w.settings['outfit_sent'] = sent_before
 # sent again as it is: all of it. With one more piece: it asks, and offers that piece alone
 bar.take_out([bob.id])
 bar.b_daz.click()
