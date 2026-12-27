@@ -163,7 +163,7 @@ class InstallDialog(_Window):
         self.result.setMaximumHeight(190)
         self.result.hide()
         v.addWidget(self.result)
-        self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. DAZ products go "
+        self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. Products that you unpacked there yourself are listed too. DAZ products go "
                            "into the library; textures and models go into your AssetLoom downloads folder.")
         self.info.setWordWrap(True)
         self.info.linkActivated.connect(self._info_link)
@@ -287,11 +287,11 @@ class InstallDialog(_Window):
         if self.busy():
             return
         d = self._start_dir()
-        gone = [p for p in self.packages if not os.path.isfile(p.path)]
+        gone = [p for p in self.packages if not os.path.exists(p.path)]
         for p in gone:
             zipinstall.forget(p)
         self.packages = [p for p in self.packages if p not in gone]
-        got = zipinstall.find_archives(d) + zipinstall.unfinished(d)
+        got = zipinstall.find_archives(d) + zipinstall.find_folders(d, self.roots) + zipinstall.unfinished(d)
         self.load(got, look=False)
         if not self.busy():
             self.fill()
@@ -378,7 +378,7 @@ class InstallDialog(_Window):
             it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
                                   size_text(p.size) if p.entries else "", os.path.basename(p.path)])
             it.setData(0, Qt.UserRole, p)
-            it.setToolTip(4, p.path)
+            it.setToolTip(4, p.path + ("\nA folder that you unpacked. It stays when the product is installed." if os.path.isdir(p.path) else ""))
             tip = text
             if p.failed:
                 tip += "\nTick it and press Install to try again."
@@ -451,7 +451,7 @@ class InstallDialog(_Window):
         """Downloads in the downloads folder that were installed before."""
         top = os.path.normcase(os.path.realpath(self._start_dir())).rstrip("\\/") + os.sep
         return [p for p in self.packages if p.status == zipinstall.INSTALLED and p.kind in ("daz", "packed")
-                and not p.removed and not p.stays and os.path.normcase(os.path.realpath(p.path)).startswith(top)]
+                and not p.removed and not p.stays and os.path.isfile(p.path) and os.path.normcase(os.path.realpath(p.path)).startswith(top)]
 
     def clean(self):
         old = self._old_ones()
@@ -484,7 +484,7 @@ class InstallDialog(_Window):
 
         def weight(p):
             try:
-                return os.path.getsize(p.path) or 1
+                return (p.size if os.path.isdir(p.path) else os.path.getsize(p.path)) or 1
             except OSError:
                 return 1
         tidy, folder, copy_to = bool(again) or self.tidy.isChecked(), self._start_dir(), self._copy_dir()

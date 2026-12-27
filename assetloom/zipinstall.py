@@ -352,9 +352,57 @@ def _repack(folder: str, out: str, broken: dict, lost: list, mended: list, depth
                 os.remove(p)                 # so it is on the drive only once
 
 
+def _files_in(folder: str) -> list[tuple[str, int]]:
+    """[(name below the folder, size)] of what a folder holds, without archives: those are downloads of their own."""
+    out = []
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+        for f in files:
+            p = os.path.join(base, f)
+            rel = os.path.relpath(p, folder).replace("\\", "/")
+            if not (f.lower().endswith(ARCHIVES) or os.path.islink(p) or _JUNK.search(rel)):
+                out.append((rel, os.path.getsize(p)))
+        if len(out) > MOST_FILES:
+            raise InstallError("It holds more than %d files, too many for one product" % MOST_FILES)
+    return out
+
+
+def _read_folder(pkg: Package) -> Package:
+    """A product that the user unpacked: its files are known, but like a .rar it is opened before it is installed."""
+    try:
+        if not _sort_files([SimpleNamespace(filename=n, file_size=size, CRC=0) for n, size in _files_in(pkg.path)], "", pkg):
+            raise InstallError("No DAZ content in this folder")
+        pkg.kind = "packed"
+        pkg.entries = list({e.rel.lower(): e for e in pkg.entries}.values())
+    except (InstallError, OSError) as exc:
+        pkg.kind, pkg.problem, pkg.entries = "bad", reason(exc), []
+    return pkg
+
+
+def _open_folder(path: str) -> Package:
+    """The folder is only read: its files go into one zip in a temporary place, and that is installed."""
+    temp = ""
+    try:
+        files = _files_in(path)
+        temp = unpack.temp_dir(path, sum(size for _n, size in files))
+        source = os.path.join(temp, "content.zip")
+        with zipfile.ZipFile(source, "w", zipfile.ZIP_STORED, strict_timestamps=False) as z:
+            for name, _size in files:
+                z.write(os.path.join(path, *name.split("/")), name)
+        pkg = read_zip(source, name=pretty_name(path))
+        pkg.path, pkg.source, pkg.temp = path, source, temp
+    except (InstallError, OSError) as exc:
+        pkg = Package(path, pretty_name(path), kind="bad", temp=temp, problem=reason(exc))
+    if pkg.kind == "bad":
+        forget(pkg)
+    return pkg
+
+
 def open_packed(path: str) -> Package:
     """Unpack a .rar or .7z (or a zip that holds one) to a temporary folder and read that.
     Call ``forget`` when it is installed or not wanted."""
+    if os.path.isdir(path):
+        return _open_folder(path)
     temp, lost, mended = "", [], []
     try:
         temp = unpack.temp_dir(path)
@@ -388,7 +436,7 @@ def open_packed(path: str) -> Package:
 def peek(pkg: Package) -> Package:
     """Fill in what a .rar or .7z holds from its list of files, so that it can be compared with the library
     before it is unpacked. Products packed inside it stay unknown: ``entries`` is empty then."""
-    if pkg.kind != "packed" or pkg.path.lower().endswith(".zip"):
+    if pkg.kind != "packed" or pkg.entries or pkg.path.lower().endswith(".zip"):
         return pkg
     files = [f for f in unpack.listing(pkg.path) or [] if not _JUNK.search(f[0])]
     if not files or any(n.lower().endswith(ARCHIVES) or size < 0 for n, size in files):
@@ -477,6 +525,8 @@ def read_zip(path: str, name: str = "") -> Package:
     """What a downloaded file holds and where its files go. Never raises: a file that can't be
     used comes back with kind 'bad' and the reason in ``problem``."""
     pkg = Package(path, name or pretty_name(path))
+    if os.path.isdir(path):
+        return _read_folder(pkg)
     ext = os.path.splitext(path)[1].lower()
     if ext in (".rar", ".7z"):
         pkg.kind = "packed"
@@ -670,6 +720,29 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
     return [p for _t, p in sorted(out, reverse=True)[:limit]]
 
 
+def find_folders(folder: str, roots=()) -> list[str]:
+    """Products in a folder that were unpacked by hand: folders with "data" or "Runtime" in them, or in their "Content".
+    Not one beside the download it came from, and no library (``roots``)."""
+    norm = lambda p: os.path.normcase(os.path.realpath(p))         # noqa: E731
+    libraries, out = {norm(r) for r in roots}, []
+    for d in _places(folder):
+        if any(os.path.basename(x).lower() in _CONTENT for x in (d, os.path.dirname(d))) or \
+                not any(e.name.lower() in ("data", "runtime") for e in _dirs(d)):
+            continue
+        whole = os.path.dirname(d) if os.path.basename(d).lower() in _INNER and norm(d) != norm(folder) else d
+        chain, up = [], whole
+        while norm(up) != norm(folder) and len(chain) < 9:
+            chain.append(up)
+            up = os.path.dirname(up)
+        if not chain or any(os.path.isfile(x + ext) for x in chain for ext in ARCHIVES):
+            continue                         # the downloads folder itself, or its download is there too
+        if any(norm(d) == r or r.startswith(norm(d) + os.sep) or norm(d).startswith(r + os.sep) for r in libraries):
+            continue
+        if not any(whole == x or whole.startswith(x + os.sep) for x in out):
+            out.append(whole)
+    return out
+
+
 def unfinished(folder: str) -> list[str]:
     """Downloads that a browser or download program started and did not finish: untouched for an hour."""
     out = []
@@ -713,6 +786,8 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
     return out
 
 
+MOST_FILES = 30000                                  # in a folder that counts as one product
+_INNER = {"content", "contents", "my library", "my daz 3d library"}      # what the library folder in a download is called
 _CONTENT = {"data", "runtime", "node_modules"}      # no downloads in there
 
 
@@ -1278,6 +1353,8 @@ def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
     here = os.path.realpath(path)
     if not in_folder(path, folder):
         return "it is not in your downloads folder"
+    if os.path.isdir(here):
+        return "it is a folder that you unpacked, and AssetLoom leaves those to you"
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"
     parts = volumes(here)
