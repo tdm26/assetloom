@@ -83,13 +83,14 @@ def export_state(index, author: str) -> dict:
             "searches": searches}
 
 
-def merge_state(index, state: dict, tags_only_union: bool = True) -> dict:
+def merge_state(index, state: dict, key_to_id: dict | None = None) -> dict:
     """Merge another computer's / member's snapshot into this index.
 
     Favorites and tags are unioned (nothing is ever removed by a sync), collections
-    are unioned by name, saved searches are added if missing.
+    are unioned by name, saved searches are added if missing. ``key_to_id``: from _key_maps, to merge several.
     """
-    key_to_id, _ = _key_maps(index)
+    if key_to_id is None:
+        key_to_id, _ = _key_maps(index)
     stats = {"assets": 0, "collections": 0, "searches": 0, "unmatched": 0}
     tag_updates = []
     for k, d in (state.get("assets") or {}).items():
@@ -98,6 +99,8 @@ def merge_state(index, state: dict, tags_only_union: bool = True) -> dict:
             stats["unmatched"] += 1
             continue
         cur = index.get(aid)
+        if cur is None:             # a scan took it out meanwhile
+            continue
         if d.get("favorite") and not cur.favorite:
             index.set_favorite(aid, True)
             stats["assets"] += 1
@@ -140,7 +143,9 @@ def _read_states(folder: str, skip: str) -> list[dict]:
             continue
         try:
             with open(os.path.join(folder, n), encoding="utf-8") as fh:
-                out.append(json.load(fh))
+                st = json.load(fh)
+            if isinstance(st, dict):
+                out.append(st)
         except (OSError, ValueError):
             continue   # half-synced file; next round will get it
     return out
@@ -151,8 +156,10 @@ def cloud_sync(index, sync_folder: str, author: str) -> dict:
     devdir = os.path.join(sync_folder, "AssetLoom Sync", "devices")
     mine = device_name() + ".json"
     total = {"assets": 0, "collections": 0, "searches": 0, "unmatched": 0, "devices": 0}
-    for st in _read_states(devdir, mine):
-        r = merge_state(index, st)
+    states = _read_states(devdir, mine)
+    keys = _key_maps(index)[0] if states else {}
+    for st in states:
+        r = merge_state(index, st, keys)
         total["devices"] += 1
         for k in r:
             total[k] += r[k]
@@ -203,11 +210,13 @@ def team_sync(index, team_folder: str, user: str) -> dict:
     mdir = os.path.join(team_folder, TEAM_DIR, "members")
     mine = fileops.safe_name(user) + ".json"
     total = {"assets": 0, "collections": 0, "searches": 0, "unmatched": 0, "members": 0}
-    for st in _read_states(mdir, mine):
+    states = _read_states(mdir, mine)
+    keys = _key_maps(index)[0] if states else {}
+    for st in states:
         st = dict(st)
         st["assets"] = {k: {"tags": v.get("tags", ""), "favorite": False}
                         for k, v in (st.get("assets") or {}).items()}   # favorites stay personal
-        r = merge_state(index, st)
+        r = merge_state(index, st, keys)
         total["members"] += 1
         for k in r:
             total[k] += r[k]

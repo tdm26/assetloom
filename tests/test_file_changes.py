@@ -199,3 +199,34 @@ def test_recycle_bin_from_a_thread(tmp_path):
     t.start()
     t.join()
     assert not errors and not p.exists()
+
+
+def test_sync_in_the_background(win, tmp_path, monkeypatch):
+    import json
+    from PySide6.QtWidgets import QMessageBox
+    from assetloom import sync
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: said.append(a[2]))
+    cloud = tmp_path / "Cloud"
+    devices = cloud / "AssetLoom Sync" / "devices"
+    devices.mkdir(parents=True)
+    coat = item(win, "Coat")
+    key = sync.portable_key(str(win.root), coat.primary_path)
+    (devices / "laptop.json").write_text(json.dumps({"assets": {key: {"favorite": True, "tags": "winter"}},
+                                                     "searches": {"Coats": "coat"}}))
+    (devices / "broken.json").write_text("[]")
+    win.settings.update(sync_dir=str(cloud), team_dir=str(tmp_path / "not there"))
+    synced = lambda: not win._syncing                       # noqa: E731
+    win.sync_now(quiet=True)
+    assert win._syncing and win.busy_with()
+    win.sync_now(quiet=False)                               # asked for meanwhile: the answer comes when it is done
+    assert not said
+    win.wait(synced)
+    assert synced() and len(said) == 1 and "1 other device(s), 3 change(s)" in said[0]
+    assert "can't be reached" in said[0]
+    got = item(win, "Coat")
+    assert got.favorite and got.tags == "winter" and [r["name"] for r in win.index.saved_searches()] == ["Coats"]
+    assert (devices / (sync.device_name() + ".json")).exists()
+    win.sync_now(quiet=True)
+    win.wait(synced)
+    assert len(said) == 1
