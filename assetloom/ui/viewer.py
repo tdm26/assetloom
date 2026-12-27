@@ -79,6 +79,16 @@ def compute_tangents(pos, nor, uv, idx):
     return tan.astype(np.float32)
 
 
+def _normals(geom) -> np.ndarray:
+    """The normals from the file, or worked out here: without scipy, trimesh goes through a model without them
+    point by point, which takes minutes for a large one."""
+    if "vertex_normals" in geom._cache:
+        return np.asarray(geom.vertex_normals, np.float64)
+    v, f = np.nan_to_num(np.asarray(geom.vertices, np.float64)), np.asarray(geom.faces)
+    n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])          # larger triangles count for more
+    return np.stack([np.bincount(f.reshape(-1), np.repeat(n[:, i], 3), len(v)) for i in range(3)], 1)
+
+
 def load_parts(path: str) -> list[Part]:
     import trimesh
     scene = trimesh.load(path, force="scene", process=False)
@@ -89,8 +99,12 @@ def load_parts(path: str) -> list[Part]:
         if geom is None or not hasattr(geom, "faces") or len(geom.faces) == 0:
             continue
         v = np.asarray(geom.vertices, np.float64)
+        faces = np.asarray(geom.faces)
+        if not np.isfinite(v).all():            # points of a damaged file that are no numbers would hide all of it
+            faces = faces[np.isfinite(v[faces]).all(axis=(1, 2))]
+            v = np.nan_to_num(v, posinf=0.0, neginf=0.0)
         v = (np.c_[v, np.ones(len(v))] @ np.asarray(transform).T)[:, :3]
-        n = np.asarray(geom.vertex_normals, np.float64) @ np.asarray(transform)[:3, :3].T
+        n = np.nan_to_num(_normals(geom)) @ np.asarray(transform)[:3, :3].T
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
         uv, image, color = None, None, (0.8, 0.8, 0.8)
         vis = geom.visual
@@ -111,7 +125,7 @@ def load_parts(path: str) -> list[Part]:
                 color = tuple(c.tolist())
             except Exception:
                 pass
-        parts.append(Part(v, n, uv, np.asarray(geom.faces).reshape(-1), image, color))
+        parts.append(Part(v, n, uv, faces.reshape(-1), image, color))
     return parts
 
 
