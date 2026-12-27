@@ -55,7 +55,9 @@ def test_height_maps_with_decimals_are_not_black(tmp_path):
 def test_a_large_copy_for_quick_look(tmp_path):
     _two_colors(4000, 2000).save(tmp_path / "a.tif")
     out = thumbs.big_copy(str(tmp_path / "a.tif"), str(tmp_path / "t"), "id1")
-    assert Image.open(out).size == (1920, 960) and thumbs.drop_for(str(tmp_path / "t"), ["id1"]) == 1
+    with Image.open(out) as im:             # Windows deletes no file that is still open
+        assert im.size == (1920, 960)
+    assert thumbs.drop_for(str(tmp_path / "t"), ["id1"]) == 1
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg makes the clips")
