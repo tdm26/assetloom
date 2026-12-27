@@ -166,21 +166,24 @@ def distance(a: str, b: str, limit: int) -> int:
     return prev[-1]
 
 
-def closest(word: str, vocab) -> str:
-    """The library's word nearest to a mistyped one, '' when none is near enough.
+def closest_few(word: str, vocab, many: int = 8) -> list[str]:
+    """The library's words nearest to a mistyped one, the best first.
     ``vocab``: (word, number of items) pairs. Fewer mistakes win, then the same first letter,
     then the more common word."""
     w = word.lower()
     if len(w) < 4 or not w.isalpha():
-        return ""
+        return []
     limit = 1 if len(w) < 7 else 2
-    best = None
+    found = []
     for v, n in vocab:
         if abs(len(v) - len(w)) > limit or not v.isalpha():
             continue
         d = distance(w, v, limit)
         if d <= limit and v != w:
-            key = (d, v[0] != w[0], -n)
-            if best is None or key < best[0]:
-                best = (key, v)
-    return best[1] if best else ""
+            found.append((d, v[0] != w[0], -n, v))
+    return [x[-1] for x in sorted(found)[:many]]
+
+
+def closest(word: str, vocab) -> str:
+    """The nearest one, '' when none is near enough."""
+    return next(iter(closest_few(word, vocab, 1)), "")
