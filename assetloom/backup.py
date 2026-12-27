@@ -58,7 +58,8 @@ def snapshot(index) -> dict:
     return {"assetloom_backup": VERSION, "written": time.time(), "assets": assets, "collections": colls,
             "hidden_dirs": index.hidden_dirs(),
             "libraries": [{"path": r["path"], "name": r["name"], "kind": r["kind"]} for r in index.libraries()],
-            "searches": {r["name"]: r["query"] for r in index.saved_searches()}}
+            "searches": {r["name"]: r["query"] for r in index.saved_searches()},
+            "search_views": {r["name"]: r["view"] for r in index.saved_searches() if r["view"]}}
 
 
 def summary(state: dict) -> dict:
@@ -206,6 +207,6 @@ def restore(index, state: dict, replace: bool = False) -> dict:
     have = {r["name"] for r in index.saved_searches()}
     for name, q in state["searches"].items():
         if name not in have:
-            index.save_search(name, q)
+            index.save_search(name, q, (state.get("search_views") or {}).get(name))
             out["searches"] += 1
     return out

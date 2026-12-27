@@ -344,6 +344,8 @@ class Index:
         if "mirror_of" not in {r[1] for r in self.conn.execute("PRAGMA table_info(libraries)")}:
             self.conn.execute("ALTER TABLE libraries ADD COLUMN mirror_of INTEGER")
         # adult (18+) content: a guess from words (assets.adult), overruled per item (user_data.adult)
+        if "view" not in {r[1] for r in self.conn.execute("PRAGMA table_info(saved_searches)")}:
+            self.conn.execute("ALTER TABLE saved_searches ADD COLUMN view TEXT")      # its filters: ui/searches.py
         if "adult" not in {r[1] for r in self.conn.execute("PRAGMA table_info(assets)")}:
             self.conn.execute("ALTER TABLE assets ADD COLUMN adult INTEGER DEFAULT 0")
         if "note" not in cols:        # added in 0.10
@@ -1812,6 +1814,16 @@ class Index:
         with self.conn:
             self.conn.execute("DELETE FROM collections WHERE id=?", (cid,))
 
+    def collection_state(self, cid: int) -> tuple:
+        return (tuple(self.conn.execute("SELECT id, name, color, shared FROM collections WHERE id=?", (cid,)).fetchone()),
+                [tuple(r) for r in self.conn.execute("SELECT * FROM collection_items WHERE collection_id=?", (cid,))])
+
+    def put_collection_back(self, state: tuple) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO collections(id, name, color, shared) VALUES (?,?,?,?)", state[0])
+            cid = self.conn.execute("SELECT id FROM collections WHERE name=?", (state[0][1],)).fetchone()[0]
+            self.conn.executemany("INSERT OR IGNORE INTO collection_items VALUES (?,?,?)", [(cid, *r[1:]) for r in state[1]])
+
     def add_to_collection(self, cid: int, asset_ids: Iterable[str]) -> None:
         now = time.time()
         with self.conn:
@@ -1831,10 +1843,11 @@ class Index:
     def saved_searches(self) -> list[sqlite3.Row]:
         return list(self.conn.execute("SELECT * FROM saved_searches ORDER BY name COLLATE NOCASE"))
 
-    def save_search(self, name: str, query: str) -> None:
+    def save_search(self, name: str, query: str, view: str | None = None) -> None:
+        """``view``: the filters that go with the words, as JSON (ui/searches.py)."""
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO saved_searches(name, query) VALUES (?,?)",
-                              (name.strip(), query))
+            self.conn.execute("INSERT OR REPLACE INTO saved_searches(name, query, view) VALUES (?,?,?)",
+                              (name.strip(), query, view))
 
     def delete_search(self, sid: int) -> None:
         with self.conn:
