@@ -238,6 +238,85 @@ def _until(app, ok, seconds=40):
         assert time.time() < end, "took too long"
 
 
+def test_pages_and_the_users_own_list(lib, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom import backup, config
+    from assetloom.scanner import scan_root
+    from assetloom.ui import main_window as M, studio
+    config.ensure_dirs()
+    monkeypatch.setattr(M.MainWindow, "first_run", lambda s: None, raising=False)
+    monkeypatch.setattr(studio, "MANY", 1)
+    root, items = lib
+    w = M.MainWindow()
+    w.index.replace_library_assets(w.index.add_library(root), scan_root(root))
+    w.refresh()
+    w.show()
+    w.show_page(4)
+    p = w.tailor
+    ready = lambda: _until(app, lambda: not p.note.text().startswith("Looking"))
+    names = lambda: [w.index.get(i).name for i in p._ids if w.index.get(i).primary_path.startswith(root)]
+    ready()
+    all_of = names()
+    assert len(all_of) == 4 and len(p._rows) == 1 and not p.prev.isEnabled() and p.page_no.maximum() == len(p._ids)
+    # the last page, by its number and by the buttons
+    p.page_no.setValue(len(p._ids))
+    ready()
+    assert p._rows[0].id == p._ids[-1] and not p.next.isEnabled()
+    p.prev.click()
+    ready()
+    assert p._rows[0].id == p._ids[-2] and p.list.count() == 1 and "of" in p.note.text()
+    # out of the list with a click, and out of a search too; the file stays
+    monkeypatch.setattr(studio, "MANY", 1000)
+    p.edit("remove")
+    ready()
+    at = next(i for i, r in enumerate(p._rows) if r.primary_path == items["shirt"])
+    p._toggle(p.list.item(at))
+    assert p.list.item(at).text().startswith("\u2715") and os.path.exists(items["shirt"])
+    p.edit("")
+    ready()
+    assert sorted(names() + ["Loom Shirt"]) == sorted(all_of)
+    p.find.setText("loom shirt")
+    p.fill()
+    ready()
+    assert not names()
+    p.find.clear()
+    # the other list is not changed by it
+    shirt = next(r for r in w.index.search() if r.primary_path == items["shirt"])
+    assert not w.tailor.holds(shirt) and w.studio.holds(shirt)
+    state = backup.snapshot(w.index)                            # and a backup knows it
+    w.index.set_listed([shirt.id], "in_tailor", True)
+    backup.restore(w.index, state, replace=True)
+    assert w.index.listed("in_tailor") == {shirt.id: False} and not w.index.listed("in_design")
+    # it is the first of what can be put in, and a second click takes that back
+    p.edit("add")
+    ready()
+    assert p._rows[0].id == shirt.id
+    p._toggle(p.list.item(0))
+    assert w.tailor.holds(shirt)
+    p._toggle(p.list.item(0))
+    assert not w.tailor.holds(shirt)
+    p._toggle(p.list.item(0))
+    p.edit("")
+    ready()
+    assert sorted(names()) == sorted(all_of)
+    # from the menu, with undo
+    p.put_in([shirt], False)
+    ready()
+    assert "Undo" in p.note.text() and "Loom Shirt" not in names()
+    p._undo()
+    ready()
+    assert "Loom Shirt" in names()
+    # what does not belong in the list can be put in, and is opened then
+    from types import SimpleNamespace
+    odd = SimpleNamespace(id=shirt.id, type="daz", subtype="Prop", name="x", dir=shirt.dir, primary_path=shirt.primary_path, meta={})
+    assert studio.addable(odd) and p.openable(odd) and not p.usual(odd)
+    w.index.set_listed([shirt.id], "in_tailor", False)
+    assert not p.openable(odd)
+    w.index.set_listed([shirt.id], "in_tailor", True)
+    w.close()
+
+
 def test_what_the_list_offers():
     """Makeup, jewelry, bags and shoes come as clothing too, but have nothing to make longer or tighter."""
     from types import SimpleNamespace as R

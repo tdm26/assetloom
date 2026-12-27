@@ -296,6 +296,10 @@ class Index:
             if mark not in cols:
                 self.conn.execute("ALTER TABLE user_data ADD COLUMN %s INTEGER DEFAULT 0" % mark)
             self.conn.execute("CREATE INDEX IF NOT EXISTS ix_user_%s ON user_data(asset_id) WHERE %s = 1" % (mark, mark))
+        # the lists of the Design and Tailor tabs: 1 = put in by the user, 0 = taken out, NULL = the tab decides
+        for mark in self.LISTS:
+            if mark not in cols:
+                self.conn.execute("ALTER TABLE user_data ADD COLUMN %s INTEGER" % mark)
         # asked for each time the list is filled: without this, every item of the library is read for it
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_adult ON assets(id) WHERE adult = 1")
         if self.conn.execute("PRAGMA user_version").fetchone()[0] < 1:
@@ -620,7 +624,8 @@ class Index:
         return len(adult)
 
     # ---- undo: what the user had set on some items, to put it back
-    _OWN = ("favorite", "tags", "rating", "adult", "miss_ok", "hidden")
+    LISTS = ("in_design", "in_tailor")
+    _OWN = ("favorite", "tags", "rating", "adult", "miss_ok", "hidden") + LISTS
 
     def user_state(self, asset_ids) -> dict:
         """The user's marks, tags and collections of these items as they are now."""
@@ -628,7 +633,7 @@ class Index:
         inside = "asset_id IN (SELECT value FROM json_each(?))"
         rows = {r[0]: tuple(r)[1:] for r in self.conn.execute(
             "SELECT asset_id, %s FROM user_data WHERE %s" % (", ".join(self._OWN), inside), (ids,))}
-        new = (0, "", 0, None, 0, 0)
+        new = (0, "", 0, None, 0, 0, None, None)
         return {"rows": {i: rows.get(i, new) for i in json.loads(ids)}, "dirs": self.hidden_dirs(),
                 "colls": [tuple(r) for r in self.conn.execute(
                     "SELECT collection_id, asset_id, added FROM collection_items WHERE " + inside, (ids,))]}
@@ -719,6 +724,22 @@ class Index:
         if mark not in ("miss_ok", "hidden"):
             raise ValueError(mark)
         return {r[0] for r in self.conn.execute("SELECT asset_id FROM user_data WHERE %s = 1" % mark)}
+
+    def set_listed(self, asset_ids, which: str, on: bool) -> None:
+        """Put items in the list of the Design or Tailor tab (``which``: one of LISTS), or take them out of it."""
+        if which not in self.LISTS:
+            raise ValueError(which)
+        with self.conn:
+            for aid in asset_ids:
+                self._ensure_user(aid)
+                self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % which, (int(on), aid))
+
+    def listed(self, which: str) -> dict:
+        """{id: True for put in, False for taken out} of what the user changed with set_listed()."""
+        if which not in self.LISTS:
+            raise ValueError(which)
+        return {r[0]: bool(r[1]) for r in self.conn.execute(
+            "SELECT asset_id, %s FROM user_data WHERE %s IS NOT NULL" % (which, which))}
 
     def adult_ids(self) -> set:
         """Ids of all adult items (the app's guess, overruled by the user's own marks)."""
