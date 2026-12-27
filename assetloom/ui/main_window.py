@@ -41,7 +41,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
-from . import formulacheck, itempage, lockout, look, room, transfer, viewstate
+from . import cutoff, formulacheck, itempage, lockout, look, room, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -2139,6 +2139,7 @@ class MainWindow(QMainWindow):
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
         QTimer.singleShot(3000, self._after_repair)
+        QTimer.singleShot(3500, lambda: cutoff.ask(self))
         QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)

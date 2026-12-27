@@ -18,6 +18,7 @@ import io
 import json
 import os
 import shutil
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -63,13 +64,22 @@ def http_json(url: str, cache_key: str | None = None, ttl: int = CACHE_TTL):
     if cache_key:
         p = os.path.join(CACHE_DIR, cache_key + ".json")
         if os.path.exists(p) and time.time() - os.path.getmtime(p) < ttl:
-            with open(p, encoding="utf-8") as fh:
-                return json.load(fh)
-    data = json.loads(http_get(url))
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except (OSError, ValueError):       # cut off while it was written: ask again
+                pass
+    try:
+        data = json.loads(http_get(url))
+    except ValueError as exc:
+        raise OnlineError("%s sent an answer that can't be read. Try again later." % (
+            urllib.parse.urlparse(url).netloc)) from exc
     if cache_key:
         os.makedirs(CACHE_DIR, exist_ok=True)
-        with open(os.path.join(CACHE_DIR, cache_key + ".json"), "w", encoding="utf-8") as fh:
+        tmp = "%s.%d.tmp" % (p, threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
+        os.replace(tmp, p)
     return data
 
 
@@ -91,11 +101,19 @@ def download_file(url: str, dest: str, progress=None, cancelled=None) -> str:
                 done += len(chunk)
                 if progress:
                     progress(done, total)
-    except OnlineError:
-        raise
+        # a lost connection looks like the end of the file; packed answers are longer than they say
+        if total and done < total:
+            raise OnlineError("The connection was lost after %d%% of %s. Try again." % (
+                100 * done // total, os.path.basename(dest)))
+        os.replace(tmp, dest)
     except Exception as exc:
-        raise OnlineError(str(exc))
-    os.replace(tmp, dest)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if isinstance(exc, OnlineError):
+            raise
+        raise OnlineError(str(exc)) from exc
     return dest
 
 
