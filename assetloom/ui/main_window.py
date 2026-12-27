@@ -41,7 +41,7 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
-from . import formulacheck, itempage, lockout, look, transfer, viewstate
+from . import formulacheck, itempage, lockout, look, room, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -190,6 +190,7 @@ class ScanWorker(QThread):
         self.mirrors_found = False
         self.products = False
         self.away: list[str] = []            # libraries that could not be reached
+        self.error: Exception | None = None  # what ended the scan early: the list is as it was before
 
     def stop(self):
         self._stop = True
@@ -202,6 +203,9 @@ class ScanWorker(QThread):
         gc.disable()
         try:
             self._scan()
+        except Exception as exc:
+            self.error = exc
+            sys.excepthook(type(exc), exc, exc.__traceback__)
         finally:
             if on:
                 gc.enable()
@@ -2838,6 +2842,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.sent_label)
         self._sent: dict[str, arrivals.Watch] = {}
         self._sent_shown = None
+        self.room = room.Watch(self)
         self.zip_label = QLabel("")
         self.zip_label.setStyleSheet("padding:0 8px")
         self.zip_label.linkActivated.connect(self._zip_link)
@@ -6006,7 +6011,7 @@ class MainWindow(QMainWindow):
             return
 
         def done():
-            if self.scan_worker is not None and self.scan_worker._stop:
+            if self.scan_worker is not None and (self.scan_worker._stop or self.scan_worker.error):
                 return                          # again at the next start
             got = listfix.finish(self.index)
             if got:
@@ -6026,7 +6031,7 @@ class MainWindow(QMainWindow):
             return
 
         def done():
-            if self.scan_worker is not None and self.scan_worker._stop:
+            if self.scan_worker is not None and (self.scan_worker._stop or self.scan_worker.error):
                 return                  # stopped half way: do it again next time
             self.settings["scan_rev"] = SCAN_REV
             config.save(self.settings)
@@ -6116,6 +6121,7 @@ class MainWindow(QMainWindow):
         away = list(dict.fromkeys(p for w in self._scan_workers for p in w.away))
         if away:
             applog.log("not reached, their items stay in the list: " + "; ".join(away))
+        error = next((w.error for w in self._scan_workers if w.error), None)
         diffs, self._scan_diffs, self._scan_workers = self._scan_diffs, {}, []
         changed = self._scan_mirrors or any(diffs.values())
         self._scan_mirrors = False
@@ -6130,6 +6136,9 @@ class MainWindow(QMainWindow):
             viewstate.refresh_in_place(self)
         else:                           # same library as before: leave the window alone
             self.statusBar().showMessage("Library is up to date", 4000)
+        if error is not None:
+            self.statusBar().showMessage("The scan could not be finished, so new items may not show yet: %s" % (
+                "%s is full" % room.drive() if room.is_full(error) else error), 30000)
         if away:
             self.statusBar().showMessage("Can't reach %s. Is the drive connected? Its items stay in your list." % ", ".join(away), 20000)
         for fn in todo:

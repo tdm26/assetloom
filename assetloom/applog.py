@@ -174,6 +174,9 @@ def how_it_ended() -> str:
     return out
 
 
+on_error = None             # the window hears of errors nothing else dealt with (see ui/room.py)
+
+
 def install_excepthook() -> None:
     """Errors that would vanish (the app has no console under pythonw) go to the log."""
     old = sys.excepthook
@@ -184,6 +187,11 @@ def install_excepthook() -> None:
         from . import listfix
         if listfix.is_damage(value):
             listfix.note(config.DB_PATH, value)
+        if on_error is not None:
+            try:
+                on_error(value)
+            except Exception:
+                pass
         text = "ERROR " + "".join(traceback.format_exception(etype, value, tb)).rstrip()
         # the same error thousands of times would push everything else out of the log
         n = seen[text] = seen.get(text, 0) + 1
