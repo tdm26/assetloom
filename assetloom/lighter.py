@@ -23,6 +23,7 @@ KINDS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
 MODES = {"L", "LA", "RGB", "RGBA", "P", "1"}
 MARK = re.compile(r"(?i) lighter [124]k(?: \d+)?$")
 _ALREADY = re.compile(r"(?i)^runtime/textures/assetloom/lighter/[124]k/")
+SPARE = 1024 ** 3                            # bytes that stay free on a drive
 BIGGEST = 200_000_000                        # bytes of a .duf
 
 
@@ -168,8 +169,12 @@ def make(plan: Plan, size: int, roots, progress=lambda done, total: None, stoppe
     dirs: list[str] = []
     out = name_for(plan.path, size)
     try:
-        if shutil.disk_usage(root).free < sum(os.path.getsize(p) for p in big) + 500_000_000:
-            raise CantDo("There is not enough room on the drive of your DAZ library.")
+        # nothing is written before there is room for all of it. A scene can lie on another drive than the library
+        for d, needed in ((root, sum(os.path.getsize(p) for p in big)), (os.path.dirname(plan.path), 2 * os.path.getsize(plan.path))):
+            free = shutil.disk_usage(d).free
+            if free < needed + SPARE:
+                raise CantDo("There is not enough room on the drive of %s: %s free, and the copy can take %s. AssetLoom leaves at least "
+                             "%s free." % (d, texmem.size_text(free), texmem.size_text(needed), texmem.size_text(SPARE)))
         todo = []
         for p, rel in where.items():
             dst = os.path.join(root, *rel.split("/"))

@@ -1,8 +1,13 @@
-# AssetLoom 0.11.99
+# AssetLoom 0.12.0
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.0
+
+- **What is new, in short, after many updates at once.** The window starts with the new things you can do and where to find them, then one line for each other change. *Show these updates in full* has the rest.
+- **Lighter copies look at the free space of both drives:** the one with your library, and the one with the scene when that is another. Nothing is written when less than 1 GB would stay free.
 
 ## New in 0.11.99
 
@@ -1421,6 +1426,24 @@ Checked again on a real 238,000-item DAZ library:
 - **Details panel.** Files listed with what they are ("Ambient Occlusion Map (2K) · 4.1 MB"), the maps an asset has, whether it tiles, cycling through all of an author's previews, and **Related assets** (a model and its materials, other variants).
 - **Images and seamless check.** Loose images (decals, single maps) are listed as **Images**. Textures are checked for seams; filter with **Tiling** or `is:tileable`.
 - **Right-click menus.** Show in Explorer, Copy path, **Copy asset name**, Cut, Copy and Paste for assets and folders, and **Refresh folder**.
+
+## Highlights
+
+What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
+
+- 0.11.99: **Lighter copies for a full graphics card.** Right-click a DAZ item or scene and choose *Make a lighter copy...*.
+- 0.11.98: **How much graphics memory an item or a scene needs.** In the details of an item, and in *Tools > What does this scene use?*.
+- 0.11.95: **See and cancel what waits for DAZ Studio or Blender.** Click the line at the bottom of the window.
+- 0.11.87: **Undo a move or a new name** with Ctrl+Z.
+- 0.11.76: **Use items on another Genesis model.** In the *Upgrade* tab.
+- 0.11.70: **Packs of poses, tattoos and shaders are one item.** Double-click one to see all that is in it.
+- 0.11.58: **Change the shape and fit of clothing:** shorter sleeves, longer pants, a zipper. In the *Tailor* tab.
+- 0.11.43: **Find animations by how long they last.** Choose the category *Animation*, then a *Length*.
+- 0.11.42: **Draw your own designs for clothing.** In the *Design* tab.
+- 0.11.36: **An item is listed under every category that fits,** and a search says what your filters hide.
+- 0.11.31: **Take text and logos off clothing.** Right-click a shirt and choose *Remove text or add a design...*.
+- 0.11.28: **Every item has its own page** with its colors, materials, shapes and poses. Double-click the item.
+- 0.11.14: **Install the saved downloads for all your items at once.** In *What do I need to get?*.
 
 ## Features
 

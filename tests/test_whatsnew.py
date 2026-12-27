@@ -25,6 +25,17 @@ def test_only_what_the_user_has_not_seen(tmp_path):
     assert whatsnew.versions(str(tmp_path / "none.md")) == [] and whatsnew.headline([]) == ""
 
 
+def test_many_updates_at_once_come_in_short():
+    path = whatsnew.readme_path(ROOT)
+    every = {v: t for v, t in whatsnew.versions(path)}
+    best = whatsnew.highlights(path)
+    assert len(best) > 10 and all(v in every for v, _t in best)
+    news = whatsnew.since(path, "0.11.6")
+    text = whatsnew.in_short(path, news)
+    assert text.startswith("### %d updates" % len(news)) and "*Tailor* tab" in text and len(text.split()) < 1500
+    assert text.count("\n- ") == len(news) and whatsnew.in_short(path, news[:3]) == ""
+
+
 CODE = r'''
 import os, sys
 from PySide6.QtWidgets import QApplication
@@ -47,6 +58,14 @@ assert every[0] in shown[0] and every[1] in shown[0] and every[2] not in shown[0
 assert not w.news_label.isVisibleTo(w) and config.load()["news_seen"] == __version__
 w.show_news()                           # from the menu, with nothing new: the last few versions
 assert every[4] in shown[1].splitlines() and every[5] not in shown[1].splitlines()
+s = config.load(); s["news_seen"] = "0.11.6"; config.save(s)
+boxes = []
+M.NewsDialog.show = lambda self: boxes.append(self)
+M.MainWindow().show_news()
+d = boxes[0]
+assert "updates since you last looked" in d.text.toPlainText() and not d.full.isHidden()
+d.full.click()
+assert every[0] in d.text.toPlainText().splitlines() and d.full.isHidden()
 print("fine", flush=True)
 os._exit(0)
 '''

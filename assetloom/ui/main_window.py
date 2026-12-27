@@ -6847,7 +6847,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "The list of changes (README.md) is not there.")
             return
         news = whatsnew.since(path, self.settings.get("news_seen") or "") or every[:whatsnew.FIRST_TIME]
-        NewsDialog(whatsnew.as_markdown(news), whatsnew.as_markdown(every), self).show()
+        NewsDialog(whatsnew.as_markdown(news), whatsnew.as_markdown(every), self, whatsnew.in_short(path, news)).show()
         self._news_seen()
 
     def first_run(self):
