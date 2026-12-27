@@ -156,6 +156,7 @@ class StudioPage(QWidget):
 
     def fill(self, say: str = "") -> None:
         """Works out what the list holds, and shows the page the user is on."""
+        self.wait.stop()                        # this is the search that was waiting
         cur = self.win.current
         use = not self._edit and self.openable(cur)
         self.this.setVisible(use)
