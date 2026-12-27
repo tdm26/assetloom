@@ -104,6 +104,12 @@ def info(index, asset_id: str):
     return index.conn.execute("SELECT * FROM picture_fixes WHERE asset_id=?", (asset_id,)).fetchone()
 
 
+def fixed_ids(index) -> set[str]:
+    """All items that info() knows."""
+    ensure_table(index)
+    return {r[0] for r in index.conn.execute("SELECT asset_id FROM picture_fixes")}
+
+
 def restore(index, asset_ids) -> int:
     """Back to the original picture: forget the fix and delete AssetLoom's copy."""
     ensure_table(index)

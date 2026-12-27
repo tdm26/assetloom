@@ -159,6 +159,39 @@ def move_asset(row, dest_dir: str, copy: bool = False) -> list[tuple[str, str]]:
     return plan
 
 
+def move_back(pairs: list[tuple[str, str]]) -> None:
+    """Undo a move or a rename: ``pairs`` are the (old, new) paths it made, files or a folder. All of them or none."""
+    for old, new in pairs:
+        if not os.path.exists(new):
+            raise FileOpError("This can't be undone, %s is no longer there:\n%s" % (os.path.basename(new), os.path.dirname(new)))
+        if os.path.exists(old):
+            raise FileOpError("This can't be undone, there is another %s now:\n%s" % (os.path.basename(old), os.path.dirname(old)))
+    done = []
+    try:
+        for old, new in reversed(pairs):
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            done.append((old, new))
+            shutil.move(new, old)
+    except OSError as exc:
+        for old, new in reversed(done):
+            try:
+                if os.path.exists(new):             # only half moved: the whole one is still there
+                    if os.path.isfile(old):
+                        os.remove(old)
+                else:
+                    shutil.move(old, new)
+            except OSError:
+                pass
+        raise FileOpError(str(exc))
+    main = {os.path.dirname(new) for _old, new in pairs[:1]}
+    for d in {os.path.dirname(new) for _old, new in pairs} - main:       # texture subfolders that the move had made
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    applog.log("moved back: %s%s" % (pairs[0][1], " and %d more" % (len(pairs) - 1) if len(pairs) > 1 else ""))
+
+
 def delete_asset(row) -> list[str]:
     trash(list(row.files))
     return list(row.files)
