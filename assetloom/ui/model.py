@@ -1,6 +1,7 @@
 """Which model the clothes are shown on in the Tailor and Design tabs. Each Genesis figure has its own."""
 from __future__ import annotations
 
+import copy
 import os
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
@@ -26,6 +27,9 @@ def chosen(settings: dict, figure: str, roots) -> str:
     if p == PLAIN:
         return ""
     if p and os.path.isfile(p):
+        return p
+    p = next((x for f, x in (settings.get("models") or {}).items() if f != figure and _same(f, figure)), "")
+    if p and p != PLAIN and os.path.isfile(p):      # who wears Genesis 8 clothes also wears those for 8.1
         return p
     return next((x for u in USUAL.get(figure, ()) if (x := meshview.find(u, roots))), "")
 
@@ -160,11 +164,11 @@ class ModelButton(QToolButton):
 
         def work(_t):
             w = wearer.load(path, roots)
-            if w.figure != figure and by_hand and not _same(w.figure, figure):
-                raise _Another(w.figure)
+            if _same(w.figure, figure):             # Genesis 8 and 8.1: the same body, point for point
+                w = copy.copy(w)
+                w.figure = figure
             if w.figure != figure and by_hand:
-                raise design.CantDo("%s is a %s character. These clothes work on it in DAZ Studio as they are, but here they can only be "
-                                    "shown on a %s character." % (name_of(path), w.figure, figure))
+                raise _Another(w.figure)
             if w.figure != figure:
                 raise design.CantDo("%s is a %s character. These clothes are made for %s." % (name_of(path), w.figure, figure))
             return w
