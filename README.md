@@ -1,8 +1,12 @@
-# AssetLoom 0.12.33
+# AssetLoom 0.12.34
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.34
+
+- **Brave saved cards show their scan results.** In Online → My saved cards (Brave), each card now shows individual likely-match links and similar-result links, including websites outside the built-in shop list. Result titles, confidence scores, scan completion, and scan issues are shown. Results remain local to AssetLoom; older card backups still load normally. Requires Cross Reference Finder 0.19.24 or newer.
 
 ## New in 0.12.33
 

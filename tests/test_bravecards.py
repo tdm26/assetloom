@@ -19,7 +19,9 @@ CARDS = {"format": "CRF-ASSETLOOM-SYNC", "assets": [
     "sources": {"a": {"exact": [{"url": "https://files.example/dress", "confidence": 99},
                                 {"url": "https://www.renderosity.com/dress", "confidence": 80},
                                 {"url": "https://renderosity.com/other", "confidence": 70},
-                                {"url": "https://www.daz3d.com/again", "confidence": 90}, 7]}, "b": "nonsense"},
+                                {"url": "https://www.daz3d.com/again", "confidence": 90}, 7],
+                "similar": [{"url": "https://blendermarket.com/similar", "title": "Similar dress", "confidence": 62}],
+                "errors": ["One site timed out"]}, "b": "nonsense"},
     "downloadStatuses": {"a": {"status": "browser-completed"}, "b": {"status": "other"}}}
 EXT = "chrome-extension://abc"
 
@@ -47,9 +49,14 @@ def test_what_is_kept():
     dress, castle = bravecards.find()
     assert dress["name"] == "Velvet Dress for Genesis 9" and dress["status"] == "browser-completed"
     assert [s["url"] for s in dress["shops"]] == ["https://www.renderosity.com/dress"] and dress["others"] == 1
+    assert [s["url"] for s in dress["matches"]] == [
+        "https://files.example/dress", "https://www.renderosity.com/dress",
+        "https://renderosity.com/other"]
+    assert [s["url"] for s in dress["similar"]] == ["https://blendermarket.com/similar"]
+    assert dress["scan_errors"] == ["One site timed out"]
     assert castle["image"] == "" and castle["status"] == "" and castle["shops"] == []
     with open(bravecards.PATH, encoding="utf-8") as fh:
-        assert "files.example/dress" not in fh.read()
+        assert "files.example/dress" in fh.read()
     assert bravecards.find("nirvy genesis") == [dress] == bravecards.find(only="downloaded")
     assert bravecards.find(only="not-downloaded") == [castle] and bravecards.find(sort="title") == [castle, dress]
     assert not bravecards.is_shop("https://daz3d.com.example.org/x") and not bravecards.is_shop("https://notdaz3d.com/x")

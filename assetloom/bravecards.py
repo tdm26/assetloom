@@ -91,6 +91,35 @@ def _sources(row, page: str) -> tuple[list[dict], int]:
     return list(shops.values()), len(others)
 
 
+def _scan_rows(row, page: str) -> tuple[list[dict], list[dict], list[str]]:
+    """All saved scan results, not only the small set of recognized shop domains."""
+    if not isinstance(row, dict):
+        return [], [], []
+    def rows_for(key):
+        raw = row.get(key)
+        if not isinstance(raw, list):
+            return []
+        seen, out = set(), []
+        for item in raw[:100]:
+            if not isinstance(item, dict):
+                continue
+            url = _web(item.get("url"))
+            host = site_of(url)
+            if not url or not host or host == site_of(page):
+                continue
+            identity = url.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+            if identity in seen:
+                continue
+            seen.add(identity)
+            confidence = item.get("confidence")
+            out.append({"url": url, "site": _text(item.get("siteName"), 90) or host,
+                        "title": _text(item.get("title"), 250),
+                        "confidence": max(0, min(100, int(confidence))) if isinstance(confidence, (int, float)) else 0})
+        return out
+    errors = [_text(e, 300) for e in row.get("errors", [])[-8:]] if isinstance(row.get("errors"), list) else []
+    return rows_for("exact"), rows_for("similar"), errors
+
+
 def _dict(v) -> dict:
     return v if isinstance(v, dict) else {}
 
@@ -109,12 +138,17 @@ def clean(data) -> list[dict]:
             continue
         seen.add(cid)
         saved = a.get("savedAt")
-        shops, others = _sources(_dict(data.get("sources")).get(cid), page)
+        source_state = _dict(data.get("sources")).get(cid)
+        shops, others = _sources(source_state, page)
+        matches, similar, errors = _scan_rows(source_state, page)
         status = _dict(_dict(data.get("downloadStatuses")).get(cid)).get("status")
         out.append({"id": cid, "name": name, "artist": _text(a.get("artist")), "sku": _text(a.get("sku"), 60),
                     "compatible": _text(a.get("compatible")), "brand": _text(a.get("brand")), "image": _web(a.get("imageUrl")), "page": page,
                     "saved": saved if isinstance(saved, (int, float)) and 0 < saved < 1e14 else 0,
-                    "status": status if status in STATUS else "", "shops": shops, "others": others})
+                    "status": status if status in STATUS else "", "shops": shops, "others": others,
+                    "matches": matches, "similar": similar, "scan_errors": errors,
+                    "scan_complete": bool(source_state.get("complete")) if isinstance(source_state, dict) else False,
+                    "scanned_at": source_state.get("scannedAt", 0) if isinstance(source_state, dict) and isinstance(source_state.get("scannedAt"), (int, float)) else 0})
     return out
 
 
