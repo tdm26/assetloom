@@ -62,8 +62,10 @@ assert w.current.name == "Coat Red"
 bar.take_out([bar.ids[3]])
 # Surprise me: what was put in stays, what it added is replaced by the next press, Ctrl+Z goes back
 mine, sent_before = list(bar.ids), w.settings['outfit_sent']
+told = []                       # everything it said: a finished scan can put its own message there right after
+w.statusBar().messageChanged.connect(told.append)
 bar.b_idea.click(); wait(lambda: bar.b_idea.isEnabled())
-assert bar.ids == mine and "nothing" in w.statusBar().currentMessage()     # only shoes are wanted, and there are none
+assert bar.ids == mine and any("nothing" in t for t in told), told     # only shoes are wanted, and there are none
 bar.put(mine)
 person = [r.id for r in bar.rows() if r.subtype == "Figure" or r.subtype == "Character"]
 bar.put(person); bar.suggested = []
