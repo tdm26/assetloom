@@ -1216,23 +1216,32 @@ class AssetModel(QAbstractListModel):
         urls, ids = [], []
         raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         daz = self.drag_target == "daz"
-        made_for = {}
-        if self.library is not None and not raw and not daz:
+        made_for, rows = {}, [self.rows[ix.row()] for ix in indexes]
+        by_listener = False
+        if self.library is not None and not raw:
             try:
                 win = self.parent()
                 page = itempage.base(win) if isinstance(win, MainWindow) else None
-                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
+                whole = with_companions(self.library, rows, lambda: page)
+                if daz:
+                    # DAZ Studio would take the shape alone, without its person: it gets no files, so AssetView sends all
+                    by_listener = len(whole) > len(rows)
+                else:
+                    if len(whole) > len(rows):
+                        rows = [r for part in bridge.send_order(whole, "blender") for r in part]
+                    made_for = bases.for_blender(self.library, rows[:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
-        for ix in indexes:
-            r = self.rows[ix.row()]
+        dragged = {self.rows[ix.row()].id for ix in indexes}
+        for r in rows:
             if r.type == "product":
                 continue
-            ids.append(r.id)
+            if r.id in dragged:
+                ids.append(r.id)
             if daz and not raw:
                 # DAZ loads .duf / Poser files dropped on it by itself; everything else
                 # goes through the AssetLoom Listener when the drop lands outside AssetLoom
-                if r.type in ("daz", "poser"):
+                if r.type in ("daz", "poser") and not by_listener:
                     urls.append(QUrl.fromLocalFile(r.primary_path))
                 continue
             if not raw and r.type in BLENDER_TYPES:
@@ -1251,6 +1260,19 @@ class AssetModel(QAbstractListModel):
         md.setText("\n".join(self.rows[ix.row()].name for ix in indexes))
         md.setData(ASSET_MIME, "\n".join(ids).encode())
         return md
+
+
+def with_companions(index, rows, page) -> list:
+    """``rows``, each character that is only a shape followed by its head and skin: "Ivie Body Apply" stands for Ivie
+    in the list, and those are files of their own. On its own page (``page()``) the shape alone can be meant."""
+    out = list(rows)
+    shapes = [r for r in rows if r.subtype in ("Shape Preset", "Properties Preset")]
+    here = page() if shapes else None
+    for r in shapes:
+        if not (here and here.id == r.id):
+            i = out.index(r) + 1
+            out[i:i] = [x for x in parts.companions(index, r, [x.id for x in rows]) if x not in out]
+    return out
 
 
 class AssetView(QListView):
@@ -5751,13 +5773,7 @@ class MainWindow(QMainWindow):
                     "These %d files are notes from the maker, not items. There is nothing in them to send." % len(cards))
                     + ("\n\nIt says:\n" + said if said and len(cards) == 1 else ""))
                 return
-        shapes = [r for r in ok if r.subtype in ("Shape Preset", "Properties Preset")]
-        page = itempage.base(self) if shapes else None
-        for r in [r for r in shapes if not (page and page.id == r.id)]:         # there the shape alone can be meant
-            # "Ivie Body Apply" stands for Ivie in the list: the head and the skin are files of their own
-            more = parts.companions(self.index, r, [x.id for x in ok])
-            i = ok.index(r) + 1
-            ok[i:i] = [x for x in more if x not in ok]
+        ok = with_companions(self.index, ok, lambda: itempage.base(self))
         groups, copies = [], False
         if host == "daz" and not self._daz_listener_ok():
             return
