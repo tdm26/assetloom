@@ -1661,7 +1661,7 @@ What's new shows these first after many updates at once. One line for each: the 
 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
-- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.22 or newer), sent by the extension while AssetLoom runs. Open the page of a card, look for it in the shops, or find it in your library. "Load from a file..." takes the file of "Backup Favorites" instead. The links to other websites that the extension collects are not taken over.
+- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.23 or newer), each in full: picture, artist, SKU, figure, website, date and download status. "Mark downloaded", "Remove" and "Undo remove" change the card in Brave too, and every change in Brave shows here while both run. What you press while Brave is closed is done there later. "Load from a file..." takes the file of "Backup Favorites" instead. Of the websites a scan found, only shops get a button; the others are counted.
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
 
 ### Share
