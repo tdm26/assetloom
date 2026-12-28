@@ -1,8 +1,14 @@
-# AssetLoom 0.12.35
+# AssetLoom 0.12.36
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.36
+
+- **Your clothes are now worn by a real, sharp model.** The Tailor tab and the 3D view of the Design tab show a character with skin, hair and eyes. *Model* lets you take any character of your library.
+- **Auto fix: skin no longer comes through the clothes** in the Tailor tab, on your model and in the poses you try. What you save goes on with that in DAZ Studio.
+- **Shape cloth by hand:** Pull, Smooth, Looser, Tighter and Put back, on one side or on both.
 
 ## New in 0.12.35
 
@@ -1584,6 +1590,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.36: **See your clothes on a real model** and shape them by hand. In the *Tailor* tab; *Model* chooses who wears them.
 - 0.12.27: **Your saved cards from Brave.** In the *Online* tab, choose "My saved cards (Brave)".
 - 0.12.26: **Try colors on your outfit.** In the outfit bar, right-click a piece and choose "Try another color", or double-click it to see them all.
 - 0.12.23: **Get outfit ideas from your own library.** "Surprise me" in the outfit bar.
