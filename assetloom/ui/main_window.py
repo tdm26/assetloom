@@ -2100,6 +2100,7 @@ class _UpdateSignal(QObject):
 
 class MainWindow(QMainWindow):
     items_completed = Signal(int)        # so many items that missed files have them all now
+    cards_came = Signal(int, bool)       # so many cards saved in Brave arrived, and whether they are the first
     new_checked = Signal(int, dict)      # so many items were installed, and missing.what_they_need of them
 
     def __init__(self):
@@ -2113,6 +2114,11 @@ class MainWindow(QMainWindow):
         self.fix_worker: PictureFixWorker | None = None
         self._fix_name = ""
         self.online_win = None
+        self.brave = None                    # listens for the cards saved in Brave
+        self.cards_came.connect(self._cards_came)
+        self.brave_timer = QTimer(self, singleShot=True, interval=1500)
+        self.brave_timer.timeout.connect(self._listen_to_brave)
+        self.brave_timer.start()
         self._online_view: dict = {}         # its search from the last run, until the page is opened
         self.filter = self._blank_filter()
         self.current: Row | None = None
@@ -3014,6 +3020,7 @@ class MainWindow(QMainWindow):
             self.online_win = OnlineWindow(self.settings, self.online_page, self._online_view)
             self.online_win.setWindowFlags(Qt.Widget)
             self.online_win.downloaded.connect(self._online_downloaded)
+            self.online_win.find.connect(self._find_in_library)
             self.online_page.layout().addWidget(self.online_win)
             self.online_win.show()
         if i == 2:
@@ -6551,6 +6558,29 @@ class MainWindow(QMainWindow):
     def open_online(self):
         self.show_page(1)
 
+    def _find_in_library(self, words: str):
+        self.show_page(0)
+        self.search.setText(words)
+
+    def _listen_to_brave(self):
+        """The extension in Brave sends its saved cards here (see bravecards.py)."""
+        from .. import bravecards
+        try:
+            self.brave = bravecards.Receiver(self.cards_came.emit)
+        except OSError as exc:               # a second AssetLoom listens already
+            applog.log("saved cards from Brave: can't listen (%s)" % exc)
+
+    def _cards_came(self, n: int, first: bool):
+        applog.log("saved cards from Brave: %d" % n)
+        if first:
+            self._online_view = dict(self._online_view, source="brave", query="")
+            self.statusBar().showMessage("Your %d saved cards from Brave are in the Online tab" % n, 15000)
+        if self.online_win is not None:
+            if first:
+                self.online_win.show_cards()
+            else:
+                self.online_win.cards_changed()
+
     def _online_downloaded(self, folder, then):
         lib = services.ensure_library(self.index, folder)
 
@@ -7820,6 +7850,10 @@ class MainWindow(QMainWindow):
         self.stop_saved_look()
         if self.watcher:
             self.watcher.stop()
+        self.brave_timer.stop()
+        if self.brave is not None:
+            self.brave.stop()
+            self.brave = None
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,
                   getattr(self, "place_worker", None), self.scene_worker, getattr(self, "formula_worker", None),
                   self.downloads_worker, self.remove_worker] + list(getattr(self, "_miss_jobs", {}).values()):
