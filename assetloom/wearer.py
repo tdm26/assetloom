@@ -19,7 +19,7 @@ from PIL import Image
 from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-VERSION = 2
+VERSION = 3
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
 # parts and dials that have nothing to do with how clothes sit
@@ -199,7 +199,7 @@ def dress_line(fig: tailor.Figure) -> np.ndarray:
         n for n in fig.bones if tailor.UPPER_ARM.match(n)])]
     arms = fig.skin[:, arm].sum(1) if arm else np.zeros(len(p))
     tall = np.ptp(y)
-    mid = (x < .8) & (y > .35 * tall) & (y < .62 * tall)
+    mid = (x < .05) & (y > .35 * tall) & (y < .62 * tall)       # not further out: thighs can be as close to the middle
     crotch = y[mid].min() if mid.any() else .47 * tall
     size = tall / 170.0
     chest = (x < 14 * size) & (y > crotch + 26 * size) & (y < crotch + 60 * size) & (arms < .3)

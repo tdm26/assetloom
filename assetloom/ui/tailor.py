@@ -431,6 +431,7 @@ class TailorDialog(QDialog):
         top.addWidget(self.poses)
         top.addWidget(self.body)
         top.addWidget(self.model)
+        under_at = top.count()
         for name, yaw in (("Front", 0.0), ("Back", np.pi), ("Side", np.pi / 2)):
             b = QToolButton(text=name)
             b.clicked.connect(lambda _c=False, y=yaw: self._look_from(y))
@@ -444,6 +445,8 @@ class TailorDialog(QDialog):
         v = QVBoxLayout(left)
         v.setContentsMargins(0, 0, 0, 0)
         self.view = FitView()
+        self.under = stage.underwear_box(self.settings, self.view)
+        top.insertWidget(under_at, self.under)
         self.view.setMinimumWidth(300)
         self.view.grid = False
         v.addWidget(self.view, 1)
@@ -669,6 +672,7 @@ class TailorDialog(QDialog):
         fig = self.g.figure
         self.body.setEnabled(fig is not None)
         self.model.setVisible(fig is not None)
+        self.under.setVisible(fig is not None)
         self.poses.show_for(fig.name if fig is not None else "", self.g.roots)
         self.model.show_for(fig.name if fig is not None else "", self.g.roots)
         self._rebuild()

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, dazfile, design, design_art, meshview, refit, tailor, wearer
+from .. import applog, bases, config, dazfile, design, design_art, meshview, refit, tailor, tailor_fix, wearer
 from ..db import Index
 from . import draw, stage, viewer
 from .dialogs import ColorButton, pil_to_pixmap
@@ -266,6 +266,7 @@ class ItemView(stage.Stage, viewer.GLView):
         super().__init__(parent)
         self.mesh, self.grid, self.holds = None, False, ""
         self.flat, self.title, self.plain, self.snapped = flat, "", False, False
+        self.shown, self.along = None, None     # the item in the shape of the model it is on, and what goes there
         self.lit = not flat
         if self.lit:
             stage.finer(self)
@@ -316,7 +317,7 @@ class ItemView(stage.Stage, viewer.GLView):
     def whole(self) -> None:
         if self.mesh is None:
             return
-        lo, hi = self.mesh.box()
+        lo, hi = (self.shown or self.mesh).box()
         self.target = ((lo + hi) / 2).astype(np.float32)
         wide = max(hi[0] - lo[0], hi[2] - lo[2]) / 2
         self.dist = float(max(self.radius * 2.3, wide * 1.1 / np.tan(np.radians(20)) * self.height() / max(1, self.width()) + wide / 2))
@@ -329,6 +330,7 @@ class ItemView(stage.Stage, viewer.GLView):
 
     def close_up(self, la) -> None:
         """Looks at one design from near by."""
+        la = self._there(la)
         self.target = np.asarray(la.at, np.float32)
         big = max(la.width, la.width * la.art.height / max(1, la.art.width))
         self.dist = float(max(4.0, big) * 1.9)
@@ -363,14 +365,41 @@ class ItemView(stage.Stage, viewer.GLView):
         la = self.designs()[1]
         if la is None or self.mesh is None:
             return None
+        la = self._there(la)
         if self.away(la.facing, la.at):
             return None                         # it is on the other side
         q = self.on_screen(la.corners())
         out = q[4] - q[[2, 3]].mean(0)
         return q[:4], q[4], q[4] + out / max(1e-6, np.linalg.norm(out)) * 26
 
+    def _there(self, la):
+        """A design where it is seen: on the item as the model wears it."""
+        if self.along is None:
+            return la
+        x = copy.copy(la)
+        x.at, x.facing = tuple(self.along.at(la.at)), tuple(self.along.facing(la.at, la.facing))
+        return x
+
+    def put_on(self, pos) -> None:
+        """Shows the item in another shape: ``pos``, where its points are on the model. None: as it was made. Designs keep
+        their places on the item as it was made, so what is saved does not depend on the model."""
+        if self.mesh is None or (pos is None and self.shown is None):
+            return
+        m = self.mesh
+        self.shown = None if pos is None else meshview.Mesh(np.asarray(pos, float), m.tri, m.uv, m.surf, m.surfaces)
+        self.along = None if pos is None else refit.Along(m.pos, m.normal, self.shown.pos, self.shown.normal)
+        s = self.shown or m
+        for p, t in zip(self.parts, self.sheets):
+            v = m.tri[t].reshape(-1)
+            p.pos = np.ascontiguousarray(np.concatenate([s.pos[v], s.pos[v] - s.normal[v] * .02]), np.float32)
+            p.nor = np.ascontiguousarray(np.concatenate([s.normal[v], -s.normal[v]]), np.float32)
+            p.lo, p.hi = p.pos.min(0), p.pos.max(0)
+            p.fresh = p.vao is not None
+        self.update()
+
     def show_mesh(self, mesh, sheets) -> None:
         """``sheets``: [the triangles of each]"""
+        self.shown, self.along, self.sheets = None, None, list(sheets)
         parts = []
         for t in sheets:
             v = mesh.tri[t].reshape(-1)
@@ -421,7 +450,10 @@ class ItemView(stage.Stage, viewer.GLView):
         if self.flat:
             eye = (back @ np.array([x, y, -1, 1.0]))[:3]
         d = d[:3] / d[3] - eye
-        return meshview.hit(self.mesh, eye, d / np.linalg.norm(d))
+        got = meshview.hit(self.shown or self.mesh, eye, d / np.linalg.norm(d))
+        if got is None or self.shown is None:
+            return got
+        return got[2] @ self.mesh.pos[self.mesh.tri[got[1]]], got[1], got[2]    # the place on the item as it was made
 
     def mousePressEvent(self, e):
         super().mousePressEvent(e)
@@ -438,7 +470,7 @@ class ItemView(stage.Stage, viewer.GLView):
         if got is not None:
             corners, _top, knob = got
             la = self.designs()[1]
-            self.mid = self.on_screen([la.at])[0]
+            self.mid = self.on_screen([self._there(la).at])[0]
             if np.linalg.norm(knob - pos) < 11:
                 self.holds, self.start = "turn", la.angle - self._angle(pos)
                 return
@@ -453,7 +485,7 @@ class ItemView(stage.Stage, viewer.GLView):
             if x.holds(there[0]) and np.asarray(x.facing) @ self.mesh.face[there[1]] > 0:
                 if x is not la:
                     self.picked.emit(next(i for i, y in enumerate(layers) if y is x))
-                self.holds, self.grip = "move", self.on_screen([x.at])[0] - pos      # it does not jump to the pointer
+                self.holds, self.grip = "move", self.on_screen([self._there(x).at])[0] - pos      # it does not jump to the pointer
                 return
         if la is not None:
             self.holds, self.grip = "move", np.zeros(2)
@@ -508,7 +540,7 @@ class ItemView(stage.Stage, viewer.GLView):
         if la is None:
             super().keyPressEvent(e)
         elif step:
-            self._move_to(self.on_screen([la.at])[0] + np.array(step) * (2 if e.modifiers() & Qt.ShiftModifier else 8))
+            self._move_to(self.on_screen([self._there(la).at])[0] + np.array(step) * (2 if e.modifiers() & Qt.ShiftModifier else 8))
         elif e.key() in (Qt.Key_Plus, Qt.Key_Equal):
             self.sized.emit(1.05)
         elif e.key() in (Qt.Key_Minus, Qt.Key_Underscore):
@@ -917,6 +949,9 @@ class DesignerDialog(QDialog):
 
         self.split = QSplitter()
         self.sheet_page, self.sheet_view, self.item_view = QWidget(), SheetView(), ItemView()
+        self.under = stage.underwear_box(self.settings, self.item_view)
+        bar.insertWidget(bar.indexOf(self.model) + 1, self.under)
+        self.under.setVisible(False)
         self.board = draw.Board()
         v = QVBoxLayout(self.sheet_page)
         v.setContentsMargins(0, 0, 0, 0)
@@ -1284,7 +1319,8 @@ class DesignerDialog(QDialog):
             b.setVisible(key != "all")
         for w in (self.spin_btn, self.worn):
             w.setVisible(key in ("3d", "both", "draw"))
-        self.model.setVisible(key in ("3d", "both", "draw") and self.worn.isChecked() and self.figure is not None)
+        for x in (self.model, self.under):
+            x.setVisible(key in ("3d", "both", "draw") and self.worn.isChecked() and self.figure is not None)
         if self.spin_btn.isHidden():
             self.spin_btn.setChecked(False)
         self.panels.setCurrentIndex(int(key == "draw"))
@@ -1472,9 +1508,11 @@ class DesignerDialog(QDialog):
     def _worn(self, on: bool, keep=True) -> None:
         if keep:
             self.settings["design_worn"] = on
-        self.model.setVisible(on and self.figure is not None and not self.worn.isHidden())
+        for x in (self.model, self.under):
+            x.setVisible(on and self.figure is not None and not self.worn.isHidden())
         if not on or self.figure is None:
             self.item_view.set_model([])
+            self.item_view.put_on(None)
         else:
             self.model.show_for(self.figure.name, self.work.roots)
 
@@ -1523,15 +1561,26 @@ class DesignerDialog(QDialog):
             return
 
         def make(_t):
-            who = model if model is not None and model.figure == fig.name else wearer.plain(fig)
-            things, where = who.as_made(fig, w.mesh, "/hair/" not in w.item_path.replace("\\", "/").lower())
-            return stage.pieces(who, where, things)
+            own = model is not None and model.figure == fig.name
+            who = model if own else wearer.plain(fig)
+            hair = "/hair/" in w.item_path.replace("\\", "/").lower()
+            if own and not hair and not w.mesh.flat:            # on the model's own body, fitted as in the Tailor tab
+                try:
+                    g = tailor.Garment(w.item_path, w.roots, w.pieces.index(w.piece))
+                    if g.figure is not None and np.array_equal(g.cloth.pos, w.mesh.pos):
+                        pos = tailor_fix.Worn(g, g.cloth, g.joints, who).pos
+                        return stage.pieces(who, lambda t: who.moved(t, None)), pos
+                except (design.CantDo, OSError, ValueError, KeyError, IndexError) as e:
+                    applog.log("design: shown as it was made: %r" % e)
+            things, where = who.as_made(fig, w.mesh, not hair)
+            return stage.pieces(who, where, things), None
 
         def done(res):
             if isinstance(res, Exception):
                 applog.log("design: model: %r" % res)
             elif w is self.work and fig is self.figure and model is self.model.w and self.worn.isChecked():
-                self.item_view.set_model(res)
+                self.item_view.set_model(res[0])
+                self.item_view.put_on(res[1])
         self._run(make, done)
 
     def _new_sheets(self):

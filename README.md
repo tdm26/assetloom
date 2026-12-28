@@ -1,8 +1,14 @@
-# AssetLoom 0.12.38
+# AssetLoom 0.12.39
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.39
+
+- **The Design tab shows clothes on the body of your own character.** Before, it put your character’s head on the plain Genesis body. The item is now fitted to the character as in the Tailor tab; what you save does not change.
+- **Underwear on or off.** A new box beside *Model* in the Tailor and Design tabs. Without it the body is smooth, like a figure in a shop window. The underwear also has the right cut on Genesis 9 now: its legs were far too low.
+- **Try clothes in any pose from your library** in the Tailor tab: *Another pose from my library* takes one that stands or walks, *Choose a pose...* any file. Cloth no longer crumples under the arms when the model moves.
 
 ## New in 0.12.38
 

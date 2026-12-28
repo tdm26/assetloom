@@ -6,8 +6,9 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtWidgets import QCheckBox
 
-from .. import applog
+from .. import applog, config
 from . import viewer
 
 SHADOW = 2048
@@ -28,7 +29,7 @@ FRAG = """
 in vec3 vPos; in vec3 vNor; in vec2 vUV; in vec3 vTan; in vec4 vSha; in float vDress;
 uniform sampler2D tBase, tNormal, tRough, tCut; uniform sampler2DShadow tShadow;
 uniform int hasBase, hasNormal, hasRough, hasCut, uKind, uUnder;
-uniform vec3 uColor, uCam, uKey, uFill, uRim, uHead; uniform float uShine, uTexel;
+uniform vec3 uColor, uCam, uKey, uFill, uRim, uHead, uTone; uniform float uShine, uTexel;
 out vec4 frag;
 const float PI = 3.14159265;
 vec3 lin(vec3 c){ return pow(max(c, vec3(0)), vec3(2.2)); }
@@ -59,7 +60,7 @@ void main(){
   vec3 N = normalize(vNor), V = normalize(uCam - vPos);
   if(uKind != 1 && uKind != 2 && uKind != 3 && dot(N,V) < 0.) N = -N;
   vec3 G = N;
-  bool under = uKind == 1 && uUnder == 1 && vDress > 0.;
+  bool under = uKind == 1 && vDress > 0.;     // no details there, with the underwear or without
   float edge = fwidth(vDress);
   if(hasNormal==1 && !under){ vec3 T = vTan - N*dot(N,vTan); if(dot(T,T) > 1e-8){ T = normalize(T); vec3 B = cross(N,T);
     vec2 ux = dFdx(vUV), uy = dFdy(vUV); vec3 bd = (dFdy(vPos)*ux.x - dFdx(vPos)*uy.x)*sign(ux.x*uy.y - uy.x*ux.y);
@@ -70,6 +71,8 @@ void main(){
   if(uKind == 1 && uUnder == 1){
     float u = smoothstep(-edge, edge, vDress), hem = smoothstep(.9, .6, abs(vDress-.45)*2.);
     base = mix(base, vec3(.052,.055,.062)*(1.+hem*.5), u); rough = mix(rough, .85, u);
+  } else if(uKind == 1){ // without it: smooth and of one color, like a figure in a shop window
+    float u = smoothstep(-2.5, 0., vDress); base = mix(base, lin(uTone), u); rough = mix(rough, .6, u);
   }
   float sh = shadow(dot(G,uKey));
   vec3 keyC = vec3(3.0,2.86,2.68), fillC = vec3(.62,.70,.82), rimC = vec3(1.5,1.52,1.6);
@@ -79,7 +82,7 @@ void main(){
   if(uKind == 3){ // the wet film over the eye: only what it mirrors
     vec3 R = reflect(-V,N); float F = .03+.97*pow(1.-NV,5.);
     float s = box(R, uKey, .035)*1.4 + F*.35; frag = vec4(vec3(min(s,1.)), min(s,1.)); return; }
-  if(uKind == 1 && !under){ // light that goes into skin comes out beside where it went in, and red
+  if(uKind == 1 && (!under || uUnder == 0)){ // light that goes into skin comes out beside where it went in, and red
     vec3 w = vec3(.34,.16,.10);
     vec3 k = clamp((vec3(kl)+w)/(1.+w),0.,1.); vec3 kd = k*k*(3.-2.*k)*.45 + k*.55; vec3 s3 = pow(vec3(sh), vec3(.62,.9,1.));
     vec3 f = clamp((vec3(fl)+w)/(1.+w),0.,1.); vec3 r = clamp((vec3(rl)+w*.6)/(1.+w*.6),0.,1.);
@@ -131,6 +134,16 @@ class Piece(viewer.Part):
         self.files = {"base": sheet.base, "normal": sheet.relief, "rough": sheet.rough, "cut": sheet.cut}
         self.dress = None if dress is None else np.ascontiguousarray(dress, np.float32)
 
+    def tone_of(self, picture) -> tuple | None:
+        """The color of the skin around the underwear. ``picture``: as it goes to the graphics card, its first row at the bottom"""
+        h, w = picture.shape[:2]
+        near = (self.dress > -8) & (self.dress < -.5)
+        uv = self.uv[near if near.sum() > 20 else self.dress > -50]
+        if len(uv):
+            c = picture[((uv[:, 1] % 1) * (h - 1)).astype(int), ((uv[:, 0] % 1) * (w - 1)).astype(int)]
+            return tuple(np.median(c, 0) / 255 * np.asarray(self.color))
+        return None
+
 
 def pieces(w, pos_of, things=None) -> list:
     """The parts of a model. ``pos_of(thing)``: where its points are."""
@@ -157,6 +170,22 @@ def finer(widget) -> None:
     widget.setFormat(f)
 
 
+def underwear_box(settings: dict, *views) -> QCheckBox:
+    """Turns the model's underwear on and off, in the Tailor and Design tabs alike."""
+    box = QCheckBox("Underwear", checked=bool(settings.get("model_underwear", True)))
+    box.setToolTip("Plain underwear on the model, below the clothes. Without it the body is smooth, like a figure in a shop window")
+
+    def put(on):
+        settings["model_underwear"] = on
+        config.save(settings)
+        for v in views:
+            v.wear_underwear(on)
+    for v in views:
+        v.wear_underwear(box.isChecked())
+    box.toggled.connect(put)
+    return box
+
+
 class Stage:
     model: list = []                # Pieces under the clothing
     underwear = True
@@ -164,7 +193,7 @@ class Stage:
 
     def _start(self) -> None:
         GL = viewer.GL
-        self._gone, self._pics, self._names = [], {}, {}
+        self._gone, self._pics, self._names, self._tones = [], {}, {}, {}
         try:
             self.s_prog, self.s_sha = viewer._compile(VERT, FRAG), viewer._compile(SHA_VERT, SHA_FRAG)
             self.s_back = viewer._compile(viewer.BG_VERT, BACK_FRAG)
@@ -200,6 +229,10 @@ class Stage:
         self._old_model = getattr(self, "_old_model", []) + [p for p in self.model if p.vao is not None and p not in parts]
         self.model = parts
         self.need(f for p in parts for f in p.files.values())
+        self.update()
+
+    def wear_underwear(self, on: bool) -> None:
+        self.underwear = on
         self.update()
 
     def need(self, files) -> None:
@@ -362,6 +395,9 @@ class Stage:
     def _one(self, P, p) -> None:
         GL = viewer.GL
         files = getattr(p, "files", None)
+        tones = self._tones
+        if getattr(p, "dress", None) is not None and isinstance(im := getattr(self, "images", {}).get(files["base"]), np.ndarray):
+            tones[files["base"]] = p.tone_of(im) or p.color             # now: soon the picture is only on the graphics card
         tex = {k: self._texture(f) if f else 0 for k, f in files.items()} if files else {
             "base": p.tex or 0, **{k: self._texture(f) if (f := getattr(p, n, "")) else 0 for k, n in (("normal", "relief"), ("cut", "cut"))}}
         kind = getattr(p, "kind", CLOTH)
@@ -375,6 +411,7 @@ class Stage:
         if files and files["base"] and not tex["base"]:         # still on its way
             color = CLAY if kind == SKIN else (.5, .42, .34)
         GL.glUniform3f(self._loc(P, "uColor"), *[float(v) for v in (color if files or not p.tex else (1, 1, 1))])
+        GL.glUniform3f(self._loc(P, "uTone"), *[float(v) for v in (tones.get(files["base"], color) if files else color)])
         GL.glUniform1f(self._loc(P, "uShine"), float(getattr(p, "shine", .72)))
         GL.glUniform1i(self._loc(P, "uKind"), kind)
         GL.glBindVertexArray(p.vao)
