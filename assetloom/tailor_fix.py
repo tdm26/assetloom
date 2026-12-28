@@ -24,10 +24,12 @@ def normals(pos, tri) -> np.ndarray:
 
 
 class Skin:
-    def __init__(self, pos, tri):
-        self.pos, self.tri = np.asarray(pos, float), tri
+    def __init__(self, pos, tri, rest=None):
+        """``rest``: where the points are when the body stands, for one in a pose"""
+        self.pos, self.tri, self.rest = np.asarray(pos, float), tri, rest
         self.normal = normals(self.pos, tri)
         self._edges = self._near = None
+        self._fold = np.full(len(self.pos), -1, np.int8)
 
     @property
     def near(self):
@@ -35,6 +37,28 @@ class Skin:
             from .tailor import Near
             self._near = Near(self.pos, 1.6)
         return self._near
+
+    def folded(self, i) -> np.ndarray:
+        """Which spots lie against another part of the body, or in it: the arm on the chest, the thigh on the belly. No cloth
+        fits in between, and nobody sees whether skin comes through there."""
+        i = np.asarray(i)
+        if self.rest is None:
+            return np.zeros(i.shape, bool)
+        new = np.unique(i)
+        new = new[self._fold[new] < 0]
+        if len(new):
+            q = self.pos[new] + self.normal[new] * .4
+            far, j = self.near.query(q, 24)
+            other = (np.linalg.norm(self.rest[j] - self.rest[new][:, None], axis=2) > 5) & (far < 5)
+            into = np.einsum("nkc,nkc->nk", q[:, None] - self.pos[j], self.normal[j]) < .2
+            self._fold[new] = (other & into).any(1)
+        return self._fold[i] > 0
+
+    def inside(self, q) -> np.ndarray:
+        """Which places are in the body."""
+        _far, i = self.near.query(q, 1)
+        i = i[:, 0]
+        return np.einsum("nc,nc->n", q - self.pos[i], self.normal[i]) < -.3
 
     def edges(self):
         if self._edges is None:
@@ -121,12 +145,15 @@ def lift(pos, bound: Bound, skin: Skin, room=ROOM, rounds=5, most=3.0, small=Non
     for turn in range(rounds):
         high, w, n = over(bound.places(p), bound.all, skin)
         need = np.where(high > -DEEP, np.clip(room - high, 0, None), 0)
+        need[_hidden(need, bound, w, skin)] = 0
         if need.max(initial=0) < .015:
             break
         up = np.zeros(len(skin.pos))
         k = np.flatnonzero(need > 0)
         np.maximum.at(up, bound.all[k].reshape(-1), np.where(w[k] > .08, need[k][:, None], 0).reshape(-1))
         up = skin.spread(up, 7)
+        if (skin._fold > 0).any():                              # beside a fold there is little room: less and less, or it crumples
+            up *= 1 - np.clip(skin.spread((skin._fold > 0).astype(float), 6) * 1.3, 0, 1)
         near = np.clip(1 - (high[:m] - 1.0) / 3.5, 0, 1)                # cloth far above the skin has no need to move
         by = (up[bound.i] * w[:m]).sum(1) * near
         by = np.where(high[:m] < -DEEP, 0, by * 1.04)
@@ -144,15 +171,25 @@ def lift(pos, bound: Bound, skin: Skin, room=ROOM, rounds=5, most=3.0, small=Non
 
 def poking(pos, bound: Bound, skin: Skin) -> np.ndarray:
     """How deep the body is outside the cloth, at all places that are looked at (cm, only where it is)."""
-    high = over(bound.places(pos), bound.all, skin)[0]
-    return -high[(high < 0) & (high > -DEEP)]
+    high, w, _n = over(bound.places(pos), bound.all, skin)
+    bad = (high < 0) & (high > -DEEP)
+    bad[_hidden(bad, bound, w, skin)] = False
+    return -high[bad]
 
 
-def under(pos, tri, skin: Skin, room=ROOM) -> np.ndarray:
+def _hidden(need, bound: Bound, w, skin: Skin) -> np.ndarray:
+    """The places (of those with a need) that are over a fold of the body."""
+    k = np.flatnonzero(need)
+    if skin.rest is None or not len(k):
+        return k[:0]
+    return k[(w[k] * skin.folded(bound.all[k])).sum(1) > .5]
+
+
+def under(pos, tri, skin: Skin, room=ROOM, b: Bound | None = None) -> np.ndarray:
     """How far each spot of the skin has to go in so that it stays under cloth that is not to move."""
-    b = Bound(pos, tri, skin)
+    b = b or Bound(pos, tri, skin)
     high, w, _n = over(b.places(pos), b.all, skin)
-    need = np.where(high > -DEEP, np.clip(room - high, 0, 2.5), 0)
+    need = np.where(high > -DEEP, np.clip(room - high, 0, 3.5), 0)
     up = np.zeros(len(skin.pos))
     k = np.flatnonzero(need > 0)
     np.maximum.at(up, b.all[k].reshape(-1), np.where(w[k] > .05, need[k][:, None], 0).reshape(-1))
@@ -175,6 +212,7 @@ class Worn:
         from . import tailor, upgrade
         fig = g.figure
         self.pos, self.body, self.turned, self.model, self.fig = cloth.pos, None, None, model, fig
+        self.into = None                        # how the skin was taken in, None: not at all
         if fig is None:
             self.pos = tailor.posed(g, cloth.pos, cloth.skin, joints, pose)
             return
@@ -197,9 +235,20 @@ class Worn:
             self.turned = upgrade.blend(m, fig.joints, fig.skin)
             body = upgrade.move(body, self.turned)
             if bound:
-                now = Skin(body, fig.tri)
+                now = Skin(body, fig.tri, fig.pos)
                 p = _along(cloth, before, p, bound, now, self.turned, small)
                 p = lift(p, bound, now, room, small=small)[0]
+                p = _calm(cloth, p, bound, now, small)
+                # what is left is beside the folds of the body, where cloth has no room: there the skin gives way
+                was = body
+                for _ in range(3):
+                    into = under(p, tri, now, .05, bound)
+                    if into.max(initial=0) < .1:
+                        break
+                    body = body - now.normal * into[:, None]
+                    now = Skin(body, fig.tri, fig.pos)
+                if body is not was:
+                    self.into = body - was
         self.pos, self.body = p, body
 
     def shown(self, p) -> np.ndarray:
@@ -228,6 +277,13 @@ def _along(cloth, rest, p, bound: Bound, now: Skin, turned, small) -> np.ndarray
         to += upgrade.move(rest, turned[bound.i[:, k]]) * w[:, k:k + 1]
     high = over(p, bound.i, now)[0]
     deep = np.clip((-high - .5) / 1.5, 0, 1)
+    # hanging behind the leg it lay on: the leg is on the way back
+    k = np.flatnonzero((np.linalg.norm(p - to, axis=1) > 3) & (deep < 1))
+    if len(k):
+        way = np.zeros(len(k), bool)
+        for t in (0, .25, .5, .75):
+            way |= now.inside(p[k] + (to[k] - p[k]) * t)
+        deep[k[way]] = 1
     if deep.max(initial=0) < .3:
         return p
     much = deep
@@ -240,6 +296,18 @@ def _along(cloth, rest, p, bound: Bound, now: Skin, turned, small) -> np.ndarray
         c = np.maximum(np.bincount(small[s]), 1)
         by[s] = np.stack([np.bincount(small[s], by[s, x]) / c for x in range(3)], 1)[small[s]]
     return p + by
+
+
+def _calm(cloth, p, bound: Bound, now: Skin, small) -> np.ndarray:
+    """Cloth that is squeezed in a fold of the body lies in soft waves, not in a knot."""
+    fold = now._fold > 0
+    if not fold.any():
+        return p
+    much = np.clip(now.spread(fold.astype(float), 6)[bound.i[:, :4]].mean(1) * 1.4, 0, 1)
+    much[_open_edge(cloth)] = 0
+    if small is not None:
+        much[small >= 0] = 0
+    return p + (cloth.spread(p, 14) - p) * cloth.spread(much, 3)[:, None] * (much > 0)[:, None]
 
 
 # ------------------------------------------------------------------ by hand

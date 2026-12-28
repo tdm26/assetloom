@@ -197,7 +197,7 @@ class Stage:
                 p.vao = None
 
     def set_model(self, parts: list) -> None:
-        self._old_model = getattr(self, "_old_model", []) + [p for p in self.model if p.vao is not None]
+        self._old_model = getattr(self, "_old_model", []) + [p for p in self.model if p.vao is not None and p not in parts]
         self.model = parts
         self.need(f for p in parts for f in p.files.values())
         self.update()

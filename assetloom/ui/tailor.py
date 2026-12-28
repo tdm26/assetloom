@@ -1194,13 +1194,18 @@ class TailorDialog(QDialog):
         if g.figure is not None:
             who = model or wearer.plain(g.figure)
             key = id(who), pose
-            body = seen.get(key)
-            if body is None:
-                m = worn.turned if worn.turned is not None else None
-                body = stage.pieces(who, lambda t: who.moved(t, m))
+            m = worn.turned
+            skin, rest = [t for t in who.things if t.name == "body"], [t for t in who.things if t.name != "body"]
+            if key not in seen:
                 while len(seen) > 3:
                     seen.pop(next(iter(seen)))
-                seen[key] = body
+                seen[key] = [None, stage.pieces(who, lambda t: who.moved(t, m), rest)]
+            have = seen[key]
+            if worn.into is not None:                           # this one is for this garment only
+                own = stage.pieces(who, lambda t: who.moved(t, m) + (worn.into[t.who] * t.much[..., None]).sum(1), skin)
+            else:
+                own = have[0] = have[0] or stage.pieces(who, lambda t: who.moved(t, m), skin)
+            body = own + have[1]
         return k.mesh(g.surfaces if old else b.surfaces), worn, k, body, old
 
     def _say_fixed(self) -> None:
@@ -1258,7 +1263,7 @@ class TailorDialog(QDialog):
         self.view.cloth = None if old else cloth
         self.view.place = worn.shown
         self._body = body
-        if self.view.model is not body and self.body.isChecked():
+        if self.view.model != body and self.body.isChecked():
             self.view.set_model(body)
         self.view.rings = {k: (g.end(k), self.shape.length.get(k, g.end(k).length), r) for k, r in self.sizes.items()} if self._plain() else {}
         self.view.words = {k: "%s %s" % (g.end(k).label, _cm(v[1] - g.end(k).length)) for k, v in self.view.rings.items()}
