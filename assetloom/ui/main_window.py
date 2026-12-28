@@ -1217,7 +1217,7 @@ class AssetModel(QAbstractListModel):
         raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         daz = self.drag_target == "daz"
         made_for, rows = {}, [self.rows[ix.row()] for ix in indexes]
-        by_listener = False
+        by_listener, taken = False, set()
         if self.library is not None and not raw:
             try:
                 win = self.parent()
@@ -1249,7 +1249,7 @@ class AssetModel(QAbstractListModel):
                     res = self.drag_resolution if (self.drag_resolution and
                                                     self.drag_resolution in
                                                     r.meta.get("res_maps", {})) else ""
-                    urls.append(QUrl.fromLocalFile(bridge.drag_file(r, res, options=made_for.get(r.id))))
+                    urls.append(QUrl.fromLocalFile(bridge.drag_file(r, res, options=made_for.get(r.id), taken=taken)))
                     continue
                 except OSError:
                     pass

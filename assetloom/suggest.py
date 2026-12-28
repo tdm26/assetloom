@@ -99,6 +99,23 @@ def hairs(rows) -> list[list]:
             if (good := [r for r in some if not _NOT_HAIR.search(r.name)]) and len(good) <= MANY]
 
 
+def one_color(pieces, looks: dict, worn=(), rng=random) -> dict:
+    """{id of a piece: a look for it}, one of ``looks`` ({id: [looks]}) that it does not have on. Pieces from one folder
+    get the same color where they have it: "Top Red" goes with "Skirt Red"."""
+    def says(look, piece):
+        return set(re.findall(r"[a-z]+|\d+", look.name.lower())) - set(re.findall(r"[a-z]+|\d+", piece.name.lower()))
+    out, before = {}, defaultdict(set)              # {folder: what the names of the looks for it say}
+    for p in pieces:
+        choice = [c for c in looks.get(p.id, ()) if c.id not in worn]
+        if not choice:
+            continue
+        like = {c.id: len(says(c, p) & before[place(p)]) for c in choice}
+        new = out[p.id] = rng.choice([c for c in choice if like[c.id] == max(like.values())])
+        if not before[place(p)]:
+            before[place(p)] = says(new, p)
+    return out
+
+
 def is_shoe(row) -> bool:
     return bool(_SHOES.search(row.name))
 
