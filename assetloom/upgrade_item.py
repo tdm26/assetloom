@@ -277,7 +277,7 @@ def _new_dial(go, w, look_, kind, root, name, label) -> tuple[str, str, upgrade_
         q = os.path.join(root, *os.path.dirname(e.url).strip("/").split("/"), *MORPHS.split("/"), os.path.basename(p))
         if not os.path.exists(q):
             u = quote("%s/%s/%s" % (os.path.dirname(e.url), MORPHS, os.path.basename(q)))
-            w.json(q, upgrade_shape.dial(e, i, label, d, {j: m for j, m in sh.eye_bones.items() if j in e.nodes}, {}, u, region, group))
+            w.json(q, upgrade_shape.dial(e, i, label, d, {}, {}, u, region, group))
     return i, url, sh
 
 

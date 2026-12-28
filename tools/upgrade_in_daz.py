@@ -15,16 +15,10 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from assetloom import dazfile, upgrade_item  # noqa: E402
 
-G9, G8, G3 = "Genesis 9", "Genesis 8 Female", "Genesis 3 Female"
+G9, G8 = "Genesis 9", "Genesis 8 Female"
 ITEMS = {
-    "henley": ("Genesis 8 Male/Clothing/Henley Outfit/Henley !Outfit All.duf", G9, "Wardrobe"),
-    "faye": (G3 + "/Hair/dForce Faye Hair/Faye Hair.duf", G9, "Hair"),
     "angry": (G8 + "/Expressions/Darkside/Tasha 8/Angry/Darkside - Angry 10 Tasha 8.duf", G9, "Expression"),
-    "reach": (G8 + "/Poses/Zeddicuss/Z Pose Library Reaching/03 Bottom/Z POSLRE Btm 11 G8F Reaching.duf", G9, "Pose"),
     "sanny": (G8 + "/Characters/HS Sanny.duf", G9, "Character"),
-    "towel": (G9 + "/Clothing/SickleYield/SY dForce Towels for Genesis 9/SYTG9 Chest Towel Genesis 9.duf", G8, "Wardrobe"),
-    "shorts": (G9 + "/Clothing/xtrart-3d/X-Fashion Overclock Comfort Outfit/XF-Overclock Comfort Shorts G9.duf", G8, "Wardrobe"),
-    "old": (G9 + "/Poses/Zeddicuss/Z Pose Library Old Age/Genesis 9 Feminine/01 Full Body/Z POSLOA Full 15 G9F Old Age Mirror.duf", G8, "Pose"),
     "mandy": (G9 + "/Characters/Vo Mandy G9 HD F.duf", G8, "Character")}
 
 
@@ -70,14 +64,37 @@ def main(library, out, daz=""):
             json.dump(doc, fh)
     from urllib.parse import unquote
     ways.append(os.path.join(lib, *unquote(url).strip("/").split("/")))
+    # the eyes of Genesis 9 are a figure of their own that follows the body: (as made, with moved joints, without a dial of their own)
+    sanny = [asset("sanny")]
+    base, name = os.path.join(lib, "data", "DAZ 3D", "Genesis 9"), "HS Sanny for Genesis 9"
+    for v in "BC":
+        def renamed(p, to, change=lambda d: d, v=v):
+            t = json.dumps(dazfile.load_json(p))
+            for lead in ("Morphs/AssetLoom/Upgrades/", "AssetLoom ", "AssetLoom%20"):
+                for q in (name, name.replace(" ", "%20")):
+                    t = t.replace(lead + q, lead + q.replace("Sanny", "Sanny" + v))
+            with open(to, "w", encoding="utf-8") as fh:
+                json.dump(change(json.loads(t)), fh)
+
+        def joints(d):
+            f = [x for x in body["modifier_library"][0]["formulas"] if "_eye?center_point" in x["output"]]
+            f = json.loads(json.dumps(f).replace("Genesis%209/Base/Genesis9.dsf", "Genesis%209/Genesis%209%20Eyes/Genesis9Eyes.dsf").replace(
+                "Genesis9:#", "Genesis9Eyes:#").replace("AssetLoom%20HS%20Sanny%20", "AssetLoom%20HS%20SannyB%20"))
+            d["modifier_library"][0]["formulas"] = f
+            return d
+        up = lambda *a: os.path.join(base, *a, "Morphs", "AssetLoom", "Upgrades", "%s.dsf")
+        body = dazfile.load_json(up("Base") % name)
+        renamed(up("Base") % name, up("Base") % name.replace("Sanny", "Sanny" + v))
+        if v == "B":
+            renamed(up("Genesis 9 Eyes") % name, up("Genesis 9 Eyes") % name.replace("Sanny", "Sanny" + v), joints)
+        p = new["sanny"].replace("HS Sanny for", "HS Sanny%s for" % v)
+        renamed(new["sanny"], p)
+        sanny.append({**sanny[0], "name": "Sanny " + v, "own_name": "Sanny " + v, "primary": slash(p)})
     scenes = [
         [figure(G9), {"dir": slash(lib)}, asset("angry"), {"name": "way 1", "open": slash(ways[0])}, {"name": "way 2", "open": slash(ways[1])},
          {"name": "way 3", "open": slash(ways[2])}, asset("angry"), shot("head", "a_new_dial")],
-        [figure(G9), asset("henley"), asset("faye"), shot("all", "b_outfit"), shot("head", "b_hair"), asset("reach"), shot("all", "b_pose")],
-        [figure(G3), asset("faye", False), shot("head", "c_hair_original")],
-        [figure(G8), asset("towel"), asset("shorts"), shot("all", "d_towel"), asset("old"), shot("all", "d_pose")],
-        [asset("sanny"), shot("head", "e_sanny_new")], [asset("sanny", False), shot("head", "e_sanny_original")],
-        [asset("mandy"), shot("head", "f_mandy_new")], [asset("mandy", False), shot("head", "f_mandy_original")]]
+        *[[{**x, "boxes": True}, shot("head", "e_sanny_" + v)] for x, v in zip(sanny, "ABC")],
+        [asset("mandy"), shot("head", "f_mandy_new")]]
     job = os.path.join(out, "job.json")
     with open(job, "w", encoding="utf-8") as fh:
         json.dump({"id": "upgrades", "dir": slash(out), "result": slash(os.path.join(out, "result.json")), "content_dirs": [slash(library)],

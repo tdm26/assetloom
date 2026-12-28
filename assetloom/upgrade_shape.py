@@ -527,8 +527,9 @@ class Shaped:
         part = np.ones(len(to.pos), bool) if to is not b else on
         for s, (m, r) in mine.items():
             m1 = (ta @ [*now[s][0], 1])[:3]
-            if whole:
-                m2, k = (back @ [*m1, 1])[:3] + [0, floor, 0], now[s][1] / r
+            if whole:                       # a little larger, further back: no gap in the corners where the lids differ
+                k = 1.04 * now[s][1] / r
+                m2 = (back @ [*m1, 1])[:3] + [0, floor, -.04 * now[s][1]]
             else:
                 m2, k = m + back[:3, :3] @ (m1 - (ta @ [*was[s][0], 1])[:3]), now[s][1] / was[s][1]
             i = part & (side == s)
