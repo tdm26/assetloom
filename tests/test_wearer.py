@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import tailor_fixture as fx
-from assetloom import config, dazfile, design, meshview, tailor, tailor_fix, tailor_save, upgrade, wearer
+from assetloom import config, dazfile, design, meshview, stance, tailor, tailor_fix, tailor_save, upgrade, wearer
 from assetloom.tailor import Shape
 
 
@@ -169,3 +169,36 @@ def test_who_is_chosen(tmp_path):
     (usual / "Genesis 9.duf").write_text("{}")
     assert model.chosen({}, "Genesis 9", [str(tmp_path)]).endswith("Genesis 9.duf")
     assert model.chosen({"models": {"Genesis 9": model.PLAIN}}, "Genesis 9", [str(tmp_path)]) == ""
+
+
+def _pose(root, name, keys):
+    url = "/People/Genesis 9/Poses/%s.duf" % name
+    fx._write(root, url, {"asset_info": {"type": "preset_pose"}, "scene": {"animations": [
+        {"url": "name://@selection/%s:?%s/value" % k, "keys": [[0, v]]} for k, v in keys.items()]}})
+    return root + url
+
+
+def test_a_pose_of_the_library(made, shirt):
+    root, _items, _c = made
+    p = _pose(root, "Arm high", {("l_upperarm", "rotation/z"): 80, ("hip", "translation/y"): 50})
+    s = stance.read(p, "Genesis 9", [root])
+    assert s.name == "Arm high" and set(s.local) == {"l_upperarm"}
+    fig = shirt.figure
+    now = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, None, s)
+    hand = np.argmax(fig.pos[:, 0])
+    assert now.body[hand, 1] > fig.pos[hand, 1] + 40
+    low = fig.pos[:, 1] < 60
+    assert np.allclose(now.body[low], fig.pos[low], atol=.01)   # it stays in its place
+    with pytest.raises(design.CantDo):
+        stance.read(_pose(root, "Other figure", {("lShldrBend", "rotation/z"): 80}), "Genesis 9", [root])
+
+
+def test_a_fold_of_the_body_is_not_poked_through(shirt):
+    fig = shirt.figure
+    m = tailor.turns(fig.bones, "Sitting")
+    body = upgrade.move(fig.pos, upgrade.blend(m, fig.joints, fig.skin))
+    s = tailor_fix.Skin(body, fig.tri, fig.pos)
+    fold = s.folded(np.arange(len(body)))
+    assert 0 < fold.sum() < .2 * len(body)
+    assert not fold[(fig.pos[:, 1] < 30) | (fig.pos[:, 1] > 155)].any()
+    assert not tailor_fix.Skin(body, fig.tri).folded(np.arange(len(body))).any()

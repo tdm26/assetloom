@@ -13,11 +13,13 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayou
                                QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, design, refit, tailor, tailor_fix, tailor_parts, tailor_save, wearer
+from .. import applog, bases, config, design, refit, suggest, tailor, tailor_fix, tailor_parts, tailor_save, wearer
+from ..db import Index
 from . import stage, viewer
 from .designer import ItemView, _folders, _redo
 from .dialogs import ColorButton
 from .model import Fitting, ModelButton, keep, name_of, put_in_list
+from .poses import PoseBox
 from .studio import StudioPage
 from .tools import _Task
 
@@ -414,9 +416,7 @@ class TailorDialog(QDialog):
         self.piece = QComboBox()
         self.piece.setToolTip("This item has several pieces: which one to change")
         self.piece.hide()
-        self.poses = QComboBox()
-        self.poses.addItems(list(tailor.POSES))
-        self.poses.setToolTip("Try whether the clothing moves with the body. Only for looking: it is saved as it was made")
+        self.poses = PoseBox(self.settings)
         self.body = QCheckBox("Figure", checked=True)
         self.body.setToolTip("Shows who wears it")
         self.model = ModelButton(self.settings)
@@ -485,7 +485,8 @@ class TailorDialog(QDialog):
         self.view.dropped.connect(self._dropped)
         self.view.moves_pocket = lambda: (p if (p := self._part()) and p["kind"] == "pocket" else None) if self._plain() else None
         self.view.done_by_hand.connect(self._by_hand)
-        self.poses.currentTextChanged.connect(lambda _t: self._rebuild())
+        self.poses.changed.connect(self._rebuild)
+        self.poses.says.connect(lambda t: self.busy or self.status.setText(t or self._notes()))
         self.body.toggled.connect(lambda _c: self._figure())
         self.before.toggled.connect(lambda _c: self._rebuild())
         self.model.changed.connect(lambda _w: self._rebuild())
@@ -668,6 +669,7 @@ class TailorDialog(QDialog):
         fig = self.g.figure
         self.body.setEnabled(fig is not None)
         self.model.setVisible(fig is not None)
+        self.poses.show_for(fig.name if fig is not None else "", self.g.roots)
         self.model.show_for(fig.name if fig is not None else "", self.g.roots)
         self._rebuild()
 
@@ -1143,7 +1145,7 @@ class TailorDialog(QDialog):
             return
         self._running, self._want = True, False
         g, shape, old, have = self.g, self.shape.copy(), self.before.isChecked(), self.built
-        pose, model = self.poses.currentText(), self.model.w if g.figure is not None and self.model.figure == g.figure.name else None
+        pose, model = self.poses.pose, self.model.w if g.figure is not None and self.model.figure == g.figure.name else None
         same = have is not None and have.g is g and have.shape.to_dict() == shape.to_dict()
         mesh, sizes, seen = (self.mesh_, self.sizes, self._pieces) if same else (None, None, self._pieces)
 
@@ -1222,7 +1224,7 @@ class TailorDialog(QDialog):
         self.room.setVisible(self.shape.guard)
 
     def _plain(self) -> bool:
-        return self.poses.currentIndex() == 0 and not self.before.isChecked()
+        return self.poses.pose == "As it is" and not self.before.isChecked()
 
     def _figure(self) -> None:
         self.view.set_model(self._body if self.body.isChecked() else [])
@@ -1432,6 +1434,16 @@ def open_tailor(win, row) -> TailorDialog:
 
     dlg = TailorDialog(row.name, start, win.settings, win)
     dlg.setAttribute(Qt.WA_DeleteOnClose)
+    adult = "hide" if win.adult_combo.currentData() == "hide" else None
+
+    def standing(figure):
+        index = Index(config.DB_PATH)
+        try:
+            found = [r for r in index.search(suggest.POSES % figure, adult=adult) if os.path.isfile(r.primary_path)]
+            return [r.primary_path for r in suggest.some_poses(found, "", 40)]
+        finally:
+            index.conn.close()
+    dlg.poses.standing = standing
 
     def saved(path, send):
         lib = win.index.library_for_path(path)

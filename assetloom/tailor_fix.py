@@ -218,7 +218,7 @@ class Worn:
             return
         rest = fig.as_skin()
         tri = cloth.tris()[0]
-        moves = bool(tailor.POSES.get(pose))
+        moves = tailor.moves(pose)
         bound = Bound(cloth.pos, tri, rest) if guard and (moves or model is not None) else None
         small = _rigid(cloth) if bound else None
         body, bones, p = fig.pos, g.bones, cloth.pos

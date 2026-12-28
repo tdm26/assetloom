@@ -1749,8 +1749,15 @@ POSES = {
                 ("l", UPPER_ARM, -15, 0, -30), ("r", UPPER_ARM, -15, 0, 30), ("l", FOREARM, -45, 0, 0), ("r", FOREARM, -45, 0, 0)]}
 
 
-def turns(bones: dict, pose: str) -> dict:
+def moves(pose) -> bool:
+    """``pose``: the name of one of POSES, or a stance.Stance"""
+    return bool(POSES.get(pose)) if isinstance(pose, str) else True
+
+
+def turns(bones: dict, pose) -> dict:
     """{bone: its matrix} for a pose, {} when nothing moves"""
+    if not isinstance(pose, str):
+        return pose.turns(bones)
     todo = {}
     for side, rx, *deg in POSES.get(pose) or []:
         n = next((n for n in bones if (m := rx.match(n)) and (not side or m[1].lower() == side)), None)
@@ -1779,7 +1786,7 @@ def turns(bones: dict, pose: str) -> dict:
     return {n: matrix(n) for n in bones}
 
 
-def posed(g: Garment, pos, skin, joints, pose: str, bones: dict | None = None) -> np.ndarray:
+def posed(g: Garment, pos, skin, joints, pose, bones: dict | None = None) -> np.ndarray:
     """Where points go when the figure takes a pose. A rough stand-in for DAZ Studio, to see whether cloth follows."""
     made = turns(bones or g.bones, pose)
     if not made:
