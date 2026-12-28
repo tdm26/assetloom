@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import traceback
 
@@ -488,14 +489,18 @@ class Library:
         ("MATERIAL", "Materials", ("Material Preset", "Layered Image", "Shader Preset")),
         ("SHAPE", "Shapes", ("Shape Preset", "Morph", "Anatomy")))
 
-    def __init__(self):
+    def __init__(self, home=""):
+        self.home = home                # set for a search in the background: only Blender's main thread may ask Blender
         self.results = []
         self.libs = []
         self.previews = None
         self.error = ""
 
+    def folder(self):
+        return self.home or home_dir()
+
     def db_path(self):
-        return os.path.join(home_dir(), "library.sqlite")
+        return os.path.join(self.folder(), "library.sqlite")
 
     def _conn(self):
         if not os.path.isfile(self.db_path()):
@@ -525,11 +530,10 @@ class Library:
             return []
         return [p for p in paths if os.path.isdir(os.path.join(p, "data"))]
 
-    @staticmethod
-    def adult_choice():
+    def adult_choice(self):
         """What the app does with 18+ items: "show", "blur", "hide" or "only"."""
         try:
-            with open(os.path.join(home_dir(), "settings.json"), encoding="utf-8") as fh:
+            with open(os.path.join(self.folder(), "settings.json"), encoding="utf-8") as fh:
                 return json.load(fh).get("adult_filter") or ""
         except (OSError, ValueError, AttributeError):
             return ""
@@ -733,16 +737,85 @@ class Library:
         return 0
 
 
+class Finder:
+    """Searches while Blender goes on. In a very big library each letter typed stopped Blender for a second or more:
+    now the search waits until the typing pauses and runs beside it, and only the last one asked for is shown."""
+    PAUSE = 0.3
+
+    def __init__(self):
+        self.asked = None               # what to search for, until its answer is taken
+        self.due = 0.0
+        self._thread = self._doing = self._found = None
+
+    def ask(self, home, args, pause=0.0):
+        self.asked = (home, args)
+        self.due = time.monotonic() + pause
+
+    def forget(self):
+        self.asked = None
+
+    def _work(self, asked):
+        lib = Library(asked[0])
+        try:
+            lib.search(*asked[1])
+        except Exception as exc:
+            lib.error = str(exc)
+        self._found = (lib.results, lib.error)
+
+    def answer(self):
+        """(items, error) once the search is done, else None. Called again and again by a timer."""
+        if self._thread is not None:
+            if self._thread.is_alive():
+                return None
+            found, same = self._found, self._doing is self.asked
+            self._thread = self._doing = self._found = None
+            if same:
+                self.asked = None
+                return found
+        if self.asked is not None and time.monotonic() >= self.due:
+            self._doing = self.asked
+            self._thread = threading.Thread(target=self._work, args=(self.asked,), daemon=True)
+            self._thread.start()
+        return None
+
+
 LIB = Library()
+FINDER = Finder()
+
+
+def _show_found():
+    try:
+        found = FINDER.answer()
+        if found is not None:
+            LIB.results, LIB.error = found
+            bpy.context.window_manager.assetloom_page = 0
+            _redraw()
+    except Exception:
+        traceback.print_exc()
+        FINDER.forget()
+    return 0.05 if FINDER.asked is not None else None
+
+
+def _redraw():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
 
 
 def _refresh(self=None, context=None):
     wm = bpy.context.window_manager
     if len(wm.assetloom_search.strip()) == 1 and self is not None:
         return                      # one letter finds half the library: wait for the next
-    LIB.search(wm.assetloom_search, wm.assetloom_type, wm.assetloom_library,
-               wm.assetloom_favorites, wm.assetloom_category)
-    wm.assetloom_page = 0
+    args = (wm.assetloom_search, wm.assetloom_type, wm.assetloom_library,
+            wm.assetloom_favorites, wm.assetloom_category)
+    if bpy.app.background:          # nobody waits at a window, and a script wants the answer now
+        LIB.search(*args)
+        wm.assetloom_page = 0
+        return
+    FINDER.ask(home_dir(), args, Finder.PAUSE if self is not None else 0.0)
+    if not bpy.app.timers.is_registered(_show_found):
+        bpy.app.timers.register(_show_found, first_interval=0.05)
 
 
 def _library_items(self, context):
@@ -1181,7 +1254,8 @@ class ASSETLOOM_PT_browser(bpy.types.Panel):
         res = LIB.results
         pages = max(1, (len(res) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(wm.assetloom_page, pages - 1)
-        lay.label(text="First %d assets, search for more" % LIB.MOST if len(res) == LIB.MOST else
+        lay.label(text="Searching..." if FINDER.asked is not None else
+                  "First %d assets, search for more" % LIB.MOST if len(res) == LIB.MOST else
                   "%d asset(s)" % len(res))
         grid = lay.grid_flow(row_major=True, columns=wm.assetloom_columns, even_columns=True)
         for a in res[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
@@ -1328,8 +1402,10 @@ def register():
 
 def unregister():
     import bpy.utils.previews
-    if bpy.app.timers.is_registered(_timer):
-        bpy.app.timers.unregister(_timer)
+    for timer in (_timer, _show_found):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
+    FINDER.forget()
     if LIB.previews is not None:
         bpy.utils.previews.remove(LIB.previews)
         LIB.previews = None
