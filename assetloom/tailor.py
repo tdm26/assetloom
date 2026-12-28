@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 from PIL import Image
 
-from . import dazfile, design, meshview
+from . import dazfile, design, meshview, tailor_fix
 from .design import CantDo
 
 FIGURES = {"Genesis 9": "Genesis 9/Base/Genesis9.dsf",
@@ -505,6 +505,12 @@ class Figure:
         got = _skin(doc, len(self.pos))
         self.joints, self.skin = got if got else ([], np.zeros((len(self.pos), 0), np.float32))
         self.near = Near(self.pos, .8)
+        self._skin = None
+
+    def as_skin(self) -> tailor_fix.Skin:
+        if self._skin is None:
+            self._skin = tailor_fix.Skin(self.pos, self.tri)
+        return self._skin
 
     def above(self, p):
         """(the nearest place of the skin, which way it faces there, how far above it, the point's number)"""
@@ -954,9 +960,12 @@ class Shape:
     keep_edge: bool = True                          # a cuff or seam moves along; else the cloth is just cut
     parts: list = field(default_factory=list)       # see tailor_parts.py
     piece: int = 0
+    pulls: list = field(default_factory=list)       # what was done by hand, see tailor_fix.pull
+    guard: bool = True                              # the body stays inside the cloth
+    room: float = .15                               # cm between them
 
     def changed(self) -> bool:
-        return bool(self.length or self.parts or any(self.width.values()) or any(self.fit.values()))
+        return bool(self.length or self.parts or self.pulls or any(self.width.values()) or any(self.fit.values()))
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -984,6 +993,9 @@ class Built:
         self.materials: dict = {}                   # {new surface: what it is made of}
         self.longer = False
         self.notes: list = []
+        self.unpulled = None                        # where the cloth was before what was done by hand
+        self.poked = self.left = 0                  # places where the body came through, before and after
+        self.fixed = self.guarded = False           # cloth was moved for that; it is to stay so
 
     def mesh(self) -> meshview.Mesh:
         return self.cloth.mesh(self.surfaces)
@@ -1013,10 +1025,31 @@ def build(g: Garment, shape: Shape) -> Built:
     _fit(b, shape)
     if b.cloth.new.any():
         _off_the_skin(b)
+    if shape.pulls:
+        b.unpulled = b.cloth.pos.copy()
+        tailor_fix.pull(b.cloth, shape.pulls)
+    if shape.guard:
+        _guard(b, shape.room)
     if shape.parts:
         from . import tailor_parts
         tailor_parts.add(b, shape.parts)
     return b
+
+
+def _guard(b: Built, room: float) -> None:
+    """Takes the cloth out of the body it is made on."""
+    c, fig = b.cloth, b.g.figure
+    b.guarded = True
+    if fig is None:
+        return
+    skin = fig.as_skin()
+    bound = tailor_fix.Bound(c.pos, c.tris()[0], skin)
+    b.poked = len(tailor_fix.poking(c.pos, bound, skin))
+    p, by = tailor_fix.lift(c.pos, bound, skin, room, 8, 12.0, tailor_fix._rigid(c))
+    c.new |= by > .005
+    c.pos = p
+    b.fixed = bool((by > .005).any())
+    b.left = len(tailor_fix.poking(p, bound, skin))
 
 
 def _measure(b: Built, e: End):
@@ -1716,39 +1749,47 @@ POSES = {
                 ("l", UPPER_ARM, -15, 0, -30), ("r", UPPER_ARM, -15, 0, 30), ("l", FOREARM, -45, 0, 0), ("r", FOREARM, -45, 0, 0)]}
 
 
-def posed(g: Garment, pos, skin, joints, pose: str) -> np.ndarray:
-    """Where points go when the figure takes a pose. A rough stand-in for DAZ Studio, to see whether cloth follows."""
+def turns(bones: dict, pose: str) -> dict:
+    """{bone: its matrix} for a pose, {} when nothing moves"""
     todo = {}
     for side, rx, *deg in POSES.get(pose) or []:
-        n = g._bone(rx, side)
+        n = next((n for n in bones if (m := rx.match(n)) and (not side or m[1].lower() == side)), None)
         if n:
             todo[n] = deg
     if not todo:
-        return pos
+        return {}
     made: dict = {}
 
     def matrix(n):
-        if n not in g.bones:
+        if n not in bones:
             return np.eye(4)
         if n not in made:
-            m = matrix(g.bones[n][2])
+            m = matrix(bones[n][2])
             if n in todo:
                 x, y, z = np.radians(todo[n])
                 rx = np.array([[1, 0, 0], [0, np.cos(x), -np.sin(x)], [0, np.sin(x), np.cos(x)]])
                 ry = np.array([[np.cos(y), 0, np.sin(y)], [0, 1, 0], [-np.sin(y), 0, np.cos(y)]])
                 rz = np.array([[np.cos(z), -np.sin(z), 0], [np.sin(z), np.cos(z), 0], [0, 0, 1]])
-                t, c = np.eye(4), g.bones[n][0]
+                t, c = np.eye(4), bones[n][0]
                 t[:3, :3] = rx @ ry @ rz
                 t[:3, 3] = c - t[:3, :3] @ c
                 m = m @ t
             made[n] = m
         return made[n]
+    return {n: matrix(n) for n in bones}
+
+
+def posed(g: Garment, pos, skin, joints, pose: str, bones: dict | None = None) -> np.ndarray:
+    """Where points go when the figure takes a pose. A rough stand-in for DAZ Studio, to see whether cloth follows."""
+    made = turns(bones or g.bones, pose)
+    if not made:
+        return pos
     p = np.concatenate([pos, np.ones((len(pos), 1))], 1)
     out, all_ = np.zeros((len(pos), 3)), np.zeros(len(pos))
     for i, j in enumerate(joints):
         w = skin[:, i]
         k = w > 0
         if k.any():
-            out[k] += w[k, None] * (p[k] @ matrix(j).T)[:, :3]
+            out[k] += w[k, None] * (p[k] @ made.get(j, np.eye(4)).T)[:, :3]
             all_[k] += w[k]
     return np.where(all_[:, None] > 1e-6, out / np.maximum(all_, 1e-6)[:, None], pos)

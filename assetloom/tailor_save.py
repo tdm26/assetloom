@@ -22,6 +22,7 @@ FOLDER = "Custom Fits"              # beside the item
 DATA = "data/AssetLoom"
 RECIPE = "tailor.json"              # beside the mesh: what was done, to go on with it later
 MOST_MORPHS = 3000
+ROUNDS = 8                          # so often DAZ Studio takes the cloth out of the body
 # shapes DAZ Studio makes itself for clothing that lacks them; on longer cloth its own are right, the maker's end too early
 BY_ITSELF = re.compile(r"^(p?[JM]CM|e?JCM|FBM|PBM|FHM|PHM|CTRL|SCL|body_|head_|facs_|base_|BaseJoint|.*_(cbs|bs|ctrl)_|.*_(cbs|bs)$)", re.I)
 
@@ -282,13 +283,13 @@ def _material(name: str, m: dict, geometry: str, uv: str) -> dict:
 def save(g: tailor.Garment, shape: tailor.Shape, name: str, built: tailor.Built | None = None, look: dict | None = None,
          progress=lambda text: None) -> str:
     """Gives the new item's file. ``look``: {surface: picture or colour} for its own picture."""
-    if not shape.changed():
-        raise CantDo("Nothing is changed yet.")
     name = safe_name(name)
     root, path, folder = places(g.item_path, name)
     if os.path.exists(path) or os.path.exists(folder):
         raise CantDo('There is an item called "%s" already.' % name)
     b = built or tailor.build(g, shape)
+    if not shape.changed() and not (b.guarded and g.figure is not None):
+        raise CantDo("Nothing is changed yet.")
     new, dirs = [], []
 
     def write(p, data):
@@ -413,6 +414,8 @@ def _item(g, b, name, names, dsf_url, uv_url, added) -> dict:
     for u in scene.get("uvs") or []:
         if design._id(u.get("parent")) == gid or (old_uv and _plain(str(u.get("url") or "")) == old_uv and len(g.pieces) == 1):
             u["url"] = uv_url
+    if b.guarded:
+        _stay_out(doc, node, "%s#%s" % (dsf_url, quote(design._id(node.get("url")))))
     for s, m in b.materials.items():
         scene.setdefault("materials", []).append(_material(s, m, ref, uv_url))
         doc.setdefault("material_library", []).append({"id": s})
@@ -430,6 +433,53 @@ def _item(g, b, name, names, dsf_url, uv_url, added) -> dict:
                 scene["nodes"].append(n)
                 inst[x] = n
     return doc
+
+
+def _stay_out(doc: dict, node: dict, own_url: str) -> None:
+    """DAZ Studio keeps the cloth out of the body in every pose and shape: its own "Smoothing" with the figure to collide
+    with. Most makers' clothes have it already, but give up after 2 or 3 rounds."""
+    scene, me = doc["scene"], str(node.get("id"))
+    lib = {str(m.get("id")): m for m in doc.get("modifier_library") or ()}
+
+    def smooths(m):
+        return any(e.get("type") == "studio/modifier/smoothing" for e in m.get("extra") or () if isinstance(e, dict))
+
+    def settings(m):
+        return {str(c["channel"].get("id")): c["channel"] for e in m.get("extra") or () if isinstance(e, dict)
+                for c in e.get("channels") or () if isinstance(c.get("channel"), dict)}
+    for m in scene.get("modifiers") or ():
+        if design._id(m.get("parent")) == me and smooths(m):
+            of = lib.get(design._id(m.get("url")), {})
+            here, there = settings(m), settings(of)
+            for k, least in (("Collision Iterations", ROUNDS), ("Smoothing Iterations", 2)):
+                c = here.get(k) or there.get(k)
+                v = (c or {}).get("current_value", (c or {}).get("value"))
+                if c is not None and (not isinstance(v, (int, float)) or v < least):
+                    c["current_value"] = least
+            c = here.get("Enable Smoothing") or there.get("Enable Smoothing")
+            if c is not None:
+                c["current_value"] = True
+            return
+    mid = "AssetLoomSmooth"
+    while mid in lib:
+        mid += "-1"
+    group = "/General/Mesh Smoothing"
+
+    def ch(i, kind, v, where=group, **more):
+        c = {"id": i, "type": kind, "label": i, **more}
+        if v is not None:
+            c.update(value=v, current_value=v)
+        return {"channel": c, "group": where}
+    doc.setdefault("modifier_library", []).append({"id": mid, "name": "DzMeshSmoothModifier", "parent": own_url, "extra": [
+        {"type": "studio/modifier/smoothing"}, {"type": "studio_modifier_channels", "channels": [
+            ch("Enable Smoothing", "bool", True),
+            ch("Smoothing Type", "enum", 0, enum_values=["Base Shape Matching", "Generic"]),
+            ch("Smoothing Iterations", "int", 2, min=0, max=200, clamped=True, step_size=1),
+            ch("Collision Item", "node", None, group + "/Collision"),
+            ch("Collision Iterations", "int", ROUNDS, group + "/Collision", min=0, max=100, clamped=True, step_size=1)]}]})
+    scene.setdefault("modifiers", []).append({"id": mid + "-1", "url": "#" + mid, "parent": "#" + quote(me), "extra": [
+        {"type": "studio/modifier/smoothing"}, {"type": "studio_modifier_channels", "channels": [
+            {"channel": {"id": "Collision Item", "type": "node", "node": "name://@selection:"}}]}]})
 
 
 def colors(b: tailor.Built) -> dict:

@@ -1657,6 +1657,9 @@ What's new shows these first after many updates at once. One line for each: the 
 - **Length.** Drag a sleeve, a leg or the hem, or pick a mark such as *Elbow*, *Knee*, *Ankle* or *Belly button*. Long becomes short and short becomes long; cuffs, ribbing and lace move along. Left and right can be different.
 - **Fit.** Tighter or looser, for the whole piece or for the chest, waist, hips, sleeves and legs. Sleeves and legs can also flare.
 - **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
+- **Your own model.** The clothes are worn by a real character with skin, hair and eyes. *Model* chooses which: any character of your library, for each Genesis figure. The first time a model takes up to a minute, then it opens at once. It always wears plain underwear. *Try a pose* shows how the clothes move with it. The Design tab shows the same model in its 3D view (*Worn*).
+- **Auto fix.** *Keep the body inside* moves the cloth wherever skin would come through, on every model and in every pose. *Gap* is how far it stays away from the skin. What you save goes on with that in DAZ Studio, with DAZ Studio's own mesh smoothing.
+- **By hand.** *Pull* takes the cloth anywhere, *Smooth* evens out dents and folds, *Looser* and *Tighter* move it away from the skin or closer, *Put back* takes back what you did there. The circle shows how much cloth goes along; [ and ] change it. *Both sides at once* does the same on the other side. Escape puts the tool away.
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
 - It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change this item > Change shape and fit...* to go on with it.
 

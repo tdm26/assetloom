@@ -360,7 +360,7 @@ def test_the_window(lib, monkeypatch):
     d = w.tailor.dlg
     idle = lambda: not d.busy and not d._running and not d._want and d.built is not None
     _until(app, idle)
-    assert set(d.view.rings) == {"sleeve l", "sleeve r", "hem"} and not d.unsaved() and not d.save_btn.isEnabled()
+    assert set(d.view.rings) == {"sleeve l", "sleeve r", "hem"} and not d.unsaved() and not d.reset.isEnabled()
     d._pulled("sleeve l", 27.0)                                 # both sleeves follow
     d._settle()
     d.add_part("zipper")
@@ -370,6 +370,15 @@ def test_the_window(lib, monkeypatch):
     d.undo()
     assert not d.shape.parts and d.shape.length
     d.redo()
+    _until(app, idle)
+    d.use_tool("pull")                                          # by hand, on what is shown
+    i = int(np.argmax(d.view.cloth.pos[:, 2]))
+    d.view.done_by_hand.emit({"tool": "pull", "point": i, "path": [], "by": np.array([0, 0, 3.0])})
+    assert d.shape.pulls[0]["by"] == pytest.approx([0, 0, 3])
+    _until(app, idle)
+    assert d.view.cloth.pos[:, 2].max() > d.g.cloth.pos[:, 2].max() + 2
+    d.undo()
+    assert not d.shape.pulls
     d.poses.setCurrentText("Sitting")
     d.poses.setCurrentText("As it is")
     d.name.setText("Zip Tee")
