@@ -1,33 +1,43 @@
 """Saved cards of the "Cross Reference Finder" extension in Brave, shown in the Online tab.
 
-The extension sends its list to http://127.0.0.1:47613/brave-cards while AssetLoom runs (the sending
-half is hosts/brave/assetloom_sync.js). A backup file made with the extension's "Backup Favorites"
-holds the same list and can be loaded by hand. The last list is kept in ``~/.assetloom/brave-cards.json``,
-so the cards are there when Brave is closed.
+The other half is hosts/brave/assetloom_sync.js in the extension. While both run they are connected through
+http://127.0.0.1:47613, always asked for by the extension:
 
-Only what the card itself says is kept: name, maker, picture and the page it was saved from. The
-download links to other websites that the extension collects are not taken over, and a page is only
-opened when it belongs to a shop (SHOPS); for other cards the shops are searched by name instead.
+* /brave-cards: the whole list, when they connect and after every change.
+* /brave-wait: answered at once when AssetLoom has something to do for the extension, else after WAIT seconds.
+  That is what was pressed on a card here (kept in ``brave-todo.json`` until the extension did it, so nothing
+  is lost while Brave is closed), and pictures a shop gives to a browser but not to AssetLoom.
+* /brave-picture: such a picture.
+
+A backup file made with the extension's "Backup Favorites" holds the same list and can be loaded by hand. The
+last list is kept in ``~/.assetloom/brave-cards.json``, so the cards are there when Brave is closed.
+
+Of the pages that scans of the extension found, only those at a shop (SHOPS) are kept; of the others only how
+many there are. A page is only opened when it belongs to a shop; else the shops are searched by name.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from . import config, missing
-from .online import OnlineAsset
+from . import applog, config, missing, online
 
 PORT = 47613
 KEY = "brave"
 PATH = os.path.join(config.HOME, "brave-cards.json")
-MOST = 5000                     # cards; the extension itself keeps up to 500
-MAX_BYTES = 8 * 1024 * 1024
+TODO = os.path.join(config.HOME, "brave-todo.json")
+PICTURES = os.path.join(online.CACHE_DIR, "thumbs", KEY)
+WAIT = 20                       # seconds; Brave ends an extension that hears nothing for 30
+MOST = 5000                     # cards; the extension itself keeps up to 2000
+MAX_BYTES = 32 * 1024 * 1024
 FORMATS = ("CRF-ASSETLOOM-SYNC", "CRF-FAVORITES-BACKUP")
 
 SHOPS = {d for _n, d in missing.DEFAULT_STORES} | {
@@ -63,6 +73,28 @@ def is_shop(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in SHOPS)
 
 
+def _sources(row, page: str) -> tuple[list[dict], int]:
+    """What scans found for a card: one page for each shop, best first, and how many other websites there were."""
+    rows = [e for e in row.get("exact") or () if isinstance(e, dict)] if isinstance(row, dict) and \
+        isinstance(row.get("exact"), list) else []
+    sure = lambda e: e["confidence"] if isinstance(e.get("confidence"), (int, float)) else 0
+    shops, others = {}, set()
+    for e in sorted(rows[:200], key=sure, reverse=True):
+        url = _web(e.get("url"))
+        host = site_of(url)
+        if not host or host == site_of(page):
+            continue
+        if is_shop(url):
+            shops.setdefault(host, {"site": host, "url": url, "title": _text(e.get("title"))})
+        else:
+            others.add(host)
+    return list(shops.values()), len(others)
+
+
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
 def clean(data) -> list[dict]:
     """The cards of a list the extension sent or saved. Raises ValueError when it is something else."""
     if not isinstance(data, dict) or data.get("format") not in FORMATS or not isinstance(data.get("assets"), list):
@@ -77,17 +109,25 @@ def clean(data) -> list[dict]:
             continue
         seen.add(cid)
         saved = a.get("savedAt")
+        shops, others = _sources(_dict(data.get("sources")).get(cid), page)
+        status = _dict(_dict(data.get("downloadStatuses")).get(cid)).get("status")
         out.append({"id": cid, "name": name, "artist": _text(a.get("artist")), "sku": _text(a.get("sku"), 60),
-                    "compatible": _text(a.get("compatible")), "image": _web(a.get("imageUrl")), "page": page,
-                    "saved": saved if isinstance(saved, (int, float)) and 0 < saved < 1e14 else 0})
+                    "compatible": _text(a.get("compatible")), "brand": _text(a.get("brand")), "image": _web(a.get("imageUrl")), "page": page,
+                    "saved": saved if isinstance(saved, (int, float)) and 0 < saved < 1e14 else 0,
+                    "status": status if status in STATUS else "", "shops": shops, "others": others})
     return out
+
+
+STATUS = {"manual": "\u2713 Downloaded", "browser-completed": "\u2713 Downloaded in Brave",
+          "browser-started": "Download started in Brave", "browser-interrupted": "Download stopped in Brave"}
+_NEWER = {"brand": "", "status": "", "shops": [], "others": 0}       # not in lists kept by 0.12.27
 
 
 def load() -> list[dict]:
     try:
         with open(PATH, encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, list) else []
+        return [dict(_NEWER, **c) for c in data if isinstance(c, dict)] if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
 
@@ -123,41 +163,197 @@ def load_file(path: str) -> int:
     return len(cards)
 
 
-def about(c: dict) -> str:
-    """What is known of a card, one line each."""
-    lines = []
-    if c["artist"]:
-        lines.append("By " + c["artist"])
-    if c["compatible"]:
-        lines.append("For " + c["compatible"])
-    if c["sku"]:
-        lines.append("Item number " + c["sku"])
-    where = "Saved"
-    if c["saved"]:
-        t = time.localtime(c["saved"] / 1000)
-        where += time.strftime(" on %B ", t) + "%d, %d" % (t.tm_mday, t.tm_year)
-    if c["page"]:
-        where += " from " + site_of(c["page"])
-    if where != "Saved":
-        lines.append(where)
-    if not is_shop(c["page"]):
-        lines.append("Its page is not at a shop AssetLoom knows, so look for it in the shops.")
-    return "\n".join(lines)
+# ------------------------------------------------------------------ what was pressed here
+class _Todo:
+    """Goes to the extension, in this order. Until it is done there, the cards are shown as if it was."""
+
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.path, self.rows = "", []
+
+    def _load(self):
+        if self.path != TODO:
+            self.path, self.rows = TODO, []
+            try:
+                with open(TODO, encoding="utf-8") as fh:
+                    self.rows = [r for r in json.load(fh) if isinstance(r, dict) and r.get("n") and r.get("do")]
+            except (OSError, ValueError, TypeError):
+                pass
+
+    def _save(self):
+        try:
+            os.makedirs(os.path.dirname(TODO), exist_ok=True)
+            with open(TODO + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(self.rows, fh, ensure_ascii=False)
+            os.replace(TODO + ".tmp", TODO)
+        except OSError as exc:                 # it still goes to the extension while AssetLoom runs
+            applog.log("saved cards from Brave: could not keep what was pressed (%s)" % exc)
+
+    def all(self) -> list[dict]:
+        with self.lock:
+            self._load()
+            return list(self.rows)
+
+    def add(self, row: dict):
+        with self.lock:
+            self._load()
+            self.rows.append(dict(row, n=uuid.uuid4().hex))
+            self._save()
+            self.lock.notify_all()
+
+    def done(self, ns):
+        with self.lock:
+            self._load()
+            left = [r for r in self.rows if r["n"] not in ns]
+            if len(left) != len(self.rows):
+                self.rows = left
+                self._save()
 
 
-def assets(query: str = "") -> list[OnlineAsset]:
-    """The saved cards, in the order of the extension (newest first)."""
+todo = _Todo()
+
+
+def press(do: str, card: dict):
+    """``do`` is "mark" (downloaded), "clear" (that again), "remove" or "restore"."""
+    todo.add({"do": do, "id": card["id"], "card": card})
+
+
+def cards() -> list[dict]:
+    """The saved cards, with what was pressed here and is not done in Brave yet."""
+    out = load()
+    for r in todo.all():
+        if r["do"] == "restore":
+            if not any(c["id"] == r["id"] for c in out):
+                out.insert(0, dict(_NEWER, **r["card"]))
+        elif r["do"] == "remove":
+            out = [c for c in out if c["id"] != r["id"]]
+        else:
+            out = [dict(c, status="manual" if r["do"] == "mark" else "") if c["id"] == r["id"] else c for c in out]
+    return out
+
+
+def _to_send(r: dict) -> dict:
+    out = {"n": r["n"], "do": r["do"], "id": r["id"]}
+    if r["do"] == "restore":
+        c = r["card"]
+        out["asset"] = {"id": c["id"], "name": c["name"], "artist": c["artist"], "sku": c["sku"],
+                        "compatible": c["compatible"], "brand": c.get("brand", ""), "imageUrl": c["image"],
+                        "sourceUrl": c["page"], "savedAt": c["saved"]}
+    return out
+
+
+FILTERS = (("All saved cards", ""), ("Downloaded", "downloaded"), ("Not downloaded", "not-downloaded"))
+SORTS = (("Newest saved", "newest"), ("Oldest saved", "oldest"), ("Title A to Z", "title"), ("Artist A to Z", "artist"))
+
+
+def find(query: str = "", only: str = "", sort: str = "newest") -> list[dict]:
     words = query.lower().split()
     out = []
-    for c in load():
-        hay = " ".join((c["name"], c["artist"], c["sku"], c["compatible"], site_of(c["page"]))).lower()
-        if all(w in hay for w in words):
-            # the picture is kept under this id: another picture for the same card is another id
-            uid = hashlib.sha1((c["id"] + "\n" + c["image"]).encode("utf-8")).hexdigest()
-            out.append(OnlineAsset(source=KEY, id=uid, name=c["name"], type="", thumb_url=c["image"],
-                                   page_url=c["page"] if is_shop(c["page"]) else "", license="",
-                                   extra={"about": about(c), "artist": c["artist"]}))
+    for c in cards():
+        hay = " ".join((c["name"], c["artist"], c["sku"], c["compatible"], c["brand"], c["page"])).lower()
+        have = c["status"] in ("manual", "browser-completed")
+        if all(w in hay for w in words) and (not only or have == (only == "downloaded")):
+            out.append(c)
+    if sort == "title":
+        out.sort(key=lambda c: c["name"].lower())
+    elif sort == "artist":
+        out.sort(key=lambda c: (not c["artist"], c["artist"].lower()))
+    else:
+        out.sort(key=lambda c: c["saved"], reverse=sort != "oldest")
     return out
+
+
+def saved_on(c: dict) -> str:
+    if not c["saved"]:
+        return ""
+    t = time.localtime(c["saved"] / 1000)
+    return time.strftime("Saved %b ", t) + "%d, %d" % (t.tm_mday, t.tm_year)
+
+
+# ------------------------------------------------------------------ pictures
+def picture_id(c: dict) -> str:
+    return hashlib.sha1((c["id"] + "\n" + c["image"]).encode("utf-8")).hexdigest()     # a new picture is a new id
+
+
+def picture_path(uid: str) -> str:
+    return os.path.join(PICTURES, uid + ".img.png")
+
+
+def _keep_picture(uid: str, im) -> str:
+    os.makedirs(PICTURES, exist_ok=True)
+    p = picture_path(uid)
+    tmp = "%s.%d.tmp" % (p, threading.get_ident())
+    im.thumbnail((640, 640))                   # shops send large ones, and there can be hundreds
+    im.convert("RGB").save(tmp, "PNG")
+    os.replace(tmp, p)
+    return p
+
+
+class _Wanted:
+    """Pictures AssetLoom could not get. Brave is asked for them, a few at a time."""
+    AGAIN = 7 * 24 * 3600                      # Brave could not get it either: try again after a week
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.open: dict[str, dict] = {}
+        self.asked: dict[str, float] = {}
+
+    def add(self, uid: str, c: dict):
+        try:
+            if time.time() - os.path.getmtime(picture_path(uid) + ".none") < self.AGAIN:
+                return
+        except OSError:
+            pass
+        with self.lock:
+            self.open.setdefault(uid, {"uid": uid, "image": c["image"], "page": c["page"]})
+        with todo.lock:
+            todo.lock.notify_all()
+
+    def next(self, n: int) -> list[dict]:
+        with self.lock:
+            now = time.time()
+            got = [w for u, w in self.open.items() if now - self.asked.get(u, 0) > 120][:max(0, n)]
+            self.asked.update((w["uid"], now) for w in got)
+            return got
+
+    def came(self, uid: str, data: bytes) -> bool:
+        from PIL import Image
+        with self.lock:
+            if self.open.pop(uid, None) is None:
+                return False
+        try:
+            _keep_picture(uid, Image.open(io.BytesIO(data)))
+            return True
+        except Exception:                      # nothing, or no picture: Pillow raises many kinds
+            os.makedirs(PICTURES, exist_ok=True)
+            with open(picture_path(uid) + ".none", "w"):
+                pass
+            return False
+
+
+wanted = _Wanted()
+
+
+def picture(c: dict) -> str:
+    """The file with the card's picture, fetched when needed. "" when there is none (yet): Brave is asked then."""
+    from PIL import Image
+    uid = picture_id(c)
+    p, raw = picture_path(uid), os.path.join(PICTURES, uid + ".img")
+    try:
+        if not os.path.exists(p):
+            if not c["image"]:
+                raise ValueError("no picture")
+            online.download_file(c["image"], raw)
+            with Image.open(raw) as im:
+                _keep_picture(uid, im)
+    except Exception:                          # blocked by the shop, gone, or an SVG placeholder
+        wanted.add(uid, c)
+        p = ""
+    try:
+        os.remove(raw)                         # the large one is not needed any more
+    except OSError:
+        pass
+    return p
 
 
 def library_words(name: str) -> str:
@@ -175,37 +371,95 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _answer(self, code: int, **data):
         body = json.dumps(data).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:                      # Brave was closed meanwhile
+            pass
 
     def do_POST(self):
+        path, _, uid = self.path.partition("?uid=")
+        what = {"/brave-cards": self._cards, "/brave-wait": self._wait, "/brave-picture": self._picture}.get(path)
         # a website open in the browser can reach this address too, but can't pretend to be an extension
-        if self.path != "/brave-cards" or not self.headers.get("Origin", "").startswith("chrome-extension://"):
+        if what is None or not self.headers.get("Origin", "").startswith("chrome-extension://"):
             return self._answer(403, ok=False)
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            n = 0
-        if not 0 < n <= MAX_BYTES:
+            n = -1
+        if not 0 <= n <= MAX_BYTES:
             return self._answer(413, ok=False)
         try:
-            cards = clean(json.loads(self.rfile.read(n)))
-            first = not known()
-            if save(cards):
-                self.server.changed(len(cards), first)
+            what(self.rfile.read(n), uid)
         except ValueError:
-            return self._answer(400, ok=False)
+            self._answer(400, ok=False)
         except OSError:                      # the disk is full, or the file is held by another program
-            return self._answer(500, ok=False)
-        self._answer(200, ok=True, app="AssetLoom", cards=len(cards))
+            self._answer(500, ok=False)
+
+    def _cards(self, body, _uid):
+        data = json.loads(body)
+        new = clean(data)
+        first = not known()
+        news = save(new)
+        done = data.get("done")
+        if isinstance(done, list) and done:
+            todo.done(set(map(str, done)))
+        self.server.seen = time.time()
+        if news or done:
+            self.server.changed(len(new), first)
+        self._answer(200, ok=True, app="AssetLoom", cards=len(new))
+
+    def _wait(self, body, _uid):
+        data = _dict(json.loads(body or b"{}"))
+        free = data.get("pictures") if isinstance(data.get("pictures"), int) else 0
+        end = time.time() + WAIT
+        while True:
+            self.server.seen = time.time()
+            rows, pictures = [_to_send(r) for r in todo.all()], wanted.next(min(free, 8))
+            left = end - time.time()
+            if rows or pictures or left <= 0 or self.server.stopping:
+                return self._answer(200, ok=True, todo=rows, pictures=pictures)
+            with todo.lock:
+                todo.lock.wait(min(left, 1))
+
+    def _picture(self, body, uid):
+        got = re.fullmatch(r"[0-9a-f]{40}", uid) is not None and wanted.came(uid, body)
+        if got:
+            self.server.picture(uid)
+        self._answer(200, ok=got)
 
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    block_on_close = False                   # one of them waits for something to do
     allow_reuse_address = os.name != "nt"    # on Windows this would let two programs share the port
+
+
+_running: list = []
+
+
+def connected() -> bool:
+    """The extension was heard of a moment ago."""
+    return any(time.time() - r.server.seen < WAIT + 15 for r in _running)
+
+
+def on_picture(call):
+    """``call(uid)`` when Brave sent a picture, from another thread."""
+    _pictures[:] = [call]
+
+
+_pictures: list = []
+
+
+def _picture_came(uid: str):
+    for call in _pictures:
+        try:
+            call(uid)
+        except RuntimeError:                 # that window is gone
+            pass
 
 
 class Receiver:
@@ -213,11 +467,17 @@ class Receiver:
 
     def __init__(self, changed, port: int = PORT):
         self.server = _Server(("127.0.0.1", port), _Handler)       # OSError when the port is taken
-        self.server.changed = changed
+        self.server.changed, self.server.picture = changed, _picture_came
+        self.server.seen, self.server.stopping = 0.0, False
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.2,), daemon=True)
         self.thread.start()
+        _running.append(self)
 
     def stop(self):
+        self.server.stopping = True
+        _running.remove(self)
+        with todo.lock:
+            todo.lock.notify_all()
         self.server.shutdown()
         self.server.server_close()
