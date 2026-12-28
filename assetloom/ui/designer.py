@@ -20,6 +20,7 @@ from ..db import Index
 from . import draw, stage, viewer
 from .dialogs import ColorButton, pil_to_pixmap
 from .drawpanel import DrawPanel
+from .poses import PoseBox, standing_in
 from .model import Fitting, ModelButton, keep, name_of, put_in_list
 from .tools import _Task
 
@@ -937,9 +938,12 @@ class DesignerDialog(QDialog):
         self.worn = QCheckBox("Worn", checked=bool(self.settings.get("design_worn", True)))
         self.worn.setToolTip("Shows the item on a model")
         self.model = ModelButton(self.settings)
+        self.poses = PoseBox(self.settings)
+        self.poses.setToolTip("Shows the item and your designs in a pose. Only for looking: nothing of it is saved")
         self.figure, self.pictures_ = None, {}
         bar.addWidget(self.worn)
         bar.addWidget(self.model)
+        bar.addWidget(self.poses)
         bar.addStretch(1)
         left.addWidget(self.view_bar)
         for b in self.mode_btns.buttons() + [self.undo_btn, self.redo_btn] + self.view_bar.findChildren(QPushButton) + [
@@ -952,6 +956,7 @@ class DesignerDialog(QDialog):
         self.under = stage.underwear_box(self.settings, self.item_view)
         bar.insertWidget(bar.indexOf(self.model) + 1, self.under)
         self.under.setVisible(False)
+        self.poses.setVisible(False)
         self.board = draw.Board()
         v = QVBoxLayout(self.sheet_page)
         v.setContentsMargins(0, 0, 0, 0)
@@ -1146,6 +1151,8 @@ class DesignerDialog(QDialog):
         self.model.changed.connect(lambda _w: self._put_on())
         self.model.another.connect(self._for_another)
         self.model.says.connect(lambda t: self.busy or self.status.setText(t))
+        self.poses.changed.connect(self._put_on)
+        self.poses.says.connect(lambda t: self.busy or self.status.setText(t))
         self.compare_btn.pressed.connect(self._show_before)
         self.compare_btn.released.connect(lambda: self._show(STILL))
         self.plain_btn.toggled.connect(self._plain)
@@ -1319,7 +1326,7 @@ class DesignerDialog(QDialog):
             b.setVisible(key != "all")
         for w in (self.spin_btn, self.worn):
             w.setVisible(key in ("3d", "both", "draw"))
-        for x in (self.model, self.under):
+        for x in (self.model, self.under, self.poses):
             x.setVisible(key in ("3d", "both", "draw") and self.worn.isChecked() and self.figure is not None)
         if self.spin_btn.isHidden():
             self.spin_btn.setChecked(False)
@@ -1508,12 +1515,13 @@ class DesignerDialog(QDialog):
     def _worn(self, on: bool, keep=True) -> None:
         if keep:
             self.settings["design_worn"] = on
-        for x in (self.model, self.under):
+        for x in (self.model, self.under, self.poses):
             x.setVisible(on and self.figure is not None and not self.worn.isHidden())
         if not on or self.figure is None:
             self.item_view.set_model([])
             self.item_view.put_on(None)
         else:
+            self.poses.show_for(self.figure.name, self.work.roots)
             self.model.show_for(self.figure.name, self.work.roots)
 
     def _for_another(self, model: str, figure: str) -> None:
@@ -1556,7 +1564,7 @@ class DesignerDialog(QDialog):
         f.start()
 
     def _put_on(self) -> None:
-        w, fig, model = self.work, self.figure, self.model.w
+        w, fig, model, pose = self.work, self.figure, self.model.w, self.poses.pose
         if fig is None or not self.worn.isChecked():
             return
 
@@ -1564,12 +1572,12 @@ class DesignerDialog(QDialog):
             own = model is not None and model.figure == fig.name
             who = model if own else wearer.plain(fig)
             hair = "/hair/" in w.item_path.replace("\\", "/").lower()
-            if own and not hair and not w.mesh.flat:            # on the model's own body, fitted as in the Tailor tab
+            if (own or tailor.moves(pose)) and not hair and not w.mesh.flat:    # on the model's own body, fitted as in the Tailor tab
                 try:
                     g = tailor.Garment(w.item_path, w.roots, w.pieces.index(w.piece))
                     if g.figure is not None and np.array_equal(g.cloth.pos, w.mesh.pos):
-                        pos = tailor_fix.Worn(g, g.cloth, g.joints, who).pos
-                        return stage.pieces(who, lambda t: who.moved(t, None)), pos
+                        worn = tailor_fix.Worn(g, g.cloth, g.joints, who if own else None, pose)
+                        return stage.pieces(who, lambda t: stage.place(who, t, worn)), worn.pos
                 except (design.CantDo, OSError, ValueError, KeyError, IndexError) as e:
                     applog.log("design: shown as it was made: %r" % e)
             things, where = who.as_made(fig, w.mesh, not hair)
@@ -1578,9 +1586,15 @@ class DesignerDialog(QDialog):
         def done(res):
             if isinstance(res, Exception):
                 applog.log("design: model: %r" % res)
-            elif w is self.work and fig is self.figure and model is self.model.w and self.worn.isChecked():
-                self.item_view.set_model(res[0])
-                self.item_view.put_on(res[1])
+            elif w is self.work and fig is self.figure and model is self.model.w and pose == self.poses.pose and self.worn.isChecked():
+                v = self.item_view
+                was = v.shown or v.mesh
+                v.set_model(res[0])
+                v.put_on(res[1])
+                now = v.shown or v.mesh
+                if was is not None and now is not None and len(now.pos):    # the view goes along when it bends down or sits
+                    v.target = v.target + ((now.pos.max(0) + now.pos.min(0) - was.pos.max(0) - was.pos.min(0)) / 2).astype(np.float32)
+                    v.update()
         self._run(make, done)
 
     def _new_sheets(self):
@@ -2298,6 +2312,7 @@ def open_designer(win, row) -> DesignerDialog:
         return got
 
     dlg = DesignerDialog(row.name, start, styles, win.settings, win)
+    dlg.poses.standing = standing_in(win)
     dlg.setAttribute(Qt.WA_DeleteOnClose)
 
     def saved(path, send):

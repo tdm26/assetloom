@@ -7,11 +7,25 @@ import random
 from PySide6.QtCore import QThreadPool, Signal
 from PySide6.QtWidgets import QComboBox, QFileDialog
 
-from .. import applog, config, design, stance, tailor
+from .. import applog, config, design, stance, suggest, tailor
+from ..db import Index
 from .tools import _Task
 
 ANY, FILE = "Another pose from my library", "Choose a pose\u2026"
 KNOWN = 5                       # so many of the library's poses stay in the list
+
+
+def standing_in(win):
+    """For PoseBox.standing: some poses of the window's library."""
+    adult = "hide" if win.adult_combo.currentData() == "hide" else None
+
+    def standing(figure):
+        index = Index(config.DB_PATH)
+        try:                                                    # thousands are found: only the files of those that are taken are opened
+            return [r.primary_path for r in suggest.some_poses(index.search(suggest.POSES % figure, adult=adult), "", 40)]
+        finally:
+            index.conn.close()
+    return standing
 
 
 class PoseBox(QComboBox):

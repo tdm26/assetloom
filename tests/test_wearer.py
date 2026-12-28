@@ -257,6 +257,52 @@ def test_the_underwear_ends_where_the_legs_begin():
     assert (d[n:n + len(thigh)][thigh[:, 1] < 78] < 0).all() and d[5] > 0
 
 
+def test_the_design_tab_shows_the_item_in_a_pose(made, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    import time
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom.ui import designer
+    monkeypatch.setattr(config, "save", lambda s: None)
+    root, items, _c = made
+    d = designer.DesignerDialog("Shirt", lambda *a: design.Work(items["shirt"], [root]), lambda *a: [], {})
+
+    def until(ok):
+        t = time.time()
+        while not ok():
+            assert time.time() - t < 30
+            app.processEvents()
+            time.sleep(.005)
+    v = d.item_view
+    until(lambda: d.work and d.figure and v.model and not d._tasks)
+    rest = d.work.mesh.pos.copy()
+    at = np.array(v.target)
+    d.poses.setCurrentText("Arms up")
+    until(lambda: v.shown is not None and not d._tasks)
+    up = v.shown.pos
+    hand = int(np.argmax(rest[:, 0]))
+    assert up[hand, 1] > rest[hand, 1] + 10 and np.array_equal(d.work.mesh.pos, rest)
+    assert np.allclose(v.target - at, (up.max(0) + up.min(0) - rest.max(0) - rest.min(0)) / 2, atol=.01)
+    d.poses.setCurrentText("As it is")                          # and back, as its maker made it
+    until(lambda: not d._tasks and (v.shown is None or np.allclose(v.shown.pos, rest, atol=.5)))
+    assert np.allclose(v.target, at, atol=.5)
+    d.closed = True
+    d.close()
+
+
+def test_skin_that_gives_way_ends_with_its_best_step(shirt):
+    """Pushing the skin in again and again can turn it over: never more comes through than before."""
+    for pose in ("Sitting", "Arms down"):
+        now = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, None, pose)
+        fig = shirt.figure
+        bound = tailor_fix.Bound(shirt.cloth.pos, shirt.cloth.tris()[0], fig.as_skin())
+        after = tailor_fix.poking(now.pos, bound, tailor_fix.Skin(now.body, fig.tri, fig.pos)).sum()
+        if now.into is not None:
+            assert np.linalg.norm(now.into, axis=1).max() < 3.6
+            before = tailor_fix.poking(now.pos, bound, tailor_fix.Skin(now.body - now.into, fig.tri, fig.pos)).sum()
+            assert after < before
+
+
 def test_cloth_gets_no_streaks_from_a_body_that_moves_unevenly(made):
     """Beside the armpit some points lie on the chest and some on the arm: the cloth must not fold there."""
     _root, items, _c = made
