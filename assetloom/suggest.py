@@ -5,6 +5,8 @@ import random
 import re
 from collections import defaultdict
 
+from . import dazfile
+
 _SHOES = re.compile(r"\b(shoes?|boots?|heels?|sandals?|sneakers?|pumps?|stilettos?|loafers?|slippers?)\b", re.I)
 _WHOLE = re.compile(r"^!|\b(all|set|complete|wearables?|wear preset)\b|(outfit|full)\b", re.I)
 _SMALL = re.compile(r"\b(gloves?|hat|cap|belt|socks?|stockings?|pantyhose|garters?|choker|necklace|earrings?|bracelets?|rings?|"
@@ -20,6 +22,18 @@ _GARMENTS = {                # what covers the same place: only one of each goes
     "over": "jacket coat blazer cape cloak bolero"}
 _KIND = {w: kind for kind, words in _GARMENTS.items() for w in words.split()}
 _SIDE = re.compile(r"\b(left|right|l|r)\b", re.I)
+POSES = 'fits:"%s" cat:pose standing or stand or walking or walk or catwalk'       # needs no chair, bed or wall
+_ON_FEET = re.compile(r"\b(standing|stand|walking|walk|catwalk)\b", re.I)
+_PART = re.compile(r"\b(top|btm|bottom|upper|lower|half|part(ial)?s?|[lr]?(arms?|legs?|hands?|h)|feet|foot|eyes?|head|neck|face|torso|"
+                   r"fingers?|zero|default|reset|hair|skirt|dress|drapes?)\b", re.I)
+_NOT_ALONE = re.compile(r"\b(couples?|partners?|duo|trio|group|sex\w*|kinky|nsfw|with|holding|props?|leaning|wall|pole|stairs?|bar|bike|"
+                        r"horse|car|broom|umbrella|phone|gun|rifle|pistol|sword|weapons?|guitar|clothing|tied|bondage|trapped|"
+                        r"on|at|table|chair|laptop|tablet|backpack|towel|motorcycle|proposal|knees?|kneeling|bent|"
+                        r"animations?|injured|skating|expecting|pregnant|predator|victim|wrestling|femdom|headscissors|stroking|"
+                        r"contortion|splits?|elbow|forearm|writing|signing|drinking|wands?|headset|jacking|bj|hj|unlocker|hint|sub|dom|male & male|female & female)\b", re.I)
+_LEG = re.compile(r"^(l|r|l_|r_)(thigh|thighbend)$", re.I)
+_ARM = re.compile(r"^(l|r|l_|r_)(upperarm|shldr|shldrbend)$", re.I)
+SITS = -25               # cm: with the hip this far below where it is when the person stands, it does not stand
 MANY = 6                 # more things than this in one folder: parts to choose from, not one outfit
 
 
@@ -116,6 +130,70 @@ def one_color(pieces, looks: dict, worn=(), rng=random) -> dict:
     return out
 
 
+def _words(path: str) -> str:
+    """The folders below the figure's and the name, as words: "Poses/V/02 Top/Top 5" is " v 02 top top 5"."""
+    p = _parts(path)
+    at = max((i for i, x in enumerate(p) if x.startswith("genesis")), default=len(p) - 3)
+    return re.sub(r"[^a-z0-9&]+", " ", " ".join(p[at + 1:]).removesuffix(".duf"))
+
+
+def pose_for(path: str) -> str:
+    """"f" or "m" when a folder or the name says for whom a pose is, "both" for one of two people."""
+    words = set(re.findall(r"[a-z0-9]+", path.lower()))
+    f = bool(words & {"female", "feminine", "g9f", "g8f", "g3f", "women", "woman", "victoria", "v9", "v8"})
+    m = bool(words & {"male", "masculine", "gentlemanly", "g9m", "g8m", "g3m", "men", "man", "michael", "m9", "m8"})
+    return "both" if f and m else "f" if f else "m" if m else ""
+
+
+def poses(rows, who: str = "") -> list[list]:
+    """The poses of the whole body in which someone stands or walks alone, one list for each folder."""
+    out = defaultdict(list)
+    for r in rows:
+        words = _words(r.primary_path)
+        if r.subtype == "Pose" and "toon" not in r.primary_path.lower() and _ON_FEET.search(words) and not _PART.search(words) and not _NOT_ALONE.search(words) \
+                and pose_for(r.primary_path) in ("", who or "f", who or "m"):
+            out[place(r)].append(r)
+    return list(out.values())
+
+
+def on_feet(path: str) -> bool:
+    """Whether the file really poses arms and legs, and leaves the hip high enough to stand, without moving."""
+    data = dazfile.load_json(path)
+    scene = data.get("scene") if isinstance(data, dict) else None
+    legs, arms = set(), set()
+    for a in (scene.get("animations") if isinstance(scene, dict) else None) or []:
+        url = str(a.get("url") or "") if isinstance(a, dict) else ""
+        bone, _, what = url.partition("@selection")[2].partition(":")
+        bone = bone.strip("/").rsplit("/", 1)[-1]
+        legs.update([bone.lower()] if _LEG.match(bone) else [])
+        arms.update([bone.lower()] if _ARM.match(bone) else [])
+        if bone.lower() in ("hip", "") and "translation/y" in what:
+            keys = a.get("keys") or []
+            if len(keys) > 1:
+                return False                    # it moves
+            if keys and isinstance(keys[0], list) and len(keys[0]) > 1 and isinstance(keys[0][1], (int, float)) and keys[0][1] < SITS:
+                return False
+    return len(legs) == 2 and len(arms) == 2
+
+
+def some_poses(rows, who: str = "", most: int = 24, rng=random) -> list:
+    """Up to ``most`` poses to choose from, from as many folders as possible. Reads their files."""
+    packs, out = poses(rows, who), []
+    for p in packs:
+        rng.shuffle(p)
+    rng.shuffle(packs)
+    for _ in range(most * 2):                   # a file that can't be read or does not fit costs one try
+        if not packs or len(out) >= most:
+            break
+        pack = packs.pop(0)
+        r = pack.pop()
+        if pack:
+            packs.append(pack)
+        if on_feet(r.primary_path):
+            out.append(r)
+    return out
+
+
 def is_shoe(row) -> bool:
     return bool(_SHOES.search(row.name))
 
@@ -132,16 +210,17 @@ def place(row) -> str:
 class Pool:
     """What there is for one Genesis model."""
 
-    def __init__(self, clothing, hair, who: str = ""):
+    def __init__(self, clothing, hair, who: str = "", poses=()):
         def ok(r):
             return not who or sex(r.primary_path) in ("", who)
         clothing = [r for r in clothing if ok(r)]
         self.sets, self.shoes = clothing_sets(clothing), shoes(clothing)
         self.only = {k: [s for s, _shod in self.sets if {garment(r.name) for r in s if not is_shoe(r)} == {k}] for k in ("top", "bottom")}
         self.hair = hairs([r for r in hair if ok(r)])
+        self.poses = list(poses)
 
     def pick(self, need: set, rng=random) -> list:
-        """One idea: ``need`` holds which of "hair", "clothing" and "shoes" are wanted."""
+        """One idea: ``need`` holds which of "hair", "clothing", "shoes" and "pose" are wanted."""
         got, shod = [], False
         if "hair" in need and self.hair:
             got.append(rng.choice(rng.choice(self.hair)))
@@ -153,4 +232,6 @@ class Pool:
             got += [r for r in some if "shoes" in need or not is_shoe(r)]
         if "shoes" in need and not shod and self.shoes:
             got += pair(rng.choice(self.shoes), rng)
+        if "pose" in need and self.poses:
+            got.append(rng.choice(self.poses))
         return got

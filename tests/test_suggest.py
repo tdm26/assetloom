@@ -1,4 +1,5 @@
 """Surprise me: hair, clothing and shoes from the library for the person in the outfit bar."""
+import json
 import random
 import types
 
@@ -38,3 +39,31 @@ def test_a_pick_is_complete():
 def test_a_folder_that_says_for_whom_it_is():
     rows = _rows("Male/Clothing/A/Suit", "Female/Clothing/B/Dress", "Clothing/C/Robe")
     assert sorted(names(s)[0] for s, _ in suggest.Pool(rows, [], "f").sets) == ["Dress", "Robe"]
+
+
+def test_poses_for_one_person_on_the_floor():
+    rows = _rows("Poses/Z/01 Full Body/Z Full 01 G9F Standing", "Poses/Z/02 Top/Z Top 01 G9F Standing", "Poses/Z/01 Full Body/Z Full 02 G9F Sitting",
+                 "Poses/W/Stylized Walking/Feminine/03", "Poses/W/Stylized Walking/Masculine/03", "Poses/L/Stand - Male & Female F",
+                 "Poses/L/Standing On Chair", "Poses/B/Base Pose 1 Walking", "Clothing/C/Coat/Poses/Coat Standing Dress")
+    for r in rows:
+        r.subtype = "Pose"
+    assert sorted(names(sum(suggest.poses(rows, "f"), []))) == ["03", "Base Pose 1 Walking", "Z Full 01 G9F Standing"]
+    assert any(r.primary_path.endswith("Masculine\\03.duf") for r in sum(suggest.poses(rows, "m"), []))
+    assert len(sum(suggest.poses(rows), [])) == 4
+
+
+def test_a_pose_file_is_read_before_it_is_offered(tmp_path):
+    def pose(name, bones, hip=-3.0, keys=1):
+        urls = ["name://@selection/%s:?rotation/x/value" % b for b in bones] + ["name://@selection/hip:?translation/y/value"]
+        p = tmp_path / "Poses" / name / (name + " Standing.duf")
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"scene": {"animations": [{"url": u, "keys": [[k, hip] for k in range(keys)]} for u in urls]}}))
+        return types.SimpleNamespace(id=name, name=name, primary_path=str(p), subtype="Pose")
+    whole, g8 = ["l_thigh", "r_thigh", "l_upperarm", "r_upperarm"], ["lThighBend", "rThighBend", "lShldrBend", "rShldrBend"]
+    good = [pose("New", whole), pose("Old", g8)]
+    bad = [pose("Waist", whole[2:]), pose("Low", whole, hip=-60), pose("Moves", whole, keys=30)]
+    lost = types.SimpleNamespace(id="x", name="x", primary_path=str(tmp_path / "Poses" / "Lost" / "Lost Standing.duf"), subtype="Pose")
+    assert {r.id for r in suggest.some_poses(good + bad + [lost])} == {"New", "Old"}
+    assert len(suggest.some_poses(good, most=1)) == 1
+    pool = suggest.Pool([], [], poses=good)
+    assert pool.pick({"pose"})[0] in good and pool.pick({"hair"}) == []
