@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 import numpy as np
 import pytest
@@ -179,10 +180,32 @@ def test_eyebrows_come_along_as_an_item_of_their_own(lib):
     brows = lambda file: {"scene": {"extra": [{"settings": {"PostLoadAddons": {"type": "settings", "value": {
         "Follower/Attachment/Head/Forehead/Eyebrows": {"type": "settings", "value": {"AssetName": "x", "AssetFile": file}}}}}}]}}
     doc, new = brows(G9_SHIRT.replace(os.sep, "/")), brows("/other.duf")
-    assert upgrade_eyes.brows(doc, new, G9, G8, [lib], upgrade_item.make) == ""
+    go = upgrade.way(G9, G8, [lib])
+    up = np.zeros_like(go.b.pos) + [0, -11, 0]
+    with upgrade_save.Writer() as w:
+        assert upgrade_eyes.brows(doc, new, go, upgrade_item.make, w, ("AssetLoom Ann", "Ann", up)) == ""
     s, _m = upgrade_eyes.addon(new, "eyebrows")
     assert s["AssetFile"].endswith("for Genesis 8 Female.duf") and os.path.isfile(lib + s["AssetFile"])
-    assert "not found" in upgrade_eyes.brows(brows("/gone.duf"), new, G9, G8, [lib], upgrade_item.make)
+    # and go where the face goes
+    url = next(n["url"] for n in dazfile.load_json(lib + s["AssetFile"])["scene"]["nodes"] if n.get("geometries"))
+    f = os.path.join(lib + os.path.dirname(unquote(url).partition("#")[0]), "Morphs", "AssetLoom", "Upgrades", "Ann.dsf")
+    m = dazfile.load_json(f)["modifier_library"][0]
+    assert m["id"] == "AssetLoom Ann" and np.allclose(np.array(m["morph"]["deltas"]["values"])[:, 1:], [0, -11, 0])
+    assert "not found" in upgrade_eyes.brows(brows("/gone.duf"), new, go, upgrade_item.make)
+
+
+def test_layers_of_a_picture(tmp_path):
+    """DAZ Studio writes black as the color of a layer that has no tint, and a layer of one color has no file."""
+    from PIL import Image
+    from assetloom import upgrade_skin
+    im = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
+    im.putpixel((1, 1), (90, 60, 30, 255))
+    im.save(tmp_path / "iris.png")
+    doc = {"image_library": [{"id": "Eye", "map_size": [4, 4], "map": [
+        {"label": "Base", "color": [1, 1, 1]}, {"url": "/iris.png", "color": [0, 0, 0], "transparency": 1}]}]}
+    pics = upgrade_skin.Pictures(doc, [str(tmp_path)])
+    got = pics.open(pics.of({"image": "#Eye"})).convert("RGB")
+    assert got.getpixel((1, 1)) == (90, 60, 30) and got.getpixel((3, 0)) == (255, 255, 255)
 
 
 def test_things_that_need_no_upgrade_say_why(lib):

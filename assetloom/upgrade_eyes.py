@@ -8,7 +8,7 @@ import copy
 import os
 import re
 from io import BytesIO
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import numpy as np
 
@@ -163,7 +163,7 @@ def colors(doc: dict, new: dict, go: upgrade.Way, w, root: str, name: str) -> bo
             return False
         preset = copy.deepcopy(preset)
     im = picture(a, b, pics, layout)
-    if im is None:
+    if im is None or max(b for _a, b in im.convert("RGB").getextrema()) < 24:      # nothing but black: something was not read
         return False
     folder, n = os.path.join(root, *upgrade_skin.FOLDER.split("/"), name), 1
     p = os.path.join(folder, "Eyes.jpg")
@@ -185,9 +185,39 @@ def colors(doc: dict, new: dict, go: upgrade.Way, w, root: str, name: str) -> bo
 
 
 # ------------------------------------------------------------------ the eyebrows
-def brows(doc: dict, new: dict, source: str, target: str, roots, make) -> str:
+def _follow(doc, item: dict, b, moves, w, name: str, label: str, roots) -> None:
+    """Gives the eyebrows ``item`` a dial with the name of the one that shapes the character. DAZ Studio turns it with that, and
+    has nothing to work out by itself: with eyebrows of very many points it left them where the plain figure has them."""
+    fig = next(n for n in item["scene"]["nodes"] if n.get("geometries"))
+    t = upgrade_shape.Things(unquote(str(fig["url"])).partition("#")[0], roots)
+    folder = os.path.join(os.path.dirname(t.path), "Morphs", "AssetLoom", "Upgrades")
+    p = os.path.join(folder, name.replace("AssetLoom ", "", 1) + ".dsf")
+    if os.path.exists(p):
+        return
+    tri = upgrade_shape.skin_tri(b)
+    _ids, share, _far, s = upgrade_shape.Closest(b.pos, tri)(t.pos, 3)
+    d = (moves[tri[s]] * share[..., None]).sum(1)
+    # dials of the maker for the eyebrows alone, which the maker's character turns: they do nothing on the figure
+    on = {}
+    for (f, n), v in upgrade_shape.scene_dials(doc).items():
+        mods = (_load(f, roots) or {}).get("modifier_library") or [{}]
+        if f and not any(((m.get("morph") or {}).get("deltas") or {}).get("values") or m.get("formulas") for m in mods):
+            on[n] = v
+    for at, _dirs, files in os.walk(os.path.join(os.path.dirname(t.path), "Morphs")):
+        for f in files:
+            if f.lower().endswith(".dsf") and "AssetLoom" not in at:
+                for m in (dazfile.load_json(os.path.join(at, f)) or {}).get("modifier_library") or ():
+                    v = np.array(((m.get("morph") or {}).get("deltas") or {}).get("values") or [], float).reshape(-1, 4)
+                    if on.get(str(m.get("id"))) and len(v) and v[:, 0].max() < len(d):
+                        d[v[:, 0].astype(int)] += v[:, 1:] * on[str(m["id"])]
+    url = "%s/Morphs/AssetLoom/Upgrades/%s" % (quote(os.path.dirname(t.url)), quote(os.path.basename(p)))
+    w.json(p, upgrade_shape.dial(t, name, label, d, {}, {}, url, "Actor", "/People/AssetLoom"))
+
+
+def brows(doc: dict, new: dict, go: upgrade.Way, make, w=None, shape=None) -> str:
     """Makes the eyebrows of the maker's character for the other figure, and lets the new character load them: what went wrong,
-    or nothing. ``make``: upgrade_item.make"""
+    or nothing. ``make``: upgrade_item.make, ``shape``: (name, label, moves of the points) of the dial of the character"""
+    target, roots = go.b.name, go.a.roots
     old = next((v for k, v in addons(doc).items() if k.lower().endswith("/eyebrows")), None)
     s = (old or {}).get("value")
     if not isinstance(s, dict) or not s.get("AssetFile"):
@@ -202,7 +232,10 @@ def brows(doc: dict, new: dict, source: str, target: str, roots, make) -> str:
     except CantDo as e:
         return "The eyebrows stay behind. %s" % e
     root = upgrade_save.place(file, target)[0]
-    fig = next((n for n in (dazfile.load_json(path)["scene"].get("nodes") or ()) if n.get("geometries")), {})
+    item = dazfile.load_json(path)
+    fig = next((n for n in item["scene"].get("nodes") or () if n.get("geometries")), {})
+    if shape and fig.get("url"):
+        _follow(doc, item, go.b, shape[2], w, shape[0], shape[1], roots)
     s = copy.deepcopy(s)
     s["AssetName"], s["AssetFile"] = str(fig.get("name") or fig.get("id") or s.get("AssetName")), "/" + os.path.relpath(path, root).replace("\\", "/")
     for k in [k for k in to if k.lower().endswith("/eyebrows")]:

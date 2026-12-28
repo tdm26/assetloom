@@ -1,6 +1,6 @@
 """Makes some upgraded items (upgrade_item.py) from a real library and loads them in a hidden DAZ Studio, to see what it makes of them.
 
-    python tools/upgrade_in_daz.py "E:/My DAZ 3D Library" C:/somewhere/new "C:/Program Files/DAZ 3D/DAZStudio6/DAZStudio.exe"
+    python tools/upgrade_in_daz.py "E:/My DAZ 3D Library" C:/somewhere/new "C:/Program Files/DAZ 3D/DAZStudio6/DAZStudio.exe" [angry sanny mandy]
 
 Everything is written in the new folder, which is a small library of its own; the real one is only read. result.json there tells what
 happened at each step, next to the pictures."""
@@ -22,7 +22,7 @@ ITEMS = {
     "mandy": (G9 + "/Characters/Vo Mandy G9 HD F.duf", G8, "Character")}
 
 
-def main(library, out, daz=""):
+def main(library, out, daz="", *only):
     slash = lambda p: p.replace("\\", "/")
     library, out = os.path.abspath(library), os.path.abspath(out)
     lib = os.path.join(out, "lib")
@@ -30,6 +30,8 @@ def main(library, out, daz=""):
         os.makedirs(os.path.join(lib, d))
     roots, new = [lib, library], {}
     for k, (rel, to, _sub) in ITEMS.items():
+        if only and k not in only:
+            continue
         src, dst, t = os.path.join(library, "People", rel), os.path.join(lib, "People", rel), time.time()
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(src, dst)
@@ -58,21 +60,23 @@ def main(library, out, daz=""):
 
     def shot(what, name):
         return {"shot": what, "out": name}
-    # a dial that is written while the figure is in the scene, in a pose preset instead of a shape preset
-    p = new["angry"]
-    with open(p.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
-        d = json.loads(json.dumps(dazfile.load_json(p)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
-        d["asset_info"]["type"] = "preset_pose"
-        json.dump(d, fh)
-    f = os.path.join(lib, "data", "DAZ 3D", "Genesis 9", "Base", "Morphs", "AssetLoom", "Upgrades", os.path.basename(p)[:-4] + ".dsf")
-    with open(f.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(dazfile.load_json(f)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
-    as_pose = {**asset("angry"), "primary": slash(p.replace("Angry 10", "Pose Angry 10"))}
-    scenes = [
-        [figure(G9), {"dir": slash(lib)}, asset("angry"), shot("head", "a_new_dial")],
-        [figure(G9), as_pose, shot("head", "b_new_dial_in_a_pose")],
-        [asset("sanny"), shot("head", "c_sanny_new")], [asset("sanny", False), shot("head", "c_sanny_original")],
-        [asset("mandy"), shot("head", "d_mandy_new")], [asset("mandy", False), shot("head", "d_mandy_original")]]
+    scenes = []
+    if "angry" in new:
+        # a dial that is written while the figure is in the scene, in a pose preset instead of a shape preset
+        p = new["angry"]
+        with open(p.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
+            d = json.loads(json.dumps(dazfile.load_json(p)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
+            d["asset_info"]["type"] = "preset_pose"
+            json.dump(d, fh)
+        f = os.path.join(lib, "data", "DAZ 3D", "Genesis 9", "Base", "Morphs", "AssetLoom", "Upgrades", os.path.basename(p)[:-4] + ".dsf")
+        with open(f.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(dazfile.load_json(f)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
+        as_pose = {**asset("angry"), "primary": slash(p.replace("Angry 10", "Pose Angry 10"))}
+        scenes += [[figure(G9), {"dir": slash(lib)}, asset("angry"), shot("head", "a_new_dial")],
+                   [figure(G9), as_pose, shot("head", "b_new_dial_in_a_pose")]]
+    for k in ("sanny", "mandy"):
+        if k in new:
+            scenes += [[{"dir": slash(lib)}, asset(k), shot("head", k + "_new")], [asset(k, False), shot("head", k + "_original")]]
     job = os.path.join(out, "job.json")
     with open(job, "w", encoding="utf-8") as fh:
         json.dump({"id": "upgrades", "dir": slash(out), "result": slash(os.path.join(out, "result.json")), "content_dirs": [slash(library)],

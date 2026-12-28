@@ -108,8 +108,10 @@ class Pictures:
         im = self.lib.get(unquote(ref[1:])) if ref.startswith("#") else None
         if not im:
             return None
-        layers = [x for x in im.get("map") or () if x.get("url") and x.get("active", True) is not False]
+        layers = [x for x in im.get("map") or () if (x.get("url") or x.get("color")) and x.get("active", True) is not False]
         if not layers:
+            return None
+        if not any(x.get("url") for x in layers):
             return None
         plain = len(layers) == 1 and not any(layers[0].get(k) for k in ("rotation", "xoffset", "yoffset", "xmirror", "ymirror", "invert"))
         return unquote(layers[0]["url"]) if plain else ref
@@ -131,12 +133,19 @@ class Pictures:
     def _layers(self, im) -> Image.Image | None:
         out, size = None, None
         for x in im["map"]:
-            if not x.get("url") or x.get("active", True) is False:
+            if x.get("active", True) is False:
                 continue
-            try:
-                a = self.open(unquote(x["url"]))
-            except (OSError, ValueError):
-                a = None
+            c, a = x.get("color"), None
+            if x.get("url"):
+                try:
+                    a = self.open(unquote(x["url"]))
+                except (OSError, ValueError):
+                    pass
+                if c and not any(c[:3]):        # black is what DAZ Studio writes for "no tint"
+                    c = None
+            elif isinstance(c, list) and len(c) > 2 and im.get("map_size"):     # a layer of one color, often the lowest one
+                a = Image.new("RGB", tuple(min(int(v), LARGEST) for v in im["map_size"]), tuple(int(v * 255 + .5) for v in c[:3]))
+                c = None
             if a is None:
                 continue
             a = a.convert("RGBA")
@@ -157,7 +166,6 @@ class Pictures:
                     (max(1, round(a.width * float(x.get("xscale", 1)) * sx)), max(1, round(a.height * float(x.get("yscale", 1)) * sy))))
             if a.size != (w, h):
                 a = a.resize((w, h), Image.Resampling.LANCZOS)
-            c = x.get("color")
             t = float(x.get("transparency", 1) if x.get("transparency") is not None else 1)
             r = np.asarray(a).astype(np.float32) / 255
             if isinstance(c, list) and len(c) > 2 and tuple(c[:3]) != (1, 1, 1):

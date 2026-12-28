@@ -382,13 +382,13 @@ def _character(p, doc, go, w, root, name, progress):
     dials, node = upgrade_shape.scene_dials(doc), next(n for n in sc["nodes"] if str(n["id"]) == fig)
     progress("Following the dials of the character")
     lk = upgrade_shape.Look(go.a, dials, go.a.roots)
-    shape = False
+    shape = None
     if np.linalg.norm(lk.moves, axis=1).max() > 1e-3 or lk.bones:
         progress("Bringing the shape over")
-        i, url, _s = _new_dial(go, w, lk, "character", root, name, label)
+        i, url, sh = _new_dial(go, w, lk, "character", root, name, label)
         sc.setdefault("modifiers", []).append({"id": i, "url": "%s#%s" % (url, quote(i)), "parent": "#" + quote(fig), "channel": {
             "id": "value", "type": "float", "name": "Value", "label": label, "value": 0, "current_value": 1, "min": 0, "max": 1, "clamped": True}})
-        shape = True
+        shape = i, label, sh.moves
     notes += _about(lk, go.a)
     geo = "#" + quote(str(node["geometries"][0]["id"]))
     try:
@@ -444,7 +444,7 @@ def _character(p, doc, go, w, root, name, progress):
         elif said not in notes:
             notes.append(said)
     progress("Bringing the eyebrows over")
-    t = upgrade_eyes.brows(doc, new, go.a.name, go.b.name, go.a.roots, make)
+    t = upgrade_eyes.brows(doc, new, go, make, w, shape)
     if t:
         notes.append(t)
     node["label"] = label
