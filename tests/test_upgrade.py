@@ -145,6 +145,46 @@ def test_a_ball_is_found_from_its_points():
     assert np.allclose(m, [3, 168, 6], atol=.05) and abs(r - 1.8) < .05
 
 
+def test_the_ball_goes_behind_the_lids():
+    from assetloom import upgrade_shape as S
+    a = np.linspace(0, 2 * np.pi, 26, endpoint=False)
+    lids = np.c_[1.5 * np.cos(a), np.sin(a), np.zeros(26)]
+    lids[:, 2] = np.sqrt(1.8 ** 2 - (lids ** 2).sum(1))
+    m, r = S._behind(lids * .95 + [3, 160, 5], lids, np.zeros(3), 1.75, np.array([3.05, 160, 5.6]), 1.25)
+    gap = np.linalg.norm(lids * .95 + [3, 160, 5] - m, axis=1) - r
+    assert abs(r - 1.75 * .95) < .2 and np.abs(gap - .05).max() < .05
+
+
+def test_settings_among_the_animations_count():
+    from assetloom import upgrade_eyes, upgrade_skin
+    key = "Genesis9Eyes#materials/Eye%20Left:?"
+    more = key + "extra/studio_material_channels/channels/Translucency%20Color/image"
+    doc = {"image_library": [{"id": "Eye Color", "map": [{"url": "/a.jpg"}]}], "scene": {
+        "materials": [{"groups": ["Eye Left"], "diffuse": {"channel": {"id": "diffuse", "value": [.7, .7, .7]}}}],
+        "animations": [{"url": key + "diffuse/value", "keys": [[0, [1, 1, 1]]]}, {"url": key + "diffuse/image", "keys": [[0, "#Eye%20Color"]]},
+                       {"url": key + "diffuse/image_file", "keys": [[0, None]]}, {"url": more, "keys": [[0, "#Eye%20Color"]]}]}}
+    got = upgrade_skin.settled(doc)
+    m = got["scene"]["materials"][0]
+    assert m["diffuse"]["channel"] == {"id": "diffuse", "value": [.7, .7, .7], "current_value": [1, 1, 1], "image": "#Eye%20Color"}
+    assert dict(upgrade_skin.channels(m))["Translucency Color"]["image"] == "#Eye%20Color"
+    assert "image" not in doc["scene"]["materials"][0]["diffuse"]["channel"]
+    # the new picture takes the place of the old one in both
+    assert upgrade_eyes._paint(got["scene"], "/new.jpg", [1, .9, .8]) == 2
+    keys = {a["url"][len(key):]: a["keys"][0][1] for a in got["scene"]["animations"]}
+    assert keys == {"diffuse/value": [1, .9, .8], "diffuse/image_file": "/new.jpg", more[len(key):] + "_file": "/new.jpg"}
+
+
+def test_eyebrows_come_along_as_an_item_of_their_own(lib):
+    from assetloom import upgrade_eyes
+    brows = lambda file: {"scene": {"extra": [{"settings": {"PostLoadAddons": {"type": "settings", "value": {
+        "Follower/Attachment/Head/Forehead/Eyebrows": {"type": "settings", "value": {"AssetName": "x", "AssetFile": file}}}}}}]}}
+    doc, new = brows(G9_SHIRT.replace(os.sep, "/")), brows("/other.duf")
+    assert upgrade_eyes.brows(doc, new, G9, G8, [lib], upgrade_item.make) == ""
+    s, _m = upgrade_eyes.addon(new, "eyebrows")
+    assert s["AssetFile"].endswith("for Genesis 8 Female.duf") and os.path.isfile(lib + s["AssetFile"])
+    assert "not found" in upgrade_eyes.brows(brows("/gone.duf"), new, G9, G8, [lib], upgrade_item.make)
+
+
 def test_things_that_need_no_upgrade_say_why(lib):
     p = upgrade_item.look(os.path.join(lib, "People", "nothing.duf"), [lib])
     assert not p.kind and p.text
