@@ -109,6 +109,21 @@ def test_what_is_pressed_goes_to_brave(receiver, monkeypatch):
     assert asset["id"] == "b" and asset["sourceUrl"] == "https://files.example/castle"
 
 
+def test_show_a_card_in_brave(receiver, monkeypatch):
+    port = receiver.port
+    post(port, CARDS)
+    dress = bravecards.find()[0]
+    assert "0.19.24" in bravecards.show(dress)                         # an extension that can't do it would stay silent
+    monkeypatch.setattr(bravecards, "WAIT", 0)
+    assert post(port, {"version": "0.19.24"}, path="/brave-wait")[1]["todo"] == []
+    monkeypatch.setattr(bravecards, "WAIT", 20)
+    assert bravecards.show(dress) == ""
+    assert [(r["do"], r["id"]) for r in post(port, {"version": "0.19.24"}, path="/brave-wait")[1]["todo"]] == [("show", "a")]
+    assert bravecards._take_show() == [] and bravecards.todo.all() == []        # once, and nothing is kept for later
+    receiver.server.seen = 0
+    assert "not connected" in bravecards.show(dress) and bravecards._take_show() == []
+
+
 def test_pictures_come_through_brave(receiver, monkeypatch):
     from PIL import Image
     port, came = receiver.port, []
