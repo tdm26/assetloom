@@ -6,6 +6,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.12.27
 
+- **Your saved cards from Brave are in the Online tab.** Choose "My saved cards (Brave)" to see everything you saved with Cross Reference Finder, search it, open its page, or find it in your library. It needs version 0.19.22 of the extension. New cards then come in by themselves while AssetLoom runs.
 - **Characters that are only a shape also come complete when you drag them.** Drag one like Ivie into Blender or onto DAZ Studio, and its head and skin come along with its Genesis figure, as they do with the send buttons. For DAZ Studio the AssetLoom Listener has to run, because DAZ Studio itself would take only the shape. To drag the shape alone, use the page of the character, or hold Shift.
 
 ## New in 0.12.26
@@ -1550,6 +1551,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.27: **Your saved cards from Brave.** In the *Online* tab, choose "My saved cards (Brave)".
 - 0.12.26: **Try colors on your outfit.** In the outfit bar, right-click a piece and choose "Try another color", or double-click it to see them all.
 - 0.12.23: **Get outfit ideas from your own library.** "Surprise me" in the outfit bar.
 - 0.12.19: **Find what fits the person in your outfit.** "Find more" in the outfit bar.
