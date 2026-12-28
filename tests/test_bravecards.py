@@ -127,6 +127,11 @@ def test_show_a_card_in_brave(receiver, monkeypatch):
     assert bravecards.show(dress) == ""
     assert [(r["do"], r["id"]) for r in post(port, {"version": "0.19.24"}, path="/brave-wait")[1]["todo"]] == [("show", "a")]
     assert bravecards._take_show() == [] and bravecards.todo.all() == []        # once, and nothing is kept for later
+    page = "https://files.example/dress"
+    assert "0.19.25" in bravecards.open_url(page) and "valid" in bravecards.open_url("javascript:alert(1)")
+    bravecards._running[-1].server.version = (0, 19, 25)
+    assert bravecards.open_url(page) == "" and [(r["do"], r["url"]) for r in bravecards._take_show()] == [("open-url", page)]
+    assert bravecards.todo.all() == [] and bravecards.cards()
     receiver.server.seen = 0
     assert "not connected" in bravecards.show(dress) and bravecards._take_show() == []
 

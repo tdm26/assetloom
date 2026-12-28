@@ -61,8 +61,9 @@
     else if (row.do === "clear") await setStatus(id, null);
     else if (row.do === "remove") await removeFavoriteAsset({ id });
     else if (row.do === "restore" && row.asset) await saveFavoriteAsset(row.asset);
-    else if (row.do === "open-url" && /^https?:\\/\\//i.test(String(row.url || ""))) {
-      await chrome.tabs.create({ url: row.url, active: true });
+    else if (row.do === "open-url" && /^https?:\/\//i.test(String(row.url || ""))) {
+      const tab = await chrome.tabs.create({ url: row.url, active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
     }
   }
 

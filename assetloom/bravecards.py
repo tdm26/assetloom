@@ -12,8 +12,7 @@ http://127.0.0.1:47613, always asked for by the extension:
 A backup file made with the extension's "Backup Favorites" holds the same list and can be loaded by hand. The
 last list is kept in ``~/.assetloom/brave-cards.json``, so the cards are there when Brave is closed.
 
-Of the pages that scans of the extension found, only those at a shop (SHOPS) are kept; of the others only how
-many there are. A page is only opened when it belongs to a shop; else the shops are searched by name.
+A card also has the pages that scans of the extension found. They are opened by the extension, in Brave.
 """
 from __future__ import annotations
 
@@ -253,33 +252,30 @@ def press(do: str, card: dict):
 
 
 def open_url(url: str) -> str:
-    """Ask the connected Brave extension to open a discovered result in a new tab."""
-    from urllib.parse import urlsplit
-    value = _text(url, 4096)
-    try:
-        parsed = urlsplit(value)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return "This result does not have a valid web address."
-    except ValueError:
+    """Ask the connected Brave extension to open a discovered result in a new tab. "" when it is on its way."""
+    value = _web(url)
+    if not value:
         return "This result does not have a valid web address."
     if not connected():
         return ("Brave is not connected. Open Brave, or reload Cross Reference Finder at "
                 "brave://extensions, then try again.")
-    todo.add({"do": "open-url", "url": value})
+    if not _can(CAN_OPEN):
+        return "Cross Reference Finder needs version 0.19.25 for this. Reload it at brave://extensions."
+    _now({"do": "open-url", "id": "", "url": value})
     return ""
 
 
 CAN_SHOW = (0, 19, 24)           # the first version of the extension that can jump to a card
-_show: list[dict] = []           # at most one, and only for a moment: Brave must not jump there an hour later
+CAN_OPEN = (0, 19, 25)           # and the first that opens a web page for AssetLoom
+_show: list[dict] = []           # only for a moment: Brave must not jump there an hour later
 
 
-def show(card: dict) -> str:
-    """Opens the card in Saved Assets in Brave. "" when it is on its way, else why it can't be done."""
-    if not connected():
-        return ("Brave is not connected. Open Brave, or reload Cross Reference Finder at brave://extensions. "
-                "It connects within a minute.")
-    if not any(r.server.version >= CAN_SHOW for r in _running):
-        return "Cross Reference Finder needs version 0.19.24 for this. Reload it at brave://extensions."
+def _can(version: tuple) -> bool:
+    return any(r.server.version >= version for r in _running)
+
+
+def _now(row: dict):
+    """For Brave to do at once, or not at all."""
     if os.name == "nt":              # else Windows only lets the Brave button in the taskbar blink
         try:
             import ctypes
@@ -287,15 +283,26 @@ def show(card: dict) -> str:
         except (OSError, AttributeError):
             pass
     with todo.lock:
-        _show[:] = [{"n": uuid.uuid4().hex, "do": "show", "id": card["id"], "until": time.time() + 15}]
+        _show[:] = [r for r in _show if r["do"] != "show" or row["do"] != "show"]        # one card at a time
+        _show.append(dict(row, n=uuid.uuid4().hex, until=time.time() + 15))
         todo.lock.notify_all()
+
+
+def show(card: dict) -> str:
+    """Opens the card in Saved Assets in Brave. "" when it is on its way, else why it can't be done."""
+    if not connected():
+        return ("Brave is not connected. Open Brave, or reload Cross Reference Finder at brave://extensions. "
+                "It connects within a minute.")
+    if not _can(CAN_SHOW):
+        return "Cross Reference Finder needs version 0.19.24 for this. Reload it at brave://extensions."
+    _now({"do": "show", "id": card["id"]})
     return ""
 
 
 def _take_show() -> list[dict]:
     with todo.lock:
         got, _show[:] = [r for r in _show if r["until"] > time.time()], []
-    return [{k: r[k] for k in ("n", "do", "id")} for r in got]
+    return [{k: v for k, v in r.items() if k != "until"} for r in got]
 
 
 def _version(v) -> tuple:
@@ -323,8 +330,6 @@ def _to_send(r: dict) -> dict:
         out["asset"] = {"id": c["id"], "name": c["name"], "artist": c["artist"], "sku": c["sku"],
                         "compatible": c["compatible"], "brand": c.get("brand", ""), "imageUrl": c["image"],
                         "sourceUrl": c["page"], "savedAt": c["saved"]}
-    elif r["do"] == "open-url":
-        out["url"] = r["url"]
     return out
 
 
