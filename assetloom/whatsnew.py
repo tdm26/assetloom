@@ -44,6 +44,9 @@ def highlights(readme: str) -> list[tuple[str, str]]:
     return re.findall(r"^- (\d+(?:\.\d+)+): (.+)$", m.group(1), re.M) if m else []
 
 
+SMALL = 40              # so many of the small changes are listed, the newest
+
+
 def in_short(readme: str, news: list[tuple[str, str]]) -> str:
     """After many updates at once nobody reads every word: what you can do now, then one line for each other change.
     "" when there are only a few versions."""
@@ -55,7 +58,11 @@ def in_short(readme: str, news: list[tuple[str, str]]) -> str:
     out = ["### %d updates since you last looked" % len(news)]
     if best:
         out += ["**New things you can do**", "\n".join("- " + t for _v, t in best), "**Better or fixed**"]
-    return "\n\n".join(out + ["\n".join("- %s" % t for _v, t in rest if t)])
+    rest = [t for _v, t in rest if t]
+    out.append("\n".join("- %s" % t for t in rest[:SMALL]))
+    if len(rest) > SMALL:
+        out.append("And %d older small changes." % (len(rest) - SMALL))
+    return "\n\n".join(out)
 
 
 def as_markdown(news: list[tuple[str, str]]) -> str:

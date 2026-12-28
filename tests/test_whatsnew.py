@@ -33,7 +33,9 @@ def test_many_updates_at_once_come_in_short():
     news = whatsnew.since(path, "0.11.6")
     text = whatsnew.in_short(path, news)
     assert text.startswith("### %d updates" % len(news)) and "*Tailor* tab" in text and len(text.split()) < 1500
-    assert text.count("\n- ") == len(news) and whatsnew.in_short(path, news[:3]) == ""
+    listed = text.count("\n- ")                 # all that is new to use, and the newest of the small changes
+    assert listed == len([v for v, _t in best if v in dict(news)]) + whatsnew.SMALL
+    assert "And %d older small changes." % (len(news) - listed) in text and whatsnew.in_short(path, news[:3]) == ""
 
 
 CODE = r'''
