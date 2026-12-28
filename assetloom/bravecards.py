@@ -5,7 +5,7 @@ http://127.0.0.1:47613, always asked for by the extension:
 
 * /brave-cards: the whole list, when they connect and after every change.
 * /brave-wait: answered at once when AssetLoom has something to do for the extension, else after WAIT seconds.
-  That is what was pressed on a card here (kept in ``brave-todo.json`` until the extension did it, so nothing
+  That is a card to show in Saved Assets, what was pressed on a card here (kept in ``brave-todo.json`` until the extension did it, so nothing
   is lost while Brave is closed), and pictures a shop gives to a browser but not to AssetLoom.
 * /brave-picture: such a picture.
 
@@ -218,6 +218,39 @@ def press(do: str, card: dict):
     todo.add({"do": do, "id": card["id"], "card": card})
 
 
+CAN_SHOW = (0, 19, 24)           # the first version of the extension that can jump to a card
+_show: list[dict] = []           # at most one, and only for a moment: Brave must not jump there an hour later
+
+
+def show(card: dict) -> str:
+    """Opens the card in Saved Assets in Brave. "" when it is on its way, else why it can't be done."""
+    if not connected():
+        return ("Brave is not connected. Open Brave, or reload Cross Reference Finder at brave://extensions. "
+                "It connects within a minute.")
+    if not any(r.server.version >= CAN_SHOW for r in _running):
+        return "Cross Reference Finder needs version 0.19.24 for this. Reload it at brave://extensions."
+    if os.name == "nt":              # else Windows only lets the Brave button in the taskbar blink
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except (OSError, AttributeError):
+            pass
+    with todo.lock:
+        _show[:] = [{"n": uuid.uuid4().hex, "do": "show", "id": card["id"], "until": time.time() + 15}]
+        todo.lock.notify_all()
+    return ""
+
+
+def _take_show() -> list[dict]:
+    with todo.lock:
+        got, _show[:] = [r for r in _show if r["until"] > time.time()], []
+    return [{k: r[k] for k in ("n", "do", "id")} for r in got]
+
+
+def _version(v) -> tuple:
+    return tuple(int(n) for n in re.findall(r"\d{1,6}", _text(v, 40))[:4])
+
+
 def cards() -> list[dict]:
     """The saved cards, with what was pressed here and is not done in Brave yet."""
     out = load()
@@ -415,10 +448,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _wait(self, body, _uid):
         data = _dict(json.loads(body or b"{}"))
         free = data.get("pictures") if isinstance(data.get("pictures"), int) else 0
+        self.server.version = _version(data.get("version"))
         end = time.time() + WAIT
         while True:
             self.server.seen = time.time()
-            rows, pictures = [_to_send(r) for r in todo.all()], wanted.next(min(free, 8))
+            rows, pictures = [_to_send(r) for r in todo.all()] + _take_show(), wanted.next(min(free, 8))
             left = end - time.time()
             if rows or pictures or left <= 0 or self.server.stopping:
                 return self._answer(200, ok=True, todo=rows, pictures=pictures)
@@ -468,7 +502,7 @@ class Receiver:
     def __init__(self, changed, port: int = PORT):
         self.server = _Server(("127.0.0.1", port), _Handler)       # OSError when the port is taken
         self.server.changed, self.server.picture = changed, _picture_came
-        self.server.seen, self.server.stopping = 0.0, False
+        self.server.seen, self.server.stopping, self.server.version = 0.0, False, ()
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.2,), daemon=True)
         self.thread.start()

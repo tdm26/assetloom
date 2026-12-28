@@ -70,6 +70,9 @@ class Card(QFrame):
         dates.addWidget(self.badge)
         self.open = QPushButton("Open Asset")
         self.open.clicked.connect(lambda: page.open(self.card["page"]))
+        self.show_there = QPushButton("Show in Brave")
+        self.show_there.setToolTip("Open Saved Assets in Brave at this card")
+        self.show_there.clicked.connect(lambda: page.show_in_brave(self.card))
         self.mark = QPushButton()
         self.mark.clicked.connect(lambda: page.mark(self.card))
         self.look = QPushButton("Look in shops")
@@ -78,8 +81,9 @@ class Card(QFrame):
         self.mine = QPushButton("Find in my library")
         self.mine.clicked.connect(lambda: page.find.emit(bravecards.library_words(self.card["name"])))
         buttons = QGridLayout()
-        for i, b in enumerate((self.open, self.mark, self.look, self.mine)):
+        for i, b in enumerate((self.open, self.show_there, self.look, self.mine)):
             buttons.addWidget(b, i // 2, i % 2)
+        buttons.addWidget(self.mark, 2, 0, 1, 2)
         lay = QVBoxLayout(self)
         lay.addWidget(self.picture)
         lay.addLayout(top)
@@ -105,8 +109,8 @@ class Card(QFrame):
         self.badge.setText(bravecards.STATUS.get(c["status"], ""))
         self.mark.setText("Clear download status" if c["status"] else "Mark downloaded")
         self.open.setEnabled(shop)
-        self.open.setToolTip("" if shop else "This page is not at a shop AssetLoom knows. Use Look in shops, or open "
-                                             "the card in Brave.")
+        self.open.setToolTip("" if shop else "This page is not at a shop AssetLoom knows. Use Look in shops, or "
+                                             "Show in Brave.")
         while self.shop_row.count():
             self.shop_row.takeAt(0).widget().deleteLater()
         for i, s in enumerate(c["shops"][:6]):
@@ -116,7 +120,7 @@ class Card(QFrame):
             self.shop_row.addWidget(b, i // 2, i % 2)
         self.shops.setVisible(bool(c["shops"]))
         n = c["others"]
-        self.others.setText("%d other website%s found, see the card in Brave" % (n, "" if n == 1 else "s"))
+        self.others.setText("%d other website%s found, press Show in Brave to see" % (n, "" if n == 1 else "s"))
         self.others.setVisible(n > 0)
         if old is None or bravecards.picture_id(old) != bravecards.picture_id(c):
             self.picture.setPixmap(QPixmap())
@@ -222,7 +226,7 @@ class SavedCards(QWidget):
         self.note.setText("" if n else
                           "Nothing found. Try a shorter word, or another filter." if bravecards.cards() else
                           "You have no saved cards in Brave." if bravecards.known() else
-                          "No cards have arrived from Brave yet.\n\nUpdate Cross Reference Finder to 0.19.23 or newer "
+                          "No cards have arrived from Brave yet.\n\nUpdate Cross Reference Finder to 0.19.24 or newer "
                           "and reload it at brave://extensions. Your cards then come here by themselves.")
         self.note.setVisible(not n)
         self.area.setVisible(bool(n))
@@ -274,6 +278,11 @@ class SavedCards(QWidget):
     def open(self, url: str):
         if bravecards.is_shop(url):
             QDesktopServices.openUrl(QUrl(url))
+
+    def show_in_brave(self, c: dict):
+        why = bravecards.show(c)
+        if why:
+            QMessageBox.information(self, "Saved cards", why)
 
     def look(self, c: dict):
         QDesktopServices.openUrl(QUrl(missing.search_all_url(missing.stores(self.settings), c["name"], c["artist"])))

@@ -1,7 +1,7 @@
 // Connects the saved cards (Favorites) with the Online tab of AssetLoom on this computer.
 //
 // The cards go to AssetLoom when it starts and after every change. What is pressed on a card there
-// (Mark downloaded, Remove, Undo) is done here, and pictures that a shop only gives to a browser are
+// (Show in Brave, Mark downloaded, Remove, Undo) is done here, and pictures that a shop only gives to a browser are
 // fetched here. Nothing leaves this computer: the address is 127.0.0.1. When AssetLoom isn't running
 // the attempt is dropped and made again a minute later.
 // The other half is assetloom/bravecards.py in AssetLoom.
@@ -44,9 +44,20 @@
       });
     }
   }
+  async function show(id) {
+    await chrome.storage.session.set({ crfShowFavoriteV1: { id, at: Date.now() } });      // favorites.js goes there
+    let tab;
+    try { tab = await openFavoritesTab(); }
+    catch (_) { await chrome.windows.create({ url: chrome.runtime.getURL("favorites.html"), focused: true }); return; }
+    if (Number.isInteger(tab?.windowId)) {
+      const { state } = await chrome.windows.get(tab.windowId);
+      await chrome.windows.update(tab.windowId, state === "minimized" ? { state: "normal", focused: true } : { focused: true });
+    }
+  }
   async function perform(row) {
     const id = String(row.id || "");
-    if (row.do === "mark") await setStatus(id, { status: "manual", sourceHost: "", updatedAt: Date.now() });
+    if (row.do === "show") await show(id);
+    else if (row.do === "mark") await setStatus(id, { status: "manual", sourceHost: "", updatedAt: Date.now() });
     else if (row.do === "clear") await setStatus(id, null);
     else if (row.do === "remove") await removeFavoriteAsset({ id });
     else if (row.do === "restore" && row.asset) await saveFavoriteAsset(row.asset);
@@ -86,7 +97,9 @@
     try {
       if (!(await send())) return;
       while (true) {
-        const answer = await post("/brave-wait", JSON.stringify({ pictures: PICTURES_AT_ONCE - loading }), 30000);
+        const answer = await post("/brave-wait", JSON.stringify({
+          pictures: PICTURES_AT_ONCE - loading, version: chrome.runtime.getManifest().version
+        }), 30000);
         if (!answer.ok) return;
         const work = await answer.json();
         await chrome.storage.session.get(PENDING);      // using the browser's own functions counts as being awake
