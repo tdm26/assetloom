@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import tailor_fixture as fx
-from assetloom import config, dazfile, design, meshview, tailor, tailor_fix, tailor_save, upgrade, wearer
+from assetloom import config, dazfile, design, meshview, stance, tailor, tailor_fix, tailor_save, upgrade, wearer
 from assetloom.tailor import Shape
 
 
@@ -169,3 +169,89 @@ def test_who_is_chosen(tmp_path):
     (usual / "Genesis 9.duf").write_text("{}")
     assert model.chosen({}, "Genesis 9", [str(tmp_path)]).endswith("Genesis 9.duf")
     assert model.chosen({"models": {"Genesis 9": model.PLAIN}}, "Genesis 9", [str(tmp_path)]) == ""
+
+
+def _pose(root, name, keys):
+    url = "/People/Genesis 9/Poses/%s.duf" % name
+    fx._write(root, url, {"asset_info": {"type": "preset_pose"}, "scene": {"animations": [
+        {"url": "name://@selection/%s:?%s/value" % k, "keys": [[0, v]]} for k, v in keys.items()]}})
+    return root + url
+
+
+def test_a_pose_of_the_library(made, shirt):
+    root, _items, _c = made
+    p = _pose(root, "Arm high", {("l_upperarm", "rotation/z"): 80, ("hip", "translation/y"): 50})
+    s = stance.read(p, "Genesis 9", [root])
+    assert s.name == "Arm high" and set(s.local) == {"l_upperarm"}
+    fig = shirt.figure
+    now = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, None, s)
+    hand = np.argmax(fig.pos[:, 0])
+    assert now.body[hand, 1] > fig.pos[hand, 1] + 40
+    low = fig.pos[:, 1] < 60
+    assert np.allclose(now.body[low], fig.pos[low], atol=.01)   # it stays in its place
+    with pytest.raises(design.CantDo):
+        stance.read(_pose(root, "Other figure", {("lShldrBend", "rotation/z"): 80}), "Genesis 9", [root])
+
+
+def test_a_fold_of_the_body_is_not_poked_through(shirt):
+    fig = shirt.figure
+    m = tailor.turns(fig.bones, "Sitting")
+    body = upgrade.move(fig.pos, upgrade.blend(m, fig.joints, fig.skin))
+    s = tailor_fix.Skin(body, fig.tri, fig.pos)
+    fold = s.folded(np.arange(len(body)))
+    assert 0 < fold.sum() < .2 * len(body)
+    assert not fold[(fig.pos[:, 1] < 30) | (fig.pos[:, 1] > 155)].any()
+    assert not tailor_fix.Skin(body, fig.tri).folded(np.arange(len(body))).any()
+
+
+def test_the_design_tab_shows_clothes_on_the_models_own_body(made, monkeypatch):
+    """The item is shown as the model wears it, a design keeps its place on the item as it was made, and the underwear can go."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom.ui import designer, stage
+    root, items, _c = made
+    w, g = design.Work(items["shirt"], [root]), tailor.Garment(items["shirt"], [root])
+    fig = g.figure
+    big = fig.pos * [1.15, 1.0, 1.15]
+    who = wearer.Wearer("Big", fig.name, big, {}, wearer.plain(fig).things)
+    pos = tailor_fix.Worn(g, g.cloth, g.joints, who).pos
+    v = designer.ItemView()
+    v.resize(400, 500)
+    v.show_mesh(w.mesh, [w.triangles(s) for s in w.sheets])
+    v.put_on(pos)
+    assert np.ptp(v.parts[0].pos[:, 0]) > np.ptp(w.mesh.pos[:, 0]) * 1.03
+    at = w.mesh.pos[int(np.argmax(w.mesh.pos[:, 2]))]
+    from PIL import Image
+    la = design.Layer(Image.new("RGBA", (40, 40), (200, 0, 0, 255)), tuple(at), (0.0, 0.0, 1.0), 8.0)
+    there = v._there(la)
+    assert there.at[2] > la.at[2] + .5 and tuple(la.at) == tuple(at)
+    got = v.under(QPointF(*v.on_screen([there.at])[0]))
+    assert got is not None and np.linalg.norm(got[0] - at) < .6
+    v.put_on(None)
+    assert v._there(la) is la and np.allclose(v.parts[0].pos[:, 2].max(), w.mesh.pos[:, 2].max())
+    settings = {}
+    monkeypatch.setattr(config, "save", lambda s: None)
+    box = stage.underwear_box(settings, v)
+    assert v.underwear
+    box.setChecked(False)
+    assert not v.underwear and settings == {"model_underwear": False}
+    other = designer.ItemView()
+    stage.underwear_box(settings, other)
+    assert not other.underwear
+
+
+def test_the_underwear_ends_where_the_legs_begin():
+    """The inside of the thighs can be as close to the middle as the body itself."""
+    y = np.linspace(0, 170, 341)
+    body = np.stack([np.zeros(341), y, np.full(341, 8.0)], 1)[(y >= 80)]
+    thigh = np.stack([np.full(341, .5), y, np.full(341, 5.0)], 1)[(y >= 60) & (y < 80)]
+
+    class Fig:
+        name, joints, bones = "Genesis 9", [], {}
+        pos = np.concatenate([body, thigh, [[3, 0, 0], [3, 170, 0]]])
+        skin = np.zeros((len(pos), 0))
+    d = wearer.dress_line(Fig)
+    n = len(body)
+    assert (d[n:n + len(thigh)][thigh[:, 1] < 78] < 0).all() and d[5] > 0

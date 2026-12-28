@@ -380,6 +380,16 @@ def test_the_window(lib, monkeypatch):
     d.undo()
     assert not d.shape.pulls
     d.poses.setCurrentText("Sitting")
+    f = os.path.join(root, "People", "Genesis 9", "Poses", "High.duf")
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    json.dump({"scene": {"animations": [{"url": "name://@selection/l_upperarm:?rotation/z/value", "keys": [[0, 70]]}]}}, open(f, "w"))
+    d.poses.take(f)                                             # any pose of the library, and it is in the list from then on
+    _until(app, lambda: d.poses.currentText() == "High" and idle())
+    assert d.poses.pose.path == f and d.settings["tailor_poses"]["Genesis 9"] == [f] and not d.view.rings
+    n = d.poses.findText("Another pose from my library")
+    d.poses.setCurrentIndex(n)                                  # there is none to stand in: said, and the pose stays
+    _until(app, lambda: d.poses._task is None)
+    assert d.poses.currentText() == "High" and "No pose" in d.status.text()
     d.poses.setCurrentText("As it is")
     d.name.setText("Zip Tee")
     sent = []
