@@ -1,8 +1,12 @@
-# AssetLoom 0.12.32
+# AssetLoom 0.12.33
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.33
+
+- **Go from a saved card to the same card in Brave.** "Show in Brave" on a card in the Online tab opens Saved Assets in Brave, scrolls to that card and marks it. It needs version 0.19.24 of the extension.
 
 ## New in 0.12.32
 
