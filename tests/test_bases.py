@@ -579,3 +579,11 @@ def test_a_character_that_is_only_a_shape_brings_the_figure(tmp_path):
     assert bases.plan(ix, [rows["Ivie Full Remove"]])[0] == [] == bases.plan(ix, [rows["Longer Neck"]])[0]
     opts = bases.for_blender(ix, [rows["Ivie Full Apply"]])[rows["Ivie Full Apply"].id]
     assert opts["base_person"] and [os.path.basename(b) for b in opts["bases"]] == ["Genesis 9.duf"]
+    # a skin sent along is for the same person, whatever other figure names more of its files
+    skin = _mat("Face", FULL, "/data/Daz%203D/Genesis%209/Base/UV%20Sets/x.dsf#x")
+    put("People/Genesis 9/Characters/W/Ivie/Ivie Skin.duf", skin)
+    ix.replace_library_assets(1, scan_root(str(root)))
+    bases.store_loads(ix, [(i, bases.read_loader(p), os.path.getmtime(p)) for i, p in bases.unread(ix)])
+    rows = {r.name: r for r in ix.search()}
+    (g,), plain = bases.plan(ix, [rows["Ivie Full Apply"], rows["Ivie Skin"]])
+    assert [b.name for b in g.bases] == ["Genesis 9"] and len(g.variations) == 2 and not plain
