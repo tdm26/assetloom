@@ -180,3 +180,4 @@ def test_a_genesis_8_1_model_wears_genesis_8_clothes(win, lib):
     b._load(os.path.normpath(eve), True)
     _until(app, lambda: b._task is None)
     assert other == [(os.path.normpath(eve), "Genesis 8.1 Female")]
+    os.remove(lib + f81)                                        # the list of later tests still has this library
