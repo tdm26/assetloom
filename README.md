@@ -1,8 +1,12 @@
-# AssetLoom 0.12.34
+# AssetLoom 0.12.35
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.35
+
+- **Links on your saved Brave cards open in Brave.** Every website a scan found opens in a new tab in Brave, not only the shops AssetLoom knows. It needs version 0.19.25 of Cross Reference Finder; with an older one, or while Brave is closed, only shop pages open.
 
 ## New in 0.12.34
 
@@ -1673,7 +1677,7 @@ What's new shows these first after many updates at once. One line for each: the 
 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
-- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.24 or newer), each in full: picture, artist, SKU, figure, website, date and download status. "Mark downloaded", "Remove" and "Undo remove" change the card in Brave too, and every change in Brave shows here while both run. "Show in Brave" opens Saved Assets in Brave at that card. What else you press while Brave is closed is done there later. "Load from a file..." takes the file of "Backup Favorites" instead. Of the websites a scan found, only shops get a button; the others are counted.
+- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.24 or newer), each in full: picture, artist, SKU, figure, website, date and download status. "Mark downloaded", "Remove" and "Undo remove" change the card in Brave too, and every change in Brave shows here while both run. "Show in Brave" opens Saved Assets in Brave at that card. What else you press while Brave is closed is done there later. "Load from a file..." takes the file of "Backup Favorites" instead. Every website a scan found has a button that opens it in Brave (extension 0.19.25).
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
 
 ### Share

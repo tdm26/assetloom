@@ -131,7 +131,7 @@ class Card(QFrame):
                 title = result.get("title") or site
                 confidence = result.get("confidence", 0)
                 b = QPushButton("%s · %s%%" % (site, confidence) if confidence else site)
-                b.setToolTip((title + "\\n" if title != site else "") + result.get("url", ""))
+                b.setToolTip((title + "\n" if title != site else "") + result.get("url", ""))
                 b.clicked.connect(lambda _=False, url=result["url"]: self.page.open(url))
                 grid.addWidget(b, i // 2, i % 2)
             widget.setVisible(bool(rows))
@@ -316,8 +316,11 @@ class SavedCards(QWidget):
 
     # ---------------------------------------------------------- the buttons
     def open(self, url: str):
-        if bravecards.is_shop(url):
+        why = bravecards.open_url(url)
+        if why and bravecards.is_shop(url):          # a shop's page opens without the extension too
             QDesktopServices.openUrl(QUrl(url))
+        elif why:
+            QMessageBox.information(self, "Open scan result in Brave", why)
 
     def show_in_brave(self, c: dict):
         why = bravecards.show(c)
