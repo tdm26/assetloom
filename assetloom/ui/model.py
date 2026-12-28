@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QThreadPool, Signal
+from PySide6.QtCore import QObject, QThreadPool, Signal
 from PySide6.QtWidgets import QFileDialog, QMenu, QToolButton
 
-from .. import applog, config, design, meshview, wearer
+from .. import applog, config, design, meshview, refit, wearer
+from ..upgrade_item import _same
 from .tools import _Task
 
 PLAIN = "plain"
@@ -33,8 +34,92 @@ def name_of(path: str) -> str:
     return os.path.splitext(os.path.basename(path))[0]
 
 
+def keep(settings: dict, figure: str, what: str) -> None:
+    """Who wears the clothes for this figure from now on"""
+    settings["models"] = {**(settings.get("models") or {}), figure: what}
+    if what != PLAIN:
+        old = [p for p in settings.get("models_known") or [] if p != what]
+        settings["models_known"] = [what] + old[:7]
+    config.save(settings)
+
+
+class _Another(Exception):
+    """The character is of another figure than the clothes."""
+
+    def __init__(self, figure):
+        super().__init__(figure)
+        self.figure = figure
+
+
+class Fitting(QObject):
+    """Gets clothing for another figure, with the Upgrade tool: the new item, or the one that was made before."""
+    says = Signal(str)
+    done = Signal(object)           # the file, or what went wrong
+
+    def __init__(self, item: str, figure: str, roots, parent=None):
+        super().__init__(parent)
+        self.item, self.figure, self.roots = item, figure, list(roots)
+        self.helper, self._over = None, False
+
+    def start(self) -> None:
+        try:
+            path, ready = refit.start_from(self.item, self.figure)
+        except (design.CantDo, OSError) as e:
+            self._end(e if isinstance(e, design.CantDo) else design.CantDo(str(e)))
+            return
+        if ready:
+            self._end(path)
+            return
+        from .upgrade import _Helper
+        self.helper = _Helper(self)
+        self.helper.said.connect(self._said)
+        self.helper.gone.connect(lambda: self._end(design.CantDo("AssetLoom's helper stopped while it worked on this. Try again.")))
+        if not self.helper.ask(do="make", n=0, item=path, to=self.figure, roots=self.roots):
+            self._end(design.CantDo("AssetLoom's helper could not be started. Try again."))
+
+    def _said(self, d: dict) -> None:
+        if "text" in d:
+            self.says.emit(d["text"])
+        elif d.get("done"):
+            self._end(d["done"])
+        elif "failed" in d or "stopped" in d:
+            self._end(design.CantDo(d.get("failed") or d["stopped"]))
+
+    def _end(self, what) -> None:
+        if not self._over:
+            self._over = True
+            self.close()
+            self.done.emit(what)
+
+    def close(self) -> None:
+        self._over = True
+        if self.helper is not None:
+            self.helper.close()
+
+
+def put_in_list(win, path: str, then=lambda row: None) -> None:
+    """A new item shows up in the library."""
+    from .upgrade import _folders
+    lib = win.index.library_for_path(path)
+
+    def found():
+        r = win.index.conn.execute("SELECT id FROM assets WHERE primary_path = ?", (os.path.normpath(path),)).fetchone()
+        return win.index.get(r[0]) if r else None
+    if lib is None or found() is not None:
+        then(found())
+        return
+
+    def listed():
+        row = found()
+        if row is None:
+            applog.log("the scan did not list %s" % path)
+        then(row)
+    win.rescan(only=lib["id"], then=listed, quick=_folders(lib["path"], os.path.dirname(path)))
+
+
 class ModelButton(QToolButton):
     """Shows who wears the clothes, and lets one choose."""
+    another = Signal(str, str)      # a character of another figure was chosen: its file, its figure
     changed = Signal(object)        # the Wearer, or None for the plain figure
     says = Signal(str)
 
@@ -44,7 +129,8 @@ class ModelButton(QToolButton):
         self.setPopupMode(QToolButton.InstantPopup)
         self.setMenu(QMenu(self))
         self.menu().aboutToShow.connect(self._fill)
-        self.setToolTip("Who wears the clothes. You can take any of your own characters")
+        self.setToolTip("Who wears the clothes. You can take any of your own characters. For one of another Genesis figure the clothes are "
+                        "converted: a new item, the original stays as it is")
         self._name("")
         self._task = None
 
@@ -61,6 +147,7 @@ class ModelButton(QToolButton):
         self._load(chosen(self.settings, figure, roots) if figure else "")
 
     def _load(self, path: str, by_hand=False) -> None:
+        before = self.path, self.w
         self.path = path
         if not path:
             self.w = None
@@ -73,6 +160,11 @@ class ModelButton(QToolButton):
 
         def work(_t):
             w = wearer.load(path, roots)
+            if w.figure != figure and by_hand and not _same(w.figure, figure):
+                raise _Another(w.figure)
+            if w.figure != figure and by_hand:
+                raise design.CantDo("%s is a %s character. These clothes work on it in DAZ Studio as they are, but here they can only be "
+                                    "shown on a %s character." % (name_of(path), w.figure, figure))
             if w.figure != figure:
                 raise design.CantDo("%s is a %s character. These clothes are made for %s." % (name_of(path), w.figure, figure))
             return w
@@ -82,6 +174,17 @@ class ModelButton(QToolButton):
             if t is not self._task:                             # another one was chosen meanwhile
                 return
             self._task = None
+            if isinstance(res, _Another):
+                self.path, self.w = before
+                self._name(name_of(self.path) if self.path else "")
+                self.another.emit(path, res.figure)
+                return
+            if isinstance(res, Exception) and by_hand and before[1] is not None:       # the one before stays
+                applog.log("model %s: %r" % (path, res))
+                self.path, self.w = before
+                self._name(name_of(self.path))
+                self.says.emit(str(res) if isinstance(res, design.CantDo) else "%s can't be shown: %s" % (name_of(path), res))
+                return
             if isinstance(res, Exception):
                 applog.log("model %s: %r" % (path, res))
                 self.path = ""
@@ -99,11 +202,7 @@ class ModelButton(QToolButton):
         QThreadPool.globalInstance().start(t)
 
     def _keep(self, what: str) -> None:
-        self.settings["models"] = {**(self.settings.get("models") or {}), self.figure: what}
-        if what != PLAIN:
-            old = [p for p in self.settings.get("models_known") or [] if p != what]
-            self.settings["models_known"] = [what] + old[:7]
-        config.save(self.settings)
+        keep(self.settings, self.figure, what)
 
     def _fill(self) -> None:
         m = self.menu()
@@ -128,6 +227,6 @@ class ModelButton(QToolButton):
 
     def choose(self) -> None:
         start = os.path.dirname(self.path) if self.path else next((d for r in self.roots if os.path.isdir(d := os.path.join(r, "People"))), "")
-        p, _f = QFileDialog.getOpenFileName(self, "Choose a character for %s" % self.figure, start, "DAZ characters and scenes (*.duf)")
+        p, _f = QFileDialog.getOpenFileName(self, "Choose a character", start, "DAZ characters and scenes (*.duf)")
         if p:
             self._load(os.path.normpath(p), True)

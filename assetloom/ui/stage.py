@@ -317,9 +317,7 @@ class Stage:
                     GL.glBindBuffer(GL.GL_ARRAY_BUFFER, b)
                     GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, a.nbytes, a)
         light = self._shadows(key)
-        dpr = self.devicePixelRatioF()
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
-        GL.glViewport(0, 0, int(self.width() * dpr), int(self.height() * dpr))
+        self.smooth.begin(self)
         GL.glClearColor(.12, .12, .12, 1)
         GL.glDepthMask(True)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
@@ -358,10 +356,7 @@ class Stage:
             for p in lace + hair:
                 self._one(P, p)
             GL.glDisable(GL.GL_SAMPLE_ALPHA_TO_COVERAGE)
-        GL.glColorMask(False, False, False, True)               # else the window shows through the hair
-        GL.glClear(GL.GL_COLOR_BUFFER_BIT)
-        GL.glColorMask(True, True, True, True)
-        GL.glBindVertexArray(0)
+        self.smooth.end(self)
         GL.glActiveTexture(GL.GL_TEXTURE0)
 
     def _one(self, P, p) -> None:
