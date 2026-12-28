@@ -7,6 +7,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 ## New in 0.12.37
 
 - **Clothes are converted by themselves for another Genesis figure.** In the Tailor or Design tab, choose a Genesis 9 character for a Genesis 8 shirt (or the other way around). The Upgrade tool makes a new item that fits, and you go on working on that one. Your changes and designs come along, and the original stays as it is.
+- **Smooth edges in all 3D views.** The outline of the model and the clothes no longer has steps.
 
 ## New in 0.12.36
 

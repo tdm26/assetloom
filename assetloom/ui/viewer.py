@@ -24,6 +24,8 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
                                QWidget)
 
+from .. import applog
+
 try:
     from OpenGL import GL
 except Exception:  # PyOpenGL missing: the panel shows a message instead
@@ -278,6 +280,106 @@ def _image_to_tex(img: Image.Image, srgb_mip=True, hdr=None):
     return tex
 
 
+# ------------------------------------------------------------------ smooth edges
+SMOOTH_VERT = """
+#version 330 core
+layout(location=0) in vec2 aPos; out vec2 vUV;
+void main(){ vUV = aPos*.5 + .5; gl_Position = vec4(aPos, 0, 1); }
+"""
+SMOOTH_FRAG = """
+#version 330 core
+in vec2 vUV; uniform sampler2D tPic; out vec4 frag;
+void main(){ frag = vec4(texture(tPic, vUV).rgb, 1); }
+"""
+MANY_PIXELS = 3_000_000             # a view larger than this is not drawn at twice its size
+
+
+class Smooth:
+    """Draws a view larger and with several samples for each pixel, then takes the mean: edges without steps. The samples that a
+    QOpenGLWidget is asked for are not enough: some graphics drivers leave them out."""
+
+    def __init__(self):
+        self.size, self.bad, self.told, self.prog = None, False, False, None
+
+    def _make(self, w, h) -> bool:
+        self.drop()
+        most = int(GL.glGetIntegerv(GL.GL_MAX_SAMPLES))
+        k = 2 if w * h <= MANY_PIXELS else 1
+        for scale, samples in ((k, min(most, 4 if k == 2 else 8)), (1, min(most, 4)), (2, 0)):
+            W, H = w * scale, h * scale
+            self.all, self.pic = GL.glGenFramebuffers(1), GL.glGenFramebuffers(1)
+            self.buffers = [GL.glGenRenderbuffers(1), GL.glGenRenderbuffers(1)]
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.all)
+            for b, kind, at in zip(self.buffers, (GL.GL_RGBA8, GL.GL_DEPTH_COMPONENT24), (GL.GL_COLOR_ATTACHMENT0, GL.GL_DEPTH_ATTACHMENT)):
+                GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, b)
+                GL.glRenderbufferStorageMultisample(GL.GL_RENDERBUFFER, samples, kind, W, H)
+                GL.glFramebufferRenderbuffer(GL.GL_FRAMEBUFFER, at, GL.GL_RENDERBUFFER, b)
+            ok = GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) == GL.GL_FRAMEBUFFER_COMPLETE
+            self.tex = GL.glGenTextures(1)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.tex)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, W, H, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+            for name, v in ((GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR), (GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR),
+                            (GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE), (GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, name, v)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.pic)
+            GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, self.tex, 0)
+            ok = ok and GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) == GL.GL_FRAMEBUFFER_COMPLETE
+            self.size, self.big = (w, h), (W, H)
+            if ok:
+                if self.prog is None:
+                    self.prog = _compile(SMOOTH_VERT, SMOOTH_FRAG)
+                if not self.told:
+                    self.told = True
+                    applog.log("3D view: %d x %d, drawn %d times as large with %d samples" % (w, h, scale, samples))
+                return True
+            self.drop()
+        return False
+
+    def drop(self) -> None:
+        if self.size is not None:
+            GL.glDeleteFramebuffers(2, [self.all, self.pic])
+            GL.glDeleteRenderbuffers(2, self.buffers)
+            GL.glDeleteTextures([self.tex])
+            self.size = None
+
+    def begin(self, view) -> None:
+        """What is drawn from here on goes to the large picture."""
+        r = view.devicePixelRatioF()
+        w, h = max(int(view.width() * r), 1), max(int(view.height() * r), 1)
+        if not self.bad and self.size != (w, h):
+            try:
+                self.bad = not self._make(w, h)
+            except Exception as e:              # an old graphics card: as the window draws it
+                applog.log("3D view: no smooth edges: %s" % e)
+                self.bad, self.size = True, None
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, view.defaultFramebufferObject() if self.bad else self.all)
+        GL.glViewport(0, 0, *((w, h) if self.bad else self.big))
+        GL.glEnable(GL.GL_MULTISAMPLE)
+
+    def end(self, view) -> None:
+        if self.bad:
+            GL.glColorMask(False, False, False, True)           # else the window shows through hair
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+            GL.glColorMask(True, True, True, True)
+            return
+        W, H = self.big
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self.all)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, self.pic)
+        GL.glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, view.defaultFramebufferObject())
+        GL.glViewport(0, 0, *self.size)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glUseProgram(self.prog)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.tex)
+        GL.glUniform1i(GL.glGetUniformLocation(self.prog, "tPic"), 0)
+        GL.glBindVertexArray(view.bg_vao)
+        GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+        GL.glBindVertexArray(0)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+
+
 # ------------------------------------------------------------------ widget
 class GLView(QOpenGLWidget):
     status = Signal(str)
@@ -360,6 +462,7 @@ class GLView(QOpenGLWidget):
         GL.glVertexAttribPointer(0, 2, GL.GL_FLOAT, False, 0, None)
         self.grid_vao, self.grid_count = None, 0
         self.white = _image_to_tex(Image.new("RGB", (2, 2), (255, 255, 255)))
+        self.smooth = Smooth()          # a new window has a new graphics context
         self.ready = True
         self.dirty_upload = True
 
@@ -439,8 +542,7 @@ class GLView(QOpenGLWidget):
             return
         if self.dirty_upload:
             self._upload()
-        dpr = self.devicePixelRatioF()
-        GL.glViewport(0, 0, int(self.width() * dpr), int(self.height() * dpr))
+        self.smooth.begin(self)
         GL.glClearColor(0.12, 0.12, 0.12, 1)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         GL.glEnable(GL.GL_DEPTH_TEST)
@@ -502,6 +604,7 @@ class GLView(QOpenGLWidget):
                 GL.glDrawElements(GL.GL_TRIANGLES, part.count, GL.GL_UNSIGNED_INT, None)
                 GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
                 GL.glDisable(GL.GL_POLYGON_OFFSET_LINE)
+        self.smooth.end(self)
 
     def _bind_env(self, prog, unit):
         GL.glActiveTexture(GL.GL_TEXTURE0 + unit)
