@@ -47,6 +47,8 @@ def dial_files(b: upgrade.Body, roots) -> dict:
                 for n in names:
                     if n.lower().endswith(".dsf"):
                         out.setdefault(n[:-4].lower(), os.path.join(d, n))
+                        if os.path.basename(os.path.dirname(d)) == GROUP:       # the dials made here have a longer name than their file
+                            out.setdefault("%s %s" % (GROUP.lower(), n[:-4].lower()), os.path.join(d, n))
         _LISTS[key] = out
     return _LISTS[key]
 
@@ -198,6 +200,7 @@ class Look:
             m[:3, :3] = rig.local(i, r) * k
             m[:3, 3] = c[i] + t - m[:3, :3] @ c[i]
             out[i] = out[up] @ m
+        self.stands = out                   # {bone: where it takes what hangs on it}
         p = b.pos + self.moves
         if plain:
             return p @ out[""][:3, :3].T + out[""][:3, 3]
@@ -355,6 +358,98 @@ class Carry:
         return out
 
 
+# ------------------------------------------------------------------ eyeballs
+# The eyes of the older figures are half as large again as those of Genesis 9, which are a figure of their own. A face that comes
+# over with its wide eyes must bring them along: with the small ones there are holes in the corners.
+EYES = "/data/DAZ 3D/Genesis 9/Genesis 9 Eyes/Genesis9Eyes.dsf"
+_WHITE = re.compile(r"sclera|^eye (left|right)$", re.I)
+
+
+class Things:
+    """A figure of its own that Genesis 9 wears (its eyes), as far as a dial needs it."""
+
+    def __init__(self, url, roots):
+        self.path = upgrade.meshview.find(url, roots)
+        doc = (dazfile.load_json(self.path) if self.path else None) or {}
+        if not doc.get("geometry_library"):
+            raise CantDo("The eyes of Genesis 9 are not in your library.")
+        self.url, self.geo, self.roots = url, doc["geometry_library"][0], roots
+        self.pos, self.polys = np.array(self.geo["vertices"]["values"], float), self.geo["polylist"]["values"]
+        self.root = next(n for n in doc["node_library"] if n.get("type") == "figure")
+        self.nodes = {str(n["id"]): n for n in doc["node_library"] if n.get("type") == "bone"}
+        self.up = {i: upgrade.design._id(n.get("parent")) for i, n in self.nodes.items()}
+
+
+def _ball(p) -> tuple[np.ndarray, float]:
+    """(middle, radius) of the ball that these points lie on"""
+    keep = np.ones(len(p), bool)
+    for _ in range(3):                      # the cornea and the inside of the eye are not on it
+        a = np.c_[2 * p[keep], np.ones(keep.sum())]
+        x = np.linalg.lstsq(a, (p[keep] ** 2).sum(1), rcond=None)[0]
+        r = float(np.sqrt(max(x[3] + x[:3] @ x[:3], 1e-9)))
+        off = np.abs(np.linalg.norm(p - x[:3], axis=1) - r)
+        keep = off <= max(np.median(off) * 3, .01)
+        if keep.sum() < 12:
+            break
+    # across, the ball is as wide as its points
+    return x[:3], float(max(np.ptp(p[:, 0]), np.ptp(p[:, 1])) / 2)
+
+
+def eyeballs(b, pos=None) -> dict:
+    """{1 (its left) or -1: (middle, radius)} of a figure's eyes"""
+    on, out = surfaces(b, _WHITE), {}
+    p = b.pos if pos is None else pos
+    for s in (1, -1):
+        k = on & (np.sign(b.pos[:, 0]) == s)
+        if k.sum() > 20:
+            out[s] = _ball(p[k])
+    return out
+
+
+def iris(b, pos=None) -> dict:
+    """{1 or -1: (the angle from the middle of the eye to the edge of the iris, how wide the iris is from there)}, the angle to the
+    edge of the pupil third"""
+    p, balls, out = b.pos if pos is None else pos, eyeballs(b, pos), {}
+    hub = isinstance(b, Things)             # one surface; its iris lies in a hollow of the ball that ends at this angle
+    on, hole = (surfaces(b, re.compile(x, re.I)) for x in (("^eye", "^$") if hub else ("iris", "pupil")))
+    for s, (m, _r) in balls.items():
+        def angles(k):
+            q = p[k & (np.sign(b.pos[:, 0]) == s)] - m
+            return np.hypot(q[:, 0], q[:, 1]), np.arctan2(np.hypot(q[:, 0], q[:, 1]), q[:, 2])
+        w, t = angles(on)
+        k = t < np.radians(29.5) if hub else t < 1.2
+        if not k.any():
+            continue
+        h = angles(hole)[1] if hole.any() else np.array([])
+        out[s] = float(t[k].max()), float(w[k].max()), float(np.radians(9)) if hub else float(h.max()) if len(h) else float(t[k].min())
+    return out
+
+
+def _rim(b) -> np.ndarray:
+    """The points where the lids end and the inside of the eye socket begins (not on Genesis 9, Genesis 2 and Genesis)"""
+    names = (b.geo.get("polygon_material_groups") or {}).get("values") or []
+    a, c = set(), set()
+    for p in b.polys:
+        n = names[p[1]]
+        (a if n == "EyeSocket" else c if n in ("Face", "Head") else set()).update(p[2:])
+    return np.array(sorted(a & c), int)
+
+
+def _behind(rim, was, m0, r0, m, r) -> tuple[np.ndarray, float]:
+    """The ball (middle, radius) that lies behind these lids as the figure's own one does behind its lids. ``was``: the lids of
+    the figure itself, ``m0``, ``r0`` its ball; ``m``, ``r``: about where the new one belongs"""
+    gap = (np.linalg.norm(was - m0, axis=1) - r0) / r0
+    x = np.array([*m, r], float)
+    first, hold = x.copy(), np.array([.6, .6, .15, .6])       # the lids tell how deep it lies; the maker's shape the rest
+    for _ in range(12):
+        v = rim - x[:3]
+        n = np.linalg.norm(v, axis=1)
+        e = np.r_[n - x[3] * (1 + gap), hold * (x - first)]
+        j = np.r_[np.c_[-v / n[:, None], -(1 + gap)], np.diag(hold)]
+        x = x - np.linalg.lstsq(j, e, rcond=None)[0]
+    return x[:3], float(np.clip(x[3], .75 * r0, 1.35 * r0))
+
+
 # ------------------------------------------------------------------ a new dial
 def dial(b: upgrade.Body, name: str, label: str, d: np.ndarray, centres: dict, turns: dict, url: str, region: str, group: str) -> dict:
     """The file of a new dial of the figure. ``turns``: {bone: degrees}"""
@@ -413,7 +508,7 @@ class Shaped:
         """``kind``: "shape", "character" (the other figure becomes that person as a whole) or "expression"."""
         self.look, self.go = look, go
         a, b, c = go.a, go.b, carry(go)
-        self.turns = {}
+        self.turns, self.eye_bones, self.eyes = {}, {}, None        # eyes: (the eyes of Genesis 9, the moves of their points)
         if kind == "expression":
             # the jaw and the eyes turn as bones, so that teeth and eyes go with them; the rest are moves of the skin
             face = [i for i in a.nodes if str(a.nodes[i].get("name")) in (*_JAW, "lEye", "rEye", "l_eye", "r_eye")]
@@ -429,11 +524,82 @@ class Shaped:
             d = look.posed() - a.pos
             self.moves = c.moves(d, whole=kind == "character")
             if kind == "character":         # it stands on the floor
-                self.moves[:, 1] -= (b.pos + self.moves)[:, 1].min() - b.pos[:, 1].min()
+                self.floor = b.pos[:, 1].min() - (b.pos + self.moves)[:, 1].min()
+                self.moves[:, 1] += self.floor
+            self._eyes(kind == "character", c.eyes)
             self.centres = c.centres(self.moves)
+            for i, m in self.eye_bones.items():
+                self.centres[i] = m
         if np.linalg.norm(self.moves, axis=1).max() < 1e-3 and not self.turns:
             raise CantDo("This does not change the shape of %s: %s" % (a.name, "its dials were not found in your library (%s)." % ", ".join(
                 os.path.basename(m) for m in look.missing[:3]) if look.missing else "its dials do nothing that shows on the body."))
+
+    def _eyes(self, whole, on) -> None:
+        """The eyeballs get the place and the size they have in the shape."""
+        a, b, look = self.go.a, self.go.b, self.look
+
+        def head(f):
+            return f.turned.get(f.bone("head"), np.eye(4))
+
+        def eye(f, s):
+            return f.bone(("l" if s > 0 else "r") + ("_eye" if f.name == upgrade.HUB else "Eye"))
+
+        def apart(f):
+            try:
+                return Things(EYES, f.roots) if f.name == upgrade.HUB else f
+            except CantDo:
+                return None
+        own, to = apart(a), apart(b)
+        if own is None or to is None:
+            return
+        was = eyeballs(own)
+        if own is a:
+            now = eyeballs(a, look.posed())
+        else:                               # the eyes are apart: their bones tell where they go
+            look.posed()
+            now = {}
+            for s, (m, r) in was.items():
+                e = look.stands[eye(a, s)]
+                now[s] = (e @ [*(m + look.bones.get((eye(a, s), "center_point"), 0)), 1])[:3], r * np.cbrt(np.linalg.det(e[:3, :3]))
+        mine = eyeballs(to)
+        if not all(set(x) == {1, -1} for x in (was, now, mine)):
+            return
+        ta, back = head(a), np.linalg.inv(head(b))
+        floor = getattr(self, "floor", 0.0)
+        d = np.zeros_like(to.pos)
+        side = np.where(to.pos[:, 0] > 0, 1, -1)
+        part = np.ones(len(to.pos), bool) if to is not b else on
+        rim, ring, seen = _rim(b), iris(to), iris(own)
+        for s, (m, r) in mine.items():
+            m1 = (ta @ [*now[s][0], 1])[:3]
+            if whole:
+                m2, r2 = (back @ [*m1, 1])[:3] + [0, floor, 0], now[s][1]
+                k3 = rim[np.sign(b.pos[rim, 0]) == s]
+                if len(k3) > 8:
+                    m2, r2 = _behind(b.pos[k3] + self.moves[k3], b.pos[k3], m, r, m2, r * now[s][1] / was[s][1])
+                else:                       # a little larger, further back: no gap in the corners where the lids differ
+                    m2, r2 = m2 - [0, 0, .04 * r2], 1.04 * r2
+                k = r2 / r
+            else:
+                m2, k = m + back[:3, :3] @ (m1 - (ta @ [*was[s][0], 1])[:3]), now[s][1] / was[s][1]
+            i = part & (side == s)
+            q = to.pos[i] - m
+            if whole and s in ring and s in seen:       # the iris keeps the size it has on the maker's figure
+                t0, w0, _p = ring[s]
+                t1 = np.arcsin(np.clip(np.sin(t0) * seen[s][1] * now[s][1] / was[s][1] / (w0 * k), .1, .9))
+                flat, far = np.hypot(q[:, 0], q[:, 1]), np.linalg.norm(q, axis=1)
+                t = np.arctan2(flat, q[:, 2])
+                t2 = np.interp(t, [0, t0, np.pi / 2, np.pi], [0, t1, np.pi / 2, np.pi])
+                q = np.c_[q[:, :2] / np.maximum(flat, 1e-9)[:, None] * (far * np.sin(t2))[:, None], far * np.cos(t2)]
+            d[i] = q * k + m2 - to.pos[i]
+            j = eye(b, s)
+            if j:
+                c = upgrade.vec(b.nodes[j], "center_point")
+                self.eye_bones[j] = (c - m) * k + m2 - c
+        if to is b:
+            self.moves[on] = d[on]
+        else:
+            self.eyes = to, d
 
 
 _CARRY: list = []

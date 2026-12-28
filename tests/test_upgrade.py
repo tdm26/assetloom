@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 import numpy as np
 import pytest
@@ -100,6 +101,111 @@ def _stand(body, path):
         m = upgrade.about(upgrade.turn(turns.get(b, (0, 0, 0)), n.get("rotation_order", "XYZ")), upgrade.vec(n, "center_point"))
         out[b] = out.get(body.up.get(b), np.eye(4)) @ m
     return out, None
+
+
+def test_the_file_is_in_the_order_daz_studio_reads_it(lib):
+    """Its points before what counts on them, the mesh before the bones and the weights: it drops a mesh that comes otherwise."""
+    path, _n = upgrade_item.make(os.path.join(lib, G9_SHIRT), G8, [lib])
+    d = upgrade_save.pieces(dazfile.load_json(path), [lib])[0].dsf
+    top, geo = list(d), list(d["geometry_library"][0])
+    assert top.index("geometry_library") < top.index("node_library") < top.index("modifier_library")
+    assert geo.index("vertices") < min(geo.index(k) for k in ("polygon_groups", "polylist", "root_region"))
+
+
+def test_strands_without_weights_stay_without(lib):
+    item = os.path.join(lib, G9_SHIRT)
+    p = upgrade_save.pieces(dazfile.load_json(item), [lib])[0]
+    next(m for m in p.dsf["modifier_library"] if m.get("skin"))["skin"]["joints"] = []
+    go, w = upgrade.way(G9, G8, [lib]), upgrade.read_worn(p.dsf, p.geo)
+    d = upgrade_save.fitted_file(p, upgrade.fit(w, go), w, go.b, {}, "/data/x.dsf")
+    assert next(m for m in d["modifier_library"] if m.get("skin"))["skin"]["joints"] == []
+
+
+def test_one_of_an_older_assetloom_is_made_again(lib, monkeypatch):
+    item = os.path.join(lib, G9_SHIRT)
+    path, _n = upgrade_item.make(item, G8, [lib])
+    old = open(path, "rb").read()
+    monkeypatch.setattr(upgrade_save, "VERSION", upgrade_save.VERSION + 1)
+    monkeypatch.setattr(upgrade_save, "wear", lambda *a, **k: (_ for _ in ()).throw(upgrade.CantDo("no")))
+    with pytest.raises(upgrade.CantDo):
+        upgrade_item.make(item, G8, [lib])
+    assert open(path, "rb").read() == old               # it stays when the new one can't be made
+    monkeypatch.undo()
+    monkeypatch.setattr(upgrade_save, "VERSION", upgrade_save.VERSION + 1)
+    again, _n = upgrade_item.make(item, G8, [lib])
+    assert again == path and open(path, "rb").read() != old and not os.path.exists(path + ".old")
+    assert upgrade_item.recipe_of(path)["version"] == upgrade_save.VERSION
+
+
+def test_a_ball_is_found_from_its_points():
+    rng = np.random.default_rng(1)
+    v = rng.normal(size=(400, 3))
+    v = v / np.linalg.norm(v, axis=1, keepdims=True) * 1.8 + [3, 168, 6]
+    v[:20] += [0, 0, .5]                                # a cornea
+    m, r = upgrade_shape._ball(v)
+    assert np.allclose(m, [3, 168, 6], atol=.05) and abs(r - 1.8) < .05
+
+
+def test_the_ball_goes_behind_the_lids():
+    from assetloom import upgrade_shape as S
+    a = np.linspace(0, 2 * np.pi, 26, endpoint=False)
+    lids = np.c_[1.5 * np.cos(a), np.sin(a), np.zeros(26)]
+    lids[:, 2] = np.sqrt(1.8 ** 2 - (lids ** 2).sum(1))
+    m, r = S._behind(lids * .95 + [3, 160, 5], lids, np.zeros(3), 1.75, np.array([3.05, 160, 5.6]), 1.25)
+    gap = np.linalg.norm(lids * .95 + [3, 160, 5] - m, axis=1) - r
+    assert abs(r - 1.75 * .95) < .2 and np.abs(gap - .05).max() < .05
+
+
+def test_settings_among_the_animations_count():
+    from assetloom import upgrade_eyes, upgrade_skin
+    key = "Genesis9Eyes#materials/Eye%20Left:?"
+    more = key + "extra/studio_material_channels/channels/Translucency%20Color/image"
+    doc = {"image_library": [{"id": "Eye Color", "map": [{"url": "/a.jpg"}]}], "scene": {
+        "materials": [{"groups": ["Eye Left"], "diffuse": {"channel": {"id": "diffuse", "value": [.7, .7, .7]}}}],
+        "animations": [{"url": key + "diffuse/value", "keys": [[0, [1, 1, 1]]]}, {"url": key + "diffuse/image", "keys": [[0, "#Eye%20Color"]]},
+                       {"url": key + "diffuse/image_file", "keys": [[0, None]]}, {"url": more, "keys": [[0, "#Eye%20Color"]]}]}}
+    got = upgrade_skin.settled(doc)
+    m = got["scene"]["materials"][0]
+    assert m["diffuse"]["channel"] == {"id": "diffuse", "value": [.7, .7, .7], "current_value": [1, 1, 1], "image": "#Eye%20Color"}
+    assert dict(upgrade_skin.channels(m))["Translucency Color"]["image"] == "#Eye%20Color"
+    assert "image" not in doc["scene"]["materials"][0]["diffuse"]["channel"]
+    # the new picture takes the place of the old one in both
+    assert upgrade_eyes._paint(got["scene"], "/new.jpg", [1, .9, .8]) == 2
+    keys = {a["url"][len(key):]: a["keys"][0][1] for a in got["scene"]["animations"]}
+    assert keys == {"diffuse/value": [1, .9, .8], "diffuse/image_file": "/new.jpg", more[len(key):] + "_file": "/new.jpg"}
+
+
+def test_eyebrows_come_along_as_an_item_of_their_own(lib):
+    from assetloom import upgrade_eyes
+    brows = lambda file: {"scene": {"extra": [{"settings": {"PostLoadAddons": {"type": "settings", "value": {
+        "Follower/Attachment/Head/Forehead/Eyebrows": {"type": "settings", "value": {"AssetName": "x", "AssetFile": file}}}}}}]}}
+    doc, new = brows(G9_SHIRT.replace(os.sep, "/")), brows("/other.duf")
+    go = upgrade.way(G9, G8, [lib])
+    up = np.zeros_like(go.b.pos) + [0, -11, 0]
+    with upgrade_save.Writer() as w:
+        assert upgrade_eyes.brows(doc, new, go, upgrade_item.make, w, ("AssetLoom Ann", "Ann", up)) == ""
+    s, _m = upgrade_eyes.addon(new, "eyebrows")
+    assert s["AssetFile"].endswith("for Genesis 8 Female.duf") and os.path.isfile(lib + s["AssetFile"])
+    # and go where the face goes
+    url = next(n["url"] for n in dazfile.load_json(lib + s["AssetFile"])["scene"]["nodes"] if n.get("geometries"))
+    f = os.path.join(lib + os.path.dirname(unquote(url).partition("#")[0]), "Morphs", "AssetLoom", "Upgrades", "Ann.dsf")
+    m = dazfile.load_json(f)["modifier_library"][0]
+    assert m["id"] == "AssetLoom Ann" and np.allclose(np.array(m["morph"]["deltas"]["values"])[:, 1:], [0, -11, 0])
+    assert "not found" in upgrade_eyes.brows(brows("/gone.duf"), new, go, upgrade_item.make)
+
+
+def test_layers_of_a_picture(tmp_path):
+    """DAZ Studio writes black as the color of a layer that has no tint, and a layer of one color has no file."""
+    from PIL import Image
+    from assetloom import upgrade_skin
+    im = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
+    im.putpixel((1, 1), (90, 60, 30, 255))
+    im.save(tmp_path / "iris.png")
+    doc = {"image_library": [{"id": "Eye", "map_size": [4, 4], "map": [
+        {"label": "Base", "color": [1, 1, 1]}, {"url": "/iris.png", "color": [0, 0, 0], "transparency": 1}]}]}
+    pics = upgrade_skin.Pictures(doc, [str(tmp_path)])
+    got = pics.open(pics.of({"image": "#Eye"})).convert("RGB")
+    assert got.getpixel((1, 1)) == (90, 60, 30) and got.getpixel((3, 0)) == (255, 255, 255)
 
 
 def test_things_that_need_no_upgrade_say_why(lib):

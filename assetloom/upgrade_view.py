@@ -1,15 +1,17 @@
 """Pictures of an item on its Genesis figure, to compare it before and after an upgrade."""
 from __future__ import annotations
 
+import os
+import re
 from urllib.parse import quote, unquote
 
 import numpy as np
 from PIL import Image
 
-from . import dazfile, design, meshview, upgrade, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
+from . import dazfile, design, meshview, upgrade, upgrade_eyes, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-CLAY, EYE = (172, 160, 150), (225, 225, 222)
+CLAY, EYE, IRIS, PUPIL = (172, 160, 150), (225, 225, 222), (110, 84, 62), (24, 22, 22)
 GAP = 6
 
 
@@ -39,7 +41,7 @@ def _body(b: upgrade.Body, pos, keep=None, uv_url=""):
 
 def _clay(b) -> dict:
     names = (b.geo.get("polygon_material_groups") or {}).get("values") or []
-    return {"body " + n: EYE if upgrade_shape._EYES.search(n) else CLAY for n in names}
+    return {"body " + n: IRIS if re.search("iris", n, re.I) else PUPIL if re.search("pupil", n, re.I) else EYE if upgrade_shape._EYES.search(n) else CLAY for n in names}
 
 
 def _color(ch: dict, pics) -> Image.Image | tuple:
@@ -101,12 +103,57 @@ def _worn(doc, b, roots, size):
     return _pair([meshview.picture(mesh, look, size), meshview.picture(mesh, look, size, back=True)])
 
 
-def _head(b, pos, look, uv_url, size):
+def _eyes(b, look, roots, doc, colors):
+    """The eyes of Genesis 9, which are a figure of their own, as a part of the picture. Their
+    picture goes into ``colors``."""
+    if b.name != upgrade.HUB:
+        return None
+    try:
+        t = upgrade_shape.Things(upgrade_shape.EYES, roots)
+    except CantDo:
+        return None
+    p, made = t.pos.copy(), False
+    for (path, _n), v in (look.values if look else {}).items():
+        q = path.replace("\\", "/").rsplit("/Morphs/AssetLoom/", 1)
+        f = meshview.find("%s/Morphs/AssetLoom/%s" % (os.path.dirname(t.url), quote(q[1])), roots) if len(q) == 2 else ""
+        if f:
+            made = True
+            d = np.array(dazfile.load_json(f)["modifier_library"][0]["morph"]["deltas"]["values"], float).reshape(-1, 4)
+            p[d[:, 0].astype(int)] += d[:, 1:] * v
+    if look and not made:
+        look.posed()
+        for s, j in ((1, "l_eye"), (-1, "r_eye")):
+            k = t.pos[:, 0] * s > 0
+            m = look.stands[j]
+            p[k] = (p[k] + look.bones.get((j, "center_point"), 0)) @ m[:3, :3].T + m[:3, 3]
+    try:
+        pics, _tint, uv = upgrade_eyes.look(doc, t, roots)
+    except (OSError, ValueError):
+        pics = {}
+    if pics:
+        m = upgrade_eyes.Eyes(t, uv)
+        im = next(iter(pics.values())).convert("RGB")
+        im.thumbnail((1024, 1024))
+        colors["eyes"] = im
+        return p, m.mesh.tri[m.tri], m.mesh.uv[m.tri], np.zeros(len(m.tri), int), ["eyes"]
+    names = (t.geo.get("polygon_material_groups") or {}).get("values") or []
+    tri = np.array([(q[2], q[k], q[k + 1]) for q in t.polys if "oist" not in names[q[1]] for k in range(3, len(q) - 1)])
+    mid, surf = t.pos[tri].mean(1), np.zeros(len(tri), int)
+    for s, (m, _r) in upgrade_shape.eyeballs(t).items():        # how far from the middle of the front
+        d = mid - m
+        off = np.degrees(np.arccos(np.clip(d[:, 2] / np.maximum(np.linalg.norm(d, axis=1), 1e-9), -1, 1)))
+        on = mid[:, 0] * s > 0
+        surf[on & (off < 28)] = 1
+    return p, tri, np.zeros((len(tri), 3, 2)), surf, ["eyes", "iris"]
+
+
+def _head(b, pos, look, uv_url, size, eyes=None):
     """The face, straight and from the side"""
     top = pos[:, 1].max()
     chin = upgrade.vec(b.nodes[b.bone("head")], "center_point")[1] - upgrade.vec(b.nodes[b.bone("hip")], "center_point")[1]
     keep = (pos[:, 1] > top - 31) & (np.abs(pos[:, 0]) < 11 + 0 * chin)
-    m = _mesh([_body(b, pos, keep, uv_url)])
+    m = _mesh([_body(b, pos, keep, uv_url)] + ([eyes] if eyes else []))
+    look = {"eyes": EYE, "iris": IRIS, **look}
     return [meshview.picture(m, look, size, turn=.05), meshview.picture(m, look, size, turn=.7)]
 
 
@@ -141,16 +188,19 @@ def picture(item: str, figure: str, kind: str, roots, size: int = 420) -> Image.
         st = rig.stand({i: rig.local(i, rig.clamp(i, r)) for i, r in given.items()}, moved)
         m = _mesh([_body(b, upgrade_pose.skinned(b, st))])
         return _pair([meshview.picture(m, _clay(b), size), meshview.picture(m, _clay(b), size, turn=1.5)])
-    pos = b.pos
+    pos, shape = b.pos, None
     if kind != "skin":
-        pos = upgrade_shape.Look(b, upgrade_shape.scene_dials(doc), roots).posed()
+        shape = upgrade_shape.Look(b, upgrade_shape.scene_dials(doc), roots)
+        pos = shape.posed()
+    colors: dict = {}
+    eyes = _eyes(b, shape, roots, doc, colors)
     if kind == "expression":
-        return _pair(_head(b, pos, _clay(b), "", size))
+        return _pair(_head(b, pos, {**_clay(b), **colors}, "", size, eyes))
     if kind == "shape":
         m = _mesh([_body(b, pos)])
         return _pair([meshview.picture(m, _clay(b), size), meshview.picture(m, _clay(b), size, turn=1.5)])
     look, uv = _skin(doc, b, roots)
-    faces = _head(b, pos, look, uv, size)
+    faces = _head(b, pos, {**look, **colors}, uv, size, eyes)
     if kind == "skin":
         return _pair(faces)
     return _pair([meshview.picture(_mesh([_body(b, pos)]), _clay(b), size), faces[1]])

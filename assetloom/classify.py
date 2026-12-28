@@ -270,7 +270,7 @@ def is_expression(path: str) -> bool:
 
 
 def daz_category(path: str, duf_type: str | None) -> str:
-    if duf_type == "preset_pose" and is_expression(path):
+    if duf_type in ("preset_pose", "preset_shape") and is_expression(path):
         return "Expression"
     if duf_type and duf_type in DAZ_TYPE_MAP:
         return DAZ_TYPE_MAP[duf_type]

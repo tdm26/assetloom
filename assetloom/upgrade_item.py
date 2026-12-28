@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote
 
 import numpy as np
 
-from . import classify, dazfile, design, meshview, tailor, upgrade, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
+from . import classify, dazfile, design, meshview, tailor, upgrade, upgrade_eyes, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
 from .design import CantDo
 from .tailor_save import _info
 
@@ -88,6 +88,9 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
     figure = next((of_file(n.get("url")) for n in nodes if n.get("geometries") and of_file(n.get("url"))), "")
     if figure and kind != "scene":
         p.kind, p.source = "character", figure
+    elif scene.get("materials") and scene.get("animations") and all(upgrade_skin.key_of(a) for a in scene["animations"]) and not any(
+            n.get("geometries") for n in nodes):        # a skin with the settings among the "animations"
+        p.kind, p.source = _of_surfaces(doc, item, roots)
     elif scene.get("animations") and not any(n.get("geometries") for n in nodes) or kind.startswith(("preset_pose", "preset_hier", "preset_shape")):
         p.kind, p.source = _of_keys(doc, kind, item)
     elif scene.get("materials") and not any(n.get("geometries") for n in nodes):
@@ -145,11 +148,12 @@ def recipe_of(path: str) -> dict | None:
         return None
     base = os.path.join(root, *upgrade_save.DATA.split("/"), design.safe_name(os.path.splitext(os.path.basename(path))[0]))
     rel = os.path.relpath(path, root).replace("\\", "/").lower()
+    found = None
     for n in range(1, 30):
         f = os.path.join(base if n == 1 else "%s %d" % (base, n), upgrade_save.RECIPE)
         if not os.path.isfile(f):
             if not os.path.isdir(os.path.dirname(f)):
-                return None
+                break
             continue
         try:
             with open(f, encoding="utf-8") as fh:
@@ -157,8 +161,8 @@ def recipe_of(path: str) -> dict | None:
         except (OSError, ValueError):
             continue
         if str(r.get("new", "")).lower() == rel:
-            return r
-    return None
+            found = r
+    return found
 
 
 def _made_for(piece) -> str:
@@ -216,13 +220,22 @@ def make(item: str, target: str, roots, progress=lambda text: None) -> tuple[str
     """(the new item's file, what to know about it)"""
     doc = dazfile.load_json(item)
     p = look(item, roots, doc)
+    if p.kind in ("skin", "character"):
+        doc = upgrade_skin.settled(doc)
     if not p.kind:
         raise CantDo(p.text)
     if _same(p.source, target):
         raise CantDo("This was made for %s, so it works on %s as it is." % (p.source, target))
     root, path = upgrade_save.place(item, target)
-    if os.path.exists(path):
-        return path, list((recipe_of(path) or {}).get("notes") or [])
+    r = recipe_of(path) if os.path.exists(path) else None
+    if os.path.exists(path) and (r is None or r.get("version", 0) >= upgrade_save.VERSION):
+        return path, list((r or {}).get("notes") or [])
+    with upgrade_save.Again(path):
+        return _make(p, doc, target, root, path, roots, progress)
+
+
+def _make(p, doc, target, root, path, roots, progress) -> tuple[str, list]:
+    item = p.item
     if p.kind == "wear":
         upgrade_save.wear(item, p.source, target, roots, progress)
         return path, list((recipe_of(path) or {}).get("notes") or [])
@@ -247,11 +260,12 @@ def _preset(kind: str, scene: dict, **more) -> dict:
     return {"file_version": "0.6.0.0", "asset_info": {"type": kind}, **{k: v for k, v in more.items() if v}, "scene": scene}
 
 
-def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.Shaped]:
+def _new_dial(go, w, look_, kind, root, name, label) -> tuple[str, str, upgrade_shape.Shaped]:
     """Writes the shape as a dial of the other figure: (its id, its address)"""
     sh = upgrade_shape.Shaped(go, look_, kind)
     b = go.b
-    folder = os.path.join(os.path.dirname(b.path), *MORPHS.split("/"))
+    # in the library of the item, which need not be the one of the figure: DAZ Studio looks in all of them
+    folder = os.path.join(root, *os.path.dirname(b.url).strip("/").split("/"), *MORPHS.split("/"))
     stem, n = design.safe_name(name), 1
     p = os.path.join(folder, stem + ".dsf")
     while os.path.exists(p):
@@ -263,11 +277,24 @@ def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.
     region, group = {"expression": ("Head", "/Pose Controls/Head/Expressions/AssetLoom"), "character": ("Actor", "/People/AssetLoom")}.get(
         kind, ("Actor", "/Shapes/AssetLoom"))
     w.json(p, upgrade_shape.dial(b, i, label, sh.moves, sh.centres, sh.turns, url, region, group))
+    if sh.eyes:                             # DAZ Studio turns the dial of the same name on what the figure wears
+        e, d = sh.eyes
+        q = os.path.join(root, *os.path.dirname(e.url).strip("/").split("/"), *MORPHS.split("/"), os.path.basename(p))
+        if not os.path.exists(q):
+            u = quote("%s/%s/%s" % (os.path.dirname(e.url), MORPHS, os.path.basename(q)))
+            w.json(q, upgrade_shape.dial(e, i, label, d, {}, {}, u, region, group))
     return i, url, sh
 
 
 def _key(dial: str, v) -> dict:
     return {"url": "name://@selection#%s:?value/value" % quote(dial), "keys": [[0, v]]}
+
+
+def _known(i, url, label) -> dict:
+    """A figure that is already in the scene does not know a dial that was written since. It learns it from the file that
+    turns it, when that names the dial's file among its modifiers."""
+    return {"id": i, "url": "%s#%s" % (url, quote(i)), "parent": "name://@selection:", "channel": {
+        "id": "value", "type": "float", "name": "Value", "label": label, "value": 0, "current_value": 1}}
 
 
 def _about(look_, a) -> list:
@@ -282,7 +309,7 @@ def _about(look_, a) -> list:
 
 def _pose(p, doc, go, w, root, name, progress):
     _frames, dials, _other = upgrade_pose.read(doc, go.a)
-    more, extra, notes = {}, [], []
+    more, extra, known, notes = {}, [], [], []
     if dials:
         progress("Following the dials of the pose")
         lk = upgrade_shape.Look(go.a, {("", d): v for d, v in dials.items()}, go.a.roots)
@@ -290,8 +317,9 @@ def _pose(p, doc, go, w, root, name, progress):
         more = {b: v for (b, what), v in lk.bones.items() if what == "rotation" and b and b not in face}
         lk.bones = {k: v for k, v in lk.bones.items() if k[0] in face}
         try:
-            i, _url, _s = _new_dial(go, w, lk, "expression", name + " Face", name + " Face")
+            i, url, _s = _new_dial(go, w, lk, "expression", root, name + " Face", name + " Face")
             extra.append(_key(i, 1))
+            known.append(_known(i, url, name + " Face"))
         except CantDo:                  # dials that only turn bones
             pass
         notes += _about(lk, go.a)
@@ -299,7 +327,7 @@ def _pose(p, doc, go, w, root, name, progress):
     keys = upgrade_pose.convert(doc, go, more)
     if any(n.get("geometries") for n in (doc.get("scene") or {}).get("nodes") or []):
         notes.append("The pose comes without the things the maker put into the scene with it.")
-    return _preset("preset_pose", {"animations": keys + extra}), notes
+    return _preset("preset_pose", {"animations": keys + extra, **({"modifiers": known} if known else {})}), notes
 
 
 def _dial(p, doc, go, w, root, name, progress):
@@ -309,13 +337,14 @@ def _dial(p, doc, go, w, root, name, progress):
     # the other upgraded expressions go back, or two of them would add up
     off = []
     if p.kind == "expression":
-        d = os.path.join(os.path.dirname(go.b.path), *MORPHS.split("/"))
-        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-            r = dazfile.read_text(os.path.join(d, n))[0][:200000] if n.endswith(".dsf") else ""
-            if "/Pose Controls/Head/Expressions/AssetLoom" in r:
-                off.append(_key("AssetLoom " + n[:-4], 0))
-    i, _url, _s = _new_dial(go, w, lk, p.kind, name, label)
-    return _preset("preset_shape" if p.kind == "shape" else "preset_pose", {"animations": off + [_key(i, 1)]}), _about(lk, go.a)
+        for r in go.a.roots:
+            d = os.path.join(r, *os.path.dirname(go.b.url).strip("/").split("/"), *MORPHS.split("/"))
+            for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                t = dazfile.read_text(os.path.join(d, n))[0][:200000] if n.endswith(".dsf") else ""
+                if "/Pose Controls/Head/Expressions/AssetLoom" in t:
+                    off.append(_key("AssetLoom " + n[:-4], 0))
+    i, url, _s = _new_dial(go, w, lk, p.kind, root, name, label)
+    return _preset("preset_shape", {"modifiers": [_known(i, url, label)], "animations": off + [_key(i, 1)]}), _about(lk, go.a)
 
 
 def _skin(p, doc, go, w, root, name, progress):
@@ -353,13 +382,13 @@ def _character(p, doc, go, w, root, name, progress):
     dials, node = upgrade_shape.scene_dials(doc), next(n for n in sc["nodes"] if str(n["id"]) == fig)
     progress("Following the dials of the character")
     lk = upgrade_shape.Look(go.a, dials, go.a.roots)
-    shape = False
+    shape = None
     if np.linalg.norm(lk.moves, axis=1).max() > 1e-3 or lk.bones:
         progress("Bringing the shape over")
-        i, url, _s = _new_dial(go, w, lk, "character", name, label)
+        i, url, sh = _new_dial(go, w, lk, "character", root, name, label)
         sc.setdefault("modifiers", []).append({"id": i, "url": "%s#%s" % (url, quote(i)), "parent": "#" + quote(fig), "channel": {
             "id": "value", "type": "float", "name": "Value", "label": label, "value": 0, "current_value": 1, "min": 0, "max": 1, "clamped": True}})
-        shape = True
+        shape = i, label, sh.moves
     notes += _about(lk, go.a)
     geo = "#" + quote(str(node["geometries"][0]["id"]))
     try:
@@ -402,6 +431,22 @@ def _character(p, doc, go, w, root, name, progress):
         m["id"] = i
         taken.add(i)
     sc["materials"] = keep + mats
+    if not upgrade_skin.same_layout(go.a.name, go.b.name):
+        progress("Bringing the eyes over")
+        try:
+            seen = upgrade_eyes.colors(doc, new, go, w, root, name)
+        except CantDo:
+            seen = False
+        said = "Eyes, teeth and lashes keep the look they have on %s." % go.b.name
+        if seen:
+            notes = [n for n in notes if n != said]
+            notes.append("Teeth and lashes keep the look they have on %s." % go.b.name)
+        elif said not in notes:
+            notes.append(said)
+    progress("Bringing the eyebrows over")
+    t = upgrade_eyes.brows(doc, new, go, make, w, shape)
+    if t:
+        notes.append(t)
     node["label"] = label
     if len([n for n in (doc.get("scene") or {}).get("nodes") or [] if n.get("geometries")]) > 1:
         notes.append("Hair and clothes that load with the character are left out. Upgrade them on their own.")

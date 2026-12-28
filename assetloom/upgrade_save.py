@@ -19,7 +19,7 @@ from .tailor_save import _info, _plain, _rename, _url
 FOLDER = "Upgraded"
 DATA = "data/AssetLoom/Upgrades"
 RECIPE = "upgrade.json"
-VERSION = 1
+VERSION = 2                     # goes up when older ones should be made again
 # DAZ Studio makes these itself from the shapes of the figure it is put on; the maker's are for another body
 OTHERS = re.compile(r"^(p?[JM]CM|e?JCM|FBM|PBM|FHM|PHM|FID_|CTRL|SCL|body_|head_|facs_|base_|BaseJoint|.*_(cbs|bs|ctrl)_|.*_(cbs|bs)$)", re.I)
 A_DIAL = re.compile(r"expand|loos|tight|adj|open|close|length|long|short|fix|wind|hide|smooth|style|flare|drap", re.I)
@@ -87,6 +87,26 @@ class Writer:
             raise CantDo("Windows does not let AssetLoom write in\n%s" % os.path.dirname(e.filename or "")) from e
         if isinstance(e, OSError):
             raise CantDo("Could not write the new item: %s" % (e.strerror or e)) from e
+        return False
+
+
+class Again:
+    """An item that an older AssetLoom made gets out of the way of the new one, and comes back when that one can't be made."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        if os.path.exists(self.path):
+            os.replace(self.path, self.path + ".old")
+
+    def __exit__(self, kind, _e, _tb):
+        old = self.path + ".old"
+        if os.path.exists(old):
+            if os.path.exists(self.path):
+                os.remove(old)
+            else:
+                os.replace(old, self.path)
         return False
 
 
@@ -339,9 +359,11 @@ def bones_of(got: upgrade.Fitted, b: upgrade.Body, w: upgrade.Worn, root: str) -
 
 def fitted_file(p: Piece, got: upgrade.Fitted, w: upgrade.Worn, b: upgrade.Body, urls: dict, dsf_url: str) -> dict:
     """The new mesh, its bones and weights. ``urls``: {plain path of a file: its new address}"""
-    doc = copy.deepcopy({k: v for k, v in p.dsf.items() if k != "geometry_library"})
-    geo = copy.deepcopy({k: v for k, v in p.geo.items() if k not in ("vertices", "graft")})
-    geo["vertices"] = {"count": len(got.pos), "values": got.pos.round(5).tolist()}
+    # DAZ Studio reads a file from top to bottom: the mesh must stay before the bones and weights, and its points before
+    # what counts on them (it dropped a towel whose "rigidity" came first), so the maker's order is kept
+    doc = copy.deepcopy({k: None if k == "geometry_library" else v for k, v in p.dsf.items()})
+    points = {"count": len(got.pos), "values": got.pos.round(5).tolist()}
+    geo = {k: points if k == "vertices" else copy.deepcopy(v) for k, v in p.geo.items() if k != "graft"}
     fig = next((n for n in doc.get("node_library") or [] if n.get("type") != "bone"), None)
     root = str(fig["id"])
     pres = fig.setdefault("presentation", {"type": "Follower/Wardrobe", "label": "", "description": "", "icon_large": "",
@@ -359,7 +381,8 @@ def fitted_file(p: Piece, got: upgrade.Fitted, w: upgrade.Worn, b: upgrade.Body,
             sk = m["skin"]
             sk["vertex_count"] = len(got.pos)
             joints = []
-            for k, j in enumerate(got.joints):
+            follows = not sk.get("joints")          # strands without weights go with the cap they grow on
+            for k, j in enumerate([] if follows else got.joints):
                 jt = {"id": j, "node": "#" + quote(j)}
 
                 def values(v):

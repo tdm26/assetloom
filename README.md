@@ -1643,7 +1643,8 @@ What's new shows these first after many updates at once. One line for each: the 
 - Hold Ctrl or Shift to upgrade several items at once (up to 200). It also works from the library: right-click an item and choose *Change this item > Upgrade for another Genesis model...*
 - You get a new item in a folder called *Upgraded* on the shelf of your model. The item you have is never changed.
 - It needs Genesis 9 in your library, because Genesis 9 comes with the shapes of the older models ("Genesis 9 Starter Essentials", free with DAZ Studio).
-- What stays behind: the finest HD details of characters. Eyes, teeth and lashes keep the look they have on the new model.
+- Characters keep their face, body, skin, eye color and eyebrows. What stays behind: the finest HD details, and the look of the teeth and lashes, which is the one of the new model.
+- Items that AssetLoom 0.11.76 made can be made again: upgrade them once more, and the better version takes the place of the old one.
 
 ### The lists in the Design and Tailor tabs
 - Both tabs show everything that fits, 120 items on a page. Use *Previous* and *Next*, or type a page number. Searches have pages too.
@@ -1730,6 +1731,7 @@ assetloom/
   upgrade.py         fits a mesh to another Genesis model (Genesis 9 knows the shapes of the older ones)
   upgrade_item.py    what an item is and who it was made for; makes the new one; the helper process of the Upgrade tab
   upgrade_save.py    writes fitted items; upgrade_pose.py, upgrade_shape.py, upgrade_skin.py: poses, shapes, skins
+  upgrade_eyes.py    the eye colors and eyebrows of characters
   upgrade_view.py    the pictures before and after
   tailor_parts.py    zipper, buttons, pockets and cords for it
   tailor_save.py     saves the result as a new DAZ item with its bones, morphs and UVs
