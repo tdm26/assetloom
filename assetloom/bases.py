@@ -970,8 +970,8 @@ _NO_COLOR = re.compile(r"(?i)(\b|_)(remove|reset|hide|show|on|off|opacity|cutout
 
 
 def colors_of(index, row, also=(), most: int = 14, rng=random, stop=lambda: False) -> list:
-    """Some of the looks that color the whole item, not only its buttons or how it shines: at most ``most`` files are
-    read, taken at random. The ones in ``also`` (ids) are read in any case, when they are for this item."""
+    """Some of the looks that color the whole item, not only its buttons or how it shines: ``most`` of them, taken
+    at random, and at most three times as many files are read for it. The ones in ``also`` (ids) are read in any case, when they are for this item."""
     rows = [r for r in index.rows_of(styles_of(index, row, stop=stop)) if r.subtype == "Material Preset"]
     finder, known, hits = Finder(index, None, [row]), Needs(index), {}
 
@@ -994,7 +994,9 @@ def colors_of(index, row, also=(), most: int = 14, rng=random, stop=lambda: Fals
     first = [r for r in fit if r.id in also]
     rest = [r for r in fit if r.id not in also]
     out = []
-    for r in first + rng.sample(rest, min(most, len(rest))):
+    for r in first + rng.sample(rest, min(3 * most, len(rest))):
+        if len(out) >= len(first) + most:
+            break
         need = None if stop() else read_need(r.primary_path)
         # a look that lists whole materials instead of single settings has their color in it too
         if need is not None and (not need.channels or any(

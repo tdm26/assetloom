@@ -1,6 +1,7 @@
 """Try another color: a look from an item's own, put in the outfit in place of the one it has."""
 import json
 import os
+import random
 import subprocess
 import sys
 
@@ -52,9 +53,10 @@ def test_only_looks_that_color_the_whole_item(lib, tmp_path_factory):
     rows = {r.name: r for r in ix.search()}
     assert {r.name for r in bases.colors_of(ix, rows["Dress"])} == {"Dress Red", "Dress Blue", "Dress Green"}
     assert {r.name for r in bases.colors_of(ix, rows["Scarf"])} == {"Scarf Red", "Scarf Blue", "Scarf Green"}
-    # few are read, but the one it wears always
-    some = bases.colors_of(ix, rows["Dress"], also=[rows["Dress Green"].id], most=1)
-    assert len(some) == 2 and "Dress Green" in {r.name for r in some}
+    # few are read, but the one it wears always; a look without a color does not take the place of one with it
+    for seed in range(20):
+        some = bases.colors_of(ix, rows["Dress"], also=[rows["Dress Green"].id], most=1, rng=random.Random(seed))
+        assert len(some) == 2 and "Dress Green" in {r.name for r in some}, seed
     ix.conn.close()
 
 
