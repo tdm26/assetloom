@@ -82,7 +82,6 @@ class Skin:
         return v
 
 
-
 class Bound:
     """Which spots of the skin each point of the cloth lies over, found once where the clothes are put on. In a pose these
     stay the same: the arm beside the chest is not what the shirt over the chest has to stay out of."""
@@ -241,12 +240,18 @@ class Worn:
                 p = _calm(cloth, p, bound, now, small)
                 # what is left is beside the folds of the body, where cloth has no room: there the skin gives way
                 was = body
-                for _ in range(3):
-                    into = under(p, tri, now, .05, bound)
-                    if into.max(initial=0) < .1:
+                best, least = body, poking(p, bound, now).sum()
+                for _ in range(5):
+                    if least < .1:
                         break
-                    body = body - now.normal * into[:, None]
+                    into = under(p, tri, now, .05, bound)
+                    gone = np.linalg.norm(was - body, axis=1)
+                    body = body - now.normal * np.clip(into, 0, np.maximum(3.5 - gone, 0))[:, None]
                     now = Skin(body, fig.tri, fig.pos)
+                    left = poking(p, bound, now).sum()          # too much of it turns the skin over: the best is kept
+                    if left < least:
+                        best, least = body, left
+                body = best
                 if body is not was:
                     self.into = body - was
         self.pos, self.body = p, body
