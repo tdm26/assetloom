@@ -67,7 +67,7 @@ from assetloom import config, texmem
 from assetloom.scanner import scan_root
 config.ensure_dirs()
 app = QApplication([])
-from assetloom.ui import main_window as M
+from assetloom.ui import main_window as M, outfit as B
 M.MainWindow.first_run = lambda s: None
 texmem.card()
 w = M.MainWindow()
@@ -99,6 +99,29 @@ assert len(now) == 3 and "Dress Trim Gold" in now and "Dress Green" not in now, 
 bar.put([dress.id, scarf.id]); press(dress, scarf)              # both at once
 now = names()
 assert len(now) == 4 and now[1] in whole and now[3].startswith("Scarf "), now
+# Surprise me colors what it adds, in one color where a set has it; undo takes back both, the next idea replaces both
+from types import SimpleNamespace as NS
+bar.put([]); bar.suggested = []
+bar.pool = None, NS(pick=lambda need: [dress, scarf])
+B.models = lambda rows: ["Genesis 9"]
+def idea():
+    bar._idea()
+    end = time.time() + 20
+    while bar.coloring:
+        app.processEvents(); time.sleep(.01)
+        assert time.time() < end
+idea()
+now = names()
+assert len(now) == 4 and now[1] in whole and now[3] == "Scarf " + now[1].split()[1], now
+assert set(bar.suggested) == set(bar.ids)
+idea(); assert len(names()) == 4 and names()[0::2] == ["Dress", "Scarf"], names()
+bar._idea(); bar._idea()                                       # twice before the first got its color
+end = time.time() + 20
+while bar.coloring:
+    app.processEvents(); time.sleep(.01)
+    assert time.time() < end
+assert len(names()) == 4, names()
+w.undo(); w.undo(); w.undo(); w.undo(); assert names() == [], names()
 print("ok", flush=True)
 import os; os._exit(0)
 '''

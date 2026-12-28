@@ -255,7 +255,10 @@ new = sorted(flagged)[:2]
 w.index.conn.execute("DELETE FROM missing_files WHERE asset_id IN (?,?)", new); w.index.conn.commit()
 w._new_files = {os.path.normcase(os.path.normpath(w.index.get(i).primary_path)) for i in new}
 w._miss_auto_idle = True
-recheck(w); wait(2.5)
+recheck(w)
+end = time.time() + 40
+while not told and time.time() < end:
+    wait(.2)
 assert [n for n, _x in told] == [2] and w._new_files == set(), told
 assert set(told[0][1]["missing"]) == {i for i in new if i in w.model.missing_ids} and told[0][1]["missing"]
 assert told[0][1]["products"], told
@@ -266,7 +269,13 @@ old = next(w.index.get(i).primary_path for i in flagged)
 late = os.path.join(os.path.dirname(old), "Copied In.duf")
 Path(late).write_text(json.dumps({"scene": {"nodes": [{"url": "/data/V/Copied/c.dsf#x"}]}}))
 os.utime(late, (time.time() - 60,) * 2)
-w.rescan(); wait(4)
+w.rescan()
+end = time.time() + 40                      # the scan and the check of what it found: as long as the machine needs
+while (len(told) < 2 or w.missing_worker_busy()) and time.time() < end:
+    wait(.2)
+wait(1.5)                                   # and the longer look that follows it
+while w.missing_worker_busy() and time.time() < end:
+    wait(.2)
 assert [n for n, _x in told] == [2, 1], told
 one = told[1][1]["missing"]
 assert len(one) == 1 and w.index.get(one[0]).name == "Copied In" and one[0] in w._need_ids
