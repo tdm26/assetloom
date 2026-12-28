@@ -5751,6 +5751,13 @@ class MainWindow(QMainWindow):
                     "These %d files are notes from the maker, not items. There is nothing in them to send." % len(cards))
                     + ("\n\nIt says:\n" + said if said and len(cards) == 1 else ""))
                 return
+        shapes = [r for r in ok if r.subtype in ("Shape Preset", "Properties Preset")]
+        page = itempage.base(self) if shapes else None
+        for r in [r for r in shapes if not (page and page.id == r.id)]:         # there the shape alone can be meant
+            # "Ivie Body Apply" stands for Ivie in the list: the head and the skin are files of their own
+            more = parts.companions(self.index, r, [x.id for x in ok])
+            i = ok.index(r) + 1
+            ok[i:i] = [x for x in more if x not in ok]
         groups, copies = [], False
         if host == "daz" and not self._daz_listener_ok():
             return

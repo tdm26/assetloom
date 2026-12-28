@@ -476,11 +476,15 @@ class Finder:
         def key(c):
             m = c.meta or {}
             sub = c.subtype
+            plain = bool(_PLAIN_FIGURE.match(_file_name(c).strip()))
             return (c.id not in self.selected, bool(_LIGHTER.search(_file_name(c))), not (c.primary_path == own if own else fits and m.get("item_id") == fits),
                     want_figure and not self._has_body(c),
+                    # the maker's own "Wendy PRELOAD" is fine, a body part that brings a figure along is not
+                    want_figure and not plain and sub not in ("Character", "Figure") and not (
+                        prod and m.get("product") == prod and sub not in ("Anatomy", "Wardrobe", "Hair", "Accessory", "Prop")),
                     not (prod and m.get("product") == prod),
                     # a whole-scene file is the last choice; for skins the plain figure is the first
-                    sub == "Scene Subset", want_figure and not _PLAIN_FIGURE.match(_file_name(c).strip()),
+                    sub == "Scene Subset", want_figure and not plain,
                     bool(m.get("figure") and fig and m["figure"] != fig),
                     sub in ("Prop", "Accessory", "") and bool(_WORN.search(folder)),
                     0 if want_figure else -round(self._likeness(c, path), 1),
@@ -547,9 +551,10 @@ class Finder:
                     have = [(c, k) for c, k in have if self._has_body(c)]
                 if not have:
                     break
-                have.sort(key=lambda ck: (ck[0].id not in self.selected, -len(ck[1]), rank(ck[0])))
+                # someone's own character can name more of the figure's files than the plain figure does: that says nothing
+                have.sort(key=lambda ck: (ck[0].id not in self.selected, 0 if figure else -len(ck[1]), rank(ck[0]), -len(ck[1])))
                 if not bases:
-                    first = [c for c, k in have if len(k) == len(have[0][1])][:12]
+                    first = [c for c, k in have if figure or len(k) == len(have[0][1])][:12]
                 bases.append(have[0][0])
                 left -= have[0][1]
                 if figure or keys[0].startswith("n:"):       # one person, or one named item, is enough
@@ -1054,6 +1059,7 @@ def plan_with_finder(index, rows, resolver=None, page=None) -> tuple[list[Group]
     finder = Finder(index, resolver, rows)
     groups: dict[tuple, Group] = {}
     plain = []
+    people: dict[tuple, list] = {}
     for r in rows:
         pose = read_pose(r.primary_path) if r.type == "daz" and r.subtype == "Pose" else None
         need = pose or (read_need(r.primary_path) if is_variation(r) else None)
@@ -1075,6 +1081,13 @@ def plan_with_finder(index, rows, resolver=None, page=None) -> tuple[list[Group]
         if on_page:
             options = [o for o in list(bases) + options if o.id != page.id]
             bases, why = [page], "You picked it on this item's page"
+        if status == "ready" and not on_page and finder._has_body(bases[0]):
+            # a shape and a skin sent together are for one person, not each for the figure it happens to find
+            who = dazmeta.figure_key(r.meta or {})
+            one = people.setdefault(who, bases) if who[0] else bases
+            if one[0].id != bases[0].id and not (bases[0].id in finder.selected):
+                options = [b for b in list(bases) + options if b.id != one[0].id]
+                bases = one
         sides, other = finder.other_side(r, need, bases) if status == "ready" and not pose and not on_page else (False, [])
         if sides:
             bases = list(bases) + other
