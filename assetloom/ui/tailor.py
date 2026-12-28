@@ -1,6 +1,7 @@
 """The Tailor tab: changes the shape of a piece of clothing on the figure it was made for (tailor.py does the work)."""
 from __future__ import annotations
 
+import copy
 import os
 import re
 
@@ -12,17 +13,21 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayou
                                QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, design, tailor, tailor_parts, tailor_save
-from . import viewer
+from .. import applog, bases, config, design, tailor, tailor_fix, tailor_parts, tailor_save, wearer
+from . import stage, viewer
 from .designer import ItemView, _folders, _redo
 from .dialogs import ColorButton
+from .model import ModelButton
 from .studio import StudioPage
 from .tools import _Task
 
-SKIN = (.80, .64, .55)
 TIP = ("Pull an orange ring to make that part longer or shorter. Drag beside the clothing to turn the view, with the right button to move "
        "it. Wheel: zoom.")
 GREY = "color:#8a8f98"
+TOOLS = (("pull", "Pull", "Take the cloth anywhere and pull it"), ("smooth", "Smooth", "Evens out dents, bumps and folds"),
+         ("looser", "Looser", "Away from the body"), ("tighter", "Tighter", "Closer to the body"),
+         ("back", "Put back", "Takes back what was done by hand there"))
+HOW = {"": "", "pull": "Drag the cloth. Beside it, dragging turns the view.", "smooth": "Rub over the cloth. Beside it, dragging turns the view."}
 
 
 # ------------------------------------------------------------------ the item on the figure
@@ -39,6 +44,11 @@ class _Rings(QWidget):
         v = self.view
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if v.spot is not None:
+            for w, color in ((3.6, QColor(0, 0, 0, 120)), (1.8, QColor("#ffffff"))):
+                p.setPen(QPen(color, w))
+                for q in v.circle():
+                    p.drawPolyline([QPointF(*x) for x in q])
         for key, q, front in v.rings_on_screen():
             strong = key in (v.hover, v.holds)
             for i in range(len(q)):
@@ -55,7 +65,8 @@ class _Rings(QWidget):
 class FitView(ItemView):
     pulled = Signal(str, float)     # an edge, where it goes
     let_go = Signal()
-    dropped = Signal(object, object)        # the chosen pocket: its place, which way it faces
+    dropped = Signal(int, object)           # the chosen pocket: on which triangle, where in it
+    done_by_hand = Signal(object)           # {"tool", "point", "by" or "path" of (triangle, where in it)}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,15 +76,21 @@ class FitView(ItemView):
         self.hover = ""
         self.moves_pocket = lambda: None    # the pocket that can be dragged
         self.old: list = []
+        self.place = lambda p: p            # where places beside the garment are shown
+        self._ring_places: dict = {}
+        self.tool, self.size, self.much, self.both = "", 6.0, .5, True
+        self.spot = None                    # (place, which way out) under the mouse, while a tool is used
+        self.cloth = None                   # the garment as it is shown, for the tools
         self.setMouseTracking(True)
         self.frame = _Rings(self)
         self.frame.setGeometry(self.rect())
 
-    def show_built(self, mesh, sheets, pictures, colors, body, first=False) -> None:
-        """``sheets``: [the triangles of each]; ``pictures``: a picture or None for each, ``colors``: used without one."""
+    def show_built(self, mesh, sheets, pictures, colors, first=False, fine=None) -> None:
+        """``sheets``: [the triangles of each]; ``pictures``: a picture or None for each, ``colors``: used without one,
+        ``fine``: (weave, cut-outs) of each, as files."""
         parts = []
         keep = [p.tex for p in self.parts]
-        same = pictures is None and len(keep) == len(sheets) + (body is not None)
+        same = pictures is None and len(keep) == len(sheets)
         at = self.yaw, self.pitch, self.dist, self.target, self.radius
         for i, t in enumerate(sheets):
             v = mesh.tri[t].reshape(-1)
@@ -82,12 +99,12 @@ class FitView(ItemView):
             inner = idx.reshape(-1, 3)[:, ::-1].reshape(-1) + n
             part = viewer.Part(np.concatenate([pos, pos - nor * .02]), np.concatenate([nor, -nor]), np.concatenate([uv, uv]),
                                np.concatenate([idx, inner]), None, colors[i])
+            part.points = v
+            part.relief, part.cut = fine[i] if fine else ("", "")
             if same:
                 part.tex = keep[i]
             parts.append(part)
-        if body is not None:
-            b = viewer.Part(body.pos, body.normal, None, body.tri.reshape(-1), None, SKIN)
-            parts.append(b)
+        self.need(f for p in parts for f in (p.relief, p.cut))
         self.old += [p for p in self.parts if p.vao is not None]
         self.mesh = mesh
         if pictures is not None:
@@ -98,6 +115,16 @@ class FitView(ItemView):
             self.look_whole()
         else:
             self.yaw, self.pitch, self.dist, self.target, self.radius = at
+
+    def follow(self, pos) -> None:
+        """The cloth while it is being pulled: only its points move."""
+        nor = stage._normals(pos, self.mesh.tri)
+        for p in self.parts:
+            v = p.points
+            p.pos = np.ascontiguousarray(np.concatenate([pos[v], pos[v] - nor[v] * .02]), np.float32)
+            p.nor = np.ascontiguousarray(np.concatenate([nor[v], -nor[v]]), np.float32)
+            p.fresh = True
+        self.update()
 
     def look_whole(self) -> None:
         lo, hi = self.mesh.box()
@@ -110,6 +137,7 @@ class FitView(ItemView):
             used = {p.tex for p in self.parts}
             for p in self.old:
                 viewer.GL.glDeleteVertexArrays(1, [p.vao])
+                viewer.GL.glDeleteBuffers(len(p.vbos), p.vbos)
                 if p.tex is not None and p.tex not in used:
                     viewer.GL.glDeleteTextures([p.tex])
             self.old = []
@@ -120,15 +148,18 @@ class FitView(ItemView):
                 part.tex = viewer._image_to_tex(im) if im is not None else None
             self.waiting = None
         again = self.waiting is not None
-        viewer.GLView.paintGL(self)
+        self.draw()
         if again and self.ready:
             self.update()
 
     # ------------------------------------------------------------ the rings
     def ring(self, key: str) -> np.ndarray:
         e, at, size = self.rings[key]
-        a = np.linspace(-np.pi, np.pi, len(size), endpoint=False)
-        return e.line.place(at - tailor._around(e.fix, a), a, size)
+        known = self._ring_places.get(key)
+        if known is None or known[0] != at or known[1] is not size or known[2] is not self.place:
+            a = np.linspace(-np.pi, np.pi, len(size), endpoint=False)
+            known = self._ring_places[key] = at, size, self.place, self.place(e.line.place(at - tailor._around(e.fix, a), a, size))
+        return known[3]
 
     def rings_on_screen(self) -> list:
         """[(edge, its places in the window, which of them are in front)]"""
@@ -151,6 +182,70 @@ class FitView(ItemView):
                 best, far = key, m
         return best
 
+    # ------------------------------------------------------------ by hand
+    def set_tool(self, tool: str) -> None:
+        self.tool, self.spot, self.hover = tool, None, ""
+        self.setCursor(Qt.ArrowCursor)
+        self.frame.update()
+
+    def circle(self) -> list:
+        """What the tool reaches, on the cloth, as lines in the window."""
+        out = []
+        for side in (1, -1) if self.both else (1,):
+            at, n = (v * [side, 1, 1] for v in self.spot)
+            u = np.cross(n, [0, 1.0, 0] if abs(n[1]) < .9 else [1.0, 0, 0])
+            u /= np.linalg.norm(u)
+            a = np.linspace(0, 2 * np.pi, 41)[:, None]
+            for r in (self.size, self.size * .04):
+                out.append(self.on_screen(at + r * (np.cos(a) * u + np.sin(a) * np.cross(n, u))))
+        return out
+
+    def _see(self, got) -> None:
+        self.spot = None if got is None else (got[0], self.mesh.face[got[1]])
+        self.frame.update()
+
+    def _take(self, got, pos) -> None:
+        """Starts to pull or to rub."""
+        i = int(self.mesh.tri[got[1]][int(np.argmax(got[2]))])
+        c = copy.copy(self.cloth)
+        self.holds = "hand"
+        self.hand = {"point": i, "from": pos, "at": got[0], "path": [(int(got[1]), got[2])], "places": [got[0]], "cloth": c,
+                     "rigid": tailor_fix._rigid(c), "by": np.zeros(3)}
+        if self.tool != "pull":
+            self._rub()
+
+    def _drag(self, pos) -> None:
+        h = self.hand
+        if self.tool == "pull":
+            _proj, view, eye = self._matrices()
+            far = float(np.linalg.norm(eye - h["at"]))
+            cm = 2 * far * np.tan(np.radians(20)) / max(1, self.height())
+            d = (pos - h["from"]) * cm
+            h["by"] = view[0, :3].astype(float) * d[0] - view[1, :3].astype(float) * d[1]
+            c = copy.copy(h["cloth"])
+            c.new = c.new.copy()
+            tailor_fix.pull(c, [{"tool": "pull", "at": [float(v) for v in c.pos[h["point"]]], "on": None, "size": self.size,
+                                 "both": self.both, "by": [float(v) for v in h["by"]]}], h["cloth"].pos, h["rigid"])
+            self.follow(c.pos)
+            self.spot = h["at"] + h["by"], self.spot[1] if self.spot else np.array([0, 0, 1.0])
+            self.frame.update()
+            return
+        got = self.under(QPointF(*pos))
+        self._see(got)
+        if got and len(h["path"]) < 90 and np.linalg.norm(got[0] - h["places"][-1]) > max(.4, self.size * .3):
+            h["path"].append((int(got[1]), got[2]))
+            h["places"].append(got[0])
+            self._rub()
+
+    def _rub(self) -> None:
+        h = self.hand
+        c = copy.copy(h["cloth"])
+        c.new = c.new.copy()
+        for side in (False, True) if self.both else (False,):
+            path = np.asarray([tailor_fix.mirror(p) if side else p for p in h["places"]])
+            tailor_fix.dab(c, self.tool, path, self.size, self.much, getattr(h["cloth"], "before", h["cloth"].pos), h["rigid"])
+        self.follow(c.pos)
+
     # ------------------------------------------------------------ mouse
     def mousePressEvent(self, e):
         viewer.GLView.mousePressEvent(self, e)
@@ -159,6 +254,12 @@ class FitView(ItemView):
         if e.button() != Qt.LeftButton:
             return
         pos = np.array([e.position().x(), e.position().y()])
+        if self.tool:
+            got = self.under(e.position()) if self.cloth is not None else None
+            if got:
+                self._see(got)
+                self._take(got, pos)
+            return
         key = self._ring_at(pos)
         if key:
             end, at, _s = self.rings[key]
@@ -172,7 +273,7 @@ class FitView(ItemView):
         p = self.moves_pocket()
         if p is not None:
             got = self.under(e.position())
-            if got and np.linalg.norm(got[0] - np.array(p["at"])) < max(p["width"], p["height"]) * .7:
+            if got and np.linalg.norm(got[0] - self.place(np.array([p["at"]], float))[0]) < max(p["width"], p["height"]) * .7:
                 self.holds = "pocket"
 
     def mouseMoveEvent(self, e):
@@ -180,13 +281,16 @@ class FitView(ItemView):
         if self.holds == "pocket":
             got = self.under(e.position())
             if got:
-                f = self.mesh.face[got[1]] * [1, .2, 1]
-                self.dropped.emit(got[0], f / max(np.linalg.norm(f), 1e-9))
+                self.dropped.emit(int(got[1]), got[2])
+        elif self.holds == "hand":
+            self._drag(pos)
         elif self.holds:
             start, at, way = self.grip
             self.pulled.emit(self.holds, float(at + (pos - start) @ way))
         elif e.buttons():
             viewer.GLView.mouseMoveEvent(self, e)
+        elif self.tool:
+            self._see(self.under(e.position()) if self.cloth is not None else None)
         else:
             key = self._ring_at(pos)
             if key != self.hover:
@@ -194,8 +298,17 @@ class FitView(ItemView):
                 self.setCursor(Qt.SizeVerCursor if key else Qt.ArrowCursor)
                 self.frame.update()
 
+    def leaveEvent(self, e):
+        self.spot = None
+        self.frame.update()
+        super().leaveEvent(e)
+
     def mouseReleaseEvent(self, _e):
-        if self.holds:
+        if self.holds == "hand":
+            self.holds, h = "", self.hand
+            if self.tool != "pull" or np.linalg.norm(h["by"]) > .02:
+                self.done_by_hand.emit({"tool": self.tool, "point": h["point"], "path": h["path"], "by": h["by"]})
+        elif self.holds:
             self.holds = ""
             self.let_go.emit()
 
@@ -303,7 +416,9 @@ class TailorDialog(QDialog):
         self.poses.addItems(list(tailor.POSES))
         self.poses.setToolTip("Try whether the clothing moves with the body. Only for looking: it is saved as it was made")
         self.body = QCheckBox("Figure", checked=True)
-        self.body.setToolTip("Shows the figure this item was made for")
+        self.body.setToolTip("Shows who wears it")
+        self.model = ModelButton(self.settings)
+        self._pieces: dict = {}                 # the model's parts, for the poses seen last
         self.before = QPushButton("Before", autoDefault=False, checkable=True)
         self.before.setToolTip("The item as its maker made it")
         self.undo_btn, self.redo_btn = QPushButton("Undo", autoDefault=False), QPushButton("Redo", autoDefault=False)
@@ -313,6 +428,7 @@ class TailorDialog(QDialog):
         top.addWidget(QLabel("Try a pose"))
         top.addWidget(self.poses)
         top.addWidget(self.body)
+        top.addWidget(self.model)
         for name, yaw in (("Front", 0.0), ("Back", np.pi), ("Side", np.pi / 2)):
             b = QToolButton(text=name)
             b.clicked.connect(lambda _c=False, y=yaw: self._look_from(y))
@@ -343,6 +459,8 @@ class TailorDialog(QDialog):
         self.lengths, self.fits = QVBoxLayout(self.length_box), QVBoxLayout(self.fit_box)
         self.side.addWidget(self.length_box)
         self.side.addWidget(self.fit_box)
+        self.side.addWidget(self._guard_box())
+        self.side.addWidget(self._hand_box())
         self.side.addWidget(self._parts_box())
         self.side.addStretch(1)
         self.scroll = QScrollArea(widgetResizable=True)
@@ -364,9 +482,12 @@ class TailorDialog(QDialog):
         self.view.let_go.connect(self._settle)
         self.view.dropped.connect(self._dropped)
         self.view.moves_pocket = lambda: (p if (p := self._part()) and p["kind"] == "pocket" else None) if self._plain() else None
-        self.poses.currentTextChanged.connect(lambda _t: self._draw())
-        self.body.toggled.connect(lambda _c: self._draw())
-        self.before.toggled.connect(lambda _c: self._draw())
+        self.view.done_by_hand.connect(self._by_hand)
+        self.poses.currentTextChanged.connect(lambda _t: self._rebuild())
+        self.body.toggled.connect(lambda _c: self._figure())
+        self.before.toggled.connect(lambda _c: self._rebuild())
+        self.model.changed.connect(lambda _w: self._rebuild())
+        self.model.says.connect(lambda t: self.busy or self.status.setText(t or self._notes()))
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
         self.reset.clicked.connect(lambda: self._take(tailor.Shape(piece=self.shape.piece)))
@@ -399,6 +520,58 @@ class TailorDialog(QDialog):
         self.part_lay = QVBoxLayout(self.part_side)
         self.part_lay.setContentsMargins(0, 0, 0, 0)
         v.addWidget(self.part_side)
+        return box
+
+    def _guard_box(self) -> QWidget:
+        box = QGroupBox("Auto fix")
+        v = QVBoxLayout(box)
+        self.guard = QCheckBox("Keep the body inside", checked=True)
+        self.guard.setToolTip("The cloth is moved wherever skin would come through, on every model and in every pose.\n"
+                              "DAZ Studio goes on with that by itself for what you save here")
+        self.room = _Row("Gap", 5, 100, "How far the cloth stays away from the skin", 15, lambda x: "%.1f mm" % (x / 10))
+        self.fixed = QLabel("")
+        self.fixed.setWordWrap(True)
+        self.fixed.setStyleSheet(GREY)
+        for w in (self.guard, self.room, self.fixed):
+            v.addWidget(w)
+        self.guard.toggled.connect(lambda on: (setattr(self.shape, "guard", on), self._changed(), self._settle()))
+        self.room.moved.connect(lambda x: (setattr(self.shape, "room", x / 100), self._changed()))
+        self.room.settled.connect(self._settle)
+        return box
+
+    def _hand_box(self) -> QWidget:
+        box = QGroupBox("By hand")
+        v = QVBoxLayout(box)
+        row = QGridLayout()
+        self.tools = {}
+        for i, (key, name, tip) in enumerate(TOOLS):
+            b = QPushButton(name, autoDefault=False, checkable=True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda on, k=key: self.use_tool(k if on else ""))
+            row.addWidget(b, i // 3, i % 3)
+            self.tools[key] = b
+        v.addLayout(row)
+        self.tool_side = QWidget()
+        t = QVBoxLayout(self.tool_side)
+        t.setContentsMargins(0, 0, 0, 0)
+        self.tool_says = QLabel("")
+        self.tool_says.setWordWrap(True)
+        self.tool_says.setStyleSheet(GREY)
+        self.tool_size = _Row("Size", 10, 300, "How much cloth goes along. Keys: [ and ]", 60, lambda x: "%.1f cm" % (x / 10))
+        self.tool_much = _Row("Strength", 5, 100, "", 50, lambda x: "%d%%" % x)
+        self.tool_both = QCheckBox("Both sides at once", checked=True)
+        self.tool_both.setToolTip("Does the same on the other side of the body")
+        for w in (self.tool_says, self.tool_size, self.tool_much, self.tool_both):
+            t.addWidget(w)
+        self.tool_side.hide()
+        v.addWidget(self.tool_side)
+        self.no_hand = QPushButton("Take back all done by hand", autoDefault=False)
+        self.no_hand.clicked.connect(self._no_hand)
+        self.no_hand.hide()
+        v.addWidget(self.no_hand)
+        self.tool_size.moved.connect(lambda x: (setattr(self.view, "size", x / 10), self.view.frame.update()))
+        self.tool_much.moved.connect(lambda x: setattr(self.view, "much", x / 100))
+        self.tool_both.toggled.connect(lambda on: setattr(self.view, "both", on))
         return box
 
     def _save_box(self) -> QWidget:
@@ -487,6 +660,11 @@ class TailorDialog(QDialog):
         self._rows()
         self._fill()
         self._free()
+        self.use_tool("")
+        fig = self.g.figure
+        self.body.setEnabled(fig is not None)
+        self.model.setVisible(fig is not None)
+        self.model.show_for(fig.name if fig is not None else "", self.g.roots)
         self._rebuild()
 
     def _other_piece(self, i: int) -> None:
@@ -598,6 +776,12 @@ class TailorDialog(QDialog):
         self.edge.blockSignals(False)
         for key, r in self.fit_rows.items():
             r.put(s.fit.get(key, 0) * 100)
+        self.guard.blockSignals(True)
+        self.guard.setChecked(s.guard)
+        self.guard.blockSignals(False)
+        self.room.put(s.room * 100)
+        self.room.setVisible(s.guard)
+        self.no_hand.setVisible(bool(s.pulls))
         if self.all is not None:
             v = [s.fit.get(k, 0) for k in self.fit_rows]
             self.all.put(np.mean(v) * 100 if max(v) - min(v) < .01 else 0)
@@ -730,8 +914,11 @@ class TailorDialog(QDialog):
         self.undo_btn.setEnabled(ok and bool(self.past))
         self.redo_btn.setEnabled(ok and bool(self.next_))
         some = ok and self.shape.changed()
-        for w in (self.save_btn, self.send_btn, self.reset, self.before):
-            w.setEnabled(bool(some))
+        # with nothing changed by hand, the auto fix alone is worth a new item
+        fixes = ok and self.shape.guard and self.g.figure is not None
+        for w in (self.save_btn, self.send_btn, self.before):
+            w.setEnabled(bool(some or fixes))
+        self.reset.setEnabled(bool(some))
 
     # -------------------------------------------------------------- added parts
     def _part(self):
@@ -849,9 +1036,47 @@ class TailorDialog(QDialog):
         gone.clicked.connect(self.drop_part)
         self.part_lay.addWidget(gone)
 
-    def _dropped(self, at, facing) -> None:
+    # -------------------------------------------------------------- by hand
+    def use_tool(self, tool: str) -> None:
+        if self.busy:
+            tool = ""
+        if tool and self.before.isChecked():
+            self.before.setChecked(False)
+        for k, b in self.tools.items():
+            b.setChecked(k == tool)
+        self.tool_side.setVisible(bool(tool))
+        self.tool_much.setVisible(tool not in ("", "pull"))
+        self.tool_says.setText(HOW.get(tool, HOW["smooth"]))
+        self.view.set_tool(tool)
+
+    def _rest(self, tri: int, where) -> list:
+        """A place of the shown garment as it is on the figure it was made for."""
+        return [float(v) for v in (self.mesh_.pos[self.mesh_.tri[tri]] * np.asarray(where)[:, None]).sum(0)]
+
+    def _by_hand(self, did: dict) -> None:
+        c, i = self.view.cloth.rest, did["point"]
+        one = {"tool": did["tool"], "size": self.view.size, "both": self.view.both}
+        if did["tool"] == "pull":
+            at = [float(v) for v in c.pos[i]]
+            one.update(on=tailor_fix.anchor(c, i), at=at, by=self.worn.back(self.g, at, did["by"]))
+        else:
+            one.update(path=[self._rest(*p) for p in did["path"]], much=self.view.much)
+        self.shape.pulls.append(one)
+        self.no_hand.show()
+        self._changed()
+        self._settle()
+
+    def _no_hand(self) -> None:
+        self.shape.pulls.clear()
+        self.no_hand.hide()
+        self._changed()
+        self._settle()
+
+    def _dropped(self, tri, where) -> None:
         p = self._part()
         if p is not None and p["kind"] == "pocket":
+            at, facing = self._rest(tri, where), self.mesh_.face[tri] * [1, .2, 1]
+            facing = facing / max(np.linalg.norm(facing), 1e-9)
             p["at"], p["facing"] = [float(v) for v in at], [float(v) for v in facing]
             self._changed()
 
@@ -865,11 +1090,15 @@ class TailorDialog(QDialog):
         if self._running:
             return
         self._running, self._want = True, False
-        g, shape = self.g, self.shape.copy()
+        g, shape, old, have = self.g, self.shape.copy(), self.before.isChecked(), self.built
+        pose, model = self.poses.currentText(), self.model.w if g.figure is not None and self.model.figure == g.figure.name else None
+        same = have is not None and have.g is g and have.shape.to_dict() == shape.to_dict()
+        mesh, sizes, seen = (self.mesh_, self.sizes, self._pieces) if same else (None, None, self._pieces)
 
         def make(_t):
-            b = tailor.build(g, shape)
-            return b, b.mesh(), _sizes(b, shape)
+            b = have if same else tailor.build(g, shape)
+            b.shape = shape
+            return b, mesh or b.mesh(), sizes or _sizes(b, shape), self._dressed(g, b, model, pose, old, seen)
 
         def done(res):
             self._running = False
@@ -880,39 +1109,71 @@ class TailorDialog(QDialog):
                     applog.log("tailor: %r with %r" % (res, shape))
                 self.status.setText(str(res) if isinstance(res, design.CantDo) else "That did not work here: %s" % res)
             else:
-                self.built, self.mesh_, self.sizes = res
-                self.built.shape = shape
-                if not self.busy:
+                self.built, self.mesh_, self.sizes, shown = res
+                if not self.busy and self.model._task is None:
                     self.status.setText(self._notes())
-                self._draw()
+                self._say_fixed()
+                if self.view.holds != "hand":                   # else the cloth in the hand would jump
+                    self._draw(*shown)
+                else:
+                    self._want = True
+                self._buttons()
             if self._want:
-                self._rebuild()
+                if self.view.holds == "hand":
+                    QTimer.singleShot(120, self._rebuild)
+                else:
+                    self._rebuild()
         self._run(make, done)
+
+    @staticmethod
+    def _dressed(g, b, model, pose, old, seen) -> tuple:
+        """The garment on the model in a pose: (its mesh, tailor_fix.Worn, the garment as it is shown, the model's parts, old)"""
+        c = g.cloth if old else b.cloth
+        worn = tailor_fix.Worn(g, c, g.joints if old else b.joints, model, pose, b.shape.guard and not old, b.shape.room)
+        k = copy.copy(c)
+        k.pos, k.rest = worn.pos, c
+        if b.unpulled is not None and not old and len(b.unpulled) <= len(c.pos):
+            k.before = k.pos.copy()
+            n = len(b.unpulled)                                 # added parts come after the cloth
+            k.before[:n] += b.unpulled - c.pos[:n]
+        body = []
+        if g.figure is not None:
+            who = model or wearer.plain(g.figure)
+            key = id(who), pose
+            body = seen.get(key)
+            if body is None:
+                m = worn.turned if worn.turned is not None else None
+                body = stage.pieces(who, lambda t: who.moved(t, m))
+                while len(seen) > 3:
+                    seen.pop(next(iter(seen)))
+                seen[key] = body
+        return k.mesh(g.surfaces if old else b.surfaces), worn, k, body, old
+
+    def _say_fixed(self) -> None:
+        b = self.built
+        if self.g.figure is None:
+            text = "The figure was not found, so this can't be checked here. DAZ Studio still does it for what you save."
+        elif not self.shape.guard:
+            text = "Off: skin can come through the cloth."
+        elif b.poked:
+            text = "Skin came through at %d places. %s" % (b.poked, "All are fixed." if not b.left else "%d are left: use Pull or Looser there." % b.left)
+        else:
+            text = "No skin comes through."
+        self.fixed.setText(text)
+        self.room.setVisible(self.shape.guard)
 
     def _plain(self) -> bool:
         return self.poses.currentIndex() == 0 and not self.before.isChecked()
 
-    def _draw(self) -> None:
-        if self.built is None:
-            return
+    def _figure(self) -> None:
+        self.view.set_model(self._body if self.body.isChecked() else [])
+
+    def _draw(self, mesh, worn, cloth, body, old) -> None:
         g, b = self.g, self.built
-        old = self.before.isChecked()
-        c = g.cloth if old else b.cloth
-        joints = g.joints if old else b.joints
         surfaces = g.surfaces if old else b.surfaces
-        pose = self.poses.currentText()
-        mesh = (g.mesh() if old else self.mesh_) if pose == "As it is" else None
-        fig = g.figure if self.body.isChecked() else None
-        body = fig
-        if mesh is None:
-            import copy
-            k = copy.copy(c)
-            k.pos = tailor.posed(g, c.pos, c.skin, joints, pose)
-            mesh = k.mesh(surfaces)
-            if fig is not None:
-                body = tailor.meshview.Mesh(tailor.posed(g, fig.pos, fig.skin, fig.joints, pose), fig.tri, np.zeros((len(fig.tri), 3, 2)),
-                                            np.zeros(len(fig.tri), int), ["skin"])
-        sheets, pics, colors, key = [], [], [], [id(g), old, body is not None]
+        self.worn = worn
+        sheets, pics, colors, key, fine = [], [], [], [id(g), old], []
+        weave = getattr(g, "pictures", {})
         for names, im in self.look:
             t = mesh.of(names)
             if len(t):
@@ -920,6 +1181,7 @@ class TailorDialog(QDialog):
                 pics.append(im if isinstance(im, Image.Image) else None)
                 colors.append(tuple(v / 255 for v in im) if isinstance(im, tuple) else (.8, .8, .8))
                 key.append(names[0])
+                fine.append(weave.get(names[0], ("", "")))
         for s, m in ({} if old else b.materials).items():
             t = mesh.of([s])
             if len(t):
@@ -927,6 +1189,7 @@ class TailorDialog(QDialog):
                 pics.append(None)
                 colors.append(m["color"])
                 key.append(s)
+                fine.append(("", ""))
         known = {s for names, _i in self.look for s in names} | set(b.materials)
         rest = mesh.of([s for s in surfaces if s not in known])
         if len(rest):
@@ -934,9 +1197,15 @@ class TailorDialog(QDialog):
             pics.append(None)
             colors.append((.7, .7, .7))
             key.append("")
+            fine.append(("", ""))
         first = self.shown is None
-        self.view.show_built(mesh, sheets, None if key == self.shown else pics, colors, body, first)
+        self.view.show_built(mesh, sheets, None if key == self.shown else pics, colors, first, fine)
         self.shown = key
+        self.view.cloth = None if old else cloth
+        self.view.place = worn.shown
+        self._body = body
+        if self.view.model is not body and self.body.isChecked():
+            self.view.set_model(body)
         self.view.rings = {k: (g.end(k), self.shape.length.get(k, g.end(k).length), r) for k, r in self.sizes.items()} if self._plain() else {}
         self.view.words = {k: "%s %s" % (g.end(k).label, _cm(v[1] - g.end(k).length)) for k, v in self.view.rings.items()}
         self.view.update()
@@ -948,7 +1217,7 @@ class TailorDialog(QDialog):
 
     # -------------------------------------------------------------- saving, closing, keys
     def save(self, send: bool) -> None:
-        if self.busy or not self.shape.changed():
+        if self.busy or not self.save_btn.isEnabled():
             return
         self._settle()
         name = tailor_save.free_name(self.g.item_path, self.name.text() or "My fit")
@@ -989,7 +1258,11 @@ class TailorDialog(QDialog):
             self.redo()
         elif e.matches(QKeySequence.Undo):
             self.undo()
-        elif e.key() != Qt.Key_Escape:                      # Escape would close it
+        elif e.key() == Qt.Key_Escape:                      # it would close the window
+            self.use_tool("")
+        elif e.key() in (Qt.Key_BracketLeft, Qt.Key_BracketRight) and self.view.tool:
+            self.tool_size.bar.setValue(round(self.tool_size.bar.value() * (.85 if e.key() == Qt.Key_BracketLeft else 1.18)))
+        else:
             super().keyPressEvent(e)
 
 
@@ -1070,11 +1343,16 @@ def load(path: str, roots, piece: int = 0):
         w = design.Work(path, roots, g.number)
         for s in w.sheets:
             if s.file:
-                look.append((s.surfaces, w.base_picture(s, 1024)))
+                look.append((s.surfaces, w.base_picture(s, 2048)))
             else:
                 look.append((s.surfaces, tuple(int(v * 255) for v in s.tint)))
     except (design.CantDo, OSError, ValueError) as e:       # it can be fitted without its colours
         applog.log("tailor: no look for %s: %r" % (path, e))
+    g.pictures = {}
+    try:
+        g.pictures = wearer.cloth_pictures(path, roots)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        applog.log("tailor: no weave for %s: %r" % (path, e))
     return g, look
 
 

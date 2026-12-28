@@ -15,11 +15,12 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, design, design_art, meshview
+from .. import applog, bases, config, dazfile, design, design_art, meshview, tailor, wearer
 from ..db import Index
-from . import draw, viewer
+from . import draw, stage, viewer
 from .dialogs import ColorButton, pil_to_pixmap
 from .drawpanel import DrawPanel
+from .model import ModelButton
 from .tools import _Task
 
 DRAG, STILL = 768, 2048             # texture sizes shown while something moves, and when it rests
@@ -253,7 +254,7 @@ class _Frame(QWidget):
         p.end()
 
 
-class ItemView(viewer.GLView):
+class ItemView(stage.Stage, viewer.GLView):
     placed = Signal(object, int)    # where on the item, which triangle
     sized = Signal(float)           # so many times as wide
     turned = Signal(float)          # the new angle
@@ -265,6 +266,9 @@ class ItemView(viewer.GLView):
         super().__init__(parent)
         self.mesh, self.grid, self.holds = None, False, ""
         self.flat, self.title, self.plain, self.snapped = flat, "", False, False
+        self.lit = not flat
+        if self.lit:
+            stage.finer(self)
         self.waiting = None
         self.pen = lambda phase, pos, got: False        # draws on the item, when it wants to
         self.designs = lambda: ([], None)       # all designs, and the one that is chosen
@@ -396,7 +400,7 @@ class ItemView(viewer.GLView):
                     viewer.GL.glDeleteTextures([part.tex])
                 part.tex = viewer._image_to_tex(im)
             self.waiting = None
-        super().paintGL()
+        self.draw()
         if self.waiting is not None and self.ready:
             self.update()                   # the mesh was only just sent to the graphics card
 
@@ -896,6 +900,12 @@ class DesignerDialog(QDialog):
         self.plain_btn.setToolTip("Hides the frame and the lines: the item as it will be sent")
         for b in (self.near_btn, self.whole_btn, self.spin_btn, self.compare_btn, self.plain_btn):
             bar.addWidget(b)
+        self.worn = QCheckBox("Worn", checked=bool(self.settings.get("design_worn", True)))
+        self.worn.setToolTip("Shows the item on a model")
+        self.model = ModelButton(self.settings)
+        self.figure, self.pictures_ = None, {}
+        bar.addWidget(self.worn)
+        bar.addWidget(self.model)
         bar.addStretch(1)
         left.addWidget(self.view_bar)
         for b in self.mode_btns.buttons() + [self.undo_btn, self.redo_btn] + self.view_bar.findChildren(QPushButton) + [
@@ -1095,6 +1105,9 @@ class DesignerDialog(QDialog):
         self.near_btn.clicked.connect(lambda: self._layer() and [v.close_up(self._layer()) for v in self._views()])
         self.whole_btn.clicked.connect(lambda: [v.whole() for v in self._views()])
         self.spin_btn.toggled.connect(self.item_view.toggle_auto)
+        self.worn.toggled.connect(self._worn)
+        self.model.changed.connect(lambda _w: self._put_on())
+        self.model.says.connect(lambda t: self.busy or self.status.setText(t))
         self.compare_btn.pressed.connect(self._show_before)
         self.compare_btn.released.connect(lambda: self._show(STILL))
         self.plain_btn.toggled.connect(self._plain)
@@ -1264,7 +1277,9 @@ class DesignerDialog(QDialog):
         self.view_bar.setVisible(key != "text")
         for b in self.side_btns:
             b.setVisible(key != "all")
-        self.spin_btn.setVisible(key in ("3d", "both", "draw"))
+        for w in (self.spin_btn, self.worn):
+            w.setVisible(key in ("3d", "both", "draw"))
+        self.model.setVisible(key in ("3d", "both", "draw") and self.worn.isChecked() and self.figure is not None)
         if self.spin_btn.isHidden():
             self.spin_btn.setChecked(False)
         self.panels.setCurrentIndex(int(key == "draw"))
@@ -1415,6 +1430,65 @@ class DesignerDialog(QDialog):
             v.show_mesh(self.work.mesh, [self.work.triangles(s) for s in self.work.sheets])
         self._fill_lists()
         self._clean()
+        self._find_figure()
+
+    # -------------------------------------------------------------- the model
+    def _find_figure(self) -> None:
+        """Who the item is made for, and its weave."""
+        w = self.work
+        self.figure, self.pictures_ = None, {}
+        self.item_view.set_model([])
+        if w.mesh.flat:
+            return
+
+        def look(_t):
+            weave = {}
+            try:
+                weave = wearer.cloth_pictures(w.style_path or w.item_path, w.roots)
+                if w.style_path:
+                    weave = {**wearer.cloth_pictures(w.item_path, w.roots), **weave}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                applog.log("design: no weave: %r" % e)
+            p = meshview.find(w.piece.geometry_url, w.roots)
+            return weave, tailor.figure_for(tailor._made_for(dazfile.load_json(p) or {} if p else {}, w.item_path), w.roots)
+
+        def done(res):
+            if w is not self.work or isinstance(res, Exception):
+                if isinstance(res, Exception):
+                    applog.log("design: no figure: %r" % res)
+                return
+            self.pictures_, self.figure = res
+            for part, s in zip(self.item_view.parts, w.sheets):
+                part.relief, part.cut = self.pictures_.get(s.surfaces[0], ("", ""))
+            self.item_view.need(f for p in self.item_view.parts for f in (p.relief, p.cut))
+            self._worn(self.worn.isChecked(), False)
+        self._run(look, done)
+
+    def _worn(self, on: bool, keep=True) -> None:
+        if keep:
+            self.settings["design_worn"] = on
+        self.model.setVisible(on and self.figure is not None and not self.worn.isHidden())
+        if not on or self.figure is None:
+            self.item_view.set_model([])
+        else:
+            self.model.show_for(self.figure.name, self.work.roots)
+
+    def _put_on(self) -> None:
+        w, fig, model = self.work, self.figure, self.model.w
+        if fig is None or not self.worn.isChecked():
+            return
+
+        def make(_t):
+            who = model if model is not None and model.figure == fig.name else wearer.plain(fig)
+            things, where = who.as_made(fig, w.mesh, "/hair/" not in w.item_path.replace("\\", "/").lower())
+            return stage.pieces(who, where, things)
+
+        def done(res):
+            if isinstance(res, Exception):
+                applog.log("design: model: %r" % res)
+            elif w is self.work and fig is self.figure and model is self.model.w and self.worn.isChecked():
+                self.item_view.set_model(res)
+        self._run(make, done)
 
     def _new_sheets(self):
         self._before, self._below = [], None

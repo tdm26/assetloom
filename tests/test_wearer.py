@@ -1,0 +1,171 @@
+"""The model the clothes are tried on (wearer.py), and how cloth is kept off its skin and shaped by hand (tailor_fix.py)."""
+import os
+
+import numpy as np
+import pytest
+
+import tailor_fixture as fx
+from assetloom import config, dazfile, design, meshview, tailor, tailor_fix, tailor_save, upgrade, wearer
+from assetloom.tailor import Shape
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    root = str(tmp_path_factory.mktemp("lib"))
+    items = fx.make(root)
+    fx._write(root, "/People/Genesis 9/Characters/Loom.duf", {"asset_info": {"type": "character"}, "scene": {
+        "nodes": [{"id": "Genesis9", "url": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf#Genesis9", "name": "Genesis9", "label": "Loom",
+                   "geometries": [{"id": "g9-1", "url": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf#g9"}]}],
+        "materials": [{"id": "Skin-1", "geometry": "#g9-1", "groups": ["Body"],
+                       "diffuse": {"channel": {"id": "diffuse", "type": "color", "value": [.8, .6, .5], "current_value": [.8, .6, .5]}}}]}})
+    return root, items, os.path.join(root, "People", "Genesis 9", "Characters", "Loom.duf")
+
+
+@pytest.fixture(scope="module")
+def shirt(made):
+    return tailor.Garment(made[1]["shirt"], [made[0]])
+
+
+def _above(g, pos):
+    return g.figure.above(pos)[2]
+
+
+def _pushed_in(g):
+    """The shirt with a dent at the chest, where the body comes through."""
+    c = g.cloth.copy()
+    k = (np.abs(c.pos[:, 1] - 122) < 7) & (c.pos[:, 2] > 3) & (np.abs(c.pos[:, 0]) < 8)
+    c.pos[k, 2] -= 2.5
+    assert k.sum() > 20 and (_above(g, c.pos[k]) < 0).any()
+    return c, k
+
+
+def test_the_body_does_not_come_through(shirt):
+    c, k = _pushed_in(shirt)
+    skin = shirt.figure.as_skin()
+    b = tailor_fix.Bound(c.pos, c.tris()[0], skin)
+    assert len(tailor_fix.poking(c.pos, b, skin))
+    p, by = tailor_fix.lift(c.pos, b, skin)
+    assert not len(tailor_fix.poking(p, b, skin)) and _above(shirt, p[k]).min() > .05
+    assert by[c.pos[:, 1] < 100].max() < .01                    # cloth that is fine stays where it is
+    # the other way around, for the Design tab: the cloth stays and the skin goes in
+    deep = tailor_fix.under(c.pos, c.tris()[0], skin)
+    small = tailor_fix.Skin(skin.pos - skin.normal * deep[:, None], skin.tri)
+    assert not (tailor_fix.poking(c.pos, b, small) > .05).any()
+
+
+def test_it_goes_with_every_shape_and_pose(shirt, made):
+    fig = shirt.figure
+    big = fig.pos + fig.normal * (3 * np.exp(-((fig.pos[:, 1] - 122) / 9) ** 2))[:, None] * (fig.pos[:, 2] > 2)[:, None]
+    w = wearer.Wearer("Loom", "Genesis 9", big, {}, [])
+    for pose in ("As it is", "Arms up", "Walking"):
+        now = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, w, pose)
+        assert now.pos.shape == shirt.cloth.pos.shape and np.isfinite(now.pos).all()
+        skin = tailor_fix.Skin(now.body, fig.tri)
+        b = tailor_fix.Bound(shirt.cloth.pos, shirt.cloth.tris()[0], fig.as_skin())
+        free = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, w, pose, guard=False)
+        now, free = (tailor_fix.poking(x.pos, b, skin) for x in (now, free))
+        print(pose, len(now), len(free), now.max(initial=0))
+        assert len(now) <= 3 if pose == "As it is" else len(now) < .3 * len(free)
+    # a way in a pose is known again at rest
+    i = int(np.argmax(shirt.cloth.pos[:, 0]))
+    now = tailor_fix.Worn(shirt, shirt.cloth, shirt.joints, None, "Arms up")
+    back = now.back(shirt, shirt.cloth.pos[i], [0, 2, 0])
+    assert np.linalg.norm(back) == pytest.approx(2, abs=.3) and abs(back[1]) < 1.9
+
+
+def test_by_hand(shirt):
+    c = shirt.cloth
+    i = int(np.argmin(np.linalg.norm(c.pos - [8, 95, 9], axis=1)))
+    one = {"tool": "pull", "on": tailor_fix.anchor(c, i), "at": c.pos[i].tolist(), "size": 6, "both": False, "by": [0, 0, 4]}
+    b = tailor.build(shirt, Shape(pulls=[one]))
+    d = b.cloth.pos - c.pos
+    assert d[i, 2] == pytest.approx(4, abs=.2) and np.abs(d[c.pos[:, 0] < -3]).max() < .5
+    assert np.abs(d[np.linalg.norm(c.pos - c.pos[i], axis=1) > 7]).max() < .5
+    both = tailor.build(shirt, Shape(pulls=[{**one, "both": True}])).cloth.pos - c.pos
+    assert both[c.pos[:, 0] < -3, 2].max() > 3
+    # pushed into the body it stops at the skin
+    inn = tailor.build(shirt, Shape(pulls=[{**one, "by": [0, 0, -5]}]))
+    assert _above(shirt, inn.cloth.pos).min() > .05 and inn.fixed
+    # the dent is evened out, and all of it can be put back
+    path = [c.pos[i].tolist()]
+    even = tailor.build(shirt, Shape(pulls=[one, {"tool": "smooth", "path": path, "size": 9, "much": 1, "both": False}])).cloth.pos - c.pos
+    assert even[i, 2] < 3.6
+    back = tailor.build(shirt, Shape(pulls=[one] + [{"tool": "back", "path": path, "size": 12, "much": 1, "both": False}] * 6)).cloth.pos - c.pos
+    assert np.abs(back[i]).max() < .4
+    wide = tailor.build(shirt, Shape(pulls=[{"tool": "looser", "path": path, "size": 6, "much": 1, "both": False}])).cloth
+    assert _above(shirt, wide.pos[i:i + 1])[0] > _above(shirt, c.pos[i:i + 1])[0] + .5
+    # what was done by hand stays with cloth that was made shorter afterwards
+    short = tailor.build(shirt, Shape(length={"hem": dict(shirt.end("hem").marks)["Belly button"]}, pulls=[one]))
+    assert np.isfinite(short.cloth.pos).all()
+
+
+def test_saved_it_stays_out_in_daz_studio(made):
+    root, items, _c = made
+    g = tailor.Garment(items["shirt"], [root])
+    p = tailor_save.save(g, Shape(), "Only fixed")              # nothing else was changed
+    doc = dazfile.load_json(p)
+    m = next(x for x in doc["modifier_library"] if any(e.get("type") == "studio/modifier/smoothing" for e in x["extra"]))
+    ch = {c["channel"]["id"]: c["channel"] for e in m["extra"] for c in e.get("channels", ())}
+    assert ch["Enable Smoothing"]["current_value"] is True and ch["Collision Iterations"]["current_value"] == tailor_save.ROUNDS
+    here = [x for x in doc["scene"]["modifiers"] if x["url"] == "#" + m["id"]]
+    assert len(here) == 1 and here[0]["parent"].lstrip("#") in {n["id"] for n in doc["scene"]["nodes"]}
+    # one that the maker gave it is kept, and made stronger
+    scene = {"scene": {"modifiers": [{**here[0]}]}, "modifier_library": [m]}
+    ch["Collision Iterations"]["current_value"] = 3
+    tailor_save._stay_out(scene, {"id": here[0]["parent"].lstrip("#")}, "x")
+    assert len(scene["scene"]["modifiers"]) == 1 and ch["Collision Iterations"]["current_value"] == tailor_save.ROUNDS
+    with pytest.raises(design.CantDo):
+        tailor_save.save(g, Shape(guard=False), "Nothing")
+
+
+def test_a_character_is_read_and_kept(made, tmp_path, monkeypatch):
+    root, items, path = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    wearer._SHOWN.clear()
+    fig = tailor.figure_for("Genesis 9", [root])
+    monkeypatch.setattr(upgrade, "body", lambda *_a: _Body(fig))
+    monkeypatch.setattr(wearer.upgrade_shape, "Look", lambda *_a: _Look(fig))
+    w = wearer.load(path, [root])
+    assert w.figure == "Genesis 9" and w.name == "Loom" and [t.name for t in w.things] == ["body"]
+    t = w.things[0]
+    assert len(t.pos) > 3 * len(fig.pos) and t.sheets[0].kind == "skin" and t.sheets[0].color == pytest.approx((.8, .6, .5))
+    assert (t.dress > 0).any() and (t.dress < 0).any()          # it always wears something
+    wearer._SHOWN.clear()
+    monkeypatch.setattr(wearer._Reader, "all", lambda _s: 1 / 0)
+    again = wearer.load(path, [root])                           # from AssetLoom's folder
+    assert np.allclose(again.things[0].pos, t.pos)
+    m = again.turned(fig, "Arms up")
+    assert np.ptp(again.moved(again.things[0], m)[:, 1]) > np.ptp(t.pos[:, 1]) + 5
+    with pytest.raises(design.CantDo):
+        wearer.load(items["shirt"] + "x", [root])
+    things, where = again.as_made(fig, meshview.Mesh(*(lambda c: (c.pos, c.tris()[0], c.tris()[1], np.zeros(len(c.tris()[0]), int), ["a"]))(
+        tailor.Garment(items["shirt"], [root]).cloth)))
+    assert np.isfinite(where(things[0])).all()
+    p = wearer.plain(fig)
+    assert len(p.things[0].pos) == len(t.pos) and (p.things[0].dress > 0).any()
+
+
+class _Body:
+    def __init__(self, fig):
+        self.geo, self.nodes = dazfile.load_json(fig.path)["geometry_library"][0], {}
+
+
+class _Look:
+    def __init__(self, fig):
+        self.fig, self.bones = fig, {}
+
+    def posed(self):
+        return self.fig.pos.copy()
+
+
+def test_who_is_chosen(tmp_path):
+    from assetloom.ui import model
+    f = tmp_path / "Ann.duf"
+    f.write_text("{}")
+    assert model.chosen({"models": {"Genesis 9": str(f)}}, "Genesis 9", []) == str(f)
+    assert model.chosen({"models": {"Genesis 9": str(f) + "x"}}, "Genesis 9", []) == ""      # gone: the plain figure
+    usual = tmp_path / "People" / "Genesis 9"
+    usual.mkdir(parents=True)
+    (usual / "Genesis 9.duf").write_text("{}")
+    assert model.chosen({}, "Genesis 9", [str(tmp_path)]).endswith("Genesis 9.duf")
+    assert model.chosen({"models": {"Genesis 9": model.PLAIN}}, "Genesis 9", [str(tmp_path)]) == ""

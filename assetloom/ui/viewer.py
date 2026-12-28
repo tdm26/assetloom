@@ -369,13 +369,16 @@ class GLView(QOpenGLWidget):
                 continue
             p.vao = GL.glGenVertexArrays(1)
             GL.glBindVertexArray(p.vao)
+            p.vbos = []
             for loc, arr, n in ((0, p.pos, 3), (1, p.nor, 3), (2, p.uv, 2), (3, p.tan, 3)):
                 vbo = GL.glGenBuffers(1)
+                p.vbos.append(vbo)
                 GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
                 GL.glBufferData(GL.GL_ARRAY_BUFFER, arr.nbytes, arr, GL.GL_STATIC_DRAW)
                 GL.glEnableVertexAttribArray(loc)
                 GL.glVertexAttribPointer(loc, n, GL.GL_FLOAT, False, 0, None)
             ebo = GL.glGenBuffers(1)
+            p.vbos.append(ebo)
             GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, ebo)
             GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, p.idx.nbytes, p.idx, GL.GL_STATIC_DRAW)
             if p.image is not None:
