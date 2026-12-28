@@ -146,3 +146,37 @@ def test_in_the_design_tab(win, lib):
     assert np.allclose(d.work.layers[0].at, d.work.mesh.pos[i], atol=.3) and d.unsaved()
     assert dazfile.load_json(d.work.item_path)
     d._kept = True
+
+
+def test_a_genesis_8_1_model_wears_genesis_8_clothes(win, lib):
+    """The two bodies are the same, point for point: nothing has to be converted."""
+    app, w, said = win
+    path, _n = upgrade_item.make(_item(lib), G8, [lib])
+    f81 = "/data/DAZ 3D/" + tailor.FIGURES["Genesis 8.1 Female"]
+    doc = dazfile.load_json(lib + F.F8)
+    T._write(lib, f81, doc)
+    ann = os.path.join(lib, "People", "Genesis 8 Female", "Characters", "Ann.duf")
+    eve = dazfile.load_json(ann)
+    for n in eve["scene"]["nodes"]:
+        n["url"] = f81.replace(" ", "%20") + "#Genesis8Female"
+        n["geometries"][0]["url"] = f81.replace(" ", "%20") + "#g8"
+    T._write(lib, "/People/Genesis 8 Female/Characters/Eve.duf", eve)
+    _clear()
+    from assetloom.ui import model as um
+    eve = ann.replace("Ann", "Eve")
+    b = um.ModelButton(w.settings)
+    b.figure, b.roots = G8, [lib]
+    got, other, told = [], [], []
+    b.changed.connect(got.append)
+    b.another.connect(lambda *a: other.append(a))
+    b.says.connect(told.append)
+    b._load(os.path.normpath(eve), True)
+    _until(app, lambda: b._task is None)
+    assert not other and got and got[-1] is not None, told
+    assert got[-1].figure == G8 and len(got[-1].pos) == len(tailor.figure_for(G8, [lib]).pos)
+    # clothes made for 8.1 get the same model by themselves, and those for Genesis 9 still have to be converted
+    assert um.chosen(w.settings, "Genesis 8.1 Female", [lib]) == os.path.normpath(eve)
+    b.figure = G9
+    b._load(os.path.normpath(eve), True)
+    _until(app, lambda: b._task is None)
+    assert other == [(os.path.normpath(eve), "Genesis 8.1 Female")]
