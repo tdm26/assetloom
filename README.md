@@ -1,8 +1,12 @@
-# AssetLoom 0.12.30
+# AssetLoom 0.12.31
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.31
+
+- **Outfit ideas come with a pose.** With one person in the outfit bar, *Surprise me* also picks a pose made for that figure. It only takes poses of the whole body in which someone stands or walks alone, so nobody sits on a chair that is not there. A pose that you put in yourself stays.
 
 ## New in 0.12.30
 
@@ -37,7 +41,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.12.23
 
-- **Get outfit ideas from your own library.** Put a person in the outfit bar and press "Surprise me": it adds hair, clothing and shoes that fit, and that have no missing files. Press again for others. What you picked yourself stays, and Ctrl+Z brings back the idea before. The buttons of the outfit bar also wrap onto a second line in a narrow window, so its text is no longer cut off.
+- **Get outfit ideas from your own library.** Put a person in the outfit bar and press "Surprise me": it adds hair, clothing, shoes and a standing pose that fit, and that have no missing files. Press again for others. What you picked yourself stays, and Ctrl+Z brings back the idea before. The buttons of the outfit bar also wrap onto a second line in a narrow window, so its text is no longer cut off.
 
 ## New in 0.12.22
 

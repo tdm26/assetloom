@@ -111,7 +111,7 @@ class OutfitBar(QWidget):
         self.b_more.menu().aboutToShow.connect(self._fill_more)
         top.addWidget(self.b_more)
         self.b_idea = QPushButton("Surprise me")
-        self.b_idea.setToolTip("Hair, clothing and shoes from your library that fit the person. Press again for others.\n"
+        self.b_idea.setToolTip("Hair, clothing, shoes and a pose from your library that fit the person. Press again for others.\n"
                                "What you put in yourself stays. Ctrl+Z brings the one before back")
         self.b_idea.clicked.connect(self.surprise)
         top.addWidget(self.b_idea)
@@ -230,7 +230,7 @@ class OutfitBar(QWidget):
         self.note.setVisible(bool(lines))
 
     def surprise(self) -> None:
-        """Hair, clothing and shoes that fit the person. Reading what there is takes a moment, so not in the window."""
+        """Hair, clothing, shoes and a pose that fit the person. Reading what there is takes a moment, so not in the window."""
         people = models(self.rows())
         if not people or not self.b_idea.isEnabled():
             return
@@ -248,7 +248,8 @@ class OutfitBar(QWidget):
             index = Index(config.DB_PATH)
             try:
                 some = [index.search('fits:"%s" cat:%s' % (people[0], kind), adult=adult) for kind in ("wardrobe", "hair")]
-                return suggest.Pool(*([r for r in rows if possible(r) and r.id not in lost] for rows in some), who)
+                poses = suggest.some_poses(filter(possible, index.search(suggest.POSES % people[0], adult=adult)), who)
+                return suggest.Pool(*([r for r in rows if possible(r) and r.id not in lost] for rows in some), who, poses)
             finally:
                 index.conn.close()
 
@@ -279,9 +280,11 @@ class OutfitBar(QWidget):
             need.discard("shoes")
         if any(r.subtype in ("Wardrobe", "dForce") and suggest.is_clothing(r) for r in worn):
             need.discard("clothing")
+        if sum(r.subtype in ("Character", "Figure") for r in keep) == 1 and not any(r.subtype in ("Pose", "Animation") for r in keep):
+            need.add("pose")                        # with nobody in the outfit, or two, it is not clear who gets it
         said = self.win.statusBar().showMessage
         if not need:
-            said("The outfit has hair, clothing and shoes already. Take one out to get an idea for it", 7000)
+            said("The outfit has hair, clothing, shoes and a pose already. Take one out to get an idea for it", 7000)
             return
         size, card = self.win.index.memory_of, texmem.card()[1] if texmem.card.cache_info().currsize else 0
         room = card * FULL - sum(size(r.id) for r in keep)

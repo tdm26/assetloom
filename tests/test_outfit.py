@@ -7,6 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CODE = r'''
 import json, os, sys, time
+from types import SimpleNamespace as NS2
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 from assetloom import config, gpumem, texmem
@@ -76,6 +77,18 @@ bar.b_idea.click()
 assert len(bar.ids) == len(one) and set(bar.ids) == set(one)
 w.undo(); w.undo()
 assert bar.ids == person and not bar.suggested
+# a pose comes along for one person, never for two, and one that was put in stays
+class Pool:
+    def pick(self, need):
+        asked.append("pose" in need); return []
+asked, kept = [], bar.pool
+bar.pool = kept[0], Pool(); bar.put(person); bar._idea()
+M_two = NS2(id="p2", subtype="Character", primary_path="x/y/z.duf", meta={"figure": "Genesis 9"}, name="Eve")
+real = bar.rows
+bar.rows = lambda: real() + [M_two]; bar._idea()
+bar.rows = lambda: real() + [NS2(id="p3", subtype="Pose", primary_path="x/y/z.duf", meta={}, name="Sit")]; bar._idea()
+assert asked[0] and not any(asked[12:]) and len(asked) == 36, asked
+bar.rows = real; bar.pool = kept; bar.suggested = []
 bar.put(mine); w.settings['outfit_sent'] = sent_before
 # sent again as it is: all of it. With one more piece: it asks, and offers that piece alone
 bar.take_out([bob.id])
