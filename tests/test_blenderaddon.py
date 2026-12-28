@@ -146,3 +146,13 @@ def test_the_window_says_when_there_is_nothing_to_do(monkeypatch):
     dlg._show_state()
     assert "this is 1.2.3" in dlg.state.text()
     app.processEvents()
+
+
+def test_the_addon_has_one_version():
+    """It stands in two files. When they differ, the add-on starts itself again and again for a version it already is."""
+    import re
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hosts", "blender", "assetloom_bridge")
+    code = open(os.path.join(folder, "__init__.py"), encoding="utf-8").read()
+    toml = open(os.path.join(folder, "blender_manifest.toml"), encoding="utf-8").read()
+    in_code = re.search(r'"version": \((\d+), (\d+), (\d+)\)', code).groups()
+    assert in_code == re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', toml, re.M).groups()

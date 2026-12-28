@@ -438,6 +438,20 @@ for big in (0.3, 0.5):
     rigs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
     assert len(rigs) == 1 and width(dt.main_mesh(rigs[0])) > plain * (1 + big / 3), (msg, rigs)
 
+# the same by dropping it: her body, head and skin are three files of one drop, in an empty scene
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+drops, on_her = [], {"bases": [P["figure_duf"]], "base_person": True}
+for name, path in (("Body", dialled("Ivie Body", "preset_shape", ctrl_Big=0.5)),
+                   ("Head", dialled("Ivie Head", "preset_shape", head_Wide=1)), ("Skin", P["material"])):
+    drops.append({"name": name + ".alasset"})
+    json.dump({"version": 1, "options": on_her, "asset": {"name": name, "type": "daz", "primary": path}},
+              open(os.path.join(tmp, name + ".alasset"), "w"))
+assert bpy.ops.assetloom.drop_asset("EXEC_DEFAULT", directory=tmp, files=drops) == {"FINISHED"}
+rigs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+assert len(rigs) == 1 and rigs[0]["head_Wide"] == 1 and rigs[0]["ctrl_Big"] == 0.5, rigs
+assert nodes_of(dt.main_mesh(rigs[0]), "body")[1] == {"skin_red"}
+
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

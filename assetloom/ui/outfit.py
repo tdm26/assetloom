@@ -3,7 +3,6 @@ DAZ Studio or Blender together. A saved outfit is a collection, so it is in the 
 from __future__ import annotations
 
 import html
-import random
 from collections import Counter
 
 from PySide6.QtCore import QSize, Qt, QThreadPool
@@ -93,6 +92,7 @@ class OutfitBar(QWidget):
         self.suggested: list[str] = []           # what "Surprise me" put in: the next press replaces it
         self.colors: dict = {}                   # {a piece: (ids looked at, some of its looks)}
         self.coloring = None
+        self.color_next = None                   # pieces of a newer idea that wait for theirs
         self.pool = None                         # (for what, a suggest.Pool)
         self.need = self.has = 0                 # bytes of graphics memory: of all pieces, and of the card
         self.setAcceptDrops(True)
@@ -268,7 +268,7 @@ class OutfitBar(QWidget):
 
     def _idea(self) -> None:
         rows, before = self.rows(), (list(self.ids), list(self.suggested))
-        places = {suggest.place(r) for r in rows if r.id in self.suggested}
+        places = {suggest.place(r) for r in rows if r.id in self.suggested and r.subtype in WORN}
         keep = [r for r in rows if r.id not in self.suggested and not (      # a color of what goes out goes with it
             r.subtype not in WORN + ("Character", "Figure") and any(suggest.place(r).startswith(p + "/") or suggest.place(r) == p for p in places))]
         worn = [r for r in keep if r.subtype in WORN]
@@ -304,11 +304,17 @@ class OutfitBar(QWidget):
         self.put([r.id for r in keep + new])
         self.suggested = [r.id for r in new]
         said("%s. Press Surprise me again for another idea" % ", ".join(r.name for r in new[:4]), 9000)
+        self.another_color([r for r in new if r.subtype in WORN and bases.may_have_styles(self.win.index, r)], idea=True)
 
-    def another_color(self, pieces) -> None:
-        """Another look for each of these, taken at random from its own. The color it has in the outfit goes out."""
+    def another_color(self, pieces, idea: bool = False) -> None:
+        """Another look for each of these, taken at random from its own. The color it has in the outfit goes out.
+        ``idea``: for what "Surprise me" just put in. It belongs to that step, and says nothing when there is none."""
         from .tools import _Task
         if self.coloring:
+            if idea:                                # pressed again meanwhile: these are next
+                self.color_next = pieces
+            return
+        if not pieces:
             return
         # looked up once, and again when a look came in by hand that was not looked at
         looks = {r.id for r in self.rows() if r.subtype == "Material Preset"}
@@ -323,22 +329,29 @@ class OutfitBar(QWidget):
 
         def done(res):
             self.coloring = None
+            following, self.color_next = self.color_next, None
+            if following:
+                self.another_color(following, idea=True)
             said = self.win.statusBar().showMessage
             if isinstance(res, Exception):
                 applog.log("another color: %r" % res)
                 said("Could not look for its colors: %s" % res, 6000)
                 return
             self.colors.update((i, (looks | {c.id for c in every}, every)) for i, every in res.items())
-            now, got = list(self.ids), []
-            for r in pieces:
-                every = res[r.id]
-                worn = {c.id for c in every} & set(now)
-                choice = [c for c in every if c.id not in worn]
-                if r.id in now and choice:
-                    new = random.choice(choice)
-                    now = [i for i in now if i not in worn]             # two colors would make two copies of it
-                    now.insert(now.index(r.id) + 1, new.id)
-                    got.append(new.name)
+            now, got, mine = list(self.ids), [], []
+            still = [r for r in pieces if r.id in now]
+            for i, new in suggest.one_color(still, res, set(now)).items():
+                worn = {c.id for c in res[i]}
+                now = [x for x in now if x not in worn]             # two colors would make two copies of it
+                now.insert(now.index(i) + 1, new.id)
+                got.append(new.name)
+                if i in self.suggested:
+                    mine.append(new.id)                             # goes out with it at the next idea
+            if idea:
+                if got and len(now) <= MOST:
+                    self.put(now)
+                    self.suggested += mine
+                return
             if not got or len(now) > MOST:
                 said("There is no other color for %s in your library" % pieces[0].name if not got
                      else "An outfit holds up to %d items" % MOST, 6000)
@@ -350,8 +363,10 @@ class OutfitBar(QWidget):
                 self.suggested = before[1]
             self.win.remember_step("another color", back)
             self.put(now)
+            self.suggested += mine
             said("%s. Try another color again for the next one" % ", ".join(got[:4]), 8000)
-        self.win.statusBar().showMessage("Looking for its colors...", 5000)
+        if not idea:
+            self.win.statusBar().showMessage("Looking for its colors...", 5000)
         task = self.coloring = _Task(work)
         task.sig.done.connect(done)
         QThreadPool.globalInstance().start(task)

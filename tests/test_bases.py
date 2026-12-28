@@ -483,6 +483,9 @@ def test_dragged_style_names_its_item(lib, monkeypatch, tmp_path):
     files = [u.toLocalFile() for u in m.mimeData([m.index(0), m.index(1)]).urls()]
     jobs = [json.load(open(f, encoding="utf-8")) for f in files]
     assert [j["options"].get("bases") for j in jobs] == [[dress.primary_path], None]
+    red.name = dress.name = "01"                        # each has a file of its own, also with one name
+    files = [u.toLocalFile() for u in m.mimeData([m.index(0), m.index(1)]).urls()]
+    assert [json.load(open(f, encoding="utf-8"))["asset"]["primary"] for f in files] == [red.primary_path, dress.primary_path]
     assert app is not None
 
 

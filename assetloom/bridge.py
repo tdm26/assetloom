@@ -112,12 +112,14 @@ def send(row, host: str, options: dict | None = None, queue_dir: str | None = No
     return path
 
 
-def drag_file(row, resolution: str = "", drag_dir: str | None = None, options: dict | None = None) -> str:
+def drag_file(row, resolution: str = "", drag_dir: str | None = None, options: dict | None = None,
+              taken: set | None = None) -> str:
     """Write a small .alasset file describing the asset, for drag and drop into Blender.
 
     The Blender add-on registers a file handler for .alasset: dropping one on the
     viewport applies the material to the object under the mouse or places the model
-    where it lands. The file is rewritten on every drag, so it is always current.
+    where it lands. The file is rewritten on every drag, so it is always current. ``taken``: the files of this drag
+    so far, for two items that are both called "01".
     """
     import re
     ddir = drag_dir or os.path.join(config.HOME, "drag")
@@ -125,7 +127,12 @@ def drag_file(row, resolution: str = "", drag_dir: str | None = None, options: d
     job = make_job(row, "blender", options)
     job["resolution"] = resolution
     safe = re.sub(r"[^\w\-. ]+", "_", row.name).strip() or row.id
-    path = os.path.join(ddir, "%s.alasset" % safe[:80])
+    path, n = os.path.join(ddir, "%s.alasset" % safe[:80]), 1
+    while taken is not None and path.lower() in taken:
+        n += 1
+        path = os.path.join(ddir, "%s %d.alasset" % (safe[:80], n))
+    if taken is not None:
+        taken.add(path.lower())
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(job, fh, indent=1)
