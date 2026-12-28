@@ -370,7 +370,10 @@ def convert(doc: dict, go: upgrade.Way, writer, root: str, name: str, geometry: 
     base = {n: pics.of((by[n].get("diffuse") or {}).get("channel") or {}) or n for n in skin}
     pattern = {w for w, ns in use.items() if len({base[n] for n in ns}) > 1}
     jobs, out = {}, []                  # {(sheet, setting, what the maker's surfaces show there): the new address}
-    folder = os.path.join(root, *FOLDER.split("/"), name)
+    folder, n = os.path.join(root, *FOLDER.split("/"), name), 1
+    while os.path.exists(folder):
+        n += 1
+        folder = os.path.join(root, *FOLDER.split("/"), "%s %d" % (name, n))
     taken: set = set()
     for si, s in enumerate(todo):
         for g in s.names:

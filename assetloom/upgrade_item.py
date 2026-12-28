@@ -145,11 +145,12 @@ def recipe_of(path: str) -> dict | None:
         return None
     base = os.path.join(root, *upgrade_save.DATA.split("/"), design.safe_name(os.path.splitext(os.path.basename(path))[0]))
     rel = os.path.relpath(path, root).replace("\\", "/").lower()
+    found = None
     for n in range(1, 30):
         f = os.path.join(base if n == 1 else "%s %d" % (base, n), upgrade_save.RECIPE)
         if not os.path.isfile(f):
             if not os.path.isdir(os.path.dirname(f)):
-                return None
+                break
             continue
         try:
             with open(f, encoding="utf-8") as fh:
@@ -157,8 +158,8 @@ def recipe_of(path: str) -> dict | None:
         except (OSError, ValueError):
             continue
         if str(r.get("new", "")).lower() == rel:
-            return r
-    return None
+            found = r
+    return found
 
 
 def _made_for(piece) -> str:
@@ -221,8 +222,15 @@ def make(item: str, target: str, roots, progress=lambda text: None) -> tuple[str
     if _same(p.source, target):
         raise CantDo("This was made for %s, so it works on %s as it is." % (p.source, target))
     root, path = upgrade_save.place(item, target)
-    if os.path.exists(path):
-        return path, list((recipe_of(path) or {}).get("notes") or [])
+    r = recipe_of(path) if os.path.exists(path) else None
+    if os.path.exists(path) and (r is None or r.get("version", 0) >= upgrade_save.VERSION):
+        return path, list((r or {}).get("notes") or [])
+    with upgrade_save.Again(path):
+        return _make(p, doc, target, root, path, roots, progress)
+
+
+def _make(p, doc, target, root, path, roots, progress) -> tuple[str, list]:
+    item = p.item
     if p.kind == "wear":
         upgrade_save.wear(item, p.source, target, roots, progress)
         return path, list((recipe_of(path) or {}).get("notes") or [])
@@ -263,6 +271,12 @@ def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.
     region, group = {"expression": ("Head", "/Pose Controls/Head/Expressions/AssetLoom"), "character": ("Actor", "/People/AssetLoom")}.get(
         kind, ("Actor", "/Shapes/AssetLoom"))
     w.json(p, upgrade_shape.dial(b, i, label, sh.moves, sh.centres, sh.turns, url, region, group))
+    if sh.eyes:                             # DAZ Studio turns the dial of the same name on what the figure wears
+        e, d = sh.eyes
+        q = os.path.join(os.path.dirname(e.path), *MORPHS.split("/"), os.path.basename(p))
+        if not os.path.exists(q):
+            u = quote("%s/%s/%s" % (os.path.dirname(e.url), MORPHS, os.path.basename(q)))
+            w.json(q, upgrade_shape.dial(e, i, label, d, {j: m for j, m in sh.eye_bones.items() if j in e.nodes}, {}, u, region, group))
     return i, url, sh
 
 

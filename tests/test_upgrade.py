@@ -102,6 +102,49 @@ def _stand(body, path):
     return out, None
 
 
+def test_the_file_is_in_the_order_daz_studio_reads_it(lib):
+    """Its points before what counts on them, the mesh before the bones and the weights: it drops a mesh that comes otherwise."""
+    path, _n = upgrade_item.make(os.path.join(lib, G9_SHIRT), G8, [lib])
+    d = upgrade_save.pieces(dazfile.load_json(path), [lib])[0].dsf
+    top, geo = list(d), list(d["geometry_library"][0])
+    assert top.index("geometry_library") < top.index("node_library") < top.index("modifier_library")
+    assert geo.index("vertices") < min(geo.index(k) for k in ("polygon_groups", "polylist", "root_region"))
+
+
+def test_strands_without_weights_stay_without(lib):
+    item = os.path.join(lib, G9_SHIRT)
+    p = upgrade_save.pieces(dazfile.load_json(item), [lib])[0]
+    next(m for m in p.dsf["modifier_library"] if m.get("skin"))["skin"]["joints"] = []
+    go, w = upgrade.way(G9, G8, [lib]), upgrade.read_worn(p.dsf, p.geo)
+    d = upgrade_save.fitted_file(p, upgrade.fit(w, go), w, go.b, {}, "/data/x.dsf")
+    assert next(m for m in d["modifier_library"] if m.get("skin"))["skin"]["joints"] == []
+
+
+def test_one_of_an_older_assetloom_is_made_again(lib, monkeypatch):
+    item = os.path.join(lib, G9_SHIRT)
+    path, _n = upgrade_item.make(item, G8, [lib])
+    old = open(path, "rb").read()
+    monkeypatch.setattr(upgrade_save, "VERSION", upgrade_save.VERSION + 1)
+    monkeypatch.setattr(upgrade_save, "wear", lambda *a, **k: (_ for _ in ()).throw(upgrade.CantDo("no")))
+    with pytest.raises(upgrade.CantDo):
+        upgrade_item.make(item, G8, [lib])
+    assert open(path, "rb").read() == old               # it stays when the new one can't be made
+    monkeypatch.undo()
+    monkeypatch.setattr(upgrade_save, "VERSION", upgrade_save.VERSION + 1)
+    again, _n = upgrade_item.make(item, G8, [lib])
+    assert again == path and open(path, "rb").read() != old and not os.path.exists(path + ".old")
+    assert upgrade_item.recipe_of(path)["version"] == upgrade_save.VERSION
+
+
+def test_a_ball_is_found_from_its_points():
+    rng = np.random.default_rng(1)
+    v = rng.normal(size=(400, 3))
+    v = v / np.linalg.norm(v, axis=1, keepdims=True) * 1.8 + [3, 168, 6]
+    v[:20] += [0, 0, .5]                                # a cornea
+    m, r = upgrade_shape._ball(v)
+    assert np.allclose(m, [3, 168, 6], atol=.05) and abs(r - 1.8) < .05
+
+
 def test_things_that_need_no_upgrade_say_why(lib):
     p = upgrade_item.look(os.path.join(lib, "People", "nothing.duf"), [lib])
     assert not p.kind and p.text
