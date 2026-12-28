@@ -16,7 +16,7 @@
 		// this DAZ Studio remembers the folders of earlier runs
 		for (var o = cm.getNumContentDirectories() - 1; o >= 0; o--) {
 			var old = String(cm.getContentDirectoryPath(o));
-			if (/upgtest/.test(old)) { try { cm.removeContentDirectory(old, false); res.notes.push("removed " + old); } catch (eR) { res.notes.push("remove: " + eR); } }
+			if (/upgtest/.test(old)) { try { cm.removeContentDirectory(old); res.notes.push("removed " + old); } catch (eR) { res.notes.push("remove: " + eR); } }
 		}
 		for (o = 0; o < cm.getNumContentDirectories(); o++) { res.notes.push("library " + cm.getContentDirectoryPath(o)); }
 		for (var d = 0; d < job.content_dirs.length; d++) { cm.addContentDirectory(job.content_dirs[d], false); }
@@ -31,15 +31,6 @@
 						if (person) { alSelectOnly([person]); }
 						r.message = st.open ? String(cm.openFile(st.open, true)) : alLoadDaz(st);
 						if (!person) { person = alSceneFigures()[0]; }
-						if (st.boxes) {
-							r.boxes = {};
-							var all = Scene.getNodeList();
-							for (var b = 0; b < all.length; b++) {
-								if (alIsBone(all[b]) || !all[b].getObject()) { continue; }
-								var bx = boxOf([all[b]]);
-								if (bx) { r.boxes[alLabel(all[b])] = [bx.lo.x, bx.lo.y, bx.lo.z, bx.hi.x, bx.hi.y, bx.hi.z]; }
-							}
-						}
 						var now = dials(person), nn = newNodes(nodes);
 						r.dials = {};
 						for (var k in now) { if (now[k] !== before[k]) { r.dials[k] = now[k]; } }

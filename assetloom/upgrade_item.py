@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote
 
 import numpy as np
 
-from . import classify, dazfile, design, meshview, tailor, upgrade, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
+from . import classify, dazfile, design, meshview, tailor, upgrade, upgrade_eyes, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
 from .design import CantDo
 from .tailor_save import _info
 
@@ -88,6 +88,9 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
     figure = next((of_file(n.get("url")) for n in nodes if n.get("geometries") and of_file(n.get("url"))), "")
     if figure and kind != "scene":
         p.kind, p.source = "character", figure
+    elif scene.get("materials") and scene.get("animations") and all(upgrade_skin.key_of(a) for a in scene["animations"]) and not any(
+            n.get("geometries") for n in nodes):        # a skin with the settings among the "animations"
+        p.kind, p.source = _of_surfaces(doc, item, roots)
     elif scene.get("animations") and not any(n.get("geometries") for n in nodes) or kind.startswith(("preset_pose", "preset_hier", "preset_shape")):
         p.kind, p.source = _of_keys(doc, kind, item)
     elif scene.get("materials") and not any(n.get("geometries") for n in nodes):
@@ -217,6 +220,8 @@ def make(item: str, target: str, roots, progress=lambda text: None) -> tuple[str
     """(the new item's file, what to know about it)"""
     doc = dazfile.load_json(item)
     p = look(item, roots, doc)
+    if p.kind in ("skin", "character"):
+        doc = upgrade_skin.settled(doc)
     if not p.kind:
         raise CantDo(p.text)
     if _same(p.source, target):
@@ -285,6 +290,13 @@ def _key(dial: str, v) -> dict:
     return {"url": "name://@selection#%s:?value/value" % quote(dial), "keys": [[0, v]]}
 
 
+def _known(i, url, label) -> dict:
+    """A figure that is already in the scene does not know a dial that was written since. It learns it from the file that
+    turns it, when that names the dial's file among its modifiers."""
+    return {"id": i, "url": "%s#%s" % (url, quote(i)), "parent": "name://@selection:", "channel": {
+        "id": "value", "type": "float", "name": "Value", "label": label, "value": 0, "current_value": 1}}
+
+
 def _about(look_, a) -> list:
     out = []
     if look_.missing:
@@ -297,7 +309,7 @@ def _about(look_, a) -> list:
 
 def _pose(p, doc, go, w, root, name, progress):
     _frames, dials, _other = upgrade_pose.read(doc, go.a)
-    more, extra, notes = {}, [], []
+    more, extra, known, notes = {}, [], [], []
     if dials:
         progress("Following the dials of the pose")
         lk = upgrade_shape.Look(go.a, {("", d): v for d, v in dials.items()}, go.a.roots)
@@ -305,8 +317,9 @@ def _pose(p, doc, go, w, root, name, progress):
         more = {b: v for (b, what), v in lk.bones.items() if what == "rotation" and b and b not in face}
         lk.bones = {k: v for k, v in lk.bones.items() if k[0] in face}
         try:
-            i, _url, _s = _new_dial(go, w, lk, "expression", root, name + " Face", name + " Face")
+            i, url, _s = _new_dial(go, w, lk, "expression", root, name + " Face", name + " Face")
             extra.append(_key(i, 1))
+            known.append(_known(i, url, name + " Face"))
         except CantDo:                  # dials that only turn bones
             pass
         notes += _about(lk, go.a)
@@ -314,7 +327,7 @@ def _pose(p, doc, go, w, root, name, progress):
     keys = upgrade_pose.convert(doc, go, more)
     if any(n.get("geometries") for n in (doc.get("scene") or {}).get("nodes") or []):
         notes.append("The pose comes without the things the maker put into the scene with it.")
-    return _preset("preset_pose", {"animations": keys + extra}), notes
+    return _preset("preset_pose", {"animations": keys + extra, **({"modifiers": known} if known else {})}), notes
 
 
 def _dial(p, doc, go, w, root, name, progress):
@@ -330,8 +343,8 @@ def _dial(p, doc, go, w, root, name, progress):
                 t = dazfile.read_text(os.path.join(d, n))[0][:200000] if n.endswith(".dsf") else ""
                 if "/Pose Controls/Head/Expressions/AssetLoom" in t:
                     off.append(_key("AssetLoom " + n[:-4], 0))
-    i, _url, _s = _new_dial(go, w, lk, p.kind, root, name, label)
-    return _preset("preset_shape" if p.kind == "shape" else "preset_pose", {"animations": off + [_key(i, 1)]}), _about(lk, go.a)
+    i, url, _s = _new_dial(go, w, lk, p.kind, root, name, label)
+    return _preset("preset_shape", {"modifiers": [_known(i, url, label)], "animations": off + [_key(i, 1)]}), _about(lk, go.a)
 
 
 def _skin(p, doc, go, w, root, name, progress):
@@ -418,6 +431,22 @@ def _character(p, doc, go, w, root, name, progress):
         m["id"] = i
         taken.add(i)
     sc["materials"] = keep + mats
+    if not upgrade_skin.same_layout(go.a.name, go.b.name):
+        progress("Bringing the eyes over")
+        try:
+            seen = upgrade_eyes.colors(doc, new, go, w, root, name)
+        except CantDo:
+            seen = False
+        said = "Eyes, teeth and lashes keep the look they have on %s." % go.b.name
+        if seen:
+            notes = [n for n in notes if n != said]
+            notes.append("Teeth and lashes keep the look they have on %s." % go.b.name)
+        elif said not in notes:
+            notes.append(said)
+    progress("Bringing the eyebrows over")
+    t = upgrade_eyes.brows(doc, new, go.a.name, go.b.name, go.a.roots, make)
+    if t:
+        notes.append(t)
     node["label"] = label
     if len([n for n in (doc.get("scene") or {}).get("nodes") or [] if n.get("geometries")]) > 1:
         notes.append("Hair and clothes that load with the character are left out. Upgrade them on their own.")

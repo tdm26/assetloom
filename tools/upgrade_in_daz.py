@@ -13,7 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-from assetloom import dazfile, upgrade_item  # noqa: E402
+from assetloom import dazfile, meshview, upgrade_eyes, upgrade_item  # noqa: E402
 
 G9, G8 = "Genesis 9", "Genesis 8 Female"
 ITEMS = {
@@ -33,8 +33,17 @@ def main(library, out, daz=""):
         src, dst, t = os.path.join(library, "People", rel), os.path.join(lib, "People", rel), time.time()
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(src, dst)
-        new[k] = upgrade_item.make(dst, to, roots)[0]
-        os.remove(dst)
+        extra = []                          # the eyebrows are an item of their own; it, too, is made in the new library
+        for w, v in upgrade_eyes.addons(dazfile.load_json(src)).items():
+            f = str((v.get("value") or {}).get("AssetFile") or "").strip("/")
+            if w.lower().endswith("/eyebrows") and (p := meshview.find("/" + f, [library])):
+                extra.append(os.path.join(lib, f))
+                os.makedirs(os.path.dirname(extra[0]), exist_ok=True)
+                shutil.copy(p, extra[0])
+        new[k], notes = upgrade_item.make(dst, to, roots)
+        print(k, notes, flush=True)
+        for p in [dst, *extra]:
+            os.remove(p)
         print("%s: %.0f s" % (k, time.time() - t), flush=True)
 
     def asset(k, made=True):
@@ -49,52 +58,21 @@ def main(library, out, daz=""):
 
     def shot(what, name):
         return {"shot": what, "out": name}
-    # a dial that is written while the figure is in the scene: three ways to make it known there
-    doc = dazfile.load_json(new["angry"])
-    dial = next(a["url"] for a in doc["scene"]["animations"] if a["keys"][0][1])
-    i = dial.split("#")[1].split(":")[0]
-    url = "/data/DAZ%%203D/Genesis%%209/Base/Morphs/AssetLoom/Upgrades/%s.dsf" % i.replace("AssetLoom%20", "", 1)
-    doc["scene"]["modifiers"] = [{"id": "AL-1", "url": "%s#%s" % (url, i), "parent": "name://@selection:", "channel": {
-        "id": "value", "type": "float", "name": "Value", "value": 0, "current_value": 1}}]
-    ways = []
-    for kind in ("preset_shape", "modifier"):
-        doc["asset_info"]["type"] = kind
-        ways.append(os.path.join(lib, "way %s.duf" % kind))
-        with open(ways[-1], "w", encoding="utf-8") as fh:
-            json.dump(doc, fh)
-    from urllib.parse import unquote
-    ways.append(os.path.join(lib, *unquote(url).strip("/").split("/")))
-    # the eyes of Genesis 9 are a figure of their own that follows the body: (as made, with moved joints, without a dial of their own)
-    sanny = [asset("sanny")]
-    base, name = os.path.join(lib, "data", "DAZ 3D", "Genesis 9"), "HS Sanny for Genesis 9"
-    for v in "BC":
-        def renamed(p, to, change=lambda d: d, v=v):
-            t = json.dumps(dazfile.load_json(p))
-            for lead in ("Morphs/AssetLoom/Upgrades/", "AssetLoom ", "AssetLoom%20"):
-                for q in (name, name.replace(" ", "%20")):
-                    t = t.replace(lead + q, lead + q.replace("Sanny", "Sanny" + v))
-            with open(to, "w", encoding="utf-8") as fh:
-                json.dump(change(json.loads(t)), fh)
-
-        def joints(d):
-            f = [x for x in body["modifier_library"][0]["formulas"] if "_eye?center_point" in x["output"]]
-            f = json.loads(json.dumps(f).replace("Genesis%209/Base/Genesis9.dsf", "Genesis%209/Genesis%209%20Eyes/Genesis9Eyes.dsf").replace(
-                "Genesis9:#", "Genesis9Eyes:#").replace("AssetLoom%20HS%20Sanny%20", "AssetLoom%20HS%20SannyB%20"))
-            d["modifier_library"][0]["formulas"] = f
-            return d
-        up = lambda *a: os.path.join(base, *a, "Morphs", "AssetLoom", "Upgrades", "%s.dsf")
-        body = dazfile.load_json(up("Base") % name)
-        renamed(up("Base") % name, up("Base") % name.replace("Sanny", "Sanny" + v))
-        if v == "B":
-            renamed(up("Genesis 9 Eyes") % name, up("Genesis 9 Eyes") % name.replace("Sanny", "Sanny" + v), joints)
-        p = new["sanny"].replace("HS Sanny for", "HS Sanny%s for" % v)
-        renamed(new["sanny"], p)
-        sanny.append({**sanny[0], "name": "Sanny " + v, "own_name": "Sanny " + v, "primary": slash(p)})
+    # a dial that is written while the figure is in the scene, in a pose preset instead of a shape preset
+    p = new["angry"]
+    with open(p.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
+        d = json.loads(json.dumps(dazfile.load_json(p)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
+        d["asset_info"]["type"] = "preset_pose"
+        json.dump(d, fh)
+    f = os.path.join(lib, "data", "DAZ 3D", "Genesis 9", "Base", "Morphs", "AssetLoom", "Upgrades", os.path.basename(p)[:-4] + ".dsf")
+    with open(f.replace("Angry 10", "Pose Angry 10"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(dazfile.load_json(f)).replace("Angry%2010", "Pose%20Angry%2010").replace("Angry 10", "Pose Angry 10"))
+    as_pose = {**asset("angry"), "primary": slash(p.replace("Angry 10", "Pose Angry 10"))}
     scenes = [
-        [figure(G9), {"dir": slash(lib)}, asset("angry"), {"name": "way 1", "open": slash(ways[0])}, {"name": "way 2", "open": slash(ways[1])},
-         {"name": "way 3", "open": slash(ways[2])}, asset("angry"), shot("head", "a_new_dial")],
-        *[[{**x, "boxes": True}, shot("head", "e_sanny_" + v)] for x, v in zip(sanny, "ABC")],
-        [asset("mandy"), shot("head", "f_mandy_new")]]
+        [figure(G9), {"dir": slash(lib)}, asset("angry"), shot("head", "a_new_dial")],
+        [figure(G9), as_pose, shot("head", "b_new_dial_in_a_pose")],
+        [asset("sanny"), shot("head", "c_sanny_new")], [asset("sanny", False), shot("head", "c_sanny_original")],
+        [asset("mandy"), shot("head", "d_mandy_new")], [asset("mandy", False), shot("head", "d_mandy_original")]]
     job = os.path.join(out, "job.json")
     with open(job, "w", encoding="utf-8") as fh:
         json.dump({"id": "upgrades", "dir": slash(out), "result": slash(os.path.join(out, "result.json")), "content_dirs": [slash(library)],

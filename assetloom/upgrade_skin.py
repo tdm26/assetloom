@@ -47,6 +47,52 @@ def channels(m: dict):
                     yield str(c["channel"].get("id")), c["channel"]
 
 
+_KEY = re.compile(r"#materials/([^:]+):\?(?:extra/studio_material_channels/channels/)?(.+)/(value|image|image_file)$")
+
+
+def key_of(a) -> tuple[str, str, str] | None:
+    """(surface, setting, what of it) of an entry of the "animations", where presets keep settings, too"""
+    m = _KEY.search(str(a.get("url") or "")) if isinstance(a, dict) else None
+    return (unquote(m[1]), unquote(m[2]), m[3]) if m else None
+
+
+def settled(doc: dict) -> dict:
+    """The file with these settings at its materials, where the rest is; the same file when there are none."""
+    keys = [(k, a["keys"][0][1]) for a in (doc.get("scene") or {}).get("animations") or () if a.get("keys") and (k := key_of(a))]
+    if not keys:
+        return doc
+    doc = {**doc, "scene": {**doc["scene"], "materials": copy.deepcopy(doc["scene"].get("materials") or [])}}
+    at: dict = {}
+    for m in doc["scene"]["materials"]:
+        have = dict(channels(m))
+        for g in m.get("groups") or ():
+            at.setdefault(g, []).append((m, have))
+    for (g, name, what), v in keys:
+        for m, have in at.get(g, ()):
+            ch = have.get(name)
+            if ch is None:
+                if v is None or what == "value":
+                    continue
+                ch = have[name] = {"id": name}
+                if "/" not in name and name[:1].islower():
+                    m[name] = {"channel": ch}
+                else:
+                    x = next((e for e in m.setdefault("extra", []) if e.get("type") == "studio_material_channels"), None)
+                    if x is None:
+                        x = {"type": "studio_material_channels", "channels": []}
+                        m["extra"].append(x)
+                    x.setdefault("channels", []).append({"channel": ch})
+            if what == "value":
+                ch["current_value"] = v
+            elif v:
+                ch.pop("image", None)
+                ch.pop("image_file", None)
+                ch[what] = v
+            elif ch.get(what):
+                ch.pop(what)
+    return doc
+
+
 class Pictures:
     """The pictures that the surfaces of a file use."""
 
@@ -163,6 +209,46 @@ def _skin(mesh, inside=False):
     return np.flatnonzero(~np.isin(mesh.surf, bad))
 
 
+def sheet(mb, t, q3, ma, ta, pos, find=None, near=3) -> Sheet:
+    """The picture for the triangles ``t`` of the mesh ``mb``, whose corners lie at ``q3`` on the maker's figure: the triangles
+    ``ta`` of the mesh ``ma`` with the points ``pos``"""
+    find = find or upgrade_shape.Closest(pos, ma.tri[ta])
+    e1, e2 = (pos[ma.tri[ta][:, k]] - pos[ma.tri[ta][:, 0]] for k in (1, 2))
+    u1, u2 = (ma.uv[ta][:, k] - ma.uv[ta][:, 0] for k in (1, 2))
+    have = np.full((GRID, GRID), 9.0)
+    tri_at, w_at = np.zeros((GRID, GRID), int), np.zeros((GRID, GRID, 3))
+    for i, x, y, w in meshview.raster(meshview.to_pixels(mb.uv[t], GRID, GRID), 0, 0, GRID, GRID, 1.6):
+        miss = np.maximum(-w.min(1), 0)         # inside a triangle wins over beside one
+        o = np.argsort(-miss, kind="stable")
+        i, x, y, w, miss = i[o], x[o], y[o], w[o], miss[o]
+        k = miss < have[y, x]
+        i, x, y, w, miss = i[k], x[k], y[k], w[k], miss[k]
+        have[y, x], tri_at[y, x], w_at[y, x] = miss, i, w
+    y, x = np.nonzero(have < 9)
+    i, w = tri_at[y, x], w_at[y, x]
+    w = np.clip(w, 0, None)
+    w /= w.sum(1, keepdims=True)
+    q = (q3[i] * w[..., None]).sum(1)
+    _ids, wa, _far, s = find(q, near)
+    uv = (ma.uv[ta][s] * wa[..., None]).sum(1)
+    # how the place in the maker's picture changes from one spot to the next
+    du = np.stack([mb.uv[t][:, k] - mb.uv[t][:, 0] for k in (1, 2)], 2)
+    det = du[:, 0, 0] * du[:, 1, 1] - du[:, 0, 1] * du[:, 1, 0]
+    inv = np.stack([np.stack([du[:, 1, 1], -du[:, 0, 1]], 1), np.stack([-du[:, 1, 0], du[:, 0, 0]], 1)], 1) / np.where(np.abs(det) < 1e-12, 1e-12, det)[:, None, None]
+    d3 = np.stack([q3[:, 1] - q3[:, 0], q3[:, 2] - q3[:, 0]], 2) @ inv       # 3D for each step in the picture
+    g11, g12, g22 = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1)
+    dg = np.maximum(g11 * g22 - g12 ** 2, 1e-12)
+    dd = d3[i]
+    p1, p2 = np.einsum("nk,nkj->nj", e1[s], dd), np.einsum("nk,nkj->nj", e2[s], dd)
+    al, be = (g22[s, None] * p1 - g12[s, None] * p2) / dg[s, None], (g11[s, None] * p2 - g12[s, None] * p1) / dg[s, None]
+    j = u1[s][:, :, None] * al[:, None, :] + u2[s][:, :, None] * be[:, None, :]
+    size = np.linalg.norm(j, axis=(1, 2))
+    j *= np.minimum(1, 6 / np.maximum(size, 1e-9))[:, None, None]           # a sliver of a triangle says nothing
+    out = Sheet([mb.surfaces[k] for k in sorted(set(mb.surf[t].tolist()))], x, y, uv, j, ma.surf[ta][s])
+    out.source_names, out.tri, out.there = ma.surfaces, i, s
+    return out
+
+
 def sheets(go: upgrade.Way, uv_a: str, progress=lambda text: None) -> list[Sheet]:
     a, b = go.a, go.b
     ma, mb = _flat(a, uv_a), _flat(b, "")
@@ -183,46 +269,14 @@ def sheets(go: upgrade.Way, uv_a: str, progress=lambda text: None) -> list[Sheet
             groups.append([[t], on.copy(), _tile(b, mb, t)])
     c = upgrade_shape.carry(go)
     find = upgrade_shape.Closest(a.posed, ma.tri[ta])
-    e1, e2 = (a.posed[ma.tri[ta][:, k]] - a.posed[ma.tri[ta][:, 0]] for k in (1, 2))
-    u1, u2 = (ma.uv[ta][:, k] - ma.uv[ta][:, 0] for k in (1, 2))
     out = []
     for n, (parts, _on, _k) in enumerate(groups):
         progress("Finding the same places on both figures (%d of %d)" % (n + 1, len(groups)))
         t = np.concatenate(parts)
-        have = np.full((GRID, GRID), 9.0)
-        tri_at, w_at = np.zeros((GRID, GRID), int), np.zeros((GRID, GRID, 3))
-        for i, x, y, w in meshview.raster(meshview.to_pixels(mb.uv[t], GRID, GRID), 0, 0, GRID, GRID, 1.6):
-            miss = np.maximum(-w.min(1), 0)         # inside a triangle wins over beside one
-            o = np.argsort(-miss, kind="stable")
-            i, x, y, w, miss = i[o], x[o], y[o], w[o], miss[o]
-            k = miss < have[y, x]
-            i, x, y, w, miss = i[k], x[k], y[k], w[k], miss[k]
-            have[y, x], tri_at[y, x], w_at[y, x] = miss, i, w
-        y, x = np.nonzero(have < 9)
-        i, w = tri_at[y, x], w_at[y, x]
-        w = np.clip(w, 0, None)
-        w /= w.sum(1, keepdims=True)
-        q3 = c.place[mb.tri[t]]                     # the corners of each triangle, on the maker's figure
-        q = (q3[i] * w[..., None]).sum(1)
-        _ids, wa, _far, s = find(q, 3)
-        uv = (ma.uv[ta][s] * wa[..., None]).sum(1)
-        # how the place in the maker's picture changes from one spot to the next
-        du = np.stack([mb.uv[t][:, k] - mb.uv[t][:, 0] for k in (1, 2)], 2)
-        det = du[:, 0, 0] * du[:, 1, 1] - du[:, 0, 1] * du[:, 1, 0]
-        inv = np.stack([np.stack([du[:, 1, 1], -du[:, 0, 1]], 1), np.stack([-du[:, 1, 0], du[:, 0, 0]], 1)], 1) / np.where(np.abs(det) < 1e-12, 1e-12, det)[:, None, None]
-        d3 = np.stack([q3[:, 1] - q3[:, 0], q3[:, 2] - q3[:, 0]], 2) @ inv       # 3D for each step in the picture
-        g11, g12, g22 = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1)
-        dg = np.maximum(g11 * g22 - g12 ** 2, 1e-12)
-        dd = d3[i]
-        p1, p2 = np.einsum("nk,nkj->nj", e1[s], dd), np.einsum("nk,nkj->nj", e2[s], dd)
-        al, be = (g22[s, None] * p1 - g12[s, None] * p2) / dg[s, None], (g11[s, None] * p2 - g12[s, None] * p1) / dg[s, None]
-        j = u1[s][:, :, None] * al[:, None, :] + u2[s][:, :, None] * be[:, None, :]
-        size = np.linalg.norm(j, axis=(1, 2))
-        j *= np.minimum(1, 6 / np.maximum(size, 1e-9))[:, None, None]           # a sliver of a triangle says nothing
-        out.append(Sheet([mb.surfaces[k] for k in sorted({int(mb.surf[p[0]]) for p in parts})], x, y, uv, j, ma.surf[ta][s]))
+        out.append(sheet(mb, t, c.place[mb.tri[t]], ma, ta, a.posed, find))
+        i, s = out[-1].tri, out[-1].there
         out[-1].main = {mb.surfaces[int(mb.surf[p[0]])]: np.bincount(ma.surf[ta][s][np.isin(t[i], p)], minlength=len(ma.surfaces)) for p in parts}
         out[-1].main = {k: [ma.surfaces[z] for z in np.argsort(-v) if v[z]] for k, v in out[-1].main.items()}
-        out[-1].source_names = ma.surfaces
     return out
 
 

@@ -373,7 +373,7 @@ class Things:
         doc = (dazfile.load_json(self.path) if self.path else None) or {}
         if not doc.get("geometry_library"):
             raise CantDo("The eyes of Genesis 9 are not in your library.")
-        self.url, self.geo = url, doc["geometry_library"][0]
+        self.url, self.geo, self.roots = url, doc["geometry_library"][0], roots
         self.pos, self.polys = np.array(self.geo["vertices"]["values"], float), self.geo["polylist"]["values"]
         self.root = next(n for n in doc["node_library"] if n.get("type") == "figure")
         self.nodes = {str(n["id"]): n for n in doc["node_library"] if n.get("type") == "bone"}
@@ -404,6 +404,50 @@ def eyeballs(b, pos=None) -> dict:
         if k.sum() > 20:
             out[s] = _ball(p[k])
     return out
+
+
+def iris(b, pos=None) -> dict:
+    """{1 or -1: (the angle from the middle of the eye to the edge of the iris, how wide the iris is from there)}, the angle to the
+    edge of the pupil third"""
+    p, balls, out = b.pos if pos is None else pos, eyeballs(b, pos), {}
+    hub = isinstance(b, Things)             # one surface; its iris lies in a hollow of the ball that ends at this angle
+    on, hole = (surfaces(b, re.compile(x, re.I)) for x in (("^eye", "^$") if hub else ("iris", "pupil")))
+    for s, (m, _r) in balls.items():
+        def angles(k):
+            q = p[k & (np.sign(b.pos[:, 0]) == s)] - m
+            return np.hypot(q[:, 0], q[:, 1]), np.arctan2(np.hypot(q[:, 0], q[:, 1]), q[:, 2])
+        w, t = angles(on)
+        k = t < np.radians(29.5) if hub else t < 1.2
+        if not k.any():
+            continue
+        h = angles(hole)[1] if hole.any() else np.array([])
+        out[s] = float(t[k].max()), float(w[k].max()), float(np.radians(9)) if hub else float(h.max()) if len(h) else float(t[k].min())
+    return out
+
+
+def _rim(b) -> np.ndarray:
+    """The points where the lids end and the inside of the eye socket begins (not on Genesis 9, Genesis 2 and Genesis)"""
+    names = (b.geo.get("polygon_material_groups") or {}).get("values") or []
+    a, c = set(), set()
+    for p in b.polys:
+        n = names[p[1]]
+        (a if n == "EyeSocket" else c if n in ("Face", "Head") else set()).update(p[2:])
+    return np.array(sorted(a & c), int)
+
+
+def _behind(rim, was, m0, r0, m, r) -> tuple[np.ndarray, float]:
+    """The ball (middle, radius) that lies behind these lids as the figure's own one does behind its lids. ``was``: the lids of
+    the figure itself, ``m0``, ``r0`` its ball; ``m``, ``r``: about where the new one belongs"""
+    gap = (np.linalg.norm(was - m0, axis=1) - r0) / r0
+    x = np.array([*m, r], float)
+    first, hold = x.copy(), np.array([.6, .6, .15, .6])       # the lids tell how deep it lies; the maker's shape the rest
+    for _ in range(12):
+        v = rim - x[:3]
+        n = np.linalg.norm(v, axis=1)
+        e = np.r_[n - x[3] * (1 + gap), hold * (x - first)]
+        j = np.r_[np.c_[-v / n[:, None], -(1 + gap)], np.diag(hold)]
+        x = x - np.linalg.lstsq(j, e, rcond=None)[0]
+    return x[:3], float(np.clip(x[3], .75 * r0, 1.35 * r0))
 
 
 # ------------------------------------------------------------------ a new dial
@@ -525,15 +569,29 @@ class Shaped:
         d = np.zeros_like(to.pos)
         side = np.where(to.pos[:, 0] > 0, 1, -1)
         part = np.ones(len(to.pos), bool) if to is not b else on
+        rim, ring, seen = _rim(b), iris(to), iris(own)
         for s, (m, r) in mine.items():
             m1 = (ta @ [*now[s][0], 1])[:3]
-            if whole:                       # a little larger, further back: no gap in the corners where the lids differ
-                k = 1.04 * now[s][1] / r
-                m2 = (back @ [*m1, 1])[:3] + [0, floor, -.04 * now[s][1]]
+            if whole:
+                m2, r2 = (back @ [*m1, 1])[:3] + [0, floor, 0], now[s][1]
+                k3 = rim[np.sign(b.pos[rim, 0]) == s]
+                if len(k3) > 8:
+                    m2, r2 = _behind(b.pos[k3] + self.moves[k3], b.pos[k3], m, r, m2, r * now[s][1] / was[s][1])
+                else:                       # a little larger, further back: no gap in the corners where the lids differ
+                    m2, r2 = m2 - [0, 0, .04 * r2], 1.04 * r2
+                k = r2 / r
             else:
                 m2, k = m + back[:3, :3] @ (m1 - (ta @ [*was[s][0], 1])[:3]), now[s][1] / was[s][1]
             i = part & (side == s)
-            d[i] = (to.pos[i] - m) * k + m2 - to.pos[i]
+            q = to.pos[i] - m
+            if whole and s in ring and s in seen:       # the iris keeps the size it has on the maker's figure
+                t0, w0, _p = ring[s]
+                t1 = np.arcsin(np.clip(np.sin(t0) * seen[s][1] * now[s][1] / was[s][1] / (w0 * k), .1, .9))
+                flat, far = np.hypot(q[:, 0], q[:, 1]), np.linalg.norm(q, axis=1)
+                t = np.arctan2(flat, q[:, 2])
+                t2 = np.interp(t, [0, t0, np.pi / 2, np.pi], [0, t1, np.pi / 2, np.pi])
+                q = np.c_[q[:, :2] / np.maximum(flat, 1e-9)[:, None] * (far * np.sin(t2))[:, None], far * np.cos(t2)]
+            d[i] = q * k + m2 - to.pos[i]
             j = eye(b, s)
             if j:
                 c = upgrade.vec(b.nodes[j], "center_point")

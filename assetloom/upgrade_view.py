@@ -8,7 +8,7 @@ from urllib.parse import quote, unquote
 import numpy as np
 from PIL import Image
 
-from . import dazfile, design, meshview, upgrade, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
+from . import dazfile, design, meshview, upgrade, upgrade_eyes, upgrade_pose, upgrade_save, upgrade_shape, upgrade_skin
 from .design import CantDo
 
 CLAY, EYE, IRIS, PUPIL = (172, 160, 150), (225, 225, 222), (110, 84, 62), (24, 22, 22)
@@ -103,8 +103,9 @@ def _worn(doc, b, roots, size):
     return _pair([meshview.picture(mesh, look, size), meshview.picture(mesh, look, size, back=True)])
 
 
-def _eyes(b, look, roots):
-    """The eyes of Genesis 9, which are a figure of their own, as a part of the picture"""
+def _eyes(b, look, roots, doc, colors):
+    """The eyes of Genesis 9, which are a figure of their own, as a part of the picture. Their
+    picture goes into ``colors``."""
     if b.name != upgrade.HUB:
         return None
     try:
@@ -125,6 +126,16 @@ def _eyes(b, look, roots):
             k = t.pos[:, 0] * s > 0
             m = look.stands[j]
             p[k] = (p[k] + look.bones.get((j, "center_point"), 0)) @ m[:3, :3].T + m[:3, 3]
+    try:
+        pics, _tint, uv = upgrade_eyes.look(doc, t, roots)
+    except (OSError, ValueError):
+        pics = {}
+    if pics:
+        m = upgrade_eyes.Eyes(t, uv)
+        im = next(iter(pics.values())).convert("RGB")
+        im.thumbnail((1024, 1024))
+        colors["eyes"] = im
+        return p, m.mesh.tri[m.tri], m.mesh.uv[m.tri], np.zeros(len(m.tri), int), ["eyes"]
     names = (t.geo.get("polygon_material_groups") or {}).get("values") or []
     tri = np.array([(q[2], q[k], q[k + 1]) for q in t.polys if "oist" not in names[q[1]] for k in range(3, len(q) - 1)])
     mid, surf = t.pos[tri].mean(1), np.zeros(len(tri), int)
@@ -142,7 +153,7 @@ def _head(b, pos, look, uv_url, size, eyes=None):
     chin = upgrade.vec(b.nodes[b.bone("head")], "center_point")[1] - upgrade.vec(b.nodes[b.bone("hip")], "center_point")[1]
     keep = (pos[:, 1] > top - 31) & (np.abs(pos[:, 0]) < 11 + 0 * chin)
     m = _mesh([_body(b, pos, keep, uv_url)] + ([eyes] if eyes else []))
-    look = {**look, "eyes": EYE, "iris": IRIS}
+    look = {"eyes": EYE, "iris": IRIS, **look}
     return [meshview.picture(m, look, size, turn=.05), meshview.picture(m, look, size, turn=.7)]
 
 
@@ -181,14 +192,15 @@ def picture(item: str, figure: str, kind: str, roots, size: int = 420) -> Image.
     if kind != "skin":
         shape = upgrade_shape.Look(b, upgrade_shape.scene_dials(doc), roots)
         pos = shape.posed()
-    eyes = _eyes(b, shape, roots)
+    colors: dict = {}
+    eyes = _eyes(b, shape, roots, doc, colors)
     if kind == "expression":
-        return _pair(_head(b, pos, _clay(b), "", size, eyes))
+        return _pair(_head(b, pos, {**_clay(b), **colors}, "", size, eyes))
     if kind == "shape":
         m = _mesh([_body(b, pos)])
         return _pair([meshview.picture(m, _clay(b), size), meshview.picture(m, _clay(b), size, turn=1.5)])
     look, uv = _skin(doc, b, roots)
-    faces = _head(b, pos, look, uv, size, eyes)
+    faces = _head(b, pos, {**look, **colors}, uv, size, eyes)
     if kind == "skin":
         return _pair(faces)
     return _pair([meshview.picture(_mesh([_body(b, pos)]), _clay(b), size), faces[1]])
