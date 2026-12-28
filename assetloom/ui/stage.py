@@ -158,6 +158,14 @@ def pieces(w, pos_of, things=None) -> list:
     return out
 
 
+def place(who, thing, worn) -> np.ndarray:
+    """Where the points of a part of the model are when it wears something (tailor_fix.Worn)."""
+    p = who.moved(thing, worn.turned)
+    if worn.into is not None and thing.name == "body":
+        p = p + (worn.into[thing.who] * thing.much[..., None]).sum(1)
+    return p
+
+
 def _normals(pos, tri):
     from ..upgrade import normals
     return normals(pos, tri)

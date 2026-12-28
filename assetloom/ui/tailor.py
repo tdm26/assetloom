@@ -13,13 +13,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayou
                                QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, design, refit, suggest, tailor, tailor_fix, tailor_parts, tailor_save, wearer
-from ..db import Index
+from .. import applog, bases, config, design, refit, tailor, tailor_fix, tailor_parts, tailor_save, wearer
 from . import stage, viewer
 from .designer import ItemView, _folders, _redo
 from .dialogs import ColorButton
 from .model import Fitting, ModelButton, keep, name_of, put_in_list
-from .poses import PoseBox
+from .poses import PoseBox, standing_in
 from .studio import StudioPage
 from .tools import _Task
 
@@ -1208,7 +1207,7 @@ class TailorDialog(QDialog):
                 seen[key] = [None, stage.pieces(who, lambda t: who.moved(t, m), rest)]
             have = seen[key]
             if worn.into is not None:                           # this one is for this garment only
-                own = stage.pieces(who, lambda t: who.moved(t, m) + (worn.into[t.who] * t.much[..., None]).sum(1), skin)
+                own = stage.pieces(who, lambda t: stage.place(who, t, worn), skin)
             else:
                 own = have[0] = have[0] or stage.pieces(who, lambda t: who.moved(t, m), skin)
             body = own + have[1]
@@ -1438,16 +1437,7 @@ def open_tailor(win, row) -> TailorDialog:
 
     dlg = TailorDialog(row.name, start, win.settings, win)
     dlg.setAttribute(Qt.WA_DeleteOnClose)
-    adult = "hide" if win.adult_combo.currentData() == "hide" else None
-
-    def standing(figure):
-        index = Index(config.DB_PATH)
-        try:
-            found = [r for r in index.search(suggest.POSES % figure, adult=adult) if os.path.isfile(r.primary_path)]
-            return [r.primary_path for r in suggest.some_poses(found, "", 40)]
-        finally:
-            index.conn.close()
-    dlg.poses.standing = standing
+    dlg.poses.standing = standing_in(win)
 
     def saved(path, send):
         lib = win.index.library_for_path(path)
