@@ -3,13 +3,14 @@ DAZ Studio or Blender together. A saved outfit is a collection, so it is in the 
 from __future__ import annotations
 
 import html
+import random
 from collections import Counter
 
 from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, applog, config, lighter, suggest, texmem, upgrade
+from .. import APP_NAME, applog, bases, config, lighter, suggest, texmem, upgrade
 from ..db import Index
 from . import itempage
 from .workflow import plural
@@ -90,6 +91,8 @@ class OutfitBar(QWidget):
         self.ids: list[str] = []
         self.asking = None
         self.suggested: list[str] = []           # what "Surprise me" put in: the next press replaces it
+        self.colors: dict = {}                   # {a piece: (ids looked at, some of its looks)}
+        self.coloring = None
         self.pool = None                         # (for what, a suggest.Pool)
         self.need = self.has = 0                 # bytes of graphics memory: of all pieces, and of the card
         self.setAcceptDrops(True)
@@ -302,6 +305,57 @@ class OutfitBar(QWidget):
         self.suggested = [r.id for r in new]
         said("%s. Press Surprise me again for another idea" % ", ".join(r.name for r in new[:4]), 9000)
 
+    def another_color(self, pieces) -> None:
+        """Another look for each of these, taken at random from its own. The color it has in the outfit goes out."""
+        from .tools import _Task
+        if self.coloring:
+            return
+        # looked up once, and again when a look came in by hand that was not looked at
+        looks = {r.id for r in self.rows() if r.subtype == "Material Preset"}
+        known = {r.id: self.colors[r.id][1] for r in pieces if r.id in self.colors and looks <= self.colors[r.id][0]}
+
+        def work(_task):
+            index = Index(config.DB_PATH)
+            try:
+                return {r.id: known[r.id] if r.id in known else bases.colors_of(index, r, looks) for r in pieces}
+            finally:
+                index.conn.close()
+
+        def done(res):
+            self.coloring = None
+            said = self.win.statusBar().showMessage
+            if isinstance(res, Exception):
+                applog.log("another color: %r" % res)
+                said("Could not look for its colors: %s" % res, 6000)
+                return
+            self.colors.update((i, (looks | {c.id for c in every}, every)) for i, every in res.items())
+            now, got = list(self.ids), []
+            for r in pieces:
+                every = res[r.id]
+                worn = {c.id for c in every} & set(now)
+                choice = [c for c in every if c.id not in worn]
+                if r.id in now and choice:
+                    new = random.choice(choice)
+                    now = [i for i in now if i not in worn]             # two colors would make two copies of it
+                    now.insert(now.index(r.id) + 1, new.id)
+                    got.append(new.name)
+            if not got or len(now) > MOST:
+                said("There is no other color for %s in your library" % pieces[0].name if not got
+                     else "An outfit holds up to %d items" % MOST, 6000)
+                return
+            before = list(self.ids), list(self.suggested)
+
+            def back():
+                self.put(before[0])
+                self.suggested = before[1]
+            self.win.remember_step("another color", back)
+            self.put(now)
+            said("%s. Try another color again for the next one" % ", ".join(got[:4]), 8000)
+        self.win.statusBar().showMessage("Looking for its colors...", 5000)
+        task = self.coloring = _Task(work)
+        task.sig.done.connect(done)
+        QThreadPool.globalInstance().start(task)
+
     def _fill_more(self) -> None:
         menu, people = self.b_more.menu(), models(self.rows())
         menu.clear()
@@ -447,6 +501,9 @@ class OutfitBar(QWidget):
             if r is not None and itempage.has_page(self.win, r):
                 menu.addAction("Colors and styles...", lambda: self._open(ids[0]))
             menu.addAction("Show it in the list", lambda: self._show(ids[0]))
+        wear = [r for r in self.win.index.rows_of(ids) if r.subtype in WORN and bases.may_have_styles(self.win.index, r)]
+        if wear:
+            menu.addAction("Try another color", lambda: self.another_color(wear))
         menu.addAction("Take out of the outfit", lambda: self.take_out(ids))
         menu.exec(self.list.viewport().mapToGlobal(pos))
         menu.deleteLater()

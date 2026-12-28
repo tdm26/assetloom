@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -963,6 +964,43 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
         "SELECT id FROM assets WHERE library_id = ? AND dir = ? AND type = 'daz' AND id NOT IN (SELECT asset_id FROM user_data "
         "WHERE hidden = 1)", (row.library_id, own_folder(row.primary_path)))))
     return list(out)
+
+
+_NO_COLOR = re.compile(r"(?i)(\b|_)(remove|reset|hide|show|on|off|opacity|cutout|transparen\w*|wet|tiling|shell|base|default|start|generate|thickness|strands|roughness|gloss\w*)(\b|_)")
+
+
+def colors_of(index, row, also=(), most: int = 14, rng=random, stop=lambda: False) -> list:
+    """Some of the looks that color the whole item, not only its buttons or how it shines: at most ``most`` files are
+    read, taken at random. The ones in ``also`` (ids) are read in any case, when they are for this item."""
+    rows = [r for r in index.rows_of(styles_of(index, row, stop=stop)) if r.subtype == "Material Preset"]
+    finder, known, hits = Finder(index, None, [row]), Needs(index), {}
+
+    def parts_of(r):
+        return {s for i in finder.items(r) for s in i["surfaces"]}
+    mine, dirs = parts_of(row), {i["dir"] for i in finder.items(row)}
+    # the pieces of this outfit and its left and right side are no others
+    others = [(o, parts_of(o)) for o in finder.near(row) if o.id != row.id and not dirs & {i["dir"] for i in finder.items(o)}]
+    for r in rows:
+        need = None if stop() or (r.id not in also and _NO_COLOR.search(_file_name(r))) else known.read(r)
+        hit = len(need.surfaces & mine if mine else need.surfaces) if need else 0
+        # the number of a color is not the number of a piece: "Mat 05" is for dress 1 too
+        path = "/".join(re.split(r"[\\/]", r.primary_path)[-3:-1] + [re.sub(r"\b\d+\b", "", _file_name(r))])
+        like = finder._likeness(row, path)
+        if hit and not any(x & need.surfaces and finder._likeness(o, path) > like for o, x in others):
+            hits[r.id] = hit                                                 # "Scarf 03 Red" is not for scarf 2
+    known.save()
+    whole = max(hits.values(), default=0)
+    fit = [r for r in rows if hits.get(r.id, 0) >= 0.75 * whole and r.id in hits]
+    first = [r for r in fit if r.id in also]
+    rest = [r for r in fit if r.id not in also]
+    out = []
+    for r in first + rng.sample(rest, min(most, len(rest))):
+        need = None if stop() else read_need(r.primary_path)
+        # a look that lists whole materials instead of single settings has their color in it too
+        if need is not None and (not need.channels or any(
+                ch.split("/")[-1].lower() in ("diffuse", "base color", "diffuse color") for _s, ch in need.channels)):
+            out.append(r)
+    return out
 
 
 def family_of(index, row, stop=lambda: False) -> tuple[object, list[str]]:
