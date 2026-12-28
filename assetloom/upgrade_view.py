@@ -114,8 +114,8 @@ def _eyes(b, look, roots):
     p, made = t.pos.copy(), False
     for (path, _n), v in (look.values if look else {}).items():
         q = path.replace("\\", "/").rsplit("/Morphs/AssetLoom/", 1)
-        f = os.path.join(os.path.dirname(t.path), "Morphs", "AssetLoom", *q[1].split("/")) if len(q) == 2 else ""
-        if f and os.path.isfile(f):
+        f = meshview.find("%s/Morphs/AssetLoom/%s" % (os.path.dirname(t.url), quote(q[1])), roots) if len(q) == 2 else ""
+        if f:
             made = True
             d = np.array(dazfile.load_json(f)["modifier_library"][0]["morph"]["deltas"]["values"], float).reshape(-1, 4)
             p[d[:, 0].astype(int)] += d[:, 1:] * v

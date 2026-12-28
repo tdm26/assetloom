@@ -255,11 +255,12 @@ def _preset(kind: str, scene: dict, **more) -> dict:
     return {"file_version": "0.6.0.0", "asset_info": {"type": kind}, **{k: v for k, v in more.items() if v}, "scene": scene}
 
 
-def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.Shaped]:
+def _new_dial(go, w, look_, kind, root, name, label) -> tuple[str, str, upgrade_shape.Shaped]:
     """Writes the shape as a dial of the other figure: (its id, its address)"""
     sh = upgrade_shape.Shaped(go, look_, kind)
     b = go.b
-    folder = os.path.join(os.path.dirname(b.path), *MORPHS.split("/"))
+    # in the library of the item, which need not be the one of the figure: DAZ Studio looks in all of them
+    folder = os.path.join(root, *os.path.dirname(b.url).strip("/").split("/"), *MORPHS.split("/"))
     stem, n = design.safe_name(name), 1
     p = os.path.join(folder, stem + ".dsf")
     while os.path.exists(p):
@@ -273,7 +274,7 @@ def _new_dial(go, w, look_, kind, name, label) -> tuple[str, str, upgrade_shape.
     w.json(p, upgrade_shape.dial(b, i, label, sh.moves, sh.centres, sh.turns, url, region, group))
     if sh.eyes:                             # DAZ Studio turns the dial of the same name on what the figure wears
         e, d = sh.eyes
-        q = os.path.join(os.path.dirname(e.path), *MORPHS.split("/"), os.path.basename(p))
+        q = os.path.join(root, *os.path.dirname(e.url).strip("/").split("/"), *MORPHS.split("/"), os.path.basename(p))
         if not os.path.exists(q):
             u = quote("%s/%s/%s" % (os.path.dirname(e.url), MORPHS, os.path.basename(q)))
             w.json(q, upgrade_shape.dial(e, i, label, d, {j: m for j, m in sh.eye_bones.items() if j in e.nodes}, {}, u, region, group))
@@ -304,7 +305,7 @@ def _pose(p, doc, go, w, root, name, progress):
         more = {b: v for (b, what), v in lk.bones.items() if what == "rotation" and b and b not in face}
         lk.bones = {k: v for k, v in lk.bones.items() if k[0] in face}
         try:
-            i, _url, _s = _new_dial(go, w, lk, "expression", name + " Face", name + " Face")
+            i, _url, _s = _new_dial(go, w, lk, "expression", root, name + " Face", name + " Face")
             extra.append(_key(i, 1))
         except CantDo:                  # dials that only turn bones
             pass
@@ -323,12 +324,13 @@ def _dial(p, doc, go, w, root, name, progress):
     # the other upgraded expressions go back, or two of them would add up
     off = []
     if p.kind == "expression":
-        d = os.path.join(os.path.dirname(go.b.path), *MORPHS.split("/"))
-        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-            r = dazfile.read_text(os.path.join(d, n))[0][:200000] if n.endswith(".dsf") else ""
-            if "/Pose Controls/Head/Expressions/AssetLoom" in r:
-                off.append(_key("AssetLoom " + n[:-4], 0))
-    i, _url, _s = _new_dial(go, w, lk, p.kind, name, label)
+        for r in go.a.roots:
+            d = os.path.join(r, *os.path.dirname(go.b.url).strip("/").split("/"), *MORPHS.split("/"))
+            for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                t = dazfile.read_text(os.path.join(d, n))[0][:200000] if n.endswith(".dsf") else ""
+                if "/Pose Controls/Head/Expressions/AssetLoom" in t:
+                    off.append(_key("AssetLoom " + n[:-4], 0))
+    i, _url, _s = _new_dial(go, w, lk, p.kind, root, name, label)
     return _preset("preset_shape" if p.kind == "shape" else "preset_pose", {"animations": off + [_key(i, 1)]}), _about(lk, go.a)
 
 
@@ -370,7 +372,7 @@ def _character(p, doc, go, w, root, name, progress):
     shape = False
     if np.linalg.norm(lk.moves, axis=1).max() > 1e-3 or lk.bones:
         progress("Bringing the shape over")
-        i, url, _s = _new_dial(go, w, lk, "character", name, label)
+        i, url, _s = _new_dial(go, w, lk, "character", root, name, label)
         sc.setdefault("modifiers", []).append({"id": i, "url": "%s#%s" % (url, quote(i)), "parent": "#" + quote(fig), "channel": {
             "id": "value", "type": "float", "name": "Value", "label": label, "value": 0, "current_value": 1, "min": 0, "max": 1, "clamped": True}})
         shape = True
