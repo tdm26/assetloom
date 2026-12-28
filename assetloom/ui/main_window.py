@@ -7746,6 +7746,8 @@ class MainWindow(QMainWindow):
             return "a sync"
         if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
+        if any(getattr(p.dlg, "fitting", None) is not None for p in (self.studio, self.tailor)):
+            return "clothing that is being converted for another figure"
         if self.studio.unsaved():
             return "a design that is not saved yet"
         if self.tailor.unsaved():

@@ -15,12 +15,12 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, dazfile, design, design_art, meshview, tailor, wearer
+from .. import applog, bases, config, dazfile, design, design_art, meshview, refit, tailor, wearer
 from ..db import Index
 from . import draw, stage, viewer
 from .dialogs import ColorButton, pil_to_pixmap
 from .drawpanel import DrawPanel
-from .model import ModelButton
+from .model import Fitting, ModelButton, keep, name_of, put_in_list
 from .tools import _Task
 
 DRAG, STILL = 768, 2048             # texture sizes shown while something moves, and when it rests
@@ -835,6 +835,7 @@ class DesignerDialog(QDialog):
 
     ``open_it``: () -> design.Work, called beside the window. ``styles``: () -> [(name, file)] to start from."""
     saved = Signal(str, bool)       # the new style, and whether to send it to DAZ Studio
+    fitted = Signal(str)            # the item was converted for another figure: the new file
 
     def __init__(self, title: str, open_it, styles, settings: dict, parent=None):
         super().__init__(parent)
@@ -850,6 +851,7 @@ class DesignerDialog(QDialog):
         self.mode, self.flats, self._was_wide = "", [], 0
         self.past, self.next, self._now = [], [], []        # what the designs were like, to go back to
         self._drawing, self._put, self._anchor = None, None, None
+        self.fitting = None
         self._build()
         self._lock("Reading the item\u2026")
 
@@ -1107,6 +1109,7 @@ class DesignerDialog(QDialog):
         self.spin_btn.toggled.connect(self.item_view.toggle_auto)
         self.worn.toggled.connect(self._worn)
         self.model.changed.connect(lambda _w: self._put_on())
+        self.model.another.connect(self._for_another)
         self.model.says.connect(lambda t: self.busy or self.status.setText(t))
         self.compare_btn.pressed.connect(self._show_before)
         self.compare_btn.released.connect(lambda: self._show(STILL))
@@ -1183,13 +1186,13 @@ class DesignerDialog(QDialog):
     def _lock(self, text: str) -> None:
         self.busy = True
         self.side.setEnabled(False)
-        for w in (self.sheet_view, self.board, self.item_view, self.flat_page):
+        for w in (self.sheet_view, self.board, self.item_view, self.flat_page, self.model):
             w.setEnabled(False)
         self.status.setText(text)
 
     def _free(self, text: str = "") -> None:
         self.busy = False
-        for w in (self.side, self.sheet_view, self.board, self.item_view, self.flat_page):
+        for w in (self.side, self.sheet_view, self.board, self.item_view, self.flat_page, self.model):
             w.setEnabled(True)
         self.status.setText(text or " ".join(self.work.notes() if self.work else []))
 
@@ -1205,6 +1208,8 @@ class DesignerDialog(QDialog):
 
     def done(self, code):
         self.closed = True
+        if self.fitting is not None:
+            self.fitting.close()
         super().done(code)
 
     def unsaved(self) -> bool:
@@ -1394,7 +1399,7 @@ class DesignerDialog(QDialog):
             self._go(self.next, self.past)
 
     # -------------------------------------------------------------- the item
-    def _opened(self, res):
+    def _opened(self, res, said=""):
         if self._failed(res, "Reading this item"):
             self._kept = True
             super().reject()
@@ -1420,16 +1425,16 @@ class DesignerDialog(QDialog):
         self._quiet = False
         self._kept = True
         self.name.setText(design.free_name(self.work.item_path, "My design"))
-        self._new_shape()
+        self._new_shape(said)
 
-    def _new_shape(self):
+    def _new_shape(self, said=""):
         self._new_sheets()
         if self.mode == "draw":                 # the board belongs to a design on the item before
             self.set_mode("3d")
         for v in [self.item_view] + self.flats:
             v.show_mesh(self.work.mesh, [self.work.triangles(s) for s in self.work.sheets])
         self._fill_lists()
-        self._clean()
+        self._clean(said)
         self._find_figure()
 
     # -------------------------------------------------------------- the model
@@ -1472,6 +1477,45 @@ class DesignerDialog(QDialog):
             self.item_view.set_model([])
         else:
             self.model.show_for(self.figure.name, self.work.roots)
+
+    def _for_another(self, model: str, figure: str) -> None:
+        """A model of another figure was chosen: the Upgrade tool makes the item for it, and the designs come along."""
+        w = self.work
+        if self.busy or w is None or self.figure is None:
+            return
+        kept = self._kept
+        head = "%s is a %s character and this was made for %s, so it is converted. The original stays as it is." % (
+            name_of(model), figure, self.figure.name)
+        styles = [(self.style_box.itemText(i), self.style_box.itemData(i)) for i in range(1, self.style_box.count())]
+        self._lock(head)
+        f = self.fitting = Fitting(w.item_path, figure, w.roots, self)
+        f.says.connect(lambda t: self.status.setText("%s %s\u2026" % (head, t)))
+
+        def read(path):
+            new = design.Work(path, w.roots, w.pieces.index(w.piece), w.style_path)
+            return new, refit.designs(w, new)
+
+        def opened(res, path):
+            self.fitting = None
+            if self._failed(res, "Converting it for %s" % figure):
+                return
+            keep(self.settings, figure, model)
+            new, came = res
+            self._opened((new, styles), 'This is now "%s", a new item in your library.%s' % (
+                name_of(path), "" if came else " Your designs could not come along: please put them on again."))
+            self._kept = kept or not (new.layers or new.cleans)
+            self.fitted.emit(path)
+
+        def made(what):
+            if self.closed:
+                return
+            if isinstance(what, Exception):
+                opened(what, "")
+            else:
+                self.status.setText("%s Opening it\u2026" % head)
+                self._run(lambda _t: read(what), lambda res: opened(res, what))
+        f.done.connect(made)
+        f.start()
 
     def _put_on(self) -> None:
         w, fig, model = self.work, self.figure, self.model.w
@@ -2223,6 +2267,7 @@ def open_designer(win, row) -> DesignerDialog:
                 win.send_rows([new], "daz")
         win.rescan(only=lib["id"], then=then, quick=_folders(lib["path"], os.path.dirname(path)))
     dlg.saved.connect(saved)
+    dlg.fitted.connect(lambda path: put_in_list(win, path, lambda r: r is not None and found.update(row=r)))
     win.studio.put(dlg)
     return dlg
 

@@ -13,11 +13,11 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayou
                                QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import applog, bases, config, design, tailor, tailor_fix, tailor_parts, tailor_save, wearer
+from .. import applog, bases, config, design, refit, tailor, tailor_fix, tailor_parts, tailor_save, wearer
 from . import stage, viewer
 from .designer import ItemView, _folders, _redo
 from .dialogs import ColorButton
-from .model import ModelButton
+from .model import Fitting, ModelButton, keep, name_of, put_in_list
 from .studio import StudioPage
 from .tools import _Task
 
@@ -388,6 +388,7 @@ GROUPS = (("sleeve", "Sleeves"), ("leg", "Legs"), ("top", "Top edge"), ("hem", "
 # ------------------------------------------------------------------ the window
 class TailorDialog(QDialog):
     saved = Signal(str, bool)
+    fitted = Signal(str)            # the item was converted for another figure: the new file
 
     def __init__(self, title: str, open_it, settings: dict, parent=None):
         super().__init__(parent)
@@ -397,6 +398,7 @@ class TailorDialog(QDialog):
         self._tasks: list = []
         self.g = self.look = self.built = self.shown = None
         self.shape = tailor.Shape()
+        self.fitting, self._new_for = None, ""
         self.past, self.next_, self.last = [], [], None
         self._want = self._running = False
         self.rows: dict = {}
@@ -487,6 +489,7 @@ class TailorDialog(QDialog):
         self.body.toggled.connect(lambda _c: self._figure())
         self.before.toggled.connect(lambda _c: self._rebuild())
         self.model.changed.connect(lambda _w: self._rebuild())
+        self.model.another.connect(self._for_another)
         self.model.says.connect(lambda t: self.busy or self.status.setText(t or self._notes()))
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
@@ -612,13 +615,13 @@ class TailorDialog(QDialog):
 
     def _lock(self, text: str) -> None:
         self.busy = True
-        for w in (self.scroll, self.view, self.save_btn, self.send_btn, self.reset, self.undo_btn, self.redo_btn, self.piece):
+        for w in (self.scroll, self.view, self.save_btn, self.send_btn, self.reset, self.undo_btn, self.redo_btn, self.piece, self.model):
             w.setEnabled(False)
         self.status.setText(text)
 
     def _free(self, text: str = "") -> None:
         self.busy = False
-        for w in (self.scroll, self.view, self.piece):
+        for w in (self.scroll, self.view, self.piece, self.model):
             w.setEnabled(True)
         self._buttons()
         self.status.setText(text or self._notes())
@@ -626,7 +629,8 @@ class TailorDialog(QDialog):
     def _notes(self) -> str:
         if self.g is None:
             return ""
-        out = list(dict.fromkeys(self.built.notes)) if self.built else []
+        out = [self._new_for] if self._new_for else []
+        out += list(dict.fromkeys(self.built.notes)) if self.built else []
         if self.g.figure is None:
             out.append("The figure this item was made for (%s) was not found, so nothing shows the body, and Fit is rougher."
                        % (self.g.made_for or "unknown"))
@@ -666,6 +670,54 @@ class TailorDialog(QDialog):
         self.model.setVisible(fig is not None)
         self.model.show_for(fig.name if fig is not None else "", self.g.roots)
         self._rebuild()
+
+    def _for_another(self, model: str, figure: str) -> None:
+        """A model of another figure was chosen: the Upgrade tool makes the clothing for it, and the work goes on there."""
+        if self.busy or self.g is None:
+            return
+        self._settle()
+        g, shape, kept = self.g, self.shape.copy(), self._kept
+        head = "%s is a %s character and this was made for %s, so it is converted. The original stays as it is." % (
+            name_of(model), figure, g.made_for or "another figure")
+        self._lock(head)
+        f = self.fitting = Fitting(g.item_path, figure, g.roots, self)
+        f.says.connect(lambda t: self.status.setText("%s %s\u2026" % (head, t)))
+
+        def read(path):
+            new, look = load(path, g.roots, g.number)
+            more = refit.shape(g, new, shape) if shape.changed() else None
+            if more is not None:
+                try:
+                    tailor.build(new, more)
+                except (design.CantDo, ValueError, IndexError, KeyError) as e:
+                    applog.log("tailor: the changes did not come along: %r" % e)
+                    more = None
+            return new, look, more, ""
+
+        def opened(res, path):
+            self.fitting = None
+            if self._failed(res, "Converting it for %s" % figure):
+                return
+            keep(self.settings, figure, model)
+            lost = shape.changed() and res[2] is None
+            self._new_for = 'This is now "%s", a new item in your library.%s' % (
+                name_of(path), " Your changes could not come along: please make them again." if lost else "")
+            self._opened(res)
+            if res[2] is not None:
+                self._kept = kept
+                self._buttons()
+            self.fitted.emit(path)
+
+        def made(what):
+            if self.closed:
+                return
+            if isinstance(what, Exception):
+                opened(what, "")
+            else:
+                self.status.setText("%s Opening it\u2026" % head)
+                self._run(lambda _t: read(what), lambda res: opened(res, what))
+        f.done.connect(made)
+        f.start()
 
     def _other_piece(self, i: int) -> None:
         if self.busy or i == self.g.number:
@@ -1103,6 +1155,8 @@ class TailorDialog(QDialog):
         def done(res):
             self._running = False
             if g is not self.g:
+                if self._want:
+                    self._rebuild()
                 return
             if isinstance(res, Exception):
                 if not isinstance(res, design.CantDo):
@@ -1239,6 +1293,8 @@ class TailorDialog(QDialog):
 
     def done(self, code):
         self.closed = True
+        if self.fitting is not None:
+            self.fitting.close()
         super().done(code)
 
     def reject(self):
@@ -1388,6 +1444,7 @@ def open_tailor(win, row) -> TailorDialog:
                 win.send_rows([new], "daz")
         win.rescan(only=lib["id"], then=then, quick=_folders(lib["path"], os.path.dirname(path)))
     dlg.saved.connect(saved)
+    dlg.fitted.connect(lambda path: put_in_list(win, path))
     win.tailor.put(dlg)
     return dlg
 
