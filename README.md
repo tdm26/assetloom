@@ -1,8 +1,14 @@
-# AssetLoom 0.12.40
+# AssetLoom 0.12.41
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.41
+
+- **See your designs in any pose.** The 3D view of the Design tab now has the same pose list as the Tailor tab, so you can place and move a design while the model walks or sits. The pose itself is not saved.
+- **Clothes stay clean when the model sits.** Far less skin comes through the cloth in both tabs.
+- *Another pose from my library* answers much faster in a large library.
 
 ## New in 0.12.40
 
@@ -1684,7 +1690,7 @@ What's new shows these first after many updates at once. One line for each: the 
 - **Length.** Drag a sleeve, a leg or the hem, or pick a mark such as *Elbow*, *Knee*, *Ankle* or *Belly button*. Long becomes short and short becomes long; cuffs, ribbing and lace move along. Left and right can be different.
 - **Fit.** Tighter or looser, for the whole piece or for the chest, waist, hips, sleeves and legs. Sleeves and legs can also flare.
 - **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
-- **Your own model.** The clothes are worn by a real character with skin, hair and eyes. *Model* chooses which: any character of your library, for each Genesis figure. The first time a model takes up to a minute, then it opens at once. It always wears plain underwear. *Try a pose* shows how the clothes move with it: a few simple poses, *Another pose from my library* (one that stands or walks), or any pose file with *Choose a pose...*. The last five stay in the list. The 3D view of the Design tab has the same list, to see how a design sits when the body moves; designs can be placed there, too. The Design tab shows the same model in its 3D view (*Worn*).
+- **Your own model.** The clothes are worn by a real character with skin, hair and eyes. *Model* chooses which: any character of your library, for each Genesis figure. The first time a model takes up to a minute, then it opens at once. It wears plain underwear, which the box *Underwear* takes away; the body is then smooth, like a figure in a shop window. *Try a pose* shows how the clothes move with it: a few simple poses, *Another pose from my library* (one that stands or walks), or any pose file with *Choose a pose...*. The last five stay in the list. The 3D view of the Design tab has the same list, to see how a design sits when the body moves; designs can be placed there, too. The Design tab shows the same model in its 3D view (*Worn*).
 - **A model of another figure.** Choose a Genesis 9 character for a Genesis 8 shirt, and the shirt is converted with the Upgrade tool. What you changed comes along. The new item is in an *Upgraded* folder on the shelf of the other figure.
 - **Auto fix.** *Keep the body inside* moves the cloth wherever skin would come through, on every model and in every pose. *Gap* is how far it stays away from the skin. What you save goes on with that in DAZ Studio, with DAZ Studio's own mesh smoothing.
 - **By hand.** *Pull* takes the cloth anywhere, *Smooth* evens out dents and folds, *Looser* and *Tighter* move it away from the skin or closer, *Put back* takes back what you did there. The circle shows how much cloth goes along; [ and ] change it. *Both sides at once* does the same on the other side. Escape puts the tool away.
