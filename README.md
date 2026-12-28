@@ -1637,6 +1637,7 @@ What's new shows these first after many updates at once. One line for each: the 
 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
+- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.22 or newer), sent by the extension while AssetLoom runs. Open the page of a card, look for it in the shops, or find it in your library. "Load from a file..." takes the file of "Backup Favorites" instead. The links to other websites that the extension collects are not taken over.
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
 
 ### Share
@@ -1695,6 +1696,7 @@ assetloom/
   fileops.py         folder management (Recycle Bin deletes)
   sync.py            cloud sync, team sharing, asset packs
   online.py          Poly Haven and ambientCG clients
+  bravecards.py      saved cards of the Brave extension; hosts/brave has the half that sends them
   create_textures.py PBR from photo / procedural
   create_models.py   primitives, reliefs, image cards (OBJ writer)
   mcp_server.py      MCP server for AI assistants
