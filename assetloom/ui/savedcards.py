@@ -316,8 +316,9 @@ class SavedCards(QWidget):
 
     # ---------------------------------------------------------- the buttons
     def open(self, url: str):
-        if bravecards.is_shop(url):
-            QDesktopServices.openUrl(QUrl(url))
+        why = bravecards.open_url(url)
+        if why:
+            QMessageBox.information(self, "Open scan result in Brave", why)
 
     def show_in_brave(self, c: dict):
         why = bravecards.show(c)

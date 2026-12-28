@@ -252,6 +252,23 @@ def press(do: str, card: dict):
     todo.add({"do": do, "id": card["id"], "card": card})
 
 
+def open_url(url: str) -> str:
+    """Ask the connected Brave extension to open a discovered result in a new tab."""
+    from urllib.parse import urlsplit
+    value = _text(url, 4096)
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return "This result does not have a valid web address."
+    except ValueError:
+        return "This result does not have a valid web address."
+    if not connected():
+        return ("Brave is not connected. Open Brave, or reload Cross Reference Finder at "
+                "brave://extensions, then try again.")
+    todo.add({"do": "open-url", "url": value})
+    return ""
+
+
 CAN_SHOW = (0, 19, 24)           # the first version of the extension that can jump to a card
 _show: list[dict] = []           # at most one, and only for a moment: Brave must not jump there an hour later
 
@@ -306,6 +323,8 @@ def _to_send(r: dict) -> dict:
         out["asset"] = {"id": c["id"], "name": c["name"], "artist": c["artist"], "sku": c["sku"],
                         "compatible": c["compatible"], "brand": c.get("brand", ""), "imageUrl": c["image"],
                         "sourceUrl": c["page"], "savedAt": c["saved"]}
+    elif r["do"] == "open-url":
+        out["url"] = r["url"]
     return out
 
 
