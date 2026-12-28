@@ -1,0 +1,311 @@
+"""The cards saved with the Brave extension, in the Online tab: each card in full, with its buttons."""
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+
+from .. import bravecards, missing
+from .media import fitted
+
+WIDE, PICTURE = 300, 220        # smallest width of a card, height of its picture
+AT_ONCE = 36                    # cards are built as they are scrolled to
+
+
+class _Sig(QObject):
+    picture = Signal(str, str)          # picture id, file or ""
+
+
+class _Load(QRunnable):
+    def __init__(self, card: dict, sig: _Sig):
+        super().__init__()
+        self.card, self.sig = card, sig
+
+    def run(self):
+        path = bravecards.picture(self.card)
+        try:
+            self.sig.picture.emit(bravecards.picture_id(self.card), path)
+        except RuntimeError:             # the window was closed meanwhile
+            pass
+
+
+def _label(style: str = "", wrap: bool = True) -> QLabel:
+    lb = QLabel(wordWrap=wrap)
+    lb.setTextFormat(Qt.PlainText)       # names come from websites and could hold HTML
+    lb.setStyleSheet(style)
+    if wrap:
+        lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    return lb
+
+
+class Card(QFrame):
+    def __init__(self, page: "SavedCards"):
+        super().__init__()
+        self.page, self.card = page, None
+        self.setObjectName("savedCard")
+        self.setStyleSheet("#savedCard { border:1px solid #454545; border-radius:6px; }")
+        self.picture = QLabel(alignment=Qt.AlignCenter)
+        self.picture.setFixedHeight(PICTURE)
+        self.picture.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.picture.setStyleSheet("background:#262626; color:#999")
+        self.site = _label("color:#d9822b; font-weight:600")
+        self.remove = QPushButton("Remove")
+        self.remove.setToolTip("Remove this saved card, in Brave too")
+        self.remove.clicked.connect(lambda: page.remove(self.card))
+        top = QHBoxLayout()
+        top.addWidget(self.site, 1)
+        top.addWidget(self.remove)
+        self.name = _label("font-size:15px; font-weight:600")
+        self.facts = _label()
+        self.where = _label("color:#8a8a8a")
+        self.shops = QWidget()
+        self.shop_row = QGridLayout(self.shops)
+        self.shop_row.setContentsMargins(0, 0, 0, 0)
+        self.others = _label("color:#8a8a8a")
+        self.date = _label("color:#8a8a8a")
+        self.badge = _label("color:#6fbf73; font-weight:600", wrap=False)
+        dates = QHBoxLayout()
+        dates.addWidget(self.date, 1)
+        dates.addWidget(self.badge)
+        self.open = QPushButton("Open Asset")
+        self.open.clicked.connect(lambda: page.open(self.card["page"]))
+        self.mark = QPushButton()
+        self.mark.clicked.connect(lambda: page.mark(self.card))
+        self.look = QPushButton("Look in shops")
+        self.look.setToolTip("Search the shops for this name")
+        self.look.clicked.connect(lambda: page.look(self.card))
+        self.mine = QPushButton("Find in my library")
+        self.mine.clicked.connect(lambda: page.find.emit(bravecards.library_words(self.card["name"])))
+        buttons = QGridLayout()
+        for i, b in enumerate((self.open, self.mark, self.look, self.mine)):
+            buttons.addWidget(b, i // 2, i % 2)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.picture)
+        lay.addLayout(top)
+        for w in (self.name, self.facts, self.where, self.shops, self.others):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        lay.addLayout(dates)
+        lay.addLayout(buttons)
+
+    def show_card(self, c: dict):
+        old, self.card = self.card, c
+        if old == c:
+            return
+        shop = bravecards.is_shop(c["page"])
+        self.site.setText(bravecards.site_of(c["page"]) or "Saved card")
+        self.name.setText(c["name"])
+        facts = [("Artist: " + c["artist"]) if c["artist"] else c["brand"], c["sku"] and "SKU " + c["sku"], c["compatible"]]
+        self.facts.setText("\n".join(f for f in facts if f))
+        self.facts.setVisible(any(facts))
+        self.where.setText(c["page"])
+        self.where.setVisible(bool(c["page"]))
+        self.date.setText(bravecards.saved_on(c))
+        self.badge.setText(bravecards.STATUS.get(c["status"], ""))
+        self.mark.setText("Clear download status" if c["status"] else "Mark downloaded")
+        self.open.setEnabled(shop)
+        self.open.setToolTip("" if shop else "This page is not at a shop AssetLoom knows. Use Look in shops, or open "
+                                             "the card in Brave.")
+        while self.shop_row.count():
+            self.shop_row.takeAt(0).widget().deleteLater()
+        for i, s in enumerate(c["shops"][:6]):
+            b = QPushButton(s["site"])
+            b.setToolTip(s["url"])
+            b.clicked.connect(lambda _=False, u=s["url"]: self.page.open(u))
+            self.shop_row.addWidget(b, i // 2, i % 2)
+        self.shops.setVisible(bool(c["shops"]))
+        n = c["others"]
+        self.others.setText("%d other website%s found, see the card in Brave" % (n, "" if n == 1 else "s"))
+        self.others.setVisible(n > 0)
+        if old is None or bravecards.picture_id(old) != bravecards.picture_id(c):
+            self.picture.setPixmap(QPixmap())
+            self.picture.setText("Loading the picture...")
+            self.page.load(c)
+
+    def show_picture(self, path: str):
+        pm = QPixmap(path) if path else QPixmap()
+        if pm.isNull():
+            self.picture.setText("No picture yet")
+        else:
+            self.picture.setPixmap(fitted(pm, QSize(WIDE - 20, PICTURE), self.devicePixelRatioF(), grow=True))
+
+
+class SavedCards(QWidget):
+    find = Signal(str)                  # look for these words in the library
+
+    def __init__(self, settings: dict, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.words = ""
+        self.view: list[dict] = []      # all that match, the first len(self.built) of them are on the page
+        self.built: list[Card] = []
+        self.removed: list[dict] = []
+        self.sig = _Sig()
+        self.sig.picture.connect(self._picture)
+        bravecards.on_picture(lambda uid: self.sig.picture.emit(uid, bravecards.picture_path(uid)))
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(6)
+
+        self.only, self.sort = QComboBox(), QComboBox()
+        for box, entries in ((self.only, bravecards.FILTERS), (self.sort, bravecards.SORTS)):
+            for text, key in entries:
+                box.addItem(text, key)
+            box.currentIndexChanged.connect(lambda _i: self.fill(top=True))
+        self.count = QLabel()
+        self.link = QLabel()
+        self.link.setStyleSheet("color:#8a8a8a")
+        self.undo = QPushButton("Undo remove")
+        self.undo.clicked.connect(self.bring_back)
+        self.undo.setVisible(False)
+        self.from_file = QPushButton("Load from a file...")
+        self.from_file.setToolTip('Takes over the file that "Backup Favorites" in the extension saves')
+        self.from_file.clicked.connect(self.load_file)
+        bar = QHBoxLayout()
+        for w in (self.only, self.sort, self.count, self.undo):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        bar.addWidget(self.link)
+        bar.addWidget(self.from_file)
+
+        self.area = QScrollArea(widgetResizable=True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.inner = QWidget()
+        self.grid = QGridLayout(self.inner)
+        self.grid.setSpacing(10)
+        self.area.setWidget(self.inner)
+        self.area.verticalScrollBar().valueChanged.connect(self._scrolled)
+        self.area.verticalScrollBar().rangeChanged.connect(lambda *_: self._scrolled())
+        self.note = _label("color:#999; font-size:14px; padding:30px")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(bar)
+        lay.addWidget(self.note)
+        lay.addWidget(self.area, 1)
+        self.columns = 0
+        self.tick = QTimer(self, interval=3000)
+        self.tick.timeout.connect(self._connection)
+
+    # ---------------------------------------------------------- the list
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._connection()
+        self.tick.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.tick.stop()
+
+    def _connection(self):
+        self.link.setText("Connected to Brave" if bravecards.connected() else
+                          "Not connected to Brave: what you press is done there later" if bravecards.todo.all() else
+                          "Not connected to Brave")
+
+    def search(self, words: str):
+        self.words = words
+        self.fill(top=True)
+
+    def fill(self, top: bool = False):
+        """Shows the list as it is now. What stays the same is not built again."""
+        bar = self.area.verticalScrollBar()
+        self.view = bravecards.find(self.words, self.only.currentData(), self.sort.currentData())
+        if top:
+            bar.setValue(0)
+        want = min(len(self.view), max(AT_ONCE, 0 if top else len(self.built)))
+        while len(self.built) > want:
+            self._drop(self.built.pop())
+        for w, c in zip(self.built, self.view):
+            w.show_card(c)
+        self._build(want)
+        n = len(self.view)
+        self.count.setText("%d saved card%s" % (n, "" if n == 1 else "s"))
+        self.note.setText("" if n else
+                          "Nothing found. Try a shorter word, or another filter." if bravecards.cards() else
+                          "You have no saved cards in Brave." if bravecards.known() else
+                          "No cards have arrived from Brave yet.\n\nUpdate Cross Reference Finder to 0.19.23 or newer "
+                          "and reload it at brave://extensions. Your cards then come here by themselves.")
+        self.note.setVisible(not n)
+        self.area.setVisible(bool(n))
+        self.undo.setVisible(bool(self.removed))
+
+    def _drop(self, w: Card):
+        self.grid.removeWidget(w)
+        w.hide()
+        w.deleteLater()
+
+    def _build(self, want: int):
+        while len(self.built) < want:
+            w = Card(self)
+            w.show_card(self.view[len(self.built)])
+            self.built.append(w)
+            self._place(len(self.built) - 1)
+
+    def _place(self, i: int):
+        cols = max(1, self.columns)
+        self.grid.addWidget(self.built[i], i // cols, i % cols)
+
+    def _scrolled(self, _v=0):
+        bar = self.area.verticalScrollBar()
+        if len(self.built) < len(self.view) and bar.maximum() - bar.value() < 2 * self.area.height():
+            self._build(min(len(self.view), len(self.built) + AT_ONCE))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        cols = max(1, (self.width() - 30) // (WIDE + 10))
+        if cols != self.columns:
+            for c in range(max(cols, self.columns)):
+                self.grid.setColumnStretch(c, 1 if c < cols else 0)
+            self.columns = cols
+            for w in self.built:
+                self.grid.removeWidget(w)
+            for i in range(len(self.built)):
+                self._place(i)
+
+    # ---------------------------------------------------------- pictures
+    def load(self, c: dict):
+        self.pool.start(_Load(c, self.sig))
+
+    def _picture(self, uid: str, path: str):
+        for w in self.built:
+            if bravecards.picture_id(w.card) == uid:
+                w.show_picture(path)
+
+    # ---------------------------------------------------------- the buttons
+    def open(self, url: str):
+        if bravecards.is_shop(url):
+            QDesktopServices.openUrl(QUrl(url))
+
+    def look(self, c: dict):
+        QDesktopServices.openUrl(QUrl(missing.search_all_url(missing.stores(self.settings), c["name"], c["artist"])))
+
+    def mark(self, c: dict):
+        self._press("clear" if c["status"] else "mark", c)
+
+    def remove(self, c: dict):
+        ask = QMessageBox(QMessageBox.Question, "Saved cards", "Remove this card? It goes from Brave too. "
+                          "You can undo this afterward.", QMessageBox.Yes | QMessageBox.No, self)
+        ask.setTextFormat(Qt.PlainText)
+        ask.setInformativeText(c["name"])
+        if ask.exec() == QMessageBox.Yes:
+            self.removed.append(c)
+            self._press("remove", c)
+
+    def bring_back(self):
+        if self.removed:
+            self._press("restore", self.removed.pop())
+
+    def _press(self, do: str, c: dict):
+        bravecards.press(do, c)
+        self.fill()
+        self._connection()
+
+    def load_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Load saved cards", "", "Saved cards (*.json)")
+        if not path:
+            return
+        try:
+            bravecards.load_file(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Saved cards", "This file can't be loaded.\n\n%s" % exc)
+            return
+        self.fill(top=True)
