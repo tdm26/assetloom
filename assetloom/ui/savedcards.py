@@ -63,6 +63,15 @@ class Card(QFrame):
         self.shop_row = QGridLayout(self.shops)
         self.shop_row.setContentsMargins(0, 0, 0, 0)
         self.others = _label("color:#8a8a8a")
+        self.match_heading = _label("font-weight:600; color:#6fbf73")
+        self.matches = QWidget()
+        self.match_row = QGridLayout(self.matches)
+        self.match_row.setContentsMargins(0, 0, 0, 0)
+        self.similar_heading = _label("font-weight:600; color:#d9a441")
+        self.similar = QWidget()
+        self.similar_row = QGridLayout(self.similar)
+        self.similar_row.setContentsMargins(0, 0, 0, 0)
+        self.scan_note = _label("color:#8a8a8a")
         self.date = _label("color:#8a8a8a")
         self.badge = _label("color:#6fbf73; font-weight:600", wrap=False)
         dates = QHBoxLayout()
@@ -87,7 +96,8 @@ class Card(QFrame):
         lay = QVBoxLayout(self)
         lay.addWidget(self.picture)
         lay.addLayout(top)
-        for w in (self.name, self.facts, self.where, self.shops, self.others):
+        for w in (self.name, self.facts, self.where, self.match_heading, self.matches,
+                  self.similar_heading, self.similar, self.shops, self.others, self.scan_note):
             lay.addWidget(w)
         lay.addStretch(1)
         lay.addLayout(dates)
@@ -111,17 +121,47 @@ class Card(QFrame):
         self.open.setEnabled(shop)
         self.open.setToolTip("" if shop else "This page is not at a shop AssetLoom knows. Use Look in shops, or "
                                              "Show in Brave.")
+        def fill_sources(widget, grid, rows, limit=15):
+            while grid.count():
+                item = grid.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            for i, result in enumerate(rows[:limit]):
+                site = result.get("site") or bravecards.site_of(result.get("url", ""))
+                title = result.get("title") or site
+                confidence = result.get("confidence", 0)
+                b = QPushButton("%s · %s%%" % (site, confidence) if confidence else site)
+                b.setToolTip((title + "\\n" if title != site else "") + result.get("url", ""))
+                b.clicked.connect(lambda _=False, url=result["url"]: self.page.open(url))
+                grid.addWidget(b, i // 2, i % 2)
+            widget.setVisible(bool(rows))
+        matches = c.get("matches") or []
+        similar = c.get("similar") or []
+        self.match_heading.setText("Likely matches (%d)%s" % (len(matches), " · showing top 15" if len(matches) > 15 else ""))
+        self.match_heading.setVisible(bool(matches))
+        fill_sources(self.matches, self.match_row, matches)
+        self.similar_heading.setText("Similar results — verify before downloading (%d)%s" % (len(similar), " · showing top 15" if len(similar) > 15 else ""))
+        self.similar_heading.setVisible(bool(similar))
+        fill_sources(self.similar, self.similar_row, similar)
+        # Keep the compact shop summary for older backups and for recognized stores.
         while self.shop_row.count():
-            self.shop_row.takeAt(0).widget().deleteLater()
-        for i, s in enumerate(c["shops"][:6]):
-            b = QPushButton(s["site"])
-            b.setToolTip(s["url"])
-            b.clicked.connect(lambda _=False, u=s["url"]: self.page.open(u))
+            item = self.shop_row.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for i, shop in enumerate(c["shops"][:6]):
+            b = QPushButton(shop["site"])
+            b.setToolTip(shop["url"])
+            b.clicked.connect(lambda _=False, url=shop["url"]: self.page.open(url))
             self.shop_row.addWidget(b, i // 2, i % 2)
-        self.shops.setVisible(bool(c["shops"]))
+        self.shops.setVisible(bool(c["shops"]) and not matches)
         n = c["others"]
-        self.others.setText("%d other website%s found, press Show in Brave to see" % (n, "" if n == 1 else "s"))
-        self.others.setVisible(n > 0)
+        self.others.setText("%d additional non-store website%s found" % (n, "" if n == 1 else "s"))
+        self.others.setVisible(n > 0 and not matches)
+        errors = c.get("scan_errors") or []
+        self.scan_note.setText(("Scan completed" if c.get("scan_complete") else "Scan data available") +
+                               (" · %d issue%s: %s" % (len(errors), "" if len(errors) == 1 else "s",
+                                "; ".join(errors[:2])) if errors else ""))
+        self.scan_note.setVisible(bool(c.get("scan_complete") or errors or matches or similar))
         if old is None or bravecards.picture_id(old) != bravecards.picture_id(c):
             self.picture.setPixmap(QPixmap())
             self.picture.setText("Loading the picture...")
