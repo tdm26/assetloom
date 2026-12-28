@@ -301,3 +301,21 @@ def test_skin_that_gives_way_ends_with_its_best_step(shirt):
             assert np.linalg.norm(now.into, axis=1).max() < 3.6
             before = tailor_fix.poking(now.pos, bound, tailor_fix.Skin(now.body - now.into, fig.tri, fig.pos)).sum()
             assert after < before
+
+
+def test_cloth_gets_no_streaks_from_a_body_that_moves_unevenly(made):
+    """Beside the armpit some points lie on the chest and some on the arm: the cloth must not fold there."""
+    _root, items, _c = made
+    g = tailor.Garment(items["shirt"], [_root])
+    fig, cloth = g.figure, g.cloth
+    rng = np.random.default_rng(1)
+    big = fig.pos * [1.1, 1.0, 1.1] + rng.uniform(0, .8, (len(fig.pos), 1)) * fig.as_skin().normal
+    who = wearer.Wearer("Big", fig.name, big, {}, wearer.plain(fig).things)
+    e = np.unique(np.sort(cloth.edges()[:, :2], 1), axis=0)
+
+    def rough(p):
+        d = p - cloth.pos
+        return float(np.linalg.norm(d[e[:, 0]] - d[e[:, 1]], axis=1).mean())
+    raw = tailor_fix.carry(cloth.pos, fig.as_skin(), big - fig.pos)
+    even = tailor_fix.Worn(g, cloth, g.joints, who, guard=False).pos
+    assert rough(even) < rough(raw) * .9

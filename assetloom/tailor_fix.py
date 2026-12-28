@@ -224,6 +224,9 @@ class Worn:
         if model is not None:
             body, bones = model.pos, {**g.bones, **model.bones(fig)}
             p = carry(p, rest, model.pos - fig.pos)
+            # neighbours can lie on different parts of the body, one on the chest and one on the arm: no folds from that
+            go = cloth.spread(p - cloth.pos, 12)
+            p = cloth.pos + (go if small is None else np.where((small >= 0)[:, None], p - cloth.pos, go))
             if bound:
                 if model.skin is None:
                     model.skin = Skin(model.pos, fig.tri)
