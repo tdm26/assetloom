@@ -42,3 +42,10 @@ def test_together_with_or_and_without(tmp_path):
     assert "Ada" not in find("g9")                          # letter by letter
     assert spelling.figure(["bag", "9"]) is None and spelling.figure(["genesis"]) is None
     assert spelling.figure("genesis 9 female dress".split())[2] == ["dress", "female"]
+
+
+def test_what_someone_does_in_every_form():
+    assert '"kiss"' in spelling.expand(["kissing"]) and '"sits"' in spelling.expand(["sitting"])
+    assert '"danc"' not in spelling.expand(["dancing"]) and '"dance"' in spelling.expand(["dancing"])
+    assert not any(x in spelling.expand([w]) for w, x in (("bedding", '"bed"'), ("leggings", '"leg"'), ("clothing", '"cloth"')))
+    assert "booties" in spelling.other_words("ankle boots") and spelling.other_words("blonde") == ["blond"]

@@ -352,9 +352,57 @@ def _repack(folder: str, out: str, broken: dict, lost: list, mended: list, depth
                 os.remove(p)                 # so it is on the drive only once
 
 
+def _files_in(folder: str) -> list[tuple[str, int]]:
+    """[(name below the folder, size)] of what a folder holds, without archives: those are downloads of their own."""
+    out = []
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+        for f in files:
+            p = os.path.join(base, f)
+            rel = os.path.relpath(p, folder).replace("\\", "/")
+            if not (f.lower().endswith(ARCHIVES) or os.path.islink(p) or _JUNK.search(rel)):
+                out.append((rel, os.path.getsize(p)))
+        if len(out) > MOST_FILES:
+            raise InstallError("It holds more than %d files, too many for one product" % MOST_FILES)
+    return out
+
+
+def _read_folder(pkg: Package) -> Package:
+    """A product that the user unpacked: its files are known, but like a .rar it is opened before it is installed."""
+    try:
+        if not _sort_files([SimpleNamespace(filename=n, file_size=size, CRC=0) for n, size in _files_in(pkg.path)], "", pkg):
+            raise InstallError("No DAZ content in this folder")
+        pkg.kind = "packed"
+        pkg.entries = list({e.rel.lower(): e for e in pkg.entries}.values())
+    except (InstallError, OSError) as exc:
+        pkg.kind, pkg.problem, pkg.entries = "bad", reason(exc), []
+    return pkg
+
+
+def _open_folder(path: str) -> Package:
+    """The folder is only read: its files go into one zip in a temporary place, and that is installed."""
+    temp = ""
+    try:
+        files = _files_in(path)
+        temp = unpack.temp_dir(path, sum(size for _n, size in files))
+        source = os.path.join(temp, "content.zip")
+        with zipfile.ZipFile(source, "w", zipfile.ZIP_STORED, strict_timestamps=False) as z:
+            for name, _size in files:
+                z.write(os.path.join(path, *name.split("/")), name)
+        pkg = read_zip(source, name=pretty_name(path))
+        pkg.path, pkg.source, pkg.temp = path, source, temp
+    except (InstallError, OSError) as exc:
+        pkg = Package(path, pretty_name(path), kind="bad", temp=temp, problem=reason(exc))
+    if pkg.kind == "bad":
+        forget(pkg)
+    return pkg
+
+
 def open_packed(path: str) -> Package:
     """Unpack a .rar or .7z (or a zip that holds one) to a temporary folder and read that.
     Call ``forget`` when it is installed or not wanted."""
+    if os.path.isdir(path):
+        return _open_folder(path)
     temp, lost, mended = "", [], []
     try:
         temp = unpack.temp_dir(path)
@@ -388,7 +436,7 @@ def open_packed(path: str) -> Package:
 def peek(pkg: Package) -> Package:
     """Fill in what a .rar or .7z holds from its list of files, so that it can be compared with the library
     before it is unpacked. Products packed inside it stay unknown: ``entries`` is empty then."""
-    if pkg.kind != "packed" or pkg.path.lower().endswith(".zip"):
+    if pkg.kind != "packed" or pkg.entries or pkg.path.lower().endswith(".zip"):
         return pkg
     files = [f for f in unpack.listing(pkg.path) or [] if not _JUNK.search(f[0])]
     if not files or any(n.lower().endswith(ARCHIVES) or size < 0 for n, size in files):
@@ -477,6 +525,8 @@ def read_zip(path: str, name: str = "") -> Package:
     """What a downloaded file holds and where its files go. Never raises: a file that can't be
     used comes back with kind 'bad' and the reason in ``problem``."""
     pkg = Package(path, name or pretty_name(path))
+    if os.path.isdir(path):
+        return _read_folder(pkg)
     ext = os.path.splitext(path)[1].lower()
     if ext in (".rar", ".7z"):
         pkg.kind = "packed"
@@ -670,6 +720,29 @@ def find_archives(folder: str, limit: int = 2000) -> list[str]:
     return [p for _t, p in sorted(out, reverse=True)[:limit]]
 
 
+def find_folders(folder: str, roots=()) -> list[str]:
+    """Products in a folder that were unpacked by hand: folders with "data" or "Runtime" in them, or in their "Content".
+    Not one beside the download it came from, and no library (``roots``)."""
+    norm = lambda p: os.path.normcase(os.path.realpath(p))         # noqa: E731
+    libraries, out = {norm(r) for r in roots}, []
+    for d in _places(folder):
+        if any(os.path.basename(x).lower() in _CONTENT for x in (d, os.path.dirname(d))) or \
+                not any(e.name.lower() in ("data", "runtime") for e in _dirs(d)):
+            continue
+        whole = os.path.dirname(d) if os.path.basename(d).lower() in _INNER and norm(d) != norm(folder) else d
+        chain, up = [], whole
+        while norm(up) != norm(folder) and len(chain) < 9:
+            chain.append(up)
+            up = os.path.dirname(up)
+        if not chain or any(os.path.isfile(x + ext) for x in chain for ext in ARCHIVES):
+            continue                         # the downloads folder itself, or its download is there too
+        if any(norm(d) == r or r.startswith(norm(d) + os.sep) or norm(d).startswith(r + os.sep) for r in libraries):
+            continue
+        if not any(whole == x or whole.startswith(x + os.sep) for x in out):
+            out.append(whole)
+    return out
+
+
 def unfinished(folder: str) -> list[str]:
     """Downloads that a browser or download program started and did not finish: untouched for an hour."""
     out = []
@@ -713,6 +786,8 @@ def new_downloads(folder: str, roots, since: float = 0, other: str = "", cancell
     return out
 
 
+MOST_FILES = 30000                                  # in a folder that counts as one product
+_INNER = {"content", "contents", "my library", "my daz 3d library"}      # what the library folder in a download is called
 _CONTENT = {"data", "runtime", "node_modules"}      # no downloads in there
 
 
@@ -761,7 +836,100 @@ def _save(rec: dict) -> None:
     tmp = os.path.join(d, "install.json.tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(rec, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, os.path.join(d, "install.json"))
+
+
+class _Notes:
+    """What an install did so far, one line for each file, written before the file is put in its place.
+    Without it nobody would know which files came in when AssetLoom or the PC stops halfway."""
+    NAME = "sofar.txt"
+
+    def __init__(self, rec: dict):
+        self.fh = open(os.path.join(records_dir(), rec["id"], self.NAME), "w", encoding="utf-8")
+        self.safe = time.monotonic()
+
+    def add(self, *row) -> None:
+        self.fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.fh.flush()
+        if time.monotonic() - self.safe > 2:         # also there after a power cut
+            os.fsync(self.fh.fileno())
+            self.safe = time.monotonic()
+
+    def close(self) -> None:
+        self.fh.close()
+
+    @classmethod
+    def read_into(cls, rec: dict) -> None:
+        try:
+            with open(os.path.join(records_dir(), rec["id"], cls.NAME), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        kind, *row = json.loads(line)
+                        if kind in ("created", "replaced"):
+                            rel, size, crc = row
+                            rec[kind].append([rel, size, crc])
+                        elif kind == "folder":
+                            rec["folders"].append(row[0])
+                        elif kind == "part":
+                            rec["part"] = row[0]
+                    except (ValueError, TypeError, IndexError):
+                        continue                     # the last line may be cut off
+        except OSError:
+            return
+        part = str(rec.get("part") or "")
+        if part and os.path.exists(os.path.join(rec["root"], *part.split("/"))):     # noted, but not put in its place
+            for kind in ("created", "replaced"):
+                rec[kind] = [r for r in rec[kind] if r[0] + PART != part]
+
+
+_running: set = set()                # ids of the installs that are going on right now
+
+
+def cut_off() -> list[dict]:
+    """Installs that AssetLoom or the PC stopped in the middle of, newest first."""
+    return [r for r in installs() if not r.get("done") and r["id"] not in _running]
+
+
+def leave_cut_off(rec: dict) -> None:
+    """Keep what came in and do not ask about it again."""
+    with open(os.path.join(records_dir(), rec["id"], "left"), "w"):
+        pass
+
+
+def _drop_part(rec: dict) -> None:
+    if str(rec.get("part") or "").endswith(PART):
+        _quiet_remove(os.path.join(rec["root"], *rec["part"].split("/")))
+
+
+def _take_over(rec: dict) -> None:
+    """The same download was cut off earlier: what came in then belongs to this install, so that
+    undoing it takes everything out again."""
+    for old in cut_off():
+        if any(os.path.normcase(old[k]) != os.path.normcase(rec[k]) for k in ("zip", "root")):
+            continue
+        same = {r.lower() for r in rec["same"]}
+        mine = {r[0].lower() for k in ("created", "replaced") for r in rec[k]}
+        for kind in ("created", "replaced"):
+            for row in old[kind]:
+                low = row[0].lower()
+                if low not in same or low in mine:
+                    continue
+                if kind == "replaced":
+                    was, keep = (os.path.join(records_dir(), r["id"], "replaced", *row[0].split("/")) for r in (old, rec))
+                    if not os.path.exists(was):
+                        continue
+                    os.makedirs(os.path.dirname(keep), exist_ok=True)
+                    shutil.move(was, keep)
+                mine.add(low)
+                rec[kind].append(row)
+        rec["same"] = [r for r in rec["same"] if r.lower() not in mine]
+        rec["folders"] += [f for f in old["folders"] if f not in rec["folders"]]
+        _drop_part(old)
+        old_dir = os.path.join(records_dir(), old["id"])
+        _save(rec)
+        shutil.rmtree(old_dir, ignore_errors=True)
 
 
 _ROWS = ("created", "replaced", "same", "kept", "folders", "damaged")
@@ -830,6 +998,9 @@ class SameAsset:
         return low not in self.others and self._own_folder(low.rpartition("/")[0])
 
 
+PART = ".assetloom-part"             # a file that is still being written
+
+
 def install(pkg: Package, root: str, replace: bool | str = False, progress=None, cancelled=None) -> dict:
     """Unpack into ``root``. A file that is there with other contents is kept, or with ``replace``
     swapped (the old one is stored with the record); ``replace="own"`` swaps only files of the same
@@ -852,13 +1023,15 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
            "mended": list(pkg.mended),
            "damaged_in": [], "asked": replace == "own"}
     _save(rec)
+    _running.add(rid)
     store = os.path.join(records_dir(), rid, "replaced")
     folders, total, did = Folders(), pkg.size or 1, 0
     real_root = os.path.realpath(root)
     same_asset = SameAsset(pkg, root, Folders()) if replace == "own" else None
-    outer = None
+    outer = notes = None
     part = ""
     try:
+        notes = _Notes(rec)
         outer = zipfile.ZipFile(pkg.source or pkg.path)
         counts: dict[str, int] = {}
         for e in pkg.entries:
@@ -892,9 +1065,13 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                     rp = os.path.realpath(d)
                     if rp != real_root and not rp.startswith(real_root.rstrip("\\/") + os.sep):
                         raise InstallError("This folder leads outside the library: %s" % d)
+                    made = [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
+                    for x in made:
+                        notes.add("folder", x)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    rec["folders"] += [os.path.relpath(x, root).replace("\\", "/") for x in reversed(new_dirs)]
-                    part = dest + ".assetloom-part"
+                    rec["folders"] += made
+                    part = dest + PART
+                    notes.add("part", rel + PART)
                     begun = did
                     try:
                         with z.open(e.arc) as src, open(part, "wb") as out:
@@ -927,8 +1104,10 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                         os.makedirs(os.path.dirname(keep), exist_ok=True)
                         shutil.copy2(dest, keep)
                         rec["replaced"].append([rel, e.size, e.crc])
+                        notes.add("replaced", rel, e.size, e.crc)
                     else:
                         rec["created"].append([rel, e.size, e.crc])
+                        notes.add("created", rel, e.size, e.crc)
                     os.replace(part, dest)
                     part = ""
             except (InstallError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error,
@@ -949,22 +1128,30 @@ def install(pkg: Package, root: str, replace: bool | str = False, progress=None,
                     z.close()
         if rec["broken"] and not any(rec[k] for k in _ROWS if k != "damaged"):
             raise InstallError("; ".join("%s: %s" % tuple(b) for b in rec["broken"]))
+        _take_over(rec)
         rec["done"] = True
+        notes.close()
         if not rec["created"] and not rec["replaced"] and was_installed(pkg.path, installed_files()):
             # nothing new: the earlier install stays the one to undo
             shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
         else:
             _save(rec)
+            _quiet_remove(os.path.join(records_dir(), rid, _Notes.NAME))
         return rec
     except BaseException as exc:
         if part:
             _quiet_remove(part)
         _take_back(rec, delete=_quiet_remove, protected=set())
+        if notes is not None:
+            notes.close()                # Windows does not remove an open file
         shutil.rmtree(os.path.join(records_dir(), rid), ignore_errors=True)
         if isinstance(exc, (InstallError, KeyboardInterrupt, SystemExit)):
             raise
         raise InstallError(reason(exc)) from exc
     finally:
+        _running.discard(rid)
+        if notes is not None:
+            notes.close()
         if outer is not None:
             outer.close()
 
@@ -1021,6 +1208,9 @@ def installs() -> list[dict]:
             with open(os.path.join(records_dir(), n, "install.json"), encoding="utf-8") as fh:
                 rec = json.load(fh)
             if rec.get("id") == n and rec.get("root"):
+                if not rec.get("done"):
+                    _Notes.read_into(rec)
+                    rec["left"] = os.path.exists(os.path.join(records_dir(), n, "left"))
                 out.append(rec)
         except (OSError, ValueError, AttributeError):
             continue
@@ -1163,6 +1353,8 @@ def remove_download(path: str, folder: str, delete=None, copy=None) -> str:
     here = os.path.realpath(path)
     if not in_folder(path, folder):
         return "it is not in your downloads folder"
+    if os.path.isdir(here):
+        return "it is a folder that you unpacked, and AssetLoom leaves those to you"
     if not here.lower().endswith(ARCHIVES):
         return "it is not a download"
     parts = volumes(here)
@@ -1210,6 +1402,7 @@ def undo(rec: dict, delete=None) -> dict:
         if other["id"] != rec["id"] and os.path.normcase(other["root"]) == os.path.normcase(rec["root"]):
             protected.update(r.lower() for r in other.get("same", []))
             protected.update(r[0].lower() for r in other.get("replaced", []))
+    _drop_part(rec)
     out = _take_back(rec, delete, protected)
     shutil.rmtree(os.path.join(records_dir(), rec["id"]), ignore_errors=True)
     return out

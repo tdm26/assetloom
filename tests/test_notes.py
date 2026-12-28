@@ -50,10 +50,19 @@ def test_a_card_is_explained_and_not_sent(tmp_path, monkeypatch):
     monkeypatch.setattr(mw.bases, "is_variation", lambda r: False)
     (tmp_path / "shirt.duf").write_text('{"asset_info": {"type": "wearable"}}')
     (tmp_path / "tip.duf").write_text("Wear the shirt first")
-    shirt, tip = (NS(id=n, name=n, type="daz", meta={}, primary_path=str(tmp_path / (n + ".duf"))) for n in ("shirt", "tip"))
+    shirt, tip = (NS(id=n, name=n, type="daz", subtype="", meta={}, primary_path=str(tmp_path / (n + ".duf"))) for n in ("shirt", "tip"))
     w = NS(settings={}, model=NS(drag_resolution=None), index=NS(touch=lambda i: None), _sent={"blender": NS(look=lambda: 1)},
            statusBar=lambda: NS(showMessage=lambda *a: None))
     mw.MainWindow.send_rows(w, [tip], "blender")
     assert sent == [] and "note from the maker" in said[0] and "Wear the shirt first" in said[0]
     mw.MainWindow.send_rows(w, [tip, shirt], "blender")
     assert sent == ["shirt"] and len(said) == 1
+    # a character that is only a shape: what completes it goes along, but not from its own page
+    (tmp_path / "ivie.duf").write_text('{"asset_info": {"type": "preset_shape"}}')
+    ivie = NS(id="ivie", name="ivie", type="daz", subtype="Shape Preset", meta={}, primary_path=str(tmp_path / "ivie.duf"))
+    monkeypatch.setattr(mw.parts, "companions", lambda ix, r, ids: [NS(**{**vars(ivie), "id": "skin", "subtype": "Material Preset"})])
+    for page, want in ((None, ["ivie", "skin", "shirt"]), (ivie, ["ivie", "shirt"])):
+        monkeypatch.setattr(mw.itempage, "base", lambda win: page)
+        sent.clear()
+        mw.MainWindow.send_rows(w, [ivie, shirt], "blender")
+        assert sent == want

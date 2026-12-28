@@ -26,11 +26,12 @@ from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckB
                                QTableWidget, QTableWidgetItem, QHeaderView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, sync, thumbs, whatsnew
+from .. import APP_NAME, __version__, addons, applog, arrivals, bases, bridge, config, dazfile, faces, fileops, gpumem, kinds, looks, motion, missing, parts, picfix, placing, render, saved, services, spelling, sync, texmem, thumbs, whatsnew
 from ..dazmeta import DsxCache
 from ..db import DufCache, Index, LazyRows, Row
 from ..listing import Listing
 from ..query import parse as parse_query
+from .. import scanner
 from ..scanner import is_network_path, scan_root
 from .designer import can_design, open_designer
 from .studio import addable
@@ -40,7 +41,8 @@ from .dialogs import (CreateModelDialog, CreateTextureDialog, MCPDialog, NewsDia
                       SettingsDialog)
 from .tools import AutoTagDialog, BulkTagDialog, DuplicatesDialog, MissingTexturesDialog
 from .media import MediaView, fitted, picture
-from . import formulacheck, itempage, lockout, look, transfer, viewstate
+from ..lighter import copies_of, original_of, with_copies
+from . import cutoff, formulacheck, itempage, lighter, lockout, look, outfit, room, searches, transfer, viewstate
 from ..videothumb import is_clip
 from .viewer import ViewerPanel
 
@@ -172,6 +174,7 @@ def human_size(n: int) -> str:
 class ScanWorker(QThread):
     progress = Signal(str)
     library_done = Signal(int, int)
+    first_items = Signal(int)            # so many new items are in the list already, the scan goes on
 
     def __init__(self, lib_rows, include_dsf: bool, quick: dict | None = None, hide_copies: bool = True):
         """``quick``: library id -> folders that changed. Those libraries get a quick scan (see
@@ -181,11 +184,14 @@ class ScanWorker(QThread):
         self.quick = quick or {}
         self.hide_copies = hide_copies       # the counts are made ready for what the window shows
         self.include_dsf = include_dsf
+        self.expected: set[str] = set()      # ids of items that were only renamed or moved: they are back at once
         self._stop = False
         self.diffs: dict[int, int] = {}      # library id -> rows added, changed or removed
         self.new_items: list[str] = []       # DAZ items that came in since the scan before
         self.mirrors_found = False
         self.products = False
+        self.away: list[str] = []            # libraries that could not be reached
+        self.error: Exception | None = None  # what ended the scan early: the list is as it was before
 
     def stop(self):
         self._stop = True
@@ -198,6 +204,9 @@ class ScanWorker(QThread):
         gc.disable()
         try:
             self._scan()
+        except Exception as exc:
+            self.error = exc
+            sys.excepthook(type(exc), exc, exc.__traceback__)
         finally:
             if on:
                 gc.enable()
@@ -210,7 +219,7 @@ class ScanWorker(QThread):
             if self._stop:
                 break
             if not os.path.isdir(path):
-                self.progress.emit("Missing folder: " + path)
+                self.away.append(path)
                 continue
             import time as _t
             t0 = _t.time()
@@ -220,11 +229,22 @@ class ScanWorker(QThread):
             listing = Listing.load(saved, path, self.include_dsf) if filled and lib_id in self.quick else None
             quick = listing is not None
             listing = listing or Listing(path, self.include_dsf)
+            scanner.UNREAD.clear()
+            cache.failed.clear()
             assets = scan_root(path, self.include_dsf, progress=self.progress.emit,
                                cancelled=lambda: self._stop, duf_reader=cache,
-                               listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx)
+                               listing=listing, named=self.quick.get(lib_id) or (), dsx_cache=dsx,
+                               early=(lambda some, i=lib_id: self._first(idx, i, some)) if quick else None)
             if self._stop:
                 break
+            if filled and scanner.gone_away(path):      # the drive went off meanwhile: its items are not deleted
+                self.away.append(path)
+                continue
+            # those that were deleted since are really gone
+            unread, failed = [d for d in scanner.UNREAD if os.path.lexists(d)], set(cache.failed)
+            if unread or failed:
+                applog.log("could not open %d folders and %d files, what was known of them stays: %s"
+                           % (len(unread), len(failed), "; ".join((unread + sorted(failed))[:3])))
             how = "looked at %d changed folders of" % listing.opened if quick else "scanned"
             if assets is None:
                 self.diffs[lib_id] = 0
@@ -237,7 +257,7 @@ class ScanWorker(QThread):
                 dsx.save(path)
             except Exception as exc:
                 applog.log("product files not remembered: %r" % exc)
-            n = idx.replace_library_assets(lib_id, assets, quick=quick)
+            n = idx.replace_library_assets(lib_id, assets, quick=quick, unread=unread, failed=failed)
             self.diffs[lib_id] = idx.last_diff
             self.new_items += idx.new_daz
             if idx.diff_samples:
@@ -250,7 +270,8 @@ class ScanWorker(QThread):
                 idx.picture_changed.clear()
             applog.log("%s %s: %d items in %.0fs (%.0fs reading), %d changed" % (
                 how, path, n, _t.time() - t0, read_took, idx.last_diff))
-            self._keep(listing, saved)       # only now: the library holds what the listing says
+            if not (unread or failed):       # else the next scan looks there again
+                self._keep(listing, saved)   # only now: the library holds what the listing says
             self.library_done.emit(lib_id, n)
         try:        # sidebar counts, worked out here so the window does not freeze for them
             if not self._stop:
@@ -266,6 +287,23 @@ class ScanWorker(QThread):
             applog.log("warm counts: %r" % exc)
         idx.checkpoint()
         idx.conn.close()
+
+    def _first(self, idx, lib_id, assets):
+        """New clothing, hair, props and pictures go in the list at once: the rest of the scan takes half a minute
+        on a big library."""
+        import time as _t
+        t0 = _t.time()
+        try:
+            n = idx.add_early(lib_id, assets, self.expected)
+            if n:                           # what the list asks for, worked out here so the window does not wait
+                idx.hide_copies = self.hide_copies
+                idx._newest_first()
+                parts.part_ids(idx)
+                itempage.packs(idx)
+                applog.log("%d new items shown first, in %.1fs" % (n, _t.time() - t0))
+                self.first_items.emit(n)
+        except Exception as exc:            # the scan itself still brings them
+            applog.log("new items not shown first: %r" % exc)
 
     @staticmethod
     def _keep(listing, path):
@@ -283,6 +321,7 @@ class AnalyzeWorker(QThread):
     """After a scan: pre-build thumbnails (cached locally, so network libraries browse
     fast) and record each asset's dominant colour for color: searches."""
     progress = Signal(int, int)
+    found = Signal()                    # animations and add-ons are known; measuring the items goes on for a while
 
     def __init__(self, hide_copies: bool = True):
         super().__init__()
@@ -290,6 +329,7 @@ class AnalyzeWorker(QThread):
         self.hide_copies = hide_copies
         self._counting = None           # the connection, while a long count runs on it
         self.new_moving = 0             # animations that were found by their movement
+        self.new_measured = 0           # items whose graphics memory is known now
 
     def stop(self):
         self._stop = True
@@ -327,6 +367,8 @@ class AnalyzeWorker(QThread):
                         # DAZ content has its own small picture: read the colour from it and
                         # leave the thumbnail cache alone (238,000 cached copies would be GBs)
                         c = thumbs.dominant_color(r.preview) if r.preview else None
+                        if c is None and r.preview and thumbs.out_of_reach(r):
+                            continue        # its drive is off: next time
                         colors.append((r.id, c or (-999, -999, -999)))     # no picture: don't retry forever
                         continue
                     if not idx.has_color(r.id):
@@ -362,6 +404,12 @@ class AnalyzeWorker(QThread):
                     itempage.packs(idx)
         except Exception as exc:
             applog.log("add-ons: %r" % exc)
+        self.found.emit()
+        try:
+            if not self._stop:
+                self.new_measured = gpumem.look(idx, missing.Resolver(services.daz_roots(idx)), lambda: self._stop)
+        except Exception as exc:
+            applog.log("graphics memory: %r" % exc)
         idx.conn.close()
 
 
@@ -684,6 +732,7 @@ class MissingWorker(QThread):
         self.arrived = arrived
         self.todo, self.roots, self.vaults = list(todo), list(roots), list(vaults)
         self.gentle = gentle             # background check: leave the drive room for other work
+        self.away: list[str] = []        # libraries that could not be reached: nothing was called missing then
         self._stop = False
 
     def stop(self):
@@ -699,23 +748,37 @@ class MissingWorker(QThread):
                 self.todo = missing.with_arrived_files(idx, res, lambda: self._stop)
             finally:
                 idx.conn.close()
-        out, last = [], time.time()
+        out, last, unread = [], time.time(), []
+
+        def send():
+            """What was found, only as far as it is sure: a file on a drive that is off is not missing."""
+            if unread or any(r["missing"] for _a, r, _m in out):
+                unread.clear()
+                idx = Index(config.DB_PATH)
+                try:
+                    self.away = missing.away(idx) or self.away
+                finally:
+                    idx.conn.close()
+                if self.away:
+                    out[:] = [x for x in out if not x[1]["missing"]]
+            if out:
+                self.batch.emit(list(out))
+
         for i, (aid, path) in enumerate(self.todo):
             if self._stop:
                 break
             try:
                 out.append((aid, missing.check_file(path, res, parked), os.path.getmtime(path)))
             except Exception:
-                # unreadable now (drive asleep, broken file): left unchecked, tried again later
-                pass
+                unread.append(aid)       # drive asleep, broken file: left unchecked, tried again later
             if self.gentle:
                 time.sleep(0.004)
             if len(out) >= 200 or time.time() - last > 2:
-                self.batch.emit(out)
+                send()
                 self.progress.emit(i + 1, len(self.todo))
-                out, last = [], time.time()
-        if out:
-            self.batch.emit(out)
+                out.clear()
+                last = time.time()
+        send()
         self.progress.emit(len(self.todo), len(self.todo))
 
 
@@ -972,6 +1035,8 @@ class AssetModel(QAbstractListModel):
         self._failed: dict[str, int] = {}
         self.blur_ids: set[str] = set()     # adult items shown blurred ("All, blur adult content")
         self.missing_ids: set[str] = set()  # DAZ items that need files which are not installed
+        self.memory: dict[str, int] = {}    # what they need in a render, while the list is sorted by it
+        self.lighter: dict[str, str] = {}   # and which of them have lighter copies
         self.blurred: dict[str, QIcon] = {}
         self._prod_blur: dict[str, bool] = {}
         self._prio = 0
@@ -1073,7 +1138,9 @@ class AssetModel(QAbstractListModel):
         if role == Qt.UserRole:
             return r
         if role == SUBTITLE_ROLE:
-            return card_subtitle(r)
+            size = self.memory.get(r.id)
+            has = self.lighter.get(r.primary_path) if size else ""
+            return ("%s%s \u00b7 " % (texmem.size_text(size), " (has a %s copy)" % has if has else "") if size else "") + card_subtitle(r)
         return None
 
     ICON_CACHE = 1500        # about 400 MB; a picture that is needed again is read from the thumbnail folder
@@ -1100,8 +1167,8 @@ class AssetModel(QAbstractListModel):
             return
         if not path:              # could not be made now (drive busy, file locked): one more try later
             self._failed[asset_id] = self._failed.get(asset_id, 0) + 1
-            if self._failed[asset_id] <= 2:
-                QTimer.singleShot(4000, lambda a=asset_id: self._retry(a))
+            # after that slowly, while it is on screen: the drive may be switched on again
+            QTimer.singleShot(4000 if self._failed[asset_id] <= 2 else 30000, lambda a=asset_id: self._retry(a))
             return
         if path:
             self.blurred.pop(asset_id, None)
@@ -1149,23 +1216,32 @@ class AssetModel(QAbstractListModel):
         urls, ids = [], []
         raw = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         daz = self.drag_target == "daz"
-        made_for = {}
-        if self.library is not None and not raw and not daz:
+        made_for, rows = {}, [self.rows[ix.row()] for ix in indexes]
+        by_listener = False
+        if self.library is not None and not raw:
             try:
                 win = self.parent()
                 page = itempage.base(win) if isinstance(win, MainWindow) else None
-                made_for = bases.for_blender(self.library, [self.rows[ix.row()] for ix in indexes][:12], page)
+                whole = with_companions(self.library, rows, lambda: page)
+                if daz:
+                    # DAZ Studio would take the shape alone, without its person: it gets no files, so AssetView sends all
+                    by_listener = len(whole) > len(rows)
+                else:
+                    if len(whole) > len(rows):
+                        rows = [r for part in bridge.send_order(whole, "blender") for r in part]
+                    made_for = bases.for_blender(self.library, rows[:12], page)
             except (OSError, ValueError, sqlite3.Error):        # a drag must always start
                 applog.log("drag: the item of a material could not be looked up")
-        for ix in indexes:
-            r = self.rows[ix.row()]
+        dragged = {self.rows[ix.row()].id for ix in indexes}
+        for r in rows:
             if r.type == "product":
                 continue
-            ids.append(r.id)
+            if r.id in dragged:
+                ids.append(r.id)
             if daz and not raw:
                 # DAZ loads .duf / Poser files dropped on it by itself; everything else
                 # goes through the AssetLoom Listener when the drop lands outside AssetLoom
-                if r.type in ("daz", "poser"):
+                if r.type in ("daz", "poser") and not by_listener:
                     urls.append(QUrl.fromLocalFile(r.primary_path))
                 continue
             if not raw and r.type in BLENDER_TYPES:
@@ -1184,6 +1260,19 @@ class AssetModel(QAbstractListModel):
         md.setText("\n".join(self.rows[ix.row()].name for ix in indexes))
         md.setData(ASSET_MIME, "\n".join(ids).encode())
         return md
+
+
+def with_companions(index, rows, page) -> list:
+    """``rows``, each character that is only a shape followed by its head and skin: "Ivie Body Apply" stands for Ivie
+    in the list, and those are files of their own. On its own page (``page()``) the shape alone can be meant."""
+    out = list(rows)
+    shapes = [r for r in rows if r.subtype in ("Shape Preset", "Properties Preset")]
+    here = page() if shapes else None
+    for r in shapes:
+        if not (here and here.id == r.id):
+            i = out.index(r) + 1
+            out[i:i] = [x for x in parts.companions(index, r, [x.id for x in rows]) if x not in out]
+    return out
 
 
 class AssetView(QListView):
@@ -1247,6 +1336,9 @@ class AssetView(QListView):
                 return
             if e.key() == Qt.Key_F:
                 self.main._toggle_fav_selected()
+                return
+            if e.key() == Qt.Key_O:
+                self.main.add_to_outfit()
                 return
         super().keyPressEvent(e)
 
@@ -2008,6 +2100,7 @@ class _UpdateSignal(QObject):
 
 class MainWindow(QMainWindow):
     items_completed = Signal(int)        # so many items that missed files have them all now
+    cards_came = Signal(int, bool)       # so many cards saved in Brave arrived, and whether they are the first
     new_checked = Signal(int, dict)      # so many items were installed, and missing.what_they_need of them
 
     def __init__(self):
@@ -2021,6 +2114,11 @@ class MainWindow(QMainWindow):
         self.fix_worker: PictureFixWorker | None = None
         self._fix_name = ""
         self.online_win = None
+        self.brave = None                    # listens for the cards saved in Brave
+        self.cards_came.connect(self._cards_came)
+        self.brave_timer = QTimer(self, singleShot=True, interval=1500)
+        self.brave_timer.timeout.connect(self._listen_to_brave)
+        self.brave_timer.start()
         self._online_view: dict = {}         # its search from the last run, until the page is opened
         self.filter = self._blank_filter()
         self.current: Row | None = None
@@ -2034,6 +2132,9 @@ class MainWindow(QMainWindow):
         self.remove_worker = None
         self._face_tasks: dict = {}
         self.scan_queue: set[int] = set()
+        self._files_busy = ""                            # what _file_job is doing now
+        self._syncing, self._sync_again = None, False    # see sync_now
+        self._moved_ids: set[str] = set()                # renamed or moved here, until a scan has read them
         self.scan_folders: dict[int, set | None] = {}    # what changed in those, None when it isn't known
         self.clipboard = None
         self.watcher = None
@@ -2066,6 +2167,7 @@ class MainWindow(QMainWindow):
         self.reload_sidebar()
         view = viewstate.load()             # as it was left, also after an update
         viewstate.restore(self, view)
+        self.outfit.put(self.settings.get("outfit") or [], save=False)
         self.refresh()
         viewstate.go_back(self, view)
         self._settings_saved = dict(self.settings)
@@ -2081,6 +2183,8 @@ class MainWindow(QMainWindow):
         self._offer_news()
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
+        QTimer.singleShot(3000, self._after_repair)
+        QTimer.singleShot(3500, lambda: cutoff.ask(self))
         QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(15000, self.resume_analyze)
         QTimer.singleShot(4000, self.refresh_daz_scripts)
@@ -2225,6 +2329,7 @@ class MainWindow(QMainWindow):
                   QKeySequence("Ctrl+Shift+D"))
         self._act(m, "Morph packs (park and restore)...", self.show_morph_packs)
         self._act(m, "DAZ library report...", self.daz_report)
+        self._act(m, "What needs the most graphics memory?", self.show_heaviest)
         m.addSeparator()
         self._act(m, "Repair \"Duplicate Formulas Found\" now", lambda: formulacheck.start(self, asked=True))
         self._act(m, "Put repaired morph files back...", lambda: formulacheck.put_back(self))
@@ -2314,7 +2419,7 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self._search_typed)
         tb.addWidget(self.search)
         star = QToolButton(text="\u2606")
-        star.setToolTip("Save this search")
+        star.setToolTip("Save this search with its filters")
         star.clicked.connect(self.save_search)
         tb.addWidget(star)
         helpb = QToolButton(text="?")
@@ -2412,7 +2517,7 @@ class MainWindow(QMainWindow):
         self.tile_combo = QComboBox()
         for key, label in ((None, "Tiling: Any"), (True, "Tileable"), (False, "Not tileable")):
             self.tile_combo.addItem(label, key)
-        self.tile_combo.setToolTip("Seamless textures, measured from the colour map")
+        self.tile_combo.setToolTip("Seamless textures, measured from the color map")
         self.tile_combo.currentIndexChanged.connect(self.refresh)
         self.adult_combo = QComboBox()
         for key, label in ((None, "Content: All"), ("blur", "All, blur adult content"),
@@ -2441,7 +2546,7 @@ class MainWindow(QMainWindow):
         self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(self.settings.get("group_by", "main"))))
         self.group_combo.currentIndexChanged.connect(self.refresh)
         self.fit_combo = QComboBox()
-        self.fit_combo.setToolTip("DAZ content made for a figure (from product data or folder names)")
+        self.fit_combo.setToolTip("DAZ content that a figure can wear or use. Genesis 8 and 8.1 share their things, so both are shown")
         self.fit_combo.currentIndexChanged.connect(self.refresh)
         self.cat_combo = QComboBox()
         self.cat_combo.setToolTip("DAZ category: wardrobe, hair, poses, characters, props...")
@@ -2465,7 +2570,7 @@ class MainWindow(QMainWindow):
         self.sort_combo = QComboBox()
         for key, label in (("newest", "\u2191 Modified"), ("added", "Recently added"), ("name", "Name"), ("size", "Size"),
                            ("type", "Type"), ("recent", "Recently used"), ("rating", "Rating"), ("random", "Surprise me"),
-                           ("product", "DAZ product")):
+                           ("product", "DAZ product"), ("memory", "Graphics memory")):
             self.sort_combo.addItem(label, key)
         self.sort_combo.setCurrentIndex(max(0, self.sort_combo.findData(self.settings["sort"])))
         self.sort_combo.currentIndexChanged.connect(self.refresh)
@@ -2485,8 +2590,9 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def mark_adult_rows(self, rows, adult):
-        self._remember("18+ mark", [r.id for r in rows])
-        self.index.set_adult([r.id for r in rows], adult)
+        ids = self._ids_of(rows)
+        self._remember("18+ mark", ids)
+        self.index.set_adult(ids, adult)
         if self.adult_combo.currentData() in ("hide", "only") or not isinstance(self.model.rows, LazyRows):
             self.refresh()
         elif self.adult_combo.currentData() == "blur":       # the list stays the same, some pictures do not
@@ -2496,26 +2602,60 @@ class MainWindow(QMainWindow):
                 self._details_of = None
                 self.show_details(self.model.index(self.model.pos[self.current.id]))
 
-    # ---- undo of marks, ratings, tags and collections (files have the Recycle Bin)
+    # ---- undo of marks, ratings, tags, collections, moves and renames (deleted files have the Recycle Bin)
     def _remember(self, what: str, ids, state: dict | None = None):
         """Call before a change: Ctrl+Z puts these items back as they are now."""
         ids = list(ids)
-        if len(ids) > self.MOST_UNDO:       # half the library: too much to keep, and older steps no longer fit
-            self._undo.clear()
-        else:
-            text = "%s (%s item%s)" % (what, _n(len(ids)), "" if len(ids) == 1 else "s")
-            self._undo.append((text, state or self.index.user_state(ids)))
-            del self._undo[:-30]
+        text = "%s (%s item%s)" % (what, _n(len(ids)), "" if len(ids) == 1 else "s")
+        self._undo.append((text, state or self.index.user_state(ids)))
+        del self._undo[:-30]
+        # the last step can always be taken back, also one on the whole library; older ones go when it gets too much
+        while len(self._undo) > 1 and sum(len(s.get("rows", ())) for _t, s in self._undo) > self.MOST_UNDO:
+            del self._undo[0]
         self._show_undo()
 
-    MOST_UNDO = 50000
+    MOST_UNDO = 1000000         # items in all steps together
+
+    def _remember_files(self, what: str, pairs, items):
+        """Call after a move or rename. ``pairs``: (old, new) of all that was moved, ``items``: of the main files."""
+        self._undo.append((what, {"files": list(pairs), "items": list(items)}))
+        del self._undo[:-30]
+        self._show_undo()
+
+    def _undo_files(self, text, state):
+        def done(_res):
+            self._undo.remove((text, state))
+            self._show_undo()
+            back = [(new, old) for old, new in state["items"]]
+            self._after_fileop([p for pair in state["files"] for p in pair], moved=back)
+            applog.log("undo: " + text)
+            self.statusBar().showMessage("Undone: " + text, 8000)
+        self._file_job("Undoing: " + text, lambda tell: fileops.move_back(state["files"]), done)
 
     def _show_undo(self):
         self.undo_action.setEnabled(bool(self._undo))
         self.undo_action.setText("Undo: " + self._undo[-1][0] if self._undo else "Undo")
 
+    def remember_step(self, what: str, back):
+        """Call before a change that is not about marks of items. ``back`` takes it back."""
+        self._undo.append((what, {"back": back}))
+        del self._undo[:-30]
+        self._show_undo()
+
     def undo(self):
         if not self._undo:
+            return
+        if "back" in self._undo[-1][1]:
+            text, state = self._undo.pop()
+            self._show_undo()
+            state["back"]()
+            applog.log("undo: " + text.split(" (")[0])
+            self.reload_sidebar()
+            self.refresh()
+            self.statusBar().showMessage("Undone: " + text, 8000)
+            return
+        if "files" in self._undo[-1][1]:
+            self._undo_files(*self._undo[-1])
             return
         text, state = self._undo.pop()
         self._show_undo()
@@ -2540,17 +2680,19 @@ class MainWindow(QMainWindow):
 
     # ---- items the user does not want to see, or not as missing
     def _marks_menu(self, menu, rows):
-        """Take items out of every result, or only off the missing files; and back."""
-        ids = {r.id for r in rows}
+        """Take items out of every result, or only off the missing files; and back. ``rows``: items, or cards that
+        stand for several."""
+        every = self._ids_of(rows)
+        ids = set(every)
         n = "" if len(ids) == 1 else " (%s items)" % _n(len(ids))
         if ids & self.index.marked_ids("hidden"):
-            menu.addAction("Bring back to my view" + n, lambda: self.hide_rows(rows, False))
+            menu.addAction("Bring back to my view" + n, lambda: self._mark_ids(every, "hidden", False))
         else:
-            menu.addAction("Remove from my view" + n, lambda: self.hide_rows(rows, True))
+            menu.addAction("Remove from my view" + n, lambda: self._mark_ids(every, "hidden", True))
         if ids & self.index.marked_ids("miss_ok"):
-            menu.addAction("Put back on my missing files" + n, lambda: self.drop_missing(rows, False))
+            menu.addAction("Put back on my missing files" + n, lambda: self._mark_ids(every, "miss_ok", False))
         elif ids & self.model.missing_ids:
-            menu.addAction("Only take off my missing files" + n, lambda: self.drop_missing(rows, True))
+            menu.addAction("Only take off my missing files" + n, lambda: self._mark_ids(every, "miss_ok", True))
 
     def hide_rows(self, rows, hide: bool):
         """Items that should not show up in any result. The files on the drive stay as they are."""
@@ -2634,6 +2776,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemSelectionChanged.connect(self._sidebar_changed)
+        self.tree.itemClicked.connect(self._sidebar_clicked)
         self.tree.itemExpanded.connect(self._fill_node)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
@@ -2684,6 +2827,8 @@ class MainWindow(QMainWindow):
         ml.setSpacing(0)
         ml.addWidget(self._build_filter_bar())
         ml.addWidget(self.view, 1)
+        self.outfit = outfit.OutfitBar(self)
+        ml.addWidget(self.outfit)
         self.count_label = QLabel("")
         self.count_label.setAlignment(Qt.AlignCenter)
         self.count_label.setStyleSheet("color:#aaa; padding:4px; border-top:1px solid #333;")
@@ -2765,6 +2910,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.sent_label)
         self._sent: dict[str, arrivals.Watch] = {}
         self._sent_shown = None
+        self.room = room.Watch(self)
         self.zip_label = QLabel("")
         self.zip_label.setStyleSheet("padding:0 8px")
         self.zip_label.linkActivated.connect(self._zip_link)
@@ -2773,6 +2919,13 @@ class MainWindow(QMainWindow):
         self.news_label.setStyleSheet("padding:0 8px")
         self.news_label.linkActivated.connect(lambda _l: self.show_news())
         self.statusBar().addPermanentWidget(self.news_label)
+        self.file_label, self.file_bar = QLabel(""), QProgressBar()         # see _file_job
+        self.file_bar.setFixedWidth(120)
+        self.file_bar.setMaximumHeight(14)
+        self.file_bar.setTextVisible(False)
+        for x in (self.file_label, self.file_bar):
+            x.hide()
+            self.statusBar().addPermanentWidget(x)
         self.statusBar().addPermanentWidget(self.sync_label)
         self.statusBar().addPermanentWidget(self.sync_bar)
         self._set_progress(None)
@@ -2867,6 +3020,7 @@ class MainWindow(QMainWindow):
             self.online_win = OnlineWindow(self.settings, self.online_page, self._online_view)
             self.online_win.setWindowFlags(Qt.Widget)
             self.online_win.downloaded.connect(self._online_downloaded)
+            self.online_win.find.connect(self._find_in_library)
             self.online_page.layout().addWidget(self.online_win)
             self.online_win.show()
         if i == 2:
@@ -3170,8 +3324,16 @@ class MainWindow(QMainWindow):
         w = MissingWorker([(r.id, r.primary_path)], self.missing_roots(), self.morph_vaults())
         self._miss_jobs[r.id] = w
         w.batch.connect(self._missing_batch)
-        w.finished.connect(lambda aid=r.id: self._miss_jobs.pop(aid, None))
+        w.finished.connect(lambda aid=r.id: self._checked_one(aid, w))
         w.start()
+
+    def _checked_one(self, aid, w):
+        self._miss_jobs.pop(aid, None)
+        if w.away and self.current is not None and self.current.id == aid:
+            import html as _h
+            was = missing.stored(self.index, aid)
+            self.d_miss.setText((self._missing_html(was) + "<br>" if was else "") + "<span style='color:#e0a040'>Can't check "
+                                "this now: %s can't be reached. Is the drive connected?</span>" % _h.escape(", ".join(w.away)))
 
     def _missing_batch(self, results):
         """Save results of a check. While a scan writes its items the database takes nothing else: saving
@@ -3445,8 +3607,9 @@ class MainWindow(QMainWindow):
         self._report_fixable()
         enough, self._quick_is_enough = getattr(self, "_quick_is_enough", False), False
         if not w.arrived:
-            self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
-            config.save(self.settings)
+            if not getattr(w, "away", None):
+                self.settings["missing_looked"] = {"rules": missing.RULES_REV, "at": int(time.time())}
+                config.save(self.settings)
         elif not self._look_again and not self.missing_worker_busy():
             if self._check_new():
                 self._quick_is_enough = enough and not w.todo
@@ -3687,8 +3850,10 @@ class MainWindow(QMainWindow):
     def _missing_finished(self):
         done, bad = missing.counts(self.index)
         applog.log("missing files: %d items checked so far, %d with missing files" % (done, bad))
-        self.statusBar().showMessage("Checked %s items: %s need files that are not installed "
-                                     "(filter: Missing files)" % (_n(done), _n(bad)), 15000)
+        away = getattr(getattr(self, "missing_worker", None), "away", None)
+        self.statusBar().showMessage("Checked %s items: %s need files that are not installed (filter: Missing files)"
+                                     % (_n(done), _n(bad)) + (". The rest waits: %s can't be reached" % ", ".join(away) if away else ""),
+                                     15000)
         if self.missing_combo.currentData():
             self.refresh()
 
@@ -3799,7 +3964,7 @@ class MainWindow(QMainWindow):
                 rows.append("<p>The first 25 are behind %s of the items, so start at the top.</p>" % _n(top))
         elif not found and not old:
             rows.append("<p>Nothing is missing in the items checked so far. Use Tools &gt; "
-                        "Check for missing files to check more.</p>")
+                        "Missing files &gt; Check the whole library to check more.</p>")
         head = len(rows)             # what comes before the products
         text = []
         roots = self.missing_roots()
@@ -3974,6 +4139,11 @@ class MainWindow(QMainWindow):
         self.b_daz.clicked.connect(lambda: self.send_selected("daz"))
         btns.addWidget(self.b_blender)
         btns.addWidget(self.b_daz)
+        self.b_outfit = QPushButton("+ Outfit")
+        self.b_outfit.setToolTip("Put it in the outfit bar under the list, together with what you pick from other searches, and send "
+                                 "it all at once (O)")
+        self.b_outfit.clicked.connect(lambda: self.current and self.outfit.add([self.current]))
+        btns.addWidget(self.b_outfit)
         lay.addLayout(btns)
         self.show_transfer = QCheckBox("Show what goes to DAZ before sending")
         self.show_transfer.setToolTip("Before a material or style is sent, a window lists its item and every style.\n"
@@ -3982,6 +4152,12 @@ class MainWindow(QMainWindow):
         self.show_transfer.setChecked(bool(self.settings.get("daz_transfer_window", True)))
         self.show_transfer.toggled.connect(self.set_transfer_window)
         lay.addWidget(self.show_transfer)
+        self.ask_heavy = QCheckBox("Offer the lighter copy of very heavy items")
+        self.ask_heavy.setToolTip("Asks before an item goes to DAZ Studio whose pictures take a quarter of your\n"
+                                  "graphics card or more. Off: it is sent as it is.")
+        self.ask_heavy.setChecked(bool(self.settings.get("daz_heavy_window", True)))
+        self.ask_heavy.toggled.connect(self.set_heavy_window)
+        lay.addWidget(self.ask_heavy)
         hint = QLabel("Tip: drag tiles onto objects in Blender, or onto the DAZ window "
                       "(pick the app under 'Drag to').", wordWrap=True)
         hint.setStyleSheet("color:#777;font-size:11px")
@@ -4068,7 +4244,8 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src = (
             CopyLabel(wordWrap=True) for _ in range(6))
-        self.d_product, self.d_figure = CopyLabel(wordWrap=True), CopyLabel(wordWrap=True)
+        self.d_product, self.d_figure, self.d_memory = (CopyLabel(wordWrap=True) for _ in range(3))
+        self.d_memory.setToolTip(texmem.HINT)
         self.d_product.setTextFormat(Qt.RichText)
         self.d_figure.setTextFormat(Qt.PlainText)
         self.d_product.linkActivated.connect(self._product_link)
@@ -4076,7 +4253,7 @@ class MainWindow(QMainWindow):
         self.d_loc.linkActivated.connect(lambda p: bridge.reveal(p))
         self.d_src.setOpenExternalLinks(True)
         for label, wid in (("Location", self.d_loc), ("Maps", self.d_maps), ("Size", self.d_size),
-                           ("Formats", self.d_formats), ("Tiling", self.d_tile),
+                           ("In a render", self.d_memory), ("Formats", self.d_formats), ("Tiling", self.d_tile),
                            ("Source", self.d_src), ("Product", self.d_product),
                            ("Fits", self.d_figure)):
             # long paths must wrap, not widen the panel and push buttons off screen
@@ -4125,6 +4302,11 @@ class MainWindow(QMainWindow):
         self.d_upgrade.setToolTip("Makes a new item that fits an older or a newer Genesis model")
         self.d_upgrade.linkActivated.connect(lambda _href: self.open_upgrade())
         lay.addWidget(self.d_upgrade)
+        self.d_lighter = QLabel(wordWrap=True)
+        self.d_lighter.setToolTip("A copy with smaller pictures, which takes less graphics memory in a render")
+        self.d_lighter.linkActivated.connect(self._lighter_link)
+        lay.addWidget(self.d_lighter)
+        self._show_memory("")
         self.d_related = InnerList()
         self.d_related.setIconSize(QSize(40, 40))
         self.d_related.setMinimumHeight(140)
@@ -4301,13 +4483,14 @@ class MainWindow(QMainWindow):
             it.setData(0, Qt.UserRole, ("coll", c["id"]))
             it.setIcon(0, self._dot(c["color"]))
         QTreeWidgetItem(colls, ["+ New collection"]).setData(0, Qt.UserRole, ("newcoll", None))
-        searches = self.index.saved_searches()
+        saved_ones = self.index.saved_searches()
         ss = None
-        if searches:
+        if saved_ones:
             ss = self._section("Saved searches")
-            for s in searches:
+            for s in saved_ones:
                 it = QTreeWidgetItem(ss, [s["name"]])
-                it.setToolTip(0, s["query"])
+                view = searches._view_of(s)
+                it.setToolTip(0, searches.words_for(self, view) if view else s["query"])
                 it.setData(0, Qt.UserRole, ("search", (s["id"], s["query"])))
         folders = self._section("Folders")
         for r in self.index.libraries():
@@ -4364,7 +4547,8 @@ class MainWindow(QMainWindow):
             if g in genders:
                 self.fit_combo.addItem("Any %s figure" % g.lower(), "gender:" + g)
         for name, n in figs:
-            self.fit_combo.addItem("%s  (%s)" % (name, _n(n)), name)
+            also = spelling.wearable_by(name)
+            self.fit_combo.addItem("%s  (%s)" % (name, _n(sum(k for x, k in figs if x in also) if also else n)), name)
         self.fit_combo.setCurrentIndex(max(0, self.fit_combo.findData(cur)))
         self.fit_combo.setVisible(self.fit_combo.count() > 1)
         self.fit_combo.blockSignals(False)
@@ -4537,10 +4721,16 @@ class MainWindow(QMainWindow):
             self.filter["types"] = ["daz"]
             self.filter["extra"] = val
         elif kind == "search":
-            self.search.blockSignals(True)
-            self.search.setText(val[1])
-            self.search.blockSignals(False)
+            note = searches.open_(self, *val)
         self.refresh()
+        if kind == "search" and note:
+            self.statusBar().showMessage(note, 10000)
+
+    def _sidebar_clicked(self, it):
+        """A saved search that is chosen already brings its filters back when they were changed since."""
+        kind, val = it.data(0, Qt.UserRole) or ("", None)
+        if kind == "search" and it.isSelected() and searches.again(self, *val):
+            self._sidebar_changed()
 
     def _lib_path(self, lib_id):
         return next((r["path"] for r in self.index.libraries() if r["id"] == lib_id), None)
@@ -4567,7 +4757,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Remove from library (keeps files)", lambda: self.remove_library(val))
         elif kind == "dir":
             lib = self.index.library_for_path(val)
-            menu.addAction("Refresh folder", lambda: lib and self.rescan(only=lib["id"]))
+            menu.addAction("Refresh folder", lambda: lib and self.refresh_folder(lib["id"], val))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(val))
             menu.addAction("Show in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(val)))
             menu.addSeparator()
@@ -4584,6 +4774,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Rename collection...", lambda: self.rename_collection(val))
             menu.addAction("Send all to Blender", lambda: self.send_rows(self._coll_rows(val), "blender"))
             menu.addAction("Send all to DAZ", lambda: self.send_rows(self._coll_rows(val), "daz"))
+            menu.addAction("Open in the outfit bar", lambda: self.outfit.open_saved(val))
             menu.addAction("Export as asset pack...", lambda: self.export_pack(self._coll_rows(val)))
             if self.settings.get("team_dir"):
                 menu.addAction("Publish to team folder", lambda: self.publish_team(self._coll_rows(val)))
@@ -4592,19 +4783,19 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction("Delete collection (keeps assets)", lambda: self.delete_collection(val))
         elif kind == "search":
-            menu.addAction("Delete saved search", lambda: (self.index.delete_search(val[0]),
-                                                           self.reload_sidebar()))
+            menu.addAction("Change it to what the list shows now", lambda: searches.update(self, val[0]))
+            menu.addAction("Rename...", lambda: searches.rename(self, val[0]))
+            menu.addSeparator()
+            menu.addAction("Delete saved search", lambda: searches.delete(self, val[0]))
         else:
             return
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _assets_dropped(self, data, ids):
-        rows = [r for r in (self.index.get(i) for i in ids) if r]
+        rows = self.index.rows_of(ids)
         kind, val = data
         if kind == "coll":
-            self.index.add_to_collection(val, [r.id for r in rows])
-            self.statusBar().showMessage("Added %d asset(s) to the collection" % len(rows), 4000)
-            self.reload_sidebar()
+            self.add_to_collection(val, [r.id for r in rows])
             return
         dest = val if kind == "dir" else self._lib_path(val)
         if dest and QMessageBox.question(self, APP_NAME, "Move %d asset(s) to\n%s?" % (len(rows), dest)) \
@@ -4703,7 +4894,11 @@ class MainWindow(QMainWindow):
         self._showing = showing
         self.model.blur_ids = self.index.adult_ids() if self.adult_combo.currentData() == "blur" else set()
         self.model.missing_ids = missing.missing_ids(self.index)
+        self.model.memory = gpumem.sizes(self.index) if asked["sort"] == "memory" else {}
+        self.model.lighter = with_copies(self.index) if asked["sort"] == "memory" else {}
         step("marks")
+        if self.outfit.ids:
+            self.outfit.say()               # files can have come in, or been measured, since
         self.model.set_rows(rows)
         self._win_timer.start()
         if keep and keep in self.model.pos:
@@ -4810,10 +5005,36 @@ class MainWindow(QMainWindow):
         out = []
         for r in rows:
             if r is not None and r.type == "product":
-                out += [x for x in (self.index.get(i) for i in r.meta["item_ids"]) if x]
+                out += self.index.rows_of(r.meta["item_ids"])
             elif r is not None:
                 out.append(r)
         return out
+
+    MANY = 2000            # a right-click does not load more items than this; what is chosen then loads them all
+
+    def _chosen(self, cards: bool = False):
+        """selected_rows(), or picture_rows() with ``cards``, but a list that loads its items when they are asked for
+        when many are selected: with the whole library that takes half a minute."""
+        at, rows = self.view.selectionModel().selectedIndexes(), self.model.rows
+        if len(at) <= self.MANY or not isinstance(rows, LazyRows):
+            return self.picture_rows() if cards else self.selected_rows()
+        some = rows.part(sorted(ix.row() for ix in at))
+        return some if cards else LazyRows(self.index, self._ids_of(some))
+
+    @staticmethod
+    def _loaded(rows) -> list[Row]:
+        """The items of a list from _chosen(), without those that are gone."""
+        return rows if isinstance(rows, list) else [r for r in rows if r.library_id or r.type == "product"]
+
+    @staticmethod
+    def _ids_of(rows) -> list[str]:
+        """The ids of items, with those of all items that a card stands for."""
+        if isinstance(rows, LazyRows):
+            cards = rows.cards
+            pairs = ((i, cards.get(i)) for i in rows.ids)
+        else:
+            pairs = ((r.id, r if r.type == "product" else None) for r in rows)
+        return list(dict.fromkeys(i for aid, card in pairs for i in (card.meta["item_ids"] if card else (aid,))))
 
     def _grid_menu(self, pos):
         ix = self.view.indexAt(pos)
@@ -4825,15 +5046,16 @@ class MainWindow(QMainWindow):
             rm = menu.addMenu("Rate all items")
             for n in range(6):
                 rm.addAction(("\u2605" * n + "\u2606" * (5 - n)) if n else "No rating",
-                             lambda n=n: self.rate_rows(self.selected_rows(), n))
+                             lambda n=n: self.rate_rows(self._chosen(), n))
             menu.addAction("Tag all items...", self.bulk_tag)
-            menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self.selected_rows(), True))
-            self._add_fix_menu(menu, self.picture_rows())
+            menu.addAction("Add all items to favorites", lambda: self._set_fav_rows(self._chosen(), True))
+            cards = self._chosen(cards=True)
+            self._add_fix_menu(menu, cards)
             menu.addSeparator()
-            self._marks_menu(menu, self.selected_rows())
+            self._marks_menu(menu, cards)
             menu.exec(self.view.viewport().mapToGlobal(pos))
             return
-        rows = self.selected_rows()
+        rows = self._chosen()
         if not rows:
             return
         menu = self._items_menu(rows)
@@ -4842,22 +5064,36 @@ class MainWindow(QMainWindow):
 
     def _items_menu(self, rows) -> QMenu:
         """The right-click menu of one or more items: what is done most is on top, Delete is last."""
-        r, ids = rows[0], [x.id for x in rows]
+        r, ids = rows[0], self._ids_of(rows)
+        few = rows if len(rows) <= self.MANY else []            # what each single item is asked for
+        some = rows if few else rows[:self.MANY]
+        every = lambda: self._loaded(rows)       # noqa: E731
         clip = QApplication.clipboard
         menu = QMenu(self)
         menu.addAction("Send to Blender (Diffeomorphic)" if r.type == "daz" else "Send to Blender",
                        lambda: self.send_selected("blender"))
         menu.addAction("Send to DAZ Studio", lambda: self.send_selected("daz"))
+        if few and any(outfit.possible(x) for x in few):
+            menu.addAction("Add to the outfit  (O)", self.add_to_outfit)
+        if len(rows) == 1 and lighter.possible(r):
+            for i, size, n in copies_of(self.index, r.primary_path):
+                menu.addAction("Send its lighter copy to DAZ Studio (%s)" % ", ".join([size] + [texmem.size_text(n)] * bool(n)),
+                               lambda i=i: self._lighter_link("send:" + i))
         menu.addAction("Show in Explorer", lambda: bridge.reveal(r.primary_path))
         change = []
         if len(rows) == 1 and can_design(r):
             change.append(("Remove text or add a design...", lambda: self.open_designer(r)))
         if len(rows) == 1 and can_tailor(r):
             change.append(("Change shape and fit...", lambda: self.open_tailor(r)))
-        ups = [x for x in rows if self.upgrade.openable(x)]
+        ups = [x for x in few if self.upgrade.openable(x)]
         if ups:
             change.append(("Upgrade for another Genesis model..." if len(ups) == 1 else
                            "Upgrade %s items for another Genesis model..." % _n(len(ups)), lambda: self.open_upgrade(ups)))
+        if len(rows) == 1 and lighter.possible(r):
+            change.append(("Make a lighter copy...", lambda: self.make_lighter(r.primary_path)))
+        heavy = [x.primary_path for x in few if lighter.possible(x) and x.subtype in gpumem.KINDS] if len(rows) > 1 else []
+        if len(heavy) > 1:
+            change.append(("Make lighter copies (%s)..." % _n(len(heavy)), lambda: self.make_lighter(paths=heavy)))
         into = menu.addMenu("Change this item") if len(change) > 1 else menu
         for text, do in change:
             into.addAction(text, do)
@@ -4873,11 +5109,10 @@ class MainWindow(QMainWindow):
         tm.addAction("Auto-tag...", self.auto_tag)
         cm = menu.addMenu("Add to collection")
         for c in self.index.collections():
-            cm.addAction(c["name"], lambda cid=c["id"]: (self.index.add_to_collection(cid, ids),
-                                                         self.reload_sidebar()))
+            cm.addAction(c["name"], lambda cid=c["id"]: self.add_to_collection(cid, ids))
         cm.addSeparator()
-        cm.addAction("New collection...", lambda: self.new_collection(rows))
-        fits = [x for x in rows if addable(x)]
+        cm.addAction("New collection...", lambda: self.new_collection(every()))
+        fits = [x for x in few if addable(x)]
         if fits:                                # what the Design and Tailor tabs offer
             cm.addSeparator()
             for page in (self.studio, self.tailor):
@@ -4898,30 +5133,30 @@ class MainWindow(QMainWindow):
         if r.type == "daz" and r.primary_path.lower().endswith((".duf", ".dsf")):
             fm.addAction("Compatible morphs and modifications...", lambda: self.open_compat(r))
             fm.addAction("What does it use?...", lambda: self.show_scene_use(
-                [x.primary_path for x in rows if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
-        if any(x.type in ("daz", "material", "model") for x in rows):
-            fm.addAction("Missing textures...", lambda: self.missing_textures(rows))
+                [x.primary_path for x in every() if x.type == "daz" and x.primary_path.lower().endswith(".duf")]))
+        if any(x.type in ("daz", "material", "model") for x in some):
+            fm.addAction("Missing textures...", lambda: self.missing_textures(every()))
         fm.menuAction().setVisible(bool(fm.actions()))
         pm = self._add_fix_menu(menu, rows)
         pm.addSeparator()
         pm.addAction("Render thumbnail (Blender)", self.render_selected)
         ym = menu.addMenu("Copy")
-        ym.addAction("Name", lambda: clip().setText("\n".join(x.name for x in rows)))
-        ym.addAction("Path", lambda: clip().setText("\n".join(x.primary_path for x in rows)))
+        ym.addAction("Name", lambda: clip().setText("\n".join(x.name for x in every())))
+        ym.addAction("Path", lambda: clip().setText("\n".join(x.primary_path for x in every())))
         ym.addAction("The files (Ctrl+C)", lambda: self.clip_rows(False))
         em = menu.addMenu("File")
         em.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
         em.addAction("Rename... (F2)", self.rename_selected)
         em.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
-        em.addAction("Move to folder...", lambda: self.move_rows(rows, None))
+        em.addAction("Move to folder...", lambda: self.move_rows(every(), None))
         sm = menu.addMenu("Share")
-        if any(x.type in ("material", "model", "hdri") for x in rows):
-            sm.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(rows))
-        sm.addAction("Export as asset pack...", lambda: self.export_pack(rows))
+        if any(x.type in ("material", "model", "hdri") for x in some):
+            sm.addAction("Add to Blender's Asset Browser...", lambda: self.to_asset_browser(every()))
+        sm.addAction("Export as asset pack...", lambda: self.export_pack(every()))
         if self.settings.get("team_dir"):
-            sm.addAction("Publish to team folder", lambda: self.publish_team(rows))
+            sm.addAction("Publish to team folder", lambda: self.publish_team(every()))
         if self.settings.get("sync_dir"):
-            sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(rows))
+            sm.addAction("Copy files to cloud folder", lambda: self.upload_cloud(every()))
         menu.addSeparator()
         am = menu.addMenu("Adult content")
         am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
@@ -4991,24 +5226,31 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Pick a folder in the sidebar to paste into.", 4000)
                 return
             dest = data[1] if data[0] == "dir" else self._lib_path(data[1])
-        try:
-            if clip["kind"] == "folder":
-                out = fileops.paste_folder(clip["path"], dest, cut=clip["cut"])
-                self._after_fileop([clip["path"], out])
-            else:
-                rows = [r for r in (self.index.get(i) for i in clip["ids"]) if r]
-                if clip["cut"]:
-                    self.move_rows(rows, dest)
-                else:
-                    for r in rows:
-                        fileops.move_asset(r, dest, copy=True)
-                    self._after_fileop([dest])
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
+        said = "Pasted into " + dest
+        if clip["kind"] == "folder":
+            path, cut = clip["path"], clip["cut"]
+            if cut and not self._daz_folder_ok(path, "move"):
+                return
+
+            def pasted(out):
+                if cut:
+                    self.clipboard = None
+                items = self._files_moved_along(path, out) if cut else ()
+                if cut:
+                    self._remember_files("move of the folder " + os.path.basename(path), [(path, out)], items)
+                self._after_fileop([path, out], moved=items)
+                self.statusBar().showMessage(said, 5000)
+            self._file_job("%s the folder %s" % ("Moving" if cut else "Copying", os.path.basename(path)),
+                           lambda tell: fileops.paste_folder(path, dest, cut=cut), pasted)
             return
+        rows = self.index.rows_of(clip["ids"])
         if clip["cut"]:
-            self.clipboard = None
-        self.statusBar().showMessage("Pasted into " + dest, 5000)
+            if self.move_rows(rows, dest):
+                self.clipboard = None
+            return
+        self._each_file_job("Copying", rows, lambda r: fileops.move_asset(r, dest, copy=True), lambda got: (
+            self._after_fileop([dest] + [new for plan in got for _old, new in plan]),
+            self.statusBar().showMessage(said, 5000)))
 
     def open_product(self, r):
         """Products view: show the items of one product."""
@@ -5081,7 +5323,7 @@ class MainWindow(QMainWindow):
         self._lap("scenes")
         self._show_missing(r if has and r.type != "product" else None)
         self._lap("missing files")
-        for wdg in (self.b_blender, self.b_daz, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
+        for wdg in (self.b_blender, self.b_daz, self.b_outfit, self.b_open, self.b_reveal, self.b_locate, self.d_fav, self.d_tags,
                     self.d_rating):
             wdg.setEnabled(has)
         self.b_light.setVisible(bool(has and r.type == "hdri"))
@@ -5094,6 +5336,7 @@ class MainWindow(QMainWindow):
             self.d_preview.setText("Select an item in the grid\nto see more detailed information")
             self.d_name.setText("")
             self.d_sub.setText("")
+            self._show_memory("")
             for l in (self.d_loc, self.d_maps, self.d_size, self.d_formats, self.d_tile, self.d_src,
                       self.d_product, self.d_figure):
                 l.setText("")
@@ -5114,6 +5357,7 @@ class MainWindow(QMainWindow):
             return
         self.b_blender.setEnabled(r.type in BLENDER_TYPES)
         self.b_daz.setEnabled(r.type in DAZ_TYPES)
+        self.b_outfit.setVisible(outfit.possible(r))
         self.d_name.setText(r.name)
         noun = {"material": "Texture"}.get(r.type, TYPE_NOUN.get(r.type, r.type))
         cat = (r.meta or {}).get("category") or r.subtype
@@ -5145,6 +5389,7 @@ class MainWindow(QMainWindow):
             r.primary_path, _breakable(r.dir)))
         self.d_maps.setText(", ".join(MAP_LABELS.get(m, m) for m in sorted(r.maps)) or "-")
         self.d_size.setText(human_size(r.size))
+        self._show_memory("")
         if r.type == "daz":
             QTimer.singleShot(200, lambda: self._count_faces(r))
         self.d_formats.setText(", ".join(f[1:].upper() for f in r.formats) or "-")
@@ -5224,20 +5469,77 @@ class MainWindow(QMainWindow):
         if self.d_tabs.currentIndex() == 1:
             self.viewer.show_row(r)
 
+    def make_lighter(self, path: str = "", paths=()):
+        """A copy of an item or scene with smaller pictures, or of each of several."""
+        path = path or (self.current.primary_path if lighter.possible(self.current) else "")
+        if len(paths) > lighter.MOST:
+            self.statusBar().showMessage("The first %d of the %s items are taken." % (lighter.MOST, _n(len(paths))), 10000)
+        paths = list(paths)[:lighter.MOST] or ([path] if path else [])
+        if paths:
+            dlg = lighter.LighterDialog(self, paths)
+            dlg.setAttribute(Qt.WA_DeleteOnClose)
+            dlg.open()
+
+    def _lighter_link(self, href: str):
+        """Makes a lighter copy, sends one that is there, or shows what one was made from."""
+        what, _, asset_id = href.partition(":")
+        if what == "show":
+            self.reveal_asset(asset_id)
+        elif what == "send":
+            r = self.index.get(asset_id)
+            if r is None or not os.path.isfile(r.primary_path):
+                self.statusBar().showMessage("The lighter copy is not there any more.", 8000)
+            else:
+                self.send_rows([r], "daz")
+        else:
+            self.make_lighter()
+
+    def _show_lighter(self, r, large: bool):
+        link = "<a style='color:#d9822b' href='%s'>%s</a>"
+        lines = []
+        if lighter.possible(r):
+            first = original_of(self.index, r.primary_path)
+            if first:
+                lines.append("This is a lighter copy. " + link % ("show:" + first, "Show the original"))
+            for i, size, n in copies_of(self.index, r.primary_path):
+                lines.append(link % ("send:" + i, "Send its %s copy to DAZ Studio" % size) + (" (%s)" % texmem.size_text(n) if n else ""))
+            if large and not first:
+                lines.append(link % ("make", "Make another lighter copy" if lines else "Make a lighter copy"))
+        self.d_lighter.setText("<br>".join(lines))
+        self.d_lighter.setVisible(bool(lines))
+
+    def _show_memory(self, text: str):
+        self.d_lighter.hide()
+        self.d_memory.setText(text)
+        for w in (self.d_memory, self.d_form.labelForField(self.d_memory)):
+            w.setVisible(bool(text))
+
     def _count_faces(self, r):
-        """Add to the size how many faces the item has. Reading its meshes takes a moment: in the background."""
+        """Add how many faces the item has, and what its pictures take in a render. That is read in the background."""
         from .tools import _Task
         still = lambda: self.current is not None and self.current.id == r.id        # noqa: E731
         if not still():                      # only passed by on the way to another item
             return
         roots = self.daz_library_roots()
 
+        def work(_t):
+            try:
+                count = faces.of_item(r.primary_path, roots)
+            except Exception:                # its pictures can still be read
+                count = 0
+            return count, texmem.of_item(r.primary_path, missing.Resolver(roots))
+
         def done(res):
             self._face_tasks.pop(r.id, None)
-            if isinstance(res, int) and res and still():
-                self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res)))
+            if not isinstance(res, tuple) or not still():
+                return
+            if res[0]:
+                self.d_size.setText("%s \u00b7 %s" % (human_size(r.size), faces.text(res[0])))
+            self._show_memory(texmem.text(res[1]))
+            gpumem.keep(self.index, r, res[1]["bytes"])
+            self._show_lighter(r, max(res[1]["largest"][:2]) > 1024)
         if r.id not in self._face_tasks:
-            self._face_tasks[r.id] = task = _Task(lambda _t: faces.of_item(r.primary_path, roots))
+            self._face_tasks[r.id] = task = _Task(work)
             task.sig.done.connect(done)
             QThreadPool.globalInstance().start(task)
 
@@ -5375,10 +5677,10 @@ class MainWindow(QMainWindow):
         self._daz_idx_timer.start()
 
     def _set_fav_rows(self, rows, on):
-        self._remember("favorite", [r.id for r in rows])
-        for r in rows:
-            self.index.set_favorite(r.id, on)
-        self._marks_changed([r.id for r in rows], "favorite")
+        ids = self._ids_of(rows)
+        self._remember("favorite", ids)
+        self.index.set_favorite(ids, on)
+        self._marks_changed(ids, "favorite")
         self._schedule_daz_index()
 
     def _list_uses(self, mark: str) -> bool:
@@ -5393,8 +5695,11 @@ class MainWindow(QMainWindow):
         if self._list_uses(mark):
             self.refresh()
             return
-        fresh = {r.id: r for r in self.index.get_many(list(ids))}
-        for at in self.model.rows.renew(fresh, self.model.pos):
+        need = self.model.rows.in_memory(ids)
+        if self.current is not None and self.current.id in ids:
+            need.append(self.current.id)
+        fresh = {r.id: r for r in self.index.get_many(list(dict.fromkeys(need)))}
+        for at in self.model.rows.renew({**fresh, **itempage.new_stars(self.model.rows, ids)}, self.model.pos):
             ix = self.model.index(at)
             self.model.dataChanged.emit(ix, ix)
         r = fresh.get(self.current.id) if self.current is not None else None
@@ -5455,7 +5760,8 @@ class MainWindow(QMainWindow):
             return
         self.send_rows(self.selected_rows(), host)
 
-    def send_rows(self, rows, host: str):
+    def send_rows(self, rows, host: str) -> bool | None:
+        """True when they are on their way."""
         allowed = BLENDER_TYPES if host == "blender" else DAZ_TYPES
         ok = [r for r in rows if r and r.type in allowed]
         if not ok:
@@ -5474,10 +5780,14 @@ class MainWindow(QMainWindow):
                     "These %d files are notes from the maker, not items. There is nothing in them to send." % len(cards))
                     + ("\n\nIt says:\n" + said if said and len(cards) == 1 else ""))
                 return
+        ok = with_companions(self.index, ok, lambda: itempage.base(self))
         groups, copies = [], False
         if host == "daz" and not self._daz_listener_ok():
             return
         if host == "daz":
+            ok = lighter.before_send(self, ok)
+            if ok is None:
+                return
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 need_base = any(bases.is_variation(r) or bases.pose_of_a_thing(r) for r in ok)
@@ -5489,6 +5799,8 @@ class MainWindow(QMainWindow):
                 if got is None:
                     return
                 groups, ok, copies = got
+                if not lighter.colors_to_fit(self, groups, resolver):
+                    return
             if not self.restore_parked_for(ok + [r for g, vs in groups for r in g.bases + [v.row for v in vs]]):
                 return
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
@@ -5527,6 +5839,7 @@ class MainWindow(QMainWindow):
             "Sent %d asset(s) to %s. Waiting for the %s to pick them up..." % (
                 sent, "Blender" if host == "blender" else "DAZ Studio",
                 "Blender add-on" if host == "blender" else "DAZ listener script"), 6000)
+        return True
 
     def _answer_blender(self):
         """Materials picked in the add-on's panel: sent from here, with the item they are made for."""
@@ -5535,7 +5848,10 @@ class MainWindow(QMainWindow):
             self.send_rows(rows, "blender")
 
     def _look_for_arrivals(self):
-        """Every two seconds while something is on its way to DAZ Studio or Blender."""
+        """Every two seconds: is something on its way to DAZ Studio or Blender, also from before this start?"""
+        for host in arrivals.HOSTS:
+            if host not in self._sent and bridge.pending(host):
+                self._sent[host] = arrivals.Watch(host)
         for host, watch in list(self._sent.items()):
             waiting = watch.look()
             kind, text = arrivals.summary(watch, waiting)
@@ -5559,15 +5875,28 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(30000, lambda s=shown: self._sent_shown == s and self.sent_label.hide())
 
     def _show_arrivals(self, host: str):
-        watch = self._sent_last
-        waiting = bridge.pending(host)
-        lines = ["%s  %s" % ("\u2713" if ok else "\u2717", t) for ok, t in watch.results]
-        if waiting and host in self._sent:
-            lines.append("%d still waiting." % waiting)
+        watch, name = self._sent.get(host) or self._sent_last, arrivals.HOSTS[host]
+        waiting = bridge.waiting(host)
+        lines = ["%s  %s" % ("\u2713" if ok else "\u2717", t) for ok, t in watch.results][-20:]
+        if waiting:
+            lines.append("Still waiting for %s:\n%s" % (name, arrivals.list_waiting(waiting)))
             if not watch.results and not watch.listening():
                 lines.append(arrivals.how_to_listen(host))
-        QMessageBox.information(self, "Sent to " + arrivals.HOSTS[host], "\n\n".join(lines[-20:]) or
-                                arrivals.HOSTS[host] + " took it and said nothing more.")
+            box = QMessageBox(QMessageBox.Information, "Sent to " + name, "\n\n".join(lines), parent=self)
+            box.addButton("Keep waiting", QMessageBox.RejectRole)
+            off = box.addButton("Don't send " + ("it" if len(waiting) == 1 else "these %d" % len(waiting)), QMessageBox.DestructiveRole)
+            off.setEnabled(any(not j["working"] for j in waiting))
+            box.exec()
+            if box.clickedButton() is off:
+                n = bridge.call_off(waiting)
+                applog.log("sent to %s: %d called off" % (name, n))
+                self.statusBar().showMessage("%d item%s will not be sent to %s" % (n, "" if n == 1 else "s", name), 6000)
+                if not bridge.pending(host):
+                    self._sent.pop(host, None)
+                    self._sent_shown = None
+                    self.sent_label.hide()
+            return
+        QMessageBox.information(self, "Sent to " + name, "\n\n".join(lines) or name + " took it and said nothing more.")
         if host not in self._sent:
             self.sent_label.hide()
 
@@ -5577,6 +5906,12 @@ class MainWindow(QMainWindow):
             self.settings["daz_transfer_window"] = bool(on)
             config.save(self.settings)
         self.show_transfer.setChecked(bool(on))
+
+    def set_heavy_window(self, on: bool):
+        if bool(self.settings.get("daz_heavy_window", True)) != bool(on):
+            self.settings["daz_heavy_window"] = bool(on)
+            config.save(self.settings)
+        self.ask_heavy.setChecked(bool(on))
 
     def _daz_listener_ok(self) -> bool:
         """A listener started before an update keeps running the old scripts, and those would load
@@ -5601,34 +5936,56 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ search
     def save_search(self):
-        q = self.search.text().strip()
-        if not q:
-            QMessageBox.information(self, APP_NAME, "Type a search first, then save it.")
-            return
-        name, ok = QInputDialog.getText(self, "Save search", "Name:", text=q[:40])
-        if ok and name.strip():
-            self.index.save_search(name, q)
-            self.reload_sidebar()
+        searches.save(self)
 
     # ------------------------------------------------------------ collections
     def new_collection(self, rows=None):
         name, ok = QInputDialog.getText(self, "New collection", "Collection name:")
         if ok and name.strip():
-            cid = self.index.add_collection(name)
+            old = self._collection_called(name)
+            cid = old["id"] if old else self.index.add_collection(name)
             if rows:
-                self.index.add_to_collection(cid, [r.id for r in rows])
+                self.add_to_collection(cid, self._ids_of(rows))
+                return
+            if old:
+                self.statusBar().showMessage("You already have a collection called \"%s\"" % old["name"], 6000)
         self.reload_sidebar()
 
+    def _collection_called(self, name, but=None):
+        return next((c for c in self.index.collections() if c["name"].casefold() == name.strip().casefold() and c["id"] != but), None)
+
+    def add_to_collection(self, cid, ids):
+        ids, had = list(ids), set(self.index.collection_assets(cid))
+        new = [i for i in ids if i not in had]
+        name = next((c["name"] for c in self.index.collections() if c["id"] == cid), "")
+        if new:
+            self._remember("add to a collection", new)
+            self.index.add_to_collection(cid, new)
+        self.reload_sidebar()
+        if self.filter["collection_id"] == cid:
+            self.refresh()
+        self.statusBar().showMessage("%s item%s added to \"%s\"%s" % (
+            _n(len(new)), "" if len(new) == 1 else "s", name,
+            ", %s were in it already" % _n(len(ids) - len(new)) if len(new) < len(ids) else ""), 6000)
+
     def rename_collection(self, cid):
-        name, ok = QInputDialog.getText(self, "Rename collection", "New name:")
+        now = next((c["name"] for c in self.index.collections() if c["id"] == cid), "")
+        name, ok = QInputDialog.getText(self, "Rename collection", "New name:", text=now)
         if ok and name.strip():
+            if self._collection_called(name, but=cid):
+                QMessageBox.information(self, APP_NAME, "You already have a collection called \"%s\"." % name.strip())
+                return
             self.index.rename_collection(cid, name)
             self.reload_sidebar()
 
     def delete_collection(self, cid):
         if QMessageBox.question(self, APP_NAME, "Delete this collection? The assets stay in "
-                                "your library.") == QMessageBox.Yes:
+                                "your library. Ctrl+Z brings it back.") == QMessageBox.Yes:
+            state = self.index.collection_state(cid)
+            self.remember_step("delete a collection (%s)" % state[0][1], lambda: self.index.put_collection_back(state))
             self.index.remove_collection(cid)
+            if self.filter["collection_id"] == cid:         # it would show nothing
+                self.filter["collection_id"] = None
             self.reload_sidebar()
             self.refresh()
 
@@ -5636,18 +5993,58 @@ class MainWindow(QMainWindow):
         return self.index.search(collection_id=cid)
 
     # ------------------------------------------------------------ folder management
-    def _after_fileop(self, paths):
-        """Rescan just the libraries touched by a file operation."""
-        libs = set()
+    def _file_job(self, text, work, done):
+        """Copy, move or delete files without holding the window. ``work(tell)`` runs in a thread, where tell(i, n)
+        shows how far it is; ``done(result)`` runs here afterwards. One at a time."""
+        if self._files_busy:
+            QMessageBox.information(self, APP_NAME, "AssetLoom is still busy: %s\n\nTry again when that is done."
+                                    % self._files_busy)
+            return
+        from .tools import _Task
+        self._files_busy = text
+        self.file_bar.setRange(0, 0)
+        self.file_label.setText(text)
+        self.file_bar.show()
+        self.file_label.show()
+
+        def progress(i, n):
+            self.file_bar.setRange(0, n)
+            self.file_bar.setValue(i)
+
+        def end(res):
+            self._files_busy = ""
+            self.file_bar.hide()
+            self.file_label.hide()
+            if isinstance(res, Exception):
+                QMessageBox.warning(self, APP_NAME, str(res))
+            else:
+                done(res)
+        self._files_task = task = _Task(lambda t: work(t.sig.progress.emit))
+        task.setAutoDelete(False)
+        task.sig.progress.connect(progress)
+        task.sig.done.connect(end)
+        QThreadPool.globalInstance().start(task)
+
+    def refresh_folder(self, lib_id, folder):
+        """Look again at one folder and what is below it, not at the whole library."""
+        folder = os.path.normpath(folder)
+        self.rescan(only=lib_id, quick={folder} | {os.path.dirname(p) for _i, p in self.index.files_in(folder)})
+
+    def _after_fileop(self, paths, gone=(), moved=()):
+        """Files were changed here: ``paths`` (files or folders), of which the items ``gone`` were deleted and those in
+        ``moved`` (old file, new file) have another place or name. The list shows it at once; the scan that brings
+        the rest up to date runs in the background."""
+        self.index.gone |= set(gone)
+        if moved:
+            self._moved_ids |= self.index.files_moved(moved)
+        libs: dict[int, set] = {}
         for p in paths:
             lib = self.index.library_for_path(p)
             if lib is not None:
-                libs.add(lib["id"])
-        for lib_id in libs:
-            services.rescan_library(self.index, lib_id, bool(self.settings.get("include_dsf")))
-        self.model.invalidate()
-        self.reload_sidebar()
-        self.refresh()
+                libs.setdefault(lib["id"], set()).update({p, os.path.dirname(p)} if os.path.isdir(p) else {os.path.dirname(p)})
+        for lib_id, folders in libs.items():
+            self.rescan(only=lib_id, quick=folders)
+        viewstate.refresh_in_place(self)
 
     def new_folder(self, parent):
         name, ok = QInputDialog.getText(self, "New folder", "Folder name:")
@@ -5661,23 +6058,66 @@ class MainWindow(QMainWindow):
     def rename_folder(self, path):
         name, ok = QInputDialog.getText(self, "Rename folder", "New name:", text=os.path.basename(path))
         if ok and name.strip() and name != os.path.basename(path):
+            if not self._daz_folder_ok(path, "rename"):
+                return
             try:
-                fileops.rename_folder(path, name)
+                new = fileops.rename_folder(path, name)
             except (fileops.FileOpError, OSError) as exc:
                 QMessageBox.warning(self, APP_NAME, str(exc))
                 return
-            self._after_fileop([path])
+            items = self._files_moved_along(path, new)
+            self._remember_files("new name of the folder " + os.path.basename(path), [(path, new)], items)
+            self._after_fileop([path, new], moved=items)
+
+    def _each_file_job(self, what, rows, work, done):
+        """_file_job for several items: those that fail are named at the end, the others go through."""
+        errors = []
+
+        def all_of_them(tell):
+            got = []
+            for i, r in enumerate(rows):
+                try:
+                    got.append(work(r))
+                except (fileops.FileOpError, OSError) as exc:
+                    errors.append("%s: %s" % (r.name, exc))
+                tell(i + 1, len(rows))
+            return got
+
+        def end(got):
+            if got:
+                done(got)
+            if errors:
+                QMessageBox.warning(self, APP_NAME, "\n".join(errors[:10]) + (
+                    "\n... and %s more" % _n(len(errors) - 10) if len(errors) > 10 else ""))
+        self._file_job("%s %s item%s" % (what, _n(len(rows)), "" if len(rows) == 1 else "s"), all_of_them, end)
+
+    def _files_moved_along(self, old, new):
+        """(old file, new file) of the items in a folder that got another place."""
+        old = old.rstrip("\\/")
+        return [(p, new.rstrip("\\/") + p[len(old):]) for _i, p in self.index.files_in(old)]
+
+    def _daz_folder_ok(self, path, what) -> bool:
+        """Asks before a folder that DAZ Studio looks for by its name gets another one."""
+        return not fileops.needed_by_daz(path) or QMessageBox.warning(
+            self, APP_NAME, "DAZ Studio looks for this folder by its name:\n\n%s\n\nIf you %s it, items that use its files "
+            "no longer load correctly. Do it anyway?" % (path, what), QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No) == QMessageBox.Yes
 
     def delete_folder(self, path):
-        if QMessageBox.question(self, APP_NAME, "Move this folder and everything in it to the "
-                                "Recycle Bin?\n\n%s" % path) != QMessageBox.Yes:
+        if not self._daz_folder_ok(path, "delete"):
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            fileops.trash([path])
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
+            n, size = fileops.folder_size(path)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if QMessageBox.question(self, APP_NAME, "Move this folder with %s file%s (%s) to the Recycle Bin?\n\n%s" % (
+                _n(n), "" if n == 1 else "s", human_size(size), path), QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
             return
-        self._after_fileop([path])
+        gone = [i for i, _p in self.index.files_in(path)]
+        self._file_job("Moving the folder %s to the Recycle Bin" % os.path.basename(path),
+                       lambda tell: fileops.trash([path]), lambda _res: self._after_fileop([path], gone=gone))
 
     def rename_selected(self):
         rows = self.selected_rows()
@@ -5694,36 +6134,38 @@ class MainWindow(QMainWindow):
                 "Continue?") != QMessageBox.Yes:
             return
         try:
-            fileops.rename_asset(r, name)
+            plan = fileops.rename_asset(r, name)
         except (fileops.FileOpError, OSError) as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return
-        self._after_fileop([r.primary_path])
+        items = [(old, new) for old, new in plan if old == r.primary_path]
+        self._remember_files("new name of " + r.name, plan, items)
+        self._after_fileop([r.primary_path], moved=items)
 
-    def move_rows(self, rows, dest):
+    def move_rows(self, rows, dest) -> bool:
         if not rows:
-            return
+            return False
         if dest is None:
             dest = QFileDialog.getExistingDirectory(self, "Move to folder", rows[0].dir)
             if not dest:
-                return
+                return False
         if any(r.type in ("daz", "poser") for r in rows) and QMessageBox.question(
                 self, APP_NAME, "Moving DAZ/Poser content can break the paths DAZ Studio expects. "
                 "Continue?") != QMessageBox.Yes:
-            return
-        errors, moved = [], []
-        for r in rows:
-            try:
-                fileops.move_asset(r, dest)
-                moved.append(r)
-            except (fileops.FileOpError, OSError) as exc:
-                errors.append("%s: %s" % (r.name, exc))
-        if errors:
-            QMessageBox.warning(self, APP_NAME, "\n".join(errors[:10]))
-        if self.index.library_for_path(dest) is None:
-            services.ensure_library(self.index, dest)
-        self._after_fileop([r.primary_path for r in moved] + [dest])
-        self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
+            return False
+
+        main = {r.primary_path for r in rows}
+
+        def done(plans):
+            moved = [x for plan in plans for x in plan if x[0] in main]
+            self._remember_files("move of %s" % (os.path.basename(moved[0][1]) if len(moved) == 1 else "%s items" % _n(len(moved))),
+                                 [x for plan in plans for x in plan], moved)
+            if self.index.library_for_path(dest) is None:
+                services.ensure_library(self.index, dest)
+            self._after_fileop([old for old, _new in moved] + [dest], moved=moved)
+            self.statusBar().showMessage("Moved %d asset(s)" % len(moved), 4000)
+        self._each_file_job("Moving", rows, lambda r: fileops.move_asset(r, dest), done)
+        return True
 
     def delete_selected(self):
         rows = self.selected_rows()
@@ -5733,13 +6175,11 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, APP_NAME, "Move %d asset(s) (%d files) to the Recycle Bin?"
                                 % (len(rows), n_files)) != QMessageBox.Yes:
             return
-        try:
-            for r in rows:
-                fileops.delete_asset(r)
-        except (fileops.FileOpError, OSError) as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
-        self.current = None
-        self._after_fileop([r.primary_path for r in rows])
+
+        def done(gone):
+            self.current = None
+            self._after_fileop([r.primary_path for r in gone], gone=[r.id for r in gone])
+        self._each_file_job("Deleting", rows, lambda r: fileops.delete_asset(r) and r, done)
 
     # ------------------------------------------------------------ libraries / scan
     def add_library(self, path: str | None = None, kind: str = "general"):
@@ -5819,6 +6259,25 @@ class MainWindow(QMainWindow):
         if new:
             self.rescan()
 
+    def _after_repair(self):
+        """The library list was damaged and made again: a scan finds what it lost, then tags and stars come back."""
+        from .. import listfix
+        if not self.index.get_state(listfix.STATE):
+            return
+
+        def done():
+            if self.scan_worker is not None and (self.scan_worker._stop or self.scan_worker.error):
+                return                          # again at the next start
+            got = listfix.finish(self.index)
+            if got:
+                self.model.invalidate()
+                self.reload_sidebar()
+                viewstate.refresh_in_place(self)
+            self.statusBar().showMessage("Your library list was damaged. It is repaired" + (
+                ", with tags, stars and collections from the last backup." if got else "."), 30000)
+        self.statusBar().showMessage("Your library list was damaged and has been repaired. Looking for items that were lost...", 15000)
+        self.rescan(then=done)
+
     def rescan_after_update(self):
         """A new version that reads libraries differently rescans them once, so its
         fixes show up without anyone pressing Rescan."""
@@ -5827,7 +6286,7 @@ class MainWindow(QMainWindow):
             return
 
         def done():
-            if self.scan_worker is not None and self.scan_worker._stop:
+            if self.scan_worker is not None and (self.scan_worker._stop or self.scan_worker.error):
                 return                  # stopped half way: do it again next time
             self.settings["scan_rev"] = SCAN_REV
             config.save(self.settings)
@@ -5874,13 +6333,19 @@ class MainWindow(QMainWindow):
         self.scan_worker = ScanWorker(libs, bool(self.settings.get("include_dsf")), quick,
                                       bool(self.settings.get("hide_copies", True)))
         self.scan_worker.products = self.group_combo.currentData() == "products"
+        self.scan_worker.expected = set(self._moved_ids)
         self._scan_workers.append(self.scan_worker)
         self.scan_worker.progress.connect(lambda d: self.statusBar().showMessage("Scanning " + d))
         self._set_progress(-1, "Assets syncing...")
         self.scan_worker.library_done.connect(
             lambda lib_id, n: self.statusBar().showMessage("Indexed %d assets" % n, 4000))
+        self.scan_worker.first_items.connect(self._first_items)
         self.scan_worker.finished.connect(self._scan_finished)
         self.scan_worker.start()
+
+    def _first_items(self, n):
+        viewstate.refresh_in_place(self)
+        self.statusBar().showMessage("%d new item%s added, still syncing..." % (n, "" if n == 1 else "s"), 6000)
 
     def _scan_finished(self):
         if self.scan_queue:
@@ -5890,6 +6355,8 @@ class MainWindow(QMainWindow):
             self._start_scan([r for r in self.index.libraries() if r["id"] in ids], quick)
             return
         self.rescan_btn.setEnabled(True)
+        self.index.gone.clear()
+        self._moved_ids.clear()
         import time as _t
         self._scan_ended = _t.time()
         self._roots_kept = None
@@ -5906,6 +6373,10 @@ class MainWindow(QMainWindow):
             for lib_id, diff in w.diffs.items():
                 self._scan_diffs[lib_id] = self._scan_diffs.get(lib_id, 0) + diff
             self._scan_mirrors = self._scan_mirrors or w.mirrors_found
+        away = list(dict.fromkeys(p for w in self._scan_workers for p in w.away))
+        if away:
+            applog.log("not reached, their items stay in the list: " + "; ".join(away))
+        error = next((w.error for w in self._scan_workers if w.error), None)
         diffs, self._scan_diffs, self._scan_workers = self._scan_diffs, {}, []
         changed = self._scan_mirrors or any(diffs.values())
         self._scan_mirrors = False
@@ -5920,6 +6391,11 @@ class MainWindow(QMainWindow):
             viewstate.refresh_in_place(self)
         else:                           # same library as before: leave the window alone
             self.statusBar().showMessage("Library is up to date", 4000)
+        if error is not None:
+            self.statusBar().showMessage("The scan could not be finished, so new items may not show yet: %s" % (
+                "%s is full" % room.drive() if room.is_full(error) else error), 30000)
+        if away:
+            self.statusBar().showMessage("Can't reach %s. Is the drive connected? Its items stay in your list." % ", ".join(away), 20000)
         for fn in todo:
             try:
                 fn()
@@ -5931,15 +6407,35 @@ class MainWindow(QMainWindow):
         self.start_analyze()
 
     def resume_analyze(self):
-        """At start: carry on with the colour pass an earlier run did not finish."""
-        if self._analyzed_once or (self.scan_worker and self.scan_worker.isRunning()):
+        """At start: carry on with the colour pass an earlier run did not finish. Whether there is one takes seconds to
+        find out in a big library, just when someone begins to use the window: in the background."""
+        def busy():
+            return self._analyzed_once or bool(self.scan_worker and self.scan_worker.isRunning())
+
+        def look(_task):
+            index = Index(config.DB_PATH)
+            try:
+                return index.conn.execute(
+                    "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
+                    "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1"
+                ).fetchone() is not None or motion.left(index) or addons.left(index) \
+                    or gpumem.left(index) > 0
+            finally:
+                index.conn.close()
+
+        def looked(left):
+            if isinstance(left, Exception):
+                applog.log("library analysis: %r" % left)
+            elif left and not busy():
+                applog.log("resuming library analysis")
+                self.start_analyze()
+        if busy():
             return
-        left = self.index.conn.execute(
-            "SELECT 1 FROM assets a LEFT JOIN asset_colors c ON c.asset_id = a.id WHERE c.asset_id IS NULL "
-            "AND a.library_id NOT IN (SELECT id FROM libraries WHERE mirror_of IS NOT NULL) LIMIT 1").fetchone()
-        if left or motion.left(self.index) or addons.left(self.index):
-            applog.log("resuming library analysis")
-            self.start_analyze()
+        from .tools import _Task
+        self._analysis_look = task = _Task(look)
+        task.setAutoDelete(False)
+        task.sig.done.connect(looked)
+        QThreadPool.globalInstance().start(task)
 
     def start_analyze(self):
         self._analyzed_once = True
@@ -5953,10 +6449,25 @@ class MainWindow(QMainWindow):
             return                          # it starts again when the scan is done
         self.analyze_worker = AnalyzeWorker(bool(self.settings.get("hide_copies", True)))
         self.analyze_worker.progress.connect(self._analyze_progress)
-        self.analyze_worker.finished.connect(lambda w=self.analyze_worker: (self._set_progress(None), self._found_moving(w),
-                                                      self.export_daz_index()))
+        self.analyze_worker.found.connect(lambda w=self.analyze_worker: (self._set_progress(None), self._found_moving(w),
+                                                                         self.export_daz_index()))
+        self.analyze_worker.finished.connect(lambda w=self.analyze_worker: self._measured(w))
         self._set_progress(0, "Analyzing library 0%")
         self.analyze_worker.start()
+
+    def _measured(self, worker):
+        self._set_progress(None)
+        if worker.new_measured and self.sort_combo.currentData() == "memory":
+            viewstate.refresh_in_place(self)
+
+    def show_heaviest(self):
+        """The whole library, what needs the most graphics memory first."""
+        self.filter = self._blank_filter()
+        self.tree.clearSelection()
+        self.search.clear()
+        self.reset_filters()
+        self.sort_combo.setCurrentIndex(self.sort_combo.findData("memory"))
+        self.view.scrollToTop()
 
     def _found_moving(self, worker):
         if getattr(worker, "new_addons", 0):
@@ -6047,6 +6558,29 @@ class MainWindow(QMainWindow):
     def open_online(self):
         self.show_page(1)
 
+    def _find_in_library(self, words: str):
+        self.show_page(0)
+        self.search.setText(words)
+
+    def _listen_to_brave(self):
+        """The extension in Brave sends its saved cards here (see bravecards.py)."""
+        from .. import bravecards
+        try:
+            self.brave = bravecards.Receiver(self.cards_came.emit)
+        except OSError as exc:               # a second AssetLoom listens already
+            applog.log("saved cards from Brave: can't listen (%s)" % exc)
+
+    def _cards_came(self, n: int, first: bool):
+        applog.log("saved cards from Brave: %d" % n)
+        if first:
+            self._online_view = dict(self._online_view, source="brave", query="")
+            self.statusBar().showMessage("Your %d saved cards from Brave are in the Online tab" % n, 15000)
+        if self.online_win is not None:
+            if first:
+                self.online_win.show_cards()
+            else:
+                self.online_win.cards_changed()
+
     def _online_downloaded(self, folder, then):
         lib = services.ensure_library(self.index, folder)
 
@@ -6069,19 +6603,22 @@ class MainWindow(QMainWindow):
     def _add_fix_menu(self, menu, rows):
         if not rows:
             return None
+        some = rows if len(rows) <= self.MANY else rows[:self.MANY]
+        every = lambda: self._loaded(rows)       # noqa: E731
         fm = menu.addMenu("Fix picture" if len(rows) == 1 else "Fix pictures (%s)" % _n(len(rows)))
-        fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(rows))
-        if any((r.meta or {}).get("product_image") for r in rows if r.type != "product"):
-            fm.addAction("Use the product cover instead", lambda: self.flag_pictures(rows, "cover"))
-        fm.addAction("Choose a better picture...", lambda: self.choose_picture(rows))
-        daz = [r for r in rows if r.type == "daz"]
-        if daz:
+        fm.addAction("Make it sharper and uncut (AI Motion)  Ctrl+Shift+F", lambda: self.flag_pictures(every()))
+        if any((r.meta or {}).get("product_image") for r in some if r.type != "product"):
+            fm.addAction("Use the product cover instead", lambda: self.flag_pictures(every(), "cover"))
+        fm.addAction("Choose a better picture...", lambda: self.choose_picture(every()))
+        if any(r.type == "daz" for r in some):
             rm = fm.addMenu("Render it again in DAZ Studio")
             for size, label in ((4096, "4K (best, about 4 minutes each)"), (2048, "2K (about 2 minutes each)"),
                                 (1024, "1K (quick, about 1 minute each)")):
-                rm.addAction(label, lambda s=size: self.flag_pictures(daz, "render", str(s)))
+                rm.addAction(label, lambda s=size: self.flag_pictures([r for r in every() if r.type == "daz"], "render", str(s)))
         fm.addSeparator()
-        known = [r for r in rows if picfix.info(self.index, r.id) is not None]
+        fixed = picfix.fixed_ids(self.index)
+        known = self.index.get_many([i for i in rows.ids if i in fixed]) if isinstance(rows, LazyRows) else \
+            [r for r in rows if r.id in fixed]
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
         a.setEnabled(bool(known))
         return fm
@@ -6232,29 +6769,60 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ sync / team / packs
     def sync_now(self, quiet=True):
-        s = self.settings
-        msgs = []
-        try:
-            if s.get("sync_dir") and os.path.isdir(s["sync_dir"]):
-                r = sync.cloud_sync(self.index, s["sync_dir"], s.get("user_name", "me"))
-                msgs.append("Cloud sync: %d other device(s), %d change(s)" % (
-                    r["devices"], r["assets"] + r["collections"] + r["searches"]))
-            if s.get("team_dir") and os.path.isdir(s["team_dir"]):
-                r = sync.team_sync(self.index, s["team_dir"], s.get("user_name", "me"))
-                msgs.append("Team sync: %d other member(s), %d change(s)" % (
-                    r["members"], r["assets"] + r["collections"] + r["searches"]))
-        except Exception as exc:
-            msgs.append("Sync failed: %s" % exc)
-        if not msgs:
+        """Bring in what other devices and members set, and write down what is set here. In the background: the
+        folder can be on a slow or unreachable network drive."""
+        if self._syncing:
+            self._sync_again |= not quiet
+            return
+        cloud, team = self.settings.get("sync_dir"), self.settings.get("team_dir")
+        name = self.settings.get("user_name", "me")
+        if not (cloud or team):
             if not quiet:
                 QMessageBox.information(self, APP_NAME, "Set a cloud sync folder or team folder in "
                                         "Settings > Sync and team first.")
             return
-        self.reload_sidebar()
-        self.refresh()
-        self.statusBar().showMessage("   ".join(msgs), 8000)
+
+        def work(_task):
+            index, msgs, changed = Index(config.DB_PATH), [], 0
+            try:
+                for what, folder, do, others, who in (
+                        ("Cloud sync", cloud, sync.cloud_sync, "devices", "other device(s)"),
+                        ("Team sync", team, sync.team_sync, "members", "other member(s)")):
+                    if not folder:
+                        continue
+                    if not os.path.isdir(folder):
+                        msgs.append("%s: the folder %s can't be reached" % (what, folder))
+                        continue
+                    try:
+                        r = do(index, folder, name)
+                    except Exception as exc:                # the other folder still gets its turn
+                        applog.log("%s failed: %r" % (what.lower(), exc))
+                        msgs.append("%s failed: %s" % (what, exc))
+                        continue
+                    n = r["assets"] + r["collections"] + r["searches"]
+                    changed += n
+                    msgs.append("%s: %d %s, %d change(s)" % (what, r[others], who, n))
+                return msgs, changed
+            finally:
+                index.conn.close()
+
+        def done(res):
+            self._syncing = None
+            msgs, changed = (["Sync failed: %s" % res], 0) if isinstance(res, Exception) else res
+            if changed:
+                self.reload_sidebar()
+                viewstate.refresh_in_place(self)
+            self.statusBar().showMessage("   ".join(msgs), 8000)
+            asked, self._sync_again = self._sync_again or not quiet, False
+            if asked:
+                QMessageBox.information(self, APP_NAME, "\n".join(msgs))
+        from .tools import _Task
+        self._syncing = task = _Task(work)
+        task.setAutoDelete(False)
+        task.sig.done.connect(done)
         if not quiet:
-            QMessageBox.information(self, APP_NAME, "\n".join(msgs))
+            self.statusBar().showMessage("Syncing...")
+        QThreadPool.globalInstance().start(task)
 
     def setup_team(self):
         path = QFileDialog.getExistingDirectory(self, "Choose the shared team folder",
@@ -6280,14 +6848,18 @@ class MainWindow(QMainWindow):
                                 (info.get("name", "Team"), len(info.get("members", []))))
 
     def publish_team(self, rows):
-        n = sync.publish_to_team(rows, self.settings["team_dir"], self.settings.get("user_name", "me"))
-        lib = services.ensure_library(self.index, self.settings["team_dir"], kind="team")
-        self.rescan(only=lib, then=lambda: self.sync_now(quiet=True))
-        self.statusBar().showMessage("Published %d asset(s) to the team folder" % n, 5000)
+        folder, name = self.settings["team_dir"], self.settings.get("user_name", "me")
+
+        def done(n):
+            lib = services.ensure_library(self.index, folder, kind="team")
+            self.rescan(only=lib, then=lambda: self.sync_now(quiet=True))
+            self.statusBar().showMessage("Published %d asset(s) to the team folder" % n, 5000)
+        self._file_job("Copying to the team folder", lambda tell: sync.publish_to_team(rows, folder, name), done)
 
     def upload_cloud(self, rows):
-        n = sync.upload_to_cloud(rows, self.settings["sync_dir"])
-        self.statusBar().showMessage("Copied %d asset(s) to the cloud folder" % n, 5000)
+        folder = self.settings["sync_dir"]
+        self._file_job("Copying to the cloud folder", lambda tell: sync.upload_to_cloud(rows, folder), lambda n:
+                       self.statusBar().showMessage("Copied %d asset(s) to the cloud folder" % n, 5000))
 
     def export_pack(self, rows):
         if not rows:
@@ -6296,12 +6868,9 @@ class MainWindow(QMainWindow):
                                               os.path.expanduser("~/assets.alpack"),
                                               "AssetLoom pack (*.alpack)")
         if dest:
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                sync.export_pack(rows, dest, self.settings.get("user_name", ""))
-            finally:
-                QApplication.restoreOverrideCursor()
-            self.statusBar().showMessage("Exported %d asset(s) to %s" % (len(rows), dest), 6000)
+            name = self.settings.get("user_name", "")
+            self._file_job("Making the asset pack", lambda tell: sync.export_pack(rows, dest, name), lambda n:
+                           self.statusBar().showMessage("Exported %d asset(s) to %s" % (n, dest), 6000))
 
     def import_pack(self):
         src, _ = QFileDialog.getOpenFileName(self, "Import asset pack", "", "AssetLoom pack (*.alpack *.zip)")
@@ -6312,10 +6881,11 @@ class MainWindow(QMainWindow):
         if not dest:
             return
         target = os.path.join(dest, os.path.splitext(os.path.basename(src))[0])
-        manifest = sync.import_pack(src, target)
-        lib = services.ensure_library(self.index, target)
-        self.rescan(only=lib, then=lambda: (sync.apply_pack_tags(self.index, manifest, target),
-                                            self.refresh()))
+
+        def done(manifest):
+            lib = services.ensure_library(self.index, target)
+            self.rescan(only=lib, then=lambda: (sync.apply_pack_tags(self.index, manifest, target), self.refresh()))
+        self._file_job("Unpacking the asset pack", lambda tell: sync.import_pack(src, target), done)
 
     def open_settings(self):
         dlg = SettingsDialog(self.settings, self)
@@ -6436,8 +7006,10 @@ class MainWindow(QMainWindow):
         hour, or until the library folders change or a scan ends."""
         libs = tuple((r["id"], r["path"]) for r in self.index.libraries())
         kept = getattr(self, "_roots_kept", None)
-        if not kept or kept[0] != libs or time.time() - kept[1] > 1800:
-            kept = self._roots_kept = (libs, time.time(), services.daz_roots(self.index))
+        if not kept or kept[0] != libs or time.time() > kept[1]:
+            # with a drive that is off, what was found is short of it: look again soon
+            keep = 1800 if all(os.path.isdir(p) for _i, p in libs) else 30
+            kept = self._roots_kept = (libs, time.time() + keep, services.daz_roots(self.index))
         return list(kept[2])
 
     def export_daz_scripts(self):
@@ -6519,7 +7091,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "The list of changes (README.md) is not there.")
             return
         news = whatsnew.since(path, self.settings.get("news_seen") or "") or every[:whatsnew.FIRST_TIME]
-        NewsDialog(whatsnew.as_markdown(news), whatsnew.as_markdown(every), self).show()
+        NewsDialog(whatsnew.as_markdown(news), whatsnew.as_markdown(every), self, whatsnew.in_short(path, news)).show()
         self._news_seen()
 
     def first_run(self):
@@ -6547,12 +7119,14 @@ class MainWindow(QMainWindow):
         m = r.meta
         for wdg in (self.b_blender, self.b_daz, self.d_fav, self.d_tags, self.d_rating):
             wdg.setEnabled(False)
+        self.b_outfit.hide()
         self.d_name.setText(r.name)
         self.d_sub.setText("%s \u00b7 %d items%s" % (
             "Pack" if m.get("pack") else "DAZ product", m["count"], ("  by " + ", ".join(m["artists"])) if m.get("artists") else ""))
         self.d_loc.setText('<a style="color:#d9822b" href="%s">%s</a>' % (r.dir, _breakable(r.dir)))
         self.d_maps.setText(", ".join(m.get("categories", [])) or "-")
         self.d_size.setText(human_size(r.size))
+        self._show_memory("")
         self.d_formats.setText("DUF")
         self.d_tile.setText("-")
         self.d_src.setText(" \u00b7 ".join(x for x in (m.get("store"), ("SKU " + m["sku"]) if m.get("sku") else "") if x) or "Local")
@@ -6828,11 +7402,12 @@ class MainWindow(QMainWindow):
     def rate_rows(self, rows, n: int):
         if not rows:
             return
-        self._remember("rating", [r.id for r in rows])
-        self.index.set_rating([r.id for r in rows], n)
-        self.statusBar().showMessage("Rated %d asset(s) %s" % (len(rows), stars(n) or "0"), 3000)
+        ids = self._ids_of(rows)
+        self._remember("rating", ids)
+        self.index.set_rating(ids, n)
+        self.statusBar().showMessage("Rated %s item%s %s" % (_n(len(ids)), "" if len(ids) == 1 else "s", stars(n) or "0"), 3000)
         self._schedule_daz_index()
-        self._marks_changed([r.id for r in rows], "rating")
+        self._marks_changed(ids, "rating")
 
     def _add_rating_keys(self):
         """Keys 0-5 rate the selected tiles while the grid has focus."""
@@ -6841,12 +7416,12 @@ class MainWindow(QMainWindow):
             a = QAction("Rate %d" % n, self.view)
             a.setShortcut(QKeySequence(str(n)))
             a.setShortcutContext(Qt.WidgetShortcut)
-            a.triggered.connect(lambda _=False, n=n: self.rate_rows(self.selected_rows(), n))
+            a.triggered.connect(lambda _=False, n=n: self.rate_rows(self._chosen(), n))
             self.view.addAction(a)
             self.rating_actions.append(a)
 
     def show_shortcuts(self):
-        rows = [("Ctrl+Z", "Undo the last rating, tag, mark or removal from your view"),
+        rows = [("Ctrl+Z", "Undo the last rating, tag, mark, move, new name or removal from your view"),
                 ("Ctrl+F", "Search your library"), ("Esc", "Clear the search"),
                 ("Ctrl+I", "Install downloaded zips (or drop them on the window)"),
                 ("Ctrl+Shift+O", "Do I already own this? (copy a store link first)"),
@@ -6855,16 +7430,25 @@ class MainWindow(QMainWindow):
                 ("Enter / double-click", "Open the page of an item with its colors, materials and poses. On that page, and for "
                  "anything without a page: send it to the app picked under 'Drag to' (DAZ content always goes to DAZ)"),
                 ("0 - 5", "Rate the selected items"), ("F", "Favorite / unfavorite"),
+                ("O", "Add the selected DAZ items to the outfit bar"),
                 ("Ctrl+A", "Select everything shown"),
                 ("Drag a tile", "Drop onto Blender or the DAZ window"),
                 ("Shift + drag", "Drag the raw files instead")]
         QMessageBox.information(self, "Keyboard shortcuts", "<table cellpadding=4>%s</table>" % "".join(
             "<tr><td><b>%s</b></td><td>%s</td></tr>" % (html.escape(k), html.escape(v)) for k, v in rows))
 
+    def add_to_outfit(self):
+        rows = self._chosen()
+        if len(rows) > outfit.MOST:
+            self.statusBar().showMessage("An outfit holds up to %d items" % outfit.MOST, 6000)
+        elif rows:
+            self.outfit.add(rows)
+
     def _toggle_fav_selected(self):
-        rows = self.selected_rows()
-        if rows:
-            self._set_fav_rows(rows, not all(r.favorite for r in rows))
+        ids = self._ids_of(self._chosen())
+        if ids:
+            marks = self.index.stars_of(ids)
+            self._set_fav_rows(LazyRows(self.index, ids), not all(marks.get(i, (False,))[0] for i in ids))
 
     def quick_look(self):
         """Space: a big preview of the current tile; arrows step through, Space/Esc close."""
@@ -6902,7 +7486,7 @@ class MainWindow(QMainWindow):
                 return
             rows = list(self.model.rows)
         dlg = AutoTagDialog(self.index, rows, self.settings, self)
-        before = self.index.user_state([r.id for r in rows]) if len(rows) <= self.MOST_UNDO else None
+        before = self.index.user_state([r.id for r in rows])
         dlg.exec()
         if dlg.changed:
             self._remember("auto-tag", [r.id for r in rows], before)
@@ -7156,6 +7740,10 @@ class MainWindow(QMainWindow):
                         (self.fix_worker, "fixing pictures"), (getattr(self, "place_worker", None), "copying files")):
             if w is not None and w.isRunning():
                 return what
+        if self._files_busy:
+            return "copying, moving or deleting files"
+        if self._syncing:
+            return "a sync"
         if bridge.sending("daz") or bridge.sending("blender"):
             return "a send to DAZ Studio or Blender"
         if self.studio.unsaved():
@@ -7177,7 +7765,8 @@ class MainWindow(QMainWindow):
             return
         self.restart_wanted = "minimized" if self.isMinimized() else "yes"
         self.close()
-        QApplication.quit()
+        if self.restart_wanted:
+            QApplication.quit()
 
     # updates
     def check_updates(self, quiet=True):
@@ -7231,6 +7820,10 @@ class MainWindow(QMainWindow):
                 n = self._copy_count = self.index.copy_count()
             if n:
                 msg += "   |   %s duplicate copies hidden (Tools > Library folders to show)" % _n(n)
+        if self.sort_combo.currentData() == "memory":
+            n = gpumem.left(self.index)
+            if n:
+                msg += "   |   still measuring in the background: %s items to go" % _n(n)
         pb, pd = bridge.pending("blender"), bridge.pending("daz")
         if (pb or pd) and not self._sent:
             msg += "   |   waiting in queue: Blender %d, DAZ %d" % (pb, pd)
@@ -7238,6 +7831,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
 
     def closeEvent(self, e):
+        if self._files_busy:                    # half a folder would be left behind
+            QMessageBox.information(self, APP_NAME, "AssetLoom is still busy: %s\n\nClose it when that is done."
+                                    % self._files_busy)
+            self.restart_wanted = ""
+            e.ignore()
+            return
         if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave() and
                                                self.upgrade.may_leave()):     # a restart has asked already
             e.ignore()
@@ -7251,6 +7850,10 @@ class MainWindow(QMainWindow):
         self.stop_saved_look()
         if self.watcher:
             self.watcher.stop()
+        self.brave_timer.stop()
+        if self.brave is not None:
+            self.brave.stop()
+            self.brave = None
         for w in [getattr(self, "missing_worker", None), getattr(self, "loads_worker", None), self.looks_worker,
                   getattr(self, "place_worker", None), self.scene_worker, getattr(self, "formula_worker", None),
                   self.downloads_worker, self.remove_worker] + list(getattr(self, "_miss_jobs", {}).values()):

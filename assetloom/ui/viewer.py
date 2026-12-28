@@ -90,8 +90,8 @@ def _normals(geom) -> np.ndarray:
 
 
 def load_parts(path: str) -> list[Part]:
-    import trimesh
-    scene = trimesh.load(path, force="scene", process=False)
+    from ..model_preview import load_scene
+    scene = load_scene(path)
     parts = []
     for node in scene.graph.nodes_geometry:
         transform, gname = scene.graph[node]

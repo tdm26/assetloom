@@ -145,14 +145,15 @@ def _unpack_with(prog: str, path: str, dest: str, damaged: list | None = None, s
     return ""
 
 
-def temp_dir(near: str = "") -> str:
+def temp_dir(near: str = "", size: int = 0) -> str:
+    """``size``: how much ``near`` holds, when it is a folder."""
     base = os.path.join(config.HOME, "unpack")
     try:
         os.makedirs(base, exist_ok=True)
         for e in os.scandir(base):           # left behind when AssetLoom was closed in the middle
             if e.name.startswith("assetloom-") and time.time() - e.stat().st_mtime > 2 * 86400:
                 shutil.rmtree(e.path, ignore_errors=True)
-        if near and shutil.disk_usage(base).free < 4 * os.path.getsize(near) + (1 << 30):
+        if near and shutil.disk_usage(base).free < 4 * (size or os.path.getsize(near)) + (1 << 30):
             base = os.path.dirname(near)         # not enough room: beside the download
     except OSError:
         pass

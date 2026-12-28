@@ -547,3 +547,43 @@ def test_a_color_for_a_pair_goes_on_both_sides(lib):
     ("Bright Copyright", ("bright copyright", ""))])
 def test_the_side_in_a_name(name, out):
     assert bases._sideless(name) == out
+
+
+def test_a_character_that_is_only_a_shape_brings_the_figure(tmp_path):
+    root = tmp_path / "lib"
+
+    def put(rel, data):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(json.dumps(data))
+    shape = {"asset_info": {"type": "preset_shape"}, "scene": {"animations": [
+        {"url": "name://@selection#body_bs_Ivie:?value/value", "keys": [[0, 1]]}]}}
+    (root / "Runtime").mkdir(parents=True)
+    for who, folder, node in (("Genesis 9", "Genesis 9", "Genesis9"), ("Ann", "Genesis 9/Characters/V", "Genesis9")):
+        put("People/%s/%s.duf" % (folder, who), {"asset_info": {"type": "character"}, "scene": {"nodes": [
+            {"id": node, "url": "/data/Daz%20 3D/Genesis%209/Base/Genesis9.dsf#Genesis9".replace("%20 ", "%20"), "geometries": [{"id": "g"}]}]}})
+    put("People/Genesis 9/Characters/W/Ivie/Ivie Full Apply.duf", shape)
+    put("People/Genesis 9/Characters/W/Ivie/Ivie Full Remove.duf", shape)
+    put("People/Genesis 9/Shapes/W/Longer Neck.duf", shape)
+    ix = Index(str(tmp_path / "db.sqlite"))
+    ix.replace_library_assets(ix.add_library(str(root), kind="daz"), scan_root(str(root)))
+    bases.store_loads(ix, [(i, bases.read_loader(p), os.path.getmtime(p)) for i, p in bases.unread(ix)])
+    rows = {r.name: r for r in ix.search()}
+    (g,), plain = bases.plan(ix, [rows["Ivie Full Apply"]])
+    assert not plain and g.figure and [b.name for b in g.bases] == ["Genesis 9"]
+    job = bases.job_set(g, g.variations)
+    assert job["figure"] and not job["add"] and job["looks"][0][0]["pose"]         # only when nobody is in the scene
+    # sent together with a person, it is for them
+    (g,), plain = bases.plan(ix, [rows["Ann"], rows["Ivie Full Apply"]])
+    assert [b.name for b in g.bases] == ["Ann"] and not plain
+    # to take a shape off, or a small change for whoever is there, nobody has to come along
+    assert bases.plan(ix, [rows["Ivie Full Remove"]])[0] == [] == bases.plan(ix, [rows["Longer Neck"]])[0]
+    opts = bases.for_blender(ix, [rows["Ivie Full Apply"]])[rows["Ivie Full Apply"].id]
+    assert opts["base_person"] and [os.path.basename(b) for b in opts["bases"]] == ["Genesis 9.duf"]
+    # a skin sent along is for the same person, whatever other figure names more of its files
+    skin = _mat("Face", FULL, "/data/Daz%203D/Genesis%209/Base/UV%20Sets/x.dsf#x")
+    put("People/Genesis 9/Characters/W/Ivie/Ivie Skin.duf", skin)
+    ix.replace_library_assets(1, scan_root(str(root)))
+    bases.store_loads(ix, [(i, bases.read_loader(p), os.path.getmtime(p)) for i, p in bases.unread(ix)])
+    rows = {r.name: r for r in ix.search()}
+    (g,), plain = bases.plan(ix, [rows["Ivie Full Apply"], rows["Ivie Skin"]])
+    assert [b.name for b in g.bases] == ["Genesis 9"] and len(g.variations) == 2 and not plain

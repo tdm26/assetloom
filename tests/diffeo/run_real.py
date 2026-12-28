@@ -120,6 +120,24 @@ nameless[dt.LOOK] = '[["E:\\\\Lib\\\\People\\\\Genesis 8.1 Male\\\\Clothing\\\\S
 assert dt._made_for([nameless]) == ("Genesis8Male", set())
 bpy.data.objects.remove(nameless)
 bpy.data.objects.remove(old)
+# a suit that hides the skin under it: rings 10 to 13 of the body are gone while it is worn, and back after
+rows = [i for i, f in enumerate(minigen.faces()) if 80 <= f[2] < 104]
+seen = len(dt._mesh_positions(body, C))
+msg = dt.send(minigen._shirt(root, "Mini Suit", hides=rows), C)
+assert "The skin under Mini Suit is hidden" in msg, msg
+C.view_layer.update()
+assert len(dt._mesh_positions(body, C)) < seen and len(body.data.vertices) == len(minigen.verts())
+kinds = [m.type for m in body.modifiers]
+assert "SUBSURF" not in kinds or kinds.index("MASK") < kinds.index("SUBSURF"), kinds
+was = width(body)
+slide("body_Big", 1.0)
+assert width(body) > was * 1.1                                  # the sliders still work on the body
+slide("body_Big", 0.0)
+bpy.data.objects.remove(bpy.data.objects["Mini Suit Mesh"])
+assert dt.hide_under(rig, []) == [] and "MASK" not in [m.type for m in body.modifiers]
+assert not any(g.name.startswith(dt.UNDER) for g in body.vertex_groups)
+C.view_layer.update()
+assert len(dt._mesh_positions(body, C)) == seen
 # shoes modelled for a bent foot are straightened, and the foot pose beside them bends foot and shoe together
 shoe = minigen._shirt(root, "Mini Heels", bent=35)
 msg = dt.send(shoe, C)
@@ -212,6 +230,16 @@ json.dump({"version": 1, "options": {"bases": [shirt_path]},
 assert bpy.ops.assetloom.drop_asset("EXEC_DEFAULT", filepath=drop, target=dt.main_mesh(other).name) == {"FINISHED"}
 on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other)}
 assert on == {rig.name: 1, other.name: 2}, on
+
+# an outfit for the second of two characters, with a chair that has bones of its own in between
+C.view_layer.objects.active = dt.main_mesh(other)
+panel.apply_asset({"type": "daz", "subtype": "Wardrobe", "primary": shirt_path}, C)
+panel.apply_asset({"type": "daz", "subtype": "Prop", "primary": P["figure_duf"]}, C)
+chair = C.object
+assert chair not in (rig, other) and dt.find_rig(C) == other and dt.find_rig(C, thing=True) == chair, chair
+panel.apply_asset({"type": "daz", "subtype": "Accessory", "primary": shirt_path}, C)
+on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other, chair)}
+assert on == {rig.name: 1, other.name: 4, chair.name: 1}, on
 
 C.view_layer.objects.active = None
 for o in list(bpy.data.objects):
@@ -401,6 +429,14 @@ was, stays = dt._mesh_positions(shirt, C), dt._mesh_positions(body, C)
 msg = dt.send(dialled("Longer shirt", "preset_shape", Longer=1), C, [root], bases=[shirt_path])
 assert "came along" in msg and dt._moved(was, dt._mesh_positions(shirt, C)) == n, msg
 assert dt._moved(stays, dt._mesh_positions(body, C)) == 0
+
+# a character that is only a shape for the Genesis figure: in an empty scene the figure comes along, once
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+for big in (0.3, 0.5):
+    msg = dt.send(dialled("Ivie Apply %s" % big, "preset_shape", ctrl_Big=big), C, [root], bases=[P["figure_duf"]], person=True)
+    rigs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    assert len(rigs) == 1 and width(dt.main_mesh(rigs[0])) > plain * (1 + big / 3), (msg, rigs)
 
 # a character whose body shape was made in DAZ Studio and has no slider in Blender
 for o in list(bpy.data.objects):

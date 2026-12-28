@@ -160,18 +160,35 @@ def set_content_dirs(dirs):
 
 
 # ------------------------------------------------------------------ finding the character
-def find_rig(context, name=""):
+THING = "assetloom_thing"          # on the bones of a chair, car or weapon: they wear nothing and take no person's pose
+_last = {"rig": ""}                # who the last send was for
+
+
+def _rig_of(ob):
+    if ob is None:
+        return None
+    return ob if ob.type == "ARMATURE" else ob.parent if ob.parent and ob.parent.type == "ARMATURE" else None
+
+
+def _note_person(context):
+    """The pieces of an outfit come one after another, and a prop in between becomes the active object: the rest
+    still goes on the one who is being dressed."""
+    rig = _rig_of(context.object)
+    if rig is not None and not rig.get(THING):
+        _last["rig"] = rig.name
+
+
+def find_rig(context, name="", thing=False):
+    """The character to work on: the active one, else the last one something was sent to, else the first.
+    ``thing``: the bones of an active prop will do too, as for a chair's own poses."""
     if name and name in bpy.data.objects:
         ob = bpy.data.objects[name]
         return ob if ob.type == "ARMATURE" else (ob.parent if ob.parent and ob.parent.type == "ARMATURE" else ob)
-    ob = context.object
-    if ob is not None:
-        if ob.type == "ARMATURE":
-            return ob
-        if ob.parent is not None and ob.parent.type == "ARMATURE":
-            return ob.parent
-    rigs = [o for o in context.scene.objects if o.type == "ARMATURE"]
-    return rigs[0] if rigs else None
+    rig = _rig_of(context.object)
+    if rig is not None and (thing or not rig.get(THING)):
+        return rig
+    rigs = [o for o in context.scene.objects if o.type == "ARMATURE" and (thing or not o.get(THING))]
+    return next((o for o in rigs if o.name == _last["rig"]), rigs[0] if rigs else None)
 
 
 def _daz_file(ob):
@@ -498,7 +515,7 @@ def set_size(context, r):
     context.view_layer.update()
 
 
-def _import_complete(path, context, dirs, joints):
+def _import_complete(path, context, dirs, joints, thing=False):
     """Import a figure with all that DAZ Studio adds to it: the parts a script loads, and the joint
     corrections of each character when ``joints``. ``dirs``: the DAZ libraries; a character whose
     shape is in a parked morph pack gets it too. Props and figures without all that stay as they are."""
@@ -514,10 +531,14 @@ def _import_complete(path, context, dirs, joints):
                 traceback.print_exc()
                 shape = ", but its own shape could not be worked out"
             done, failed = add_script_parts(path, context, r["rig"])
+    for rig in r["rigs"] if thing else ():
+        rig[THING] = True
     if r["rig"] is not None:
         note = " with its eyes, mouth and other parts" if done else ""
         if failed:
             note += ", without %s (not found, or refused by Diffeomorphic)" % ", ".join(failed).lower()
+    for rig in r["rigs"]:
+        hide_under(rig, [o for o in r["meshes"] if o.parent == rig])
     for rig in r["rigs"] if joints else ():
         try:
             n += add_sliders(context, rig, "JOINTS", dirs)
@@ -615,10 +636,20 @@ def _light_scene(path, context, dirs=()):
                                            " As in DAZ Studio, the picture itself doesn't show in the render.")
 
 
-def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=()):
+def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=(), thing=False):
+    """See _send. Remembers who it was for."""
+    _note_person(context)
+    try:
+        return _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
+    finally:
+        _note_person(context)
+
+
+def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     """Send to Blender: clothing, poses, expressions and materials go on the character in the scene
     (the selected one, else the first); everything else is imported. ``bases``, ``person``, ``others``: see
-    _send_material. ``on``, ``slot``: the object and material slot it was dropped on. Returns the message."""
+    _send_material. ``on``, ``slot``: the object and material slot it was dropped on. ``thing``: it is a prop, or
+    made for one. Returns the message."""
     kind = duf_kind(path)
     if kind == "settings":
         return _light_scene(path, context, dirs)
@@ -630,24 +661,29 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
             raise TransferError("%s is selected, and this shader would cover all of it. Select the clothing, or drop "
                                 "the shader on one part." % ob.name)
         return shade(path, ob, slot)
-    rig = find_rig(context) if kind else None
+    rig = find_rig(context, thing=thing and kind in ("pose", "animation")) if kind else None
     bases = [b for b in bases if os.path.isfile(b)]
     if kind == "material" and bases:
         return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
                               bases, person, [b for b in others if os.path.isfile(b)], dirs, joints)
+    first = ""
+    if kind == "shape" and person and bases and (rig is None or rig.type != "ARMATURE"):
+        # a character that is only a shape for the Genesis figure: the figure comes first
+        first = _import_complete(bases[0], context, dirs, joints, False) + " "
+        rig = find_rig(context)
     if rig is None or rig.type != "ARMATURE":
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
-        return _import_complete(path, context, dirs, joints)
+        return _import_complete(path, context, dirs, joints, thing)
     mod = {"kind": kind, "path": path, "dirs": list(dirs)}
-    if kind == "shape":                         # often for clothing or hair: a longer skirt, a shorter fringe
+    if kind == "shape" and not person:          # often for clothing or hair: a longer skirt, a shorter fringe
         mod["meshes"] = _in_scene([*bases, *others], context, rig) or \
             [o for o in [context.object] if o and o.type == "MESH" and o.parent == rig]
     r = apply_mod(mod, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
-        raise TransferError(r["message"])
-    return r["message"]                       # imported but not put on: the message says why
+        raise TransferError(first + r["message"])
+    return first + r["message"]               # imported but not put on: the message says why
 
 
 # ------------------------------------------------------------------ apply one modification
@@ -1089,6 +1125,48 @@ def _into_heels(path, context, rig, dirs):
     return " Shoes with heels need their foot pose."
 
 
+UNDER = "Hidden under "
+
+
+def hide_under(rig, meshes):
+    """Shoes, gloves and suits can say which parts of the body are not to be seen while they are worn:
+    DAZ Studio hides those, so toes don't show through a shoe. Does the same with a Mask modifier on
+    the body, one for each item. Returns the names of the items it did this for."""
+    body = main_mesh(rig)
+    if body is None:
+        return []
+    for m in [m for m in body.modifiers if m.type == "MASK" and m.name.startswith(UNDER)]:
+        if not any(o.type == "MESH" and (UNDER + o.name)[:63] == m.name for o in rig.children_recursive):
+            group = body.vertex_groups.get(m.vertex_group)          # that item was taken off
+            body.modifiers.remove(m)
+            if group:
+                body.vertex_groups.remove(group)
+    rna, done = sys.modules[diffeo().__name__ + ".utils"].dazRna, []
+    count, polys = len(body.data.vertices), body.data.polygons
+    for ob in meshes:
+        if ob == body or ob.type != "MESH":
+            continue
+        data, name = rna(ob.data), (UNDER + ob.name)[:63]
+        hidden = {e.a for e in getattr(data, "DazMaskGroup", ())}
+        # a part that is joined to the skin (it has pairs of points) is not worn; other counts: another figure
+        if not hidden or len(getattr(data, "DazGraftGroup", ())) or data.DazVertexCount != count \
+                or max(hidden) >= len(polys) or name in body.modifiers:
+            continue
+        seen = {v for p in polys if p.index not in hidden for v in p.vertices}
+        points = [i for i in range(count) if i not in seen]
+        if not points:
+            continue
+        group = body.vertex_groups.new(name=name)
+        group.add(points, 1.0, "REPLACE")
+        mask = body.modifiers.new(name, "MASK")
+        mask.vertex_group, mask.invert_vertex_group = group.name, True
+        first = next((i for i, m in enumerate(body.modifiers) if m.type in ("SUBSURF", "MULTIRES")), None)
+        if first is not None:
+            body.modifiers.move(len(body.modifiers) - 1, first)
+        done.append(ob.name)
+    return done
+
+
 def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -1161,6 +1239,9 @@ def wear(context, rig, new, fit=True):
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
                 "dress it in DAZ Studio and send the scene then."
+    under = hide_under(rig, meshes)
+    if under:
+        note += " The skin under %s is hidden, as in DAZ Studio." % " and ".join(n.removesuffix(" Mesh") for n in under)
     low = min((v.co.z for o in meshes for v in o.data.vertices), default=0)
     heels = straightened or body is not None and low < min(v.co.z for v in body.data.vertices) - 0.01 * body.dimensions.z
     return {"worn": True, "message": msg + note, "meshes": names, "keys": keys, "heels": heels}

@@ -1,8 +1,247 @@
-# AssetLoom 0.11.75
+# AssetLoom 0.12.28
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.28
+
+- **Blender no longer stops while you type in the AssetLoom panel.** In a very big library each letter held Blender for a second or more. The search now starts when you pause, and runs beside Blender. The panel says "Searching..." until the list is there. The add-on in Blender updates itself (version 0.10.41).
+
+## New in 0.12.27
+
+- **Your saved cards from Brave are in the Online tab.** Choose "My saved cards (Brave)" to see everything you saved with Cross Reference Finder, search it, open its page, or find it in your library. It needs version 0.19.22 of the extension. New cards then come in by themselves while AssetLoom runs.
+- **Characters that are only a shape also come complete when you drag them.** Drag one like Ivie into Blender or onto DAZ Studio, and its head and skin come along with its Genesis figure, as they do with the send buttons. For DAZ Studio the AssetLoom Listener has to run, because DAZ Studio itself would take only the shape. To drag the shape alone, use the page of the character, or hold Shift.
+
+## New in 0.12.26
+
+- **Try colors on your outfit without looking for them.** Right-click a piece in the outfit bar and choose "Try another color": AssetLoom takes one of its own colors at random and puts it in place of the one it had. Choose it again for the next one, and Ctrl+Z goes back. With several pieces selected, each gets another color. Looks that only change buttons, shine or transparency are left out, and so are those of other pieces in the same folder.
+
+## New in 0.12.25
+
+- **A character that is only a shape now arrives complete.** Sending "Lissa 02Body Apply" gave a figure with the body of Lissa, but not the head and not the skin, because those are files of their own. Now they go along when their names say what they are. Send the character from its own page to get only the shape, and add a skin yourself to use that one instead.
+- Fixed: a skin sent to an empty scene could bring the character of another maker along. It now brings the character of its own product, or else the plain Genesis figure.
+
+## New in 0.12.24
+
+- **Characters that are only a shape bring their Genesis figure along.** Some characters, such as "Ivie Full Apply", are not a person of their own but a shape for a Genesis figure. Sent to an empty scene, DAZ Studio and Blender had nobody to put them on. Now the right Genesis figure is loaded first. A person who is in the scene already is used instead.
+
+## New in 0.12.23
+
+- **Get outfit ideas from your own library.** Put a person in the outfit bar and press "Surprise me": it adds hair, clothing and shoes that fit, and that have no missing files. Press again for others. What you picked yourself stays, and Ctrl+Z brings back the idea before. The buttons of the outfit bar also wrap onto a second line in a narrow window, so its text is no longer cut off.
+
+## New in 0.12.22
+
+- **Pick a color for the clothes in your outfit.** Double-click a piece in the outfit bar to open its page with colors, styles and poses. Click the one you like and press O to add it to the outfit.
+
+## New in 0.12.21
+
+- **Add a piece to an outfit you sent already, and send only that piece.** Before, the person and all clothes were loaded a second time. The outfit bar now asks whether to send only what is new, or everything for a new scene.
+
+## New in 0.12.20
+
+- **"Fits" above the list shows everything that fits.** "Genesis 8 Female" left out what is made for Genesis 8.1 Female, or for Genesis 8 without saying who, although she can wear it. The list and the numbers in the box now include it. "By figure" in the sidebar still shows one figure alone.
+
+## New in 0.12.19
+
+- **Find what fits the person in your outfit.** "Find more" in the outfit bar lists hair, clothing, shoes, accessories, poses or expressions for that person. `fits:g8f` in the search box does the same: it also finds what is made for Genesis 8.1 Female, which `figure:g8f` leaves out.
+
+## New in 0.12.18
+
+- **Blender keeps dressing the same person.** With several people in the Blender scene, clothing sent after a chair or another prop went on the first person, or on the chair when it has bones of its own. It now goes on the person you were dressing.
+
+## New in 0.12.17
+
+- **An outfit goes on the person you sent with it.** With someone in the DAZ Studio scene already, the hair and clothing could go on that person, or on nobody. The new person is now selected and dressed, also when a chair or another prop comes in between.
+
+## New in 0.12.16
+
+- **The outfit bar warns when an outfit is too much for your graphics card.** When all pieces together take more than three quarters of its memory, it offers to use the lighter copies you have, or to make them. It takes the best looking ones that fit.
+
+## New in 0.12.15
+
+- **The outfit bar says what could go wrong before you send.** It names pieces that still have missing files, and pieces that were made for another Genesis model than the person in the outfit. DAZ Studio fits those when it loads them; with one click you can make a version for the right model in the *Upgrade* tab instead.
+
+## New in 0.12.14
+
+- **Put a whole outfit together and send it at once.** Press **+ Outfit** beside *Send to DAZ* (or the O key) to put an item in the outfit bar under the list. Search for the next thing and add it too: a person, hair, clothing, colors. The bar shows how much graphics memory it all takes and sends everything together. **Save...** keeps the outfit under *Collections* in the sidebar; right-click it there to open it in the bar again. The bar is still there after a restart.
+
+## New in 0.12.13
+
+- **A lighter copy in your DAZ Studio scene keeps its small pictures.** Send a color from the page of the original, too: when the item in the scene is its lighter copy, DAZ Studio takes the color with small pictures. Before, that only worked from the page of the copy.
+
+## New in 0.12.12
+
+- **Colors for a lighter copy are lighter too.** Open the page of a lighter copy and send a color from there: its pictures are first made as small as those of the copy. Before, the color brought its pictures back in full size. The color itself is never changed; the small version lies with the other small pictures in `Runtime/Textures/AssetLoom/Lighter`.
+
+## New in 0.12.11
+
+- **AssetLoom asks before a very heavy item goes to DAZ Studio.** When its pictures take a quarter of your graphics card or more, you choose: send its lighter copy, make one, or send it as it is. *Don't ask again* switches it off, and *Offer the lighter copy of very heavy items* in the details on the right brings it back.
+
+## New in 0.12.10
+
+- **See which items have a lighter copy, and send it with one click.** Click an item: the details on the right say *Send its 2K copy to DAZ Studio* with the graphics memory it takes, and right-click has the same. On a lighter copy, *Show the original* goes back. In *What needs the most graphics memory?* the cards say *has a 2K copy*, so you see which heavy items are done.
+
+## New in 0.12.9
+
+- **Sky pictures (.hdr) count for the graphics memory.** One of 16384 x 8192 pixels, the largest kind in many DAZ sets, takes 1.5 GB in a render, and AssetLoom counted it as nothing. Scenes and environments are measured again by themselves, once.
+
+## New in 0.12.8
+
+- **Saved searches remember your filters.** The star beside the search box now saves the category, figure, folder, collection, sorting and every other filter together with the words. Before, only the words were kept. It also works without words, for example for a folder with a filter.
+- **Change a saved search.** Right-click it in the sidebar to rename it or to change it to what the list shows now. Click it again to bring its filters back.
+- **Ctrl+Z also takes back** adding to a collection, and deleting a collection or a saved search.
+- **Names that are taken:** renaming a collection to a name in use failed without a word. AssetLoom now says so.
+
+## New in 0.12.7
+
+- **Filters in the search box do what they say.** `type:prop` lists props; before, AssetLoom did not know the word and showed everything. `author:red` lists only authors with "red" in their name; before, it also found every item with that word in its other details.
+- **Leave out what a filter finds.** Put a minus before any filter: `-cat:pose`, `-in:Downloads`, `-tag:old`, `-is:fav`.
+- **New filters:** `maker:meshed` (author, store or folder of the maker), `is:missing` and `is:complete` (missing files), `memory>1gb` (graphics memory in a render), `is:adult` and `-is:adult`. `size:>50mb`, with a colon, works too. The window behind the question mark beside the search box lists them all.
+- **"Files: Complete" keeps to main items** when *Show: Main items* is chosen.
+
+## New in 0.12.6
+
+- **Lighter copies of many items at once.** Select several items, right-click and choose *Make lighter copies...*. You pick one size for all, and AssetLoom makes the copies one after the other. Items without large pictures, and items that have such a copy already, are left out, and you are told which and why. *Show them* lists the new copies. Up to 200 items at once. It goes well with *Sort by > Graphics memory*: select the first ones in the list.
+- **Stop** ends it after what is finished: whole copies stay, a half one is taken away. AssetLoom looks at the free space on your drive before each copy.
+
+## New in 0.12.5
+
+- **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?* lists your library with the heaviest items first, and each card says how much its pictures (textures) take in a render, such as "1.5 GB". The same is under *Sort by > Graphics memory*, so it works with any search or filter. For an item that is too heavy, *Make a lighter copy...* makes one with smaller pictures.
+- AssetLoom measures your clothing, hair, props, characters and scenes once, quietly in the background. On a large library that takes about half an hour, and it goes on where it was after a restart. New items are measured after each scan.
+
+## New in 0.12.4
+
+- **Undo works for any number of items.** With more than 50,000 items selected, a rating, a favorite or a mark could not be taken back, and a stray key (0 to 5, or F) was enough to change them all. Now Ctrl+Z always takes back the last step, also one on your whole library.
+- **Changing very many items is quick.** On a library list with 290,000 items, rating a selection of 131,000 items takes under 2 seconds instead of 27, and favorites under 2 instead of 10. Removing 60,000 items from your view takes about 2 seconds instead of 17.
+- **The card of a pack shows its new stars right away** when you rate it or add it to your favorites.
+
+## New in 0.12.3
+
+- **A right-click no longer freezes the window when very many items are selected.** With the whole list selected (Ctrl+A), AssetLoom read every selected item before it showed the menu. That took about 7 seconds in a list of 27,000 cards, and half a minute with *Show: Everything*. Now it takes one to three seconds. With more than 2,000 items selected, the menu leaves out *Upgrade* and the lists of the *Design* and *Tailor* tabs.
+
+## New in 0.12.2
+
+- **Products that you unpacked yourself can be installed too.** *Install downloads* only listed zip, rar and 7z files. It now also finds the folders in your downloads folder that hold DAZ content, compares them with your library and installs them like the others, with Undo. Your folder is only read and always stays. A folder is left out when the download it came from is still beside it.
+
+## New in 0.12.1
+
+- **See what a smaller size does before you make a lighter copy.** The window *Make a lighter copy* shows a close-up of the finest details, such as lettering, as they are now and with the size you choose. It shows none when the pictures have no fine details to lose.
+
+## New in 0.12.0
+
+- **What is new, in short, after many updates at once.** The window starts with the new things you can do and where to find them, then one line for each other change. *Show these updates in full* has the rest.
+- **Lighter copies look at the free space of both drives:** the one with your library, and the one with the scene when that is another. Nothing is written when less than 1 GB would stay free.
+
+## New in 0.11.99
+
+- **Make a lighter copy of an item or a scene.** Right-click a DAZ item, or press *Make a lighter copy...* in *What does this scene use?*. AssetLoom saves a copy with smaller pictures beside the original, so that a full scene fits on your graphics card. Choose 4K, 2K or 1K and see beforehand what it saves. The original and its pictures stay as they are.
+
+## New in 0.11.98
+
+- **See how much graphics memory an item needs.** The details of a DAZ item now say what its pictures take in a render, such as "7 pictures, up to 4096 x 4096: 176 MB". A small JPG can take 40 times its file size there. When a scene does not fit on your graphics card, DAZ Studio renders without it, which is much slower.
+- **What does this scene use?** (Tools menu) shows it for each product and for the whole scene, next to what your NVIDIA card has, and names the product that takes the most.
+
+## New in 0.11.97
+
+- **An install that was cut off can be finished or taken back.** When AssetLoom or the PC stops in the middle of an install, AssetLoom asks at the next start whether to finish it, take it out again or leave it. It now knows which files had come in by then, also those that replaced an older one.
+- **A lost connection no longer counts as a finished download.** A picture or model from Poly Haven or ambientCG that arrived only in part was kept as if it were whole. Now the download says that the connection was lost, and nothing half done stays in your library.
+
+## New in 0.11.96
+
+- **One bad item no longer crashes Blender at every start.** When Blender crashes or is closed while it loads something you sent, it skips that item the next time, loads the rest, and AssetLoom says which one it was. Send it again to retry. DAZ Studio already worked this way. The Blender add-on is now 0.10.36 and updates itself.
+
+## New in 0.11.95
+
+- **See and cancel what still waits for DAZ Studio or Blender.** What you send while the program is closed waits for it, and loads into whatever scene is open next. The line at the bottom now shows that also after a restart of AssetLoom. Click it to see what waits and since when, and choose **Don't send** to take it back.
+
+## New in 0.11.94
+
+- **The library list gives unused room back.** After big scans up to a third of that file was empty. When it is worth it, AssetLoom makes the file smaller before the window opens, which takes seconds and is needed only now and then.
+
+## New in 0.11.93
+
+- **AssetLoom warns before your drive is full.** With less than 10 GB free on the drive that holds its list, the bottom bar says how much is left; click it for what to do. When a star, a tag or a scan could not be saved because the drive is full, it says so instead of staying silent.
+
+## New in 0.11.92
+
+- **A drive that is off leaves no blank cards and no false "missing files".** When a library could not be reached, the stand-in picture for an item was kept for good, and items that share files with that library were marked as missing files. Pictures now come back by themselves, and the check waits until the drive is there and says so.
+
+## New in 0.11.91
+
+- **A drive that drops out no longer empties your list.** When the drive with your library went off during a scan, or a folder could not be opened for a moment, AssetLoom took its items for deleted. They now stay in your list, and a note at the bottom says which folder can not be reached. A file that could not be read keeps its category too.
+
+## New in 0.11.90
+
+- **A damaged library list repairs itself.** A power cut or a failing drive can damage the file that holds your list, and AssetLoom would then no longer open. It now notices this at the start, keeps everything that can still be read, scans for the rest, and takes lost tags, stars and collections from the daily backup. Your asset files are never touched, and the damaged list is kept for 14 days.
+
+## New in 0.11.89
+
+- **New files are ready sooner.** After a scan found something new, AssetLoom needs less time to update its counts and lists.
+
+## New in 0.11.88
+
+- **No more pause shortly after opening AssetLoom.** In a big library the window stood still for one to two seconds about 15 seconds after the start. That check now runs in the background.
+
+## New in 0.11.87
+
+- **Undo a move or a new name.** Ctrl+Z (Edit > Undo) now also puts back items and folders that you moved or renamed in AssetLoom, with their pictures and marks. When something else has the old name by then, nothing is touched and AssetLoom says so.
+- **Quicker with many items selected:** the right-click menu opens sooner.
+
+## New in 0.11.86
+
+- **Searches for a figure are faster.** "genesis 9 dress" or a choice under the figure filter no longer holds the window, and typing on after "genesis 9" is almost instant.
+
+## New in 0.11.85
+
+- **AssetLoom notes what it was doing when its window stands still** for more than two minutes. The next start says so, and the cause can be looked up in `logs/crash.log`.
+
+## New in 0.11.84
+
+- **Cloud and team sync run in the background.** The window stays usable, also when the folder is on a slow network drive. AssetLoom says so when a sync folder cannot be reached.
+
+## New in 0.11.83
+
+- **Copying, moving and deleting files no longer holds the window.** Also asset packs and copies to a team or cloud folder. A bar at the bottom shows how far it is, and AssetLoom does not close or restart in the middle of it.
+- **Refresh folder** looks at that folder only, so it takes less time in a big library.
+
+## New in 0.11.82
+
+- **Rename, move and delete without waiting.** The list shows the change at once. Before, the window stood still until the whole library was read again.
+- **A renamed or moved item keeps your marks**: favorite, rating, tags, notes and collections go along with it, also when you rename or move its folder.
+- **Nothing is deleted for good.** Windows skips the Recycle Bin on network drives and for very big files. AssetLoom now stops there and tells you.
+- **A question before you rename, move or delete a folder that DAZ Studio looks for by name**, such as "data", "Runtime" or "People".
+
+## New in 0.11.81
+
+- **Find duplicate files is safe for DAZ libraries.** It ticked every file that exists twice, also pictures and presets that several items need. In a DAZ library it now lists only the copies Windows makes, such as "Shirt (2)" beside the same "Shirt", and only such copies are ticked for you. The window no longer freezes while it looks or moves files.
+- **Help texts name the right menus** again.
+
+## New in 0.11.80
+
+- **New items show up sooner.** After you add files to the library, new clothing, hair, props and pictures are in the list within seconds, while the scan still works out the products, styles and names of the rest.
+
+## New in 0.11.79
+
+- **Toes no longer show through shoes in Blender.** Some shoes, gloves and suits say which skin is not to be seen while they are worn. DAZ Studio hides it, and now Blender does too, with a Mask modifier on the body that you can switch off.
+- **The Blender add-on** is now 0.10.35.
+
+## New in 0.11.78
+
+- **3D models arrive in Blender in the right size.** An OBJ made for DAZ Studio counts in centimeters, so a chair came in 90 meters high. AssetLoom now makes such a model 100 times smaller and says so.
+- **Models find their pictures.** Many ask for a picture on the computer of their maker, or in a folder that was moved. AssetLoom now looks for the same name near the model, for Blender, the cards and the 3D view. The cards of all models are drawn again once.
+- **A .blend file brings only its model**, without the cameras and studio lights that its maker used. Parts that lie outside of any collection come along too.
+- **The Blender add-on** is now 0.10.34.
+
+## New in 0.11.77
+
+- **Searches for what someone does find more.** Makers write "Squat 01" or "Smile", so "squatting" found nothing and "smiling" very little. Both forms count now, for about 60 such words. "Blonde" also finds "blond", and "ankle boots" also finds booties.
+- **When nothing has all your words, you see what comes close.** The empty list now says how many items there are without one of the words, and a click shows them.
+- **The Blender add-on** is now 0.10.33, with the same words.
+
+## New in 0.11.76
+
+- **Use older items on newer models, and newer ones on older models: a new Upgrade tab.** Pick a dress, hair, a pose, a character or a skin that was made for another Genesis model, choose your model, and press *Upgrade*. You see it before and after. The new item is in a folder called *Upgraded* on your model's shelf; the one you have stays as it is.
 
 ## New in 0.11.75
 
@@ -501,7 +740,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 ## New in 0.10.64
 
-- **Undo with Ctrl+Z.** It takes back the last 30 changes to your items: removed from your view, taken off the missing files, ratings, favorites, tags, 18+ marks, and items taken out of a collection. *Edit > Undo* says what comes next.
+- **Undo with Ctrl+Z.** It takes back the last 30 changes to your items: removed from your view, taken off the missing files, ratings, favorites, tags, 18+ marks, items taken out of a collection, and since 0.11.87 also files and folders you moved or renamed. *Edit > Undo* says what comes next.
 
 ## New in 0.10.63
 
@@ -1312,6 +1551,37 @@ Checked again on a real 238,000-item DAZ library:
 - **Images and seamless check.** Loose images (decals, single maps) are listed as **Images**. Textures are checked for seams; filter with **Tiling** or `is:tileable`.
 - **Right-click menus.** Show in Explorer, Copy path, **Copy asset name**, Cut, Copy and Paste for assets and folders, and **Refresh folder**.
 
+## Highlights
+
+What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
+
+- 0.12.27: **Your saved cards from Brave.** In the *Online* tab, choose "My saved cards (Brave)".
+- 0.12.26: **Try colors on your outfit.** In the outfit bar, right-click a piece and choose "Try another color", or double-click it to see them all.
+- 0.12.23: **Get outfit ideas from your own library.** "Surprise me" in the outfit bar.
+- 0.12.19: **Find what fits the person in your outfit.** "Find more" in the outfit bar.
+- 0.12.14: **Put a whole outfit together and send it at once.** Press *+ Outfit* on each item, from as many searches as you like, then *Send to DAZ* in the bar under the list.
+- 0.12.12: **Colors for a lighter copy are lighter too.** Send a color as always; when the item in your scene is a lighter copy, the color comes with small pictures.
+- 0.12.11: **Asks before a very heavy item goes to DAZ Studio.** Choose the lighter copy, make one, or send it as it is.
+- 0.12.10: **Send an item's lighter copy with one click.** In the details on the right, or right-click the item.
+- 0.12.8: **Save a search with its filters.** Set the filters you like and click the star beside the search box; it appears in the sidebar under *Saved searches*.
+- 0.12.7: **More search filters.** Try `maker:meshed`, `is:missing`, `memory>1gb` or `-cat:pose`; the search help lists them all.
+- 0.12.6: **Lighter copies of many items at once.** Select them, right-click and choose *Make lighter copies...*.
+- 0.12.5: **Find what needs the most graphics memory.** *Tools > DAZ Studio > What needs the most graphics memory?*, or *Sort by > Graphics memory*.
+- 0.12.2: **Install products from folders you unpacked yourself.** They are listed in *Install downloads*.
+- 0.11.99: **Lighter copies for a full graphics card.** Right-click a DAZ item or scene and choose *Make a lighter copy...*.
+- 0.11.98: **How much graphics memory an item or a scene needs.** In the details of an item, and in *Tools > What does this scene use?*.
+- 0.11.95: **See and cancel what waits for DAZ Studio or Blender.** Click the line at the bottom of the window.
+- 0.11.87: **Undo a move or a new name** with Ctrl+Z.
+- 0.11.76: **Use items on another Genesis model.** In the *Upgrade* tab.
+- 0.11.70: **Packs of poses, tattoos and shaders are one item.** Double-click one to see all that is in it.
+- 0.11.58: **Change the shape and fit of clothing:** shorter sleeves, longer pants, a zipper. In the *Tailor* tab.
+- 0.11.43: **Find animations by how long they last.** Choose the category *Animation*, then a *Length*.
+- 0.11.42: **Draw your own designs for clothing.** In the *Design* tab.
+- 0.11.36: **An item is listed under every category that fits,** and a search says what your filters hide.
+- 0.11.31: **Take text and logos off clothing.** Right-click a shirt and choose *Remove text or add a design...*.
+- 0.11.28: **Every item has its own page** with its colors, materials, shapes and poses. Double-click the item.
+- 0.11.14: **Install the saved downloads for all your items at once.** In *What do I need to get?*.
+
 ## Features
 
 ### Library and search
@@ -1326,6 +1596,7 @@ Checked again on a real 238,000-item DAZ library:
 ### Organize
 - **Folder management.** The sidebar shows a folder tree for every library. You can create, rename and delete folders, and rename or move assets. Drag tiles onto a folder to move them; all of an asset's files move together, textures subfolder included. Deletes always go to the Recycle Bin.
 - **Collections**, which work like playlists for assets: drag tiles onto a collection, then send a whole collection to Blender or DAZ, or export it.
+- **Outfits.** Collect a person, hair, clothing and colors from different searches in the bar under the list, send them together, and save them as a collection.
 - **Tags and favorites.** Both survive rescans and are searchable.
 
 ### Preview
@@ -1376,6 +1647,7 @@ Checked again on a real 238,000-item DAZ library:
 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
+- **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.22 or newer), sent by the extension while AssetLoom runs. Open the page of a card, look for it in the shops, or find it in your library. "Load from a file..." takes the file of "Backup Favorites" instead. The links to other websites that the extension collects are not taken over.
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
 
 ### Share
@@ -1434,6 +1706,7 @@ assetloom/
   fileops.py         folder management (Recycle Bin deletes)
   sync.py            cloud sync, team sharing, asset packs
   online.py          Poly Haven and ambientCG clients
+  bravecards.py      saved cards of the Brave extension; hosts/brave has the half that sends them
   create_textures.py PBR from photo / procedural
   create_models.py   primitives, reliefs, image cards (OBJ writer)
   mcp_server.py      MCP server for AI assistants

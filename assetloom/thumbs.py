@@ -154,7 +154,7 @@ def renew_pictures(index, thumb_dir: str) -> int:
     """Once each: forget the cards that older versions could not read, or drew worse."""
     n = 0
     for name, which in (("pictures-read-1", "type = 'video' OR type IN ('image', 'material') AND exts NOT LIKE '%.exr%' AND exts NOT LIKE '%.hdr%'"),
-                        ("models-drawn-1", "type = 'model'")):
+                        ("models-drawn-2", "type = 'model'")):
         mark = os.path.join(thumb_dir, name)
         if os.path.exists(mark):
             continue
@@ -312,8 +312,14 @@ def material_swatch(maps: dict, size: int) -> Image.Image | None:
     return Image.fromarray((out * 255).astype(np.uint8), "RGB")
 
 
+def out_of_reach(row) -> bool:
+    """Is the item itself not there now? Its drive is off, or it was deleted since the last scan."""
+    return bool(row.primary_path) and not os.path.lexists(row.primary_path)
+
+
 def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = False) -> str:
-    """Create (or reuse) the cached thumbnail for an index row; returns its path."""
+    """Create (or reuse) the cached thumbnail for an index row; returns its path. Raises FileNotFoundError when there
+    is nothing to make it from because the item can't be reached: a stand-in would be kept for good."""
     out = thumb_path(thumb_dir, row.id, size)
     from .picfix import fixed_picture
     fixed = fixed_picture(row.id)          # a better picture made by "Fix picture" always wins
@@ -353,6 +359,8 @@ def make_thumbnail(row, thumb_dir: str, size: int = 256, prefer_render: bool = F
     if img is None and row.type == "image":
         img = _open_any(row.primary_path)
     if img is None:
+        if out_of_reach(row):
+            raise FileNotFoundError("This item can't be reached. Is its drive connected?")
         label = row.subtype if row.type in ("daz", "poser") and row.subtype else \
             (row.formats[0][1:] if row.formats else row.type)
         img = placeholder(row.type, label, size)

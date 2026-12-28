@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -62,6 +63,8 @@ _BONE = re.compile(r"^(hip|pelvis|spine\d?|abdomen\w*|chest\w*|neck\w*|head|[lr]
                    r"eye|bigtoe|smalltoe|ear)\w*)$", re.I)
 _BODY_DIR = re.compile(r"^/data/daz 3d/genesis( \d)?/(base|(fe)?male[^/]*)$", re.I)
 _PLAIN_FIGURE = re.compile(r"^genesis[ \d.]*(( basic)? (fe)?male)?( 8\.1)?( basic)?$", re.I)
+_CHARACTERS = re.compile(r"[\\/]characters?[\\/]", re.I)
+_TAKES_OFF = re.compile(r"(?i)(\b|_)(remove|reset|zero|delete|off)(\b|_)")
 _WORN = re.compile(r"[\\/](clothing|clothes|hair|accessories|footwear|props|anatomy|wardrobe)[\\/]", re.I)
 # what DAZ Studio calls a new shell or primitive: in a scene that name can be anything
 _NO_NAME = re.compile(r"(?i)^(geometry shell|shell|geograft|plane|cube|sphere|cylinder|cone|torus|group|instance|primitive)"
@@ -356,6 +359,8 @@ class Variation:
     nodes: list = field(default_factory=list)      # names of the scene item it goes on
     root: bool = False                             # saved from the whole figure: select that
     joined: bool = False                           # changes a body part through the person that wears it
+    file: str = ""                                 # sent in its place: the same color with smaller pictures
+    light: dict = field(default_factory=dict)      # "2K" -> that color, for when a lighter copy is in the scene
 
 
 @dataclass
@@ -375,6 +380,9 @@ class Group:
     sides: bool = False                            # ``bases`` are the left and the right one of a pair
     other: list = field(default_factory=list)      # the one for the other side: not loaded, but it will do when it is there
     part: bool = False                             # picked on the base's page: a piece of an outfit in the scene will do
+
+
+_LIGHTER = re.compile(r"(?i) lighter [124]k(?: \d+)?$")       # lighter.py: a color goes on the original
 
 
 def _file_name(row) -> str:
@@ -469,11 +477,15 @@ class Finder:
         def key(c):
             m = c.meta or {}
             sub = c.subtype
-            return (c.id not in self.selected, not (c.primary_path == own if own else fits and m.get("item_id") == fits),
+            plain = bool(_PLAIN_FIGURE.match(_file_name(c).strip()))
+            return (c.id not in self.selected, bool(_LIGHTER.search(_file_name(c))), not (c.primary_path == own if own else fits and m.get("item_id") == fits),
                     want_figure and not self._has_body(c),
+                    # the maker's own "Wendy PRELOAD" is fine, a body part that brings a figure along is not
+                    want_figure and not plain and sub not in ("Character", "Figure") and not (
+                        prod and m.get("product") == prod and sub not in ("Anatomy", "Wardrobe", "Hair", "Accessory", "Prop")),
                     not (prod and m.get("product") == prod),
                     # a whole-scene file is the last choice; for skins the plain figure is the first
-                    sub == "Scene Subset", want_figure and not _PLAIN_FIGURE.match(_file_name(c).strip()),
+                    sub == "Scene Subset", want_figure and not plain,
                     bool(m.get("figure") and fig and m["figure"] != fig),
                     sub in ("Prop", "Accessory", "") and bool(_WORN.search(folder)),
                     0 if want_figure else -round(self._likeness(c, path), 1),
@@ -540,9 +552,10 @@ class Finder:
                     have = [(c, k) for c, k in have if self._has_body(c)]
                 if not have:
                     break
-                have.sort(key=lambda ck: (ck[0].id not in self.selected, -len(ck[1]), rank(ck[0])))
+                # someone's own character can name more of the figure's files than the plain figure does: that says nothing
+                have.sort(key=lambda ck: (ck[0].id not in self.selected, 0 if figure else -len(ck[1]), rank(ck[0]), -len(ck[1])))
                 if not bases:
-                    first = [c for c, k in have if len(k) == len(have[0][1])][:12]
+                    first = [c for c, k in have if figure or len(k) == len(have[0][1])][:12]
                 bases.append(have[0][0])
                 left -= have[0][1]
                 if figure or keys[0].startswith("n:"):       # one person, or one named item, is enough
@@ -614,6 +627,13 @@ class Finder:
         body = self._body_for(row, need, only) if need.type in MATERIAL_TYPES and not fits else []
         if body:
             return "ready", body[:1], "It changes the skin of this figure", body[1:12]
+        # 7: a character that is only a shape for the Genesis figure ("Buffy Apply")
+        if need.type in ("preset_shape", "preset_properties") and need.morphs and not need.surfaces and not need.names \
+                and not fits and _CHARACTERS.search(row.dir + "/") and not _WORN.search(row.dir + "/") \
+                and not _TAKES_OFF.search(_file_name(row)):
+            body = self._plain_figures(row)
+            if body:
+                return "ready", body[:1], "This character is a shape for this figure", body[1:12]
         return "unknown", [], "", near[:30]
 
     def other_side(self, row, need: Need, bases) -> tuple[bool, list]:
@@ -774,10 +794,17 @@ class Finder:
         if not need.surfaces or not gen or (_WORN.search(row.dir + "/") and len(need.surfaces) < (5 if worn else 2)) \
                 or any(need.surfaces & set(i["surfaces"]) for c in worn for i in self.items(c)):
             return []
+        return self._plain_figures(row, lambda c: self._covers(c, need))
+
+    def _plain_figures(self, row, also=lambda c: True) -> list:
+        """The Genesis figures this preset can be for, the one it was made for first. One that is sent along wins."""
+        gen, sex = dazmeta.figure_key(row.meta or {})
+        if not gen:
+            return []
         people = [n for x, n in (("f", "female"), ("m", "male")) if sex in ("", x)]
         keys = ["d:/data/daz 3d/genesis 9/base"] if gen == "9" else [
             "d:/data/daz 3d/genesis %s/%s%s" % (gen, n, v) for n in people for v in ("", " 8_1")]
-        got = [c for c in self.by_keys(keys) if _PLAIN_FIGURE.match(_file_name(c).strip()) and self._covers(c, need)]
+        got = [c for c in self.by_keys(keys) if (_PLAIN_FIGURE.match(_file_name(c).strip()) or c.id in self.selected) and also(c)]
         same = (row.meta or {}).get("figure")
         return sorted(got, key=lambda c: (c.id not in self.selected, (c.meta or {}).get("figure") != same,
                                           len(_file_name(c)), _file_name(c)))
@@ -939,6 +966,45 @@ def styles_of(index, row, limit: int = 1500, stop=lambda: False) -> list[str]:
     return list(out)
 
 
+_NO_COLOR = re.compile(r"(?i)(\b|_)(remove|reset|hide|show|on|off|opacity|cutout|transparen\w*|wet|tiling|shell|base|default|start|generate|thickness|strands|roughness|gloss\w*)(\b|_)")
+
+
+def colors_of(index, row, also=(), most: int = 14, rng=random, stop=lambda: False) -> list:
+    """Some of the looks that color the whole item, not only its buttons or how it shines: ``most`` of them, taken
+    at random, and at most three times as many files are read for it. The ones in ``also`` (ids) are read in any case, when they are for this item."""
+    rows = [r for r in index.rows_of(styles_of(index, row, stop=stop)) if r.subtype == "Material Preset"]
+    finder, known, hits = Finder(index, None, [row]), Needs(index), {}
+
+    def parts_of(r):
+        return {s for i in finder.items(r) for s in i["surfaces"]}
+    mine, dirs = parts_of(row), {i["dir"] for i in finder.items(row)}
+    # the pieces of this outfit and its left and right side are no others
+    others = [(o, parts_of(o)) for o in finder.near(row) if o.id != row.id and not dirs & {i["dir"] for i in finder.items(o)}]
+    for r in rows:
+        need = None if stop() or (r.id not in also and _NO_COLOR.search(_file_name(r))) else known.read(r)
+        hit = len(need.surfaces & mine if mine else need.surfaces) if need else 0
+        # the number of a color is not the number of a piece: "Mat 05" is for dress 1 too
+        path = "/".join(re.split(r"[\\/]", r.primary_path)[-3:-1] + [re.sub(r"\b\d+\b", "", _file_name(r))])
+        like = finder._likeness(row, path)
+        if hit and not any(x & need.surfaces and finder._likeness(o, path) > like for o, x in others):
+            hits[r.id] = hit                                                 # "Scarf 03 Red" is not for scarf 2
+    known.save()
+    whole = max(hits.values(), default=0)
+    fit = [r for r in rows if hits.get(r.id, 0) >= 0.75 * whole and r.id in hits]
+    first = [r for r in fit if r.id in also]
+    rest = [r for r in fit if r.id not in also]
+    out = []
+    for r in first + rng.sample(rest, min(3 * most, len(rest))):
+        if len(out) >= len(first) + most:
+            break
+        need = None if stop() else read_need(r.primary_path)
+        # a look that lists whole materials instead of single settings has their color in it too
+        if need is not None and (not need.channels or any(
+                ch.split("/")[-1].lower() in ("diffuse", "base color", "diffuse color") for _s, ch in need.channels)):
+            out.append(r)
+    return out
+
+
 def family_of(index, row, stop=lambda: False) -> tuple[object, list[str]]:
     """(the item, ids of it and its styles) for an item or for one of its styles. The item is None when it is not
     in the library, or only the plain figure (a skin or make-up): then the presets in the style's own folder are
@@ -1033,6 +1099,7 @@ def plan_with_finder(index, rows, resolver=None, page=None) -> tuple[list[Group]
     finder = Finder(index, resolver, rows)
     groups: dict[tuple, Group] = {}
     plain = []
+    people: dict[tuple, list] = {}
     for r in rows:
         pose = read_pose(r.primary_path) if r.type == "daz" and r.subtype == "Pose" else None
         need = pose or (read_need(r.primary_path) if is_variation(r) else None)
@@ -1054,6 +1121,13 @@ def plan_with_finder(index, rows, resolver=None, page=None) -> tuple[list[Group]
         if on_page:
             options = [o for o in list(bases) + options if o.id != page.id]
             bases, why = [page], "You picked it on this item's page"
+        if status == "ready" and not on_page and finder._has_body(bases[0]):
+            # a shape and a skin sent together are for one person, not each for the figure it happens to find
+            who = dazmeta.figure_key(r.meta or {})
+            one = people.setdefault(who, bases) if who[0] else bases
+            if one[0].id != bases[0].id and not (bases[0].id in finder.selected):
+                options = [b for b in list(bases) + options if b.id != one[0].id]
+                bases = one
         sides, other = finder.other_side(r, need, bases) if status == "ready" and not pose and not on_page else (False, [])
         if sides:
             bases = list(bases) + other
@@ -1193,15 +1267,19 @@ def job_set(g: Group, variations, copies: bool = False) -> dict:
     from .bridge import daz_asset, job_asset
     looks = styles(variations) if copies and not g.figure else [
         sorted(variations, key=lambda v: -len(v.need.channels or v.need.surfaces))]
+
+    def asset(v):
+        return {**job_asset(v.row), **({"primary": v.file, "files": [v.file]} if v.file else {})}
     return {
         "bases": [daz_asset(b) for b in g.bases],
         "nodes": g.nodes[:40], "dirs": g.dirs[:40], "figure": g.figure,
         "add": g.chosen,                      # the user picked the item itself: add it in any case
         # one side of a pair, or one piece of the outfit, in the scene is enough: nothing is added then
         "any": bool(g.sides or g.other or g.part),
-        "looks": [[{"asset": job_asset(v.row), "nodes": v.nodes[:40], "root": v.root,
+        "looks": [[{"asset": asset(v), "nodes": v.nodes[:40], "root": v.root,
                     "surfaces": sorted(v.need.surfaces)[:200], "pose": v.need.type in ("preset_pose", "preset_shape")
-                     or v.need.type == "preset_properties" and not v.need.surfaces} for v in look]
+                     or v.need.type == "preset_properties" and not v.need.surfaces,
+                     **({"light": v.light} if v.light else {})} for v in look]
                   for look in looks],
     }
 

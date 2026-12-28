@@ -23,7 +23,7 @@ def _wants_parts(win, q, f, subtype) -> bool:
     return bool(subtype or any(kinds.of_word(w) in kinds.STYLES for w in q.words) or f.get("whole") or f["picture_fix"] or f["collection_id"] or f["favorites"] or q.subtypes or q.smarts
                 or q.products or q.collections or q.favorite or q.like or q.picked or q.hidden or q.copies
                 or q.added_within is not None or q.used_within is not None or q.notes
-                or q.min_length is not None or q.max_length is not None or win.missing_combo.currentData())
+                or q.min_length is not None or q.max_length is not None or (q.missing or win.missing_combo.currentData()) in ("only", "own"))
 
 
 class _Mixed(LazyRows):
@@ -70,6 +70,16 @@ def _plain(name: str) -> tuple:
     """The key that lists by name are sorted with (db.NAME_ORDER)."""
     name = name.lstrip(" !_-.#@~+*()[]")
     return not name, "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
+
+
+def new_stars(rows, ids) -> dict:
+    """The cards of packs that hold any of these items, with their stars as they are now."""
+    ids, out = set(ids), {}
+    for aid, c in rows.cards.items():
+        if not ids.isdisjoint(c.meta["item_ids"]):
+            marks = rows.index.stars_of(c.meta["item_ids"]).values()
+            out[aid] = rows.cards[aid] = replace(c, favorite=any(x[0] for x in marks), rating=max((x[1] for x in marks), default=0))
+    return out
 
 
 def _pack_up(win, ids):
@@ -139,7 +149,8 @@ def arrange(win, rows, q, f, subtype):
     return (LazyRows(win.index, main), len(ids) - len(main)) if main else (rows, 0)
 
 
-def _work_out(win, tries: int = 3) -> None:
+def _work_out(win, tries: int = 6) -> None:
+    from PySide6.QtCore import QTimer
     from .tools import _Task
     # a scan has them ready when it ends; asking before that would only slow it down
     if getattr(getattr(win, "_parts_task", None), "running", False) or (win.scan_worker and win.scan_worker.isRunning()):
@@ -160,8 +171,10 @@ def _work_out(win, tries: int = 3) -> None:
             applog.log("main items: %r" % res)
         elif parts.known(win.index) is not None and win.index._known(parts.PACKS) is not None:
             viewstate.refresh_in_place(win)
-        elif tries:                 # the library changed meanwhile
-            _work_out(win, tries - 1)
+        elif tries:                 # the library changed meanwhile, or was busy: a little later each time
+            QTimer.singleShot((6 - tries) * 500, win, lambda: _work_out(win, tries - 1))
+        else:
+            applog.log("main items: not ready, the library keeps changing")
     win._parts_task = _Task(work)
     win._parts_task.sig.done.connect(done)
     QThreadPool.globalInstance().start(win._parts_task)
@@ -214,9 +227,13 @@ def open_pack(win, card) -> None:
 
 def opens(win, row) -> bool:
     """Does a double-click open a page? On a page, and for an item without anything else, it sends."""
-    return shown(win) is None and parts.is_main(row, win.index) and (
-        not parts.is_main(row) or bases.may_have_styles(win.index, row) or any(r.subtype in parts.POSES + parts.HELPERS + parts.VIEWS + parts.STYLES
-                                                     for r in win.index.made_for(row, 5)))
+    return shown(win) is None and has_page(win, row)
+
+
+def has_page(win, row) -> bool:
+    return parts.is_main(row, win.index) and (
+        not parts.is_main(row) or bases.may_have_styles(win.index, row)
+        or any(r.subtype in parts.POSES + parts.HELPERS + parts.VIEWS + parts.STYLES for r in win.index.made_for(row, 5)))
 
 
 def open_item(win, row, select=None) -> None:

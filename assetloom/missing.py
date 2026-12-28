@@ -472,12 +472,15 @@ def _is_figure(g: dict) -> bool:
     return g["vendor"].lower() == "daz 3d" and bool(re.match(r"genesis\b", g["product"], re.I))
 
 
+_LIGHTER = re.compile(r"(?i)^runtime/textures/assetloom/lighter/[^/]+/(?=[^/]+/)")
+
+
 def needs(missing: list[str]) -> list[dict]:
     """Group missing files by the product they belong to. DAZ keeps a product's own files
     under data/<vendor>/<product>/... and Runtime/Textures/<vendor>/<product>/..."""
     groups: dict[tuple, dict] = {}
     for rel in missing:
-        parts = rel.split("/")
+        parts = _LIGHTER.sub("Runtime/Textures/", rel).split("/")        # a smaller copy belongs to the same product
         low = [p.lower() for p in parts]
         # "R_Characters/Runtime/Textures/...": the maker's folder was one level too high
         at = next((i for i in range(1, min(4, len(low) - 1))
@@ -721,6 +724,14 @@ _THERE = " AND EXISTS (SELECT 1 FROM assets WHERE id = m.asset_id)"
 def missing_ids(index) -> set:
     ensure_table(index)
     return {r[0] for r in index.conn.execute("SELECT asset_id FROM missing_files WHERE n > 0")} - off_ids(index)
+
+
+def away(index) -> list[str]:
+    """The library folders with DAZ items that can't be reached now. What another item needs may lie there."""
+    from .scanner import gone_away
+    return [p for i, p in index.conn.execute("SELECT id, path FROM libraries WHERE mirror_of IS NULL").fetchall()
+            if gone_away(p) and index.conn.execute(
+                "SELECT 1 FROM assets WHERE library_id = ? AND type = 'daz' LIMIT 1", (i,)).fetchone()]
 
 
 def with_arrived_files(index, resolver: Resolver, stopped=lambda: False) -> list[tuple[str, str]]:

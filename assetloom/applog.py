@@ -71,12 +71,18 @@ def watch_crashes() -> None:
 
 
 _crash_file = None           # faulthandler writes to it for as long as the app runs
+STILL = 150                  # seconds without a sign of life (one a minute): the window stands still
+_last_alive = 0.0
 
 
 def running_mark(on: bool) -> bool:
     """Note that the app is running (or has closed). True when an earlier run left its mark."""
+    global _last_alive
     p = os.path.join(config.HOME, "logs", "running")
     left = os.path.exists(p)
+    if not on:
+        faulthandler.cancel_dump_traceback_later()
+        _last_alive = 0.0
     try:
         if on:
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -118,7 +124,20 @@ def _memory() -> tuple[int, int]:
 
 
 def alive() -> None:
-    """Every minute: a sign of life in the mark, so that the next start can tell when and how a run ended."""
+    """Every minute, from the window: a sign of life in the mark, so that the next start can tell when and how a run
+    ended. When the next one stays out, crash.log gets what the app is doing at that moment."""
+    global _last_alive
+    now, was = time.time(), _last_alive
+    _last_alive = now
+    if _crash_file:
+        try:
+            if was and now - was > STILL:
+                _crash_file.write("went on after %d seconds\n" % (now - was))
+                _crash_file.flush()
+                log("the window stood still for %d seconds (or the computer slept), see crash.log" % (now - was))
+            faulthandler.dump_traceback_later(STILL, file=_crash_file)
+        except (OSError, RuntimeError, ValueError):
+            pass
     try:
         with open(os.path.join(config.HOME, "logs", "running"), "w", encoding="utf-8") as f:
             f.write("%d %d %d" % ((time.time(),) + _memory()))
@@ -144,13 +163,18 @@ def how_it_ended() -> str:
         last = ""
     # 0x8001010d: another program read the window's buttons, and the app went on
     traces = [x for x in last.splitlines() if re.match(r"(Fatal Python error|Windows fatal exception)", x) and "0x8001010d" not in x]
+    still = "Timeout (" in last.rsplit("went on after ", 1)[-1]
     out = "the last run did not close normally: " + (
         "it crashed (%s), see crash.log" % traces[-1] if traces else
+        "its window stood still, see crash.log for what it was doing" if still else
         "no crash was seen, so it was ended from outside, such as in Task Manager, or the computer went off")
     if len(seen) == 3:
         out += "; last sign of life %s, with %d MB in use and %d MB left on the computer" % (
             time.strftime("%Y-%m-%d %H:%M", time.localtime(seen[0])), seen[1], seen[2])
     return out
+
+
+on_error = None             # the window hears of errors nothing else dealt with (see ui/room.py)
 
 
 def install_excepthook() -> None:
@@ -160,6 +184,14 @@ def install_excepthook() -> None:
     seen: dict[str, int] = {}
 
     def hook(etype, value, tb):
+        from . import listfix
+        if listfix.is_damage(value):
+            listfix.note(config.DB_PATH, value)
+        if on_error is not None:
+            try:
+                on_error(value)
+            except Exception:
+                pass
         text = "ERROR " + "".join(traceback.format_exception(etype, value, tb)).rstrip()
         # the same error thousands of times would push everything else out of the log
         n = seen[text] = seen.get(text, 0) + 1

@@ -63,20 +63,31 @@ _SAME = [g.split(",") for g in (
     "christmas,xmas", "sneakers,trainers", "swimsuit,bathing suit,bathsuit", "earrings,ear rings",
     "ripped jeans,torn jeans,distressed jeans", "stockings,thigh highs", "braids,plaits", "backpack,rucksack",
     "sweater,jumper,pullover", "sweatpants,joggers,track pants", "nightgown,nightie,nightdress,negligee",
-    "romper,playsuit", "bicycle,bike", "lying,laying", "bra,brassiere")]
+    "romper,playsuit", "bicycle,bike", "lying,laying", "bra,brassiere", "blonde,blond")]
 # Kinds of something: "gun" finds pistols, but "pistol" does not find every gun
 _KINDS = {k: v.split(",") for k, v in {
     "gun": "pistol,revolver,rifle,shotgun,handgun", "necklace": "choker,pendant", "swimwear": "swimsuit,bikini",
     "underwear": "panties,bra,thong", "bag": "handbag,backpack,purse", "dress": "gown,sundress,minidress",
     "vehicle": "car,truck,motorcycle,motorbike", "headwear": "hat,cap,helmet", "footwear": "shoes,boots,heels,sandals,sneakers",
     "pants": "jeans,leggings", "sword": "katana", "plane": "airplane",
-    "high heels": "stilettos,pumps", "undies": "panties,underwear,bra", "robot": "android,cyborg", "braids": "braided"}.items()}
+    "high heels": "stilettos,pumps", "ankle boots": "booties", "undies": "panties,underwear,bra", "robot": "android,cyborg", "braids": "braided"}.items()}
 _OTHER: dict[str, list[str]] = {}
 for _g in _SAME:
     for _w in _g:
         _OTHER.setdefault(_w, []).extend(x for x in _g if x != _w)
 for _w, _g in _KINDS.items():
     _OTHER.setdefault(_w, []).extend(x for x in _g if x not in _OTHER[_w])
+
+# What someone does: "kissing" also finds "Kiss 01". Not worked out for every word: a legging is no leg, bedding no bed.
+_DOING: dict[str, list[str]] = {}
+for _w in ("walk run dance sit stand kneel sleep jump fight crawl squat swim sing read drink eat hug hold lean pose smile laugh "
+           "scream cry wave fly ride drive climb stretch bend kick punch fall cook talk look point play shoot smoke twist kiss "
+           "cuddle carry pull push grab throw catch wink relax rest flirt crouch float bow pray clap whisper blow bite lick "
+           "massage undress strip wrestle spank yawn stare").split():
+    _ing = _w[:-1] + "ing" if _w.endswith("e") else _w + _w[-1] + "ing" if _w in (
+        "run", "sit", "squat", "swim", "hug", "grab", "strip", "clap") else _w + "ing"
+    _DOING[_ing] = [_w, _w[:-1] + "ies" if _w.endswith("y") and _w[-2] not in "aeiou" else
+                    _w + ("es" if _w.endswith(("ss", "ch", "sh", "x")) else "s")]
 
 
 def other_words(word: str) -> list[str]:
@@ -120,7 +131,7 @@ def _one(word: str) -> str:
     some = re.findall(r"[^\W\d]+|\d+", word)
     if len(some) > 1 and max(map(len, some)) > 2:       # "genesis9" also finds "Genesis 9"
         alts.append('"%s"*' % " ".join(some))
-    alts += _others(word)
+    alts += _others(word) + ['"%s"' % w for w in _DOING.get(word.lower(), ())]
     return alts[0] if len(alts) == 1 else "(" + " OR ".join(alts) + ")"
 
 
@@ -147,6 +158,17 @@ def figure(words: list[str]) -> tuple[list[str], str, list[str]] | None:
     texts = ['"%s%s%s"' % (head, v, e) for head in ("genesis ", "genesis", "g") for x in versions
              for v in ([x] if x != "8.1" else ["8 1", "81"]) for e in said]
     return names, " OR ".join(texts), rest.split()
+
+
+def wearable_by(text: str) -> list[str]:
+    """The figures whose things the one named here can wear: Genesis 8 and 8.1 share them, and "Genesis 8" is for both
+    women and men. [] when it is no Genesis figure."""
+    m = _FIGURE.fullmatch(text.strip())
+    if not m:
+        return []
+    n, sex = m.group(1).replace("81", "8.1"), (m.group(2) or "")[:1].lower() if m.group(1) != "9" else ""
+    ends = {"f": ["", " Female"], "m": ["", " Male"], "": ["", " Female", " Male"]}[sex]
+    return ["Genesis " + v + e for v in (["8", "8.1"] if n.startswith("8") else [n]) for e in ends]
 
 
 def expand(words: list[str], fuzzy: bool = True) -> str:

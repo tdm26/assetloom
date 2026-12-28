@@ -164,6 +164,49 @@ def pending(host: str, queue_dir: str | None = None) -> int:
         return 0
 
 
+def waiting(host: str, queue_dir: str | None = None) -> list[dict]:
+    """What was sent and not taken yet, oldest first: {"file", "name", "sent": when, "working": it is being loaded}."""
+    root = queue_dir or config.QUEUE_DIR
+    qdir = os.path.join(root, host)
+    try:
+        names = sorted(n for n in os.listdir(qdir) if n.endswith(".json"))
+    except OSError:
+        return []
+    try:
+        with open(os.path.join(root, host + ".working"), encoding="utf-8") as fh:
+            now = (fh.read().splitlines() or [""])[0].strip()
+    except (OSError, ValueError):
+        now = ""
+    out = []
+    for n in names:
+        path = os.path.join(qdir, n)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                job = json.load(fh)
+            name = str(job["asset"]["name"])
+        except (OSError, ValueError, KeyError, TypeError):
+            job, name = {}, ""
+        try:
+            sent = float(job.get("created") or os.path.getmtime(path))
+        except (OSError, TypeError, ValueError, AttributeError):
+            continue                    # taken this moment
+        out.append({"file": path, "name": name or "An item", "sent": sent, "working": n == now})
+    return out
+
+
+def call_off(jobs) -> int:
+    """Take sends back that were not begun yet. Returns how many."""
+    n = 0
+    for j in jobs:
+        if not j["working"]:
+            try:
+                os.remove(j["file"])
+                n += 1
+            except OSError:             # it was taken meanwhile
+                pass
+    return n
+
+
 def sending(host: str, queue_dir: str | None = None, within: int = 600) -> bool:
     """Is something on its way that was sent a moment ago? What waits longer is kept in the queue anyway: the program is
     closed, or it hangs."""

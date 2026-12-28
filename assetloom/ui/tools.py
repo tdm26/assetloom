@@ -89,7 +89,7 @@ class AutoTagDialog(QDialog):
         self.setWindowTitle("Auto-tag %d assets" % len(rows))
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
-            "Offline tags come from colour, maps, resolution, tiling, DAZ figure and the name.\n"
+            "Offline tags come from color, maps, resolution, tiling, DAZ figure and the name.\n"
             "AI tags send each 256 px thumbnail to Claude (Anthropic) for 5-10 descriptive tags.\n"
             "AI tags need an Anthropic sign-in: run  ant auth login  once, or add an API key\n"
             "in Settings > AI and updates. Usage is billed to that Anthropic account."))
@@ -130,8 +130,8 @@ class AutoTagDialog(QDialog):
                 c = idx.conn.execute("SELECT r, g, b FROM asset_colors WHERE asset_id=?", (r.id,)).fetchone()
                 tags = autotag.offline_tags(r, tuple(c) if c else None, idx.tileable(r.id))
                 if client is not None:
-                    th = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
                     try:
+                        th = thumbs.make_thumbnail(r, config.THUMB_DIR, 256)
                         tags += autotag.ai_tags(client, th, r.name, r.subtype or r.type, model)
                     except Exception as e:
                         errors.append("%s: %s" % (r.name, e))
@@ -171,11 +171,14 @@ class DuplicatesDialog(QDialog):
         self.setWindowTitle("Duplicate finder")
         self.resize(900, 560)
         lay = QVBoxLayout(self)
-        self.info = QLabel("Looks for byte-identical files across all libraries. "
-                           "Ticked copies go to the Recycle Bin; the suggested copy to keep is left unticked.")
+        self.info = QLabel(
+            "Looks for files that are exactly the same. Only the copies Windows makes, such as \"Shirt (2)\" beside "
+            "\"Shirt\", are ticked for you. In a DAZ library only those are listed: products often have the same picture "
+            "or preset in several folders, and each item needs its own. Nothing is moved until you click the button.")
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         self.bar = QProgressBar()
+        self.bar.hide()
         lay.addWidget(self.bar)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["File", "Size"])
@@ -197,13 +200,21 @@ class DuplicatesDialog(QDialog):
     def scan(self):
         self.scan_btn.setEnabled(False)
         self.tree.clear()
-        paths = duplicates.file_list_from_index(self.index)
+        self.del_btn.setEnabled(False)
         self.bar.setRange(0, 0)
+        self.bar.show()
+        db_path = self.index.path
 
         def work(task):
+            from ..db import Index
+            index = Index(db_path)              # its own: reading the list takes seconds in a big library
+            try:
+                paths, beside = duplicates.file_list_from_index(index)
+            finally:
+                index.conn.close()
             return duplicates.find_duplicates(
                 paths, progress=lambda i, n: task.sig.progress.emit(i, n),
-                cancelled=lambda: task.stop)
+                cancelled=lambda: task.stop, beside=beside)
         self.task = _Task(work)
         self.task.sig.progress.connect(lambda i, n: (self.bar.setRange(0, n), self.bar.setValue(i)))
         self.task.sig.done.connect(self._found)
@@ -211,22 +222,29 @@ class DuplicatesDialog(QDialog):
 
     def _found(self, groups):
         self.scan_btn.setEnabled(True)
-        self.bar.setRange(0, 1)
-        self.bar.setValue(1)
+        self.bar.hide()
         if isinstance(groups, Exception):
             self.info.setText("Failed: %s" % groups)
             return
         wasted = sum(g.wasted for g in groups)
-        self.info.setText("%d groups of duplicates, %s can be freed." % (len(groups), duplicates.human(wasted)))
+        ticked = 0
         for g in groups:
             top = QTreeWidgetItem(self.tree, ["%d copies of %s" % (len(g.paths), os.path.basename(g.paths[0])),
                                               duplicates.human(g.size)])
-            keep = duplicates.suggest_keep(g)
+            keep, sure = duplicates.suggest_keep(g), duplicates.sure_copies(g)
             for p in g.paths:
                 it = QTreeWidgetItem(top, [p, "keep" if p == keep else ""])
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                it.setCheckState(0, Qt.Unchecked if p == keep else Qt.Checked)
+                it.setCheckState(0, Qt.Checked if p in sure and p != keep else Qt.Unchecked)
+                ticked += it.checkState(0) == Qt.Checked
             top.setExpanded(len(groups) < 40)
+        if groups:
+            self.info.setText(
+                "%d groups of files that are the same, %s in copies. %d copies that Windows made are ticked. Tick another "
+                "one only when no model or material needs it: one in the same folder may."
+                % (len(groups), duplicates.human(wasted), ticked))
+        else:
+            self.info.setText("No duplicate files found.")
         self.del_btn.setEnabled(bool(groups))
 
     def delete(self):
@@ -245,17 +263,40 @@ class DuplicatesDialog(QDialog):
         if QMessageBox.question(self, "Duplicate finder",
                                 "Move %d files to the Recycle Bin?" % len(todo)) != QMessageBox.Yes:
             return
-        from send2trash import send2trash
-        failed = []
-        for p in todo:
-            try:
-                send2trash(p)
-                self.removed.append(p)
-            except Exception:
-                failed.append(p)
-        self.info.setText("Moved %d files to the Recycle Bin.%s" % (
-            len(todo) - len(failed), (" %d failed." % len(failed)) if failed else ""))
         self.del_btn.setEnabled(False)
+        self.scan_btn.setEnabled(False)
+        before = len(self.removed)
+        self.bar.setRange(0, len(todo))
+        self.bar.setValue(0)
+        self.bar.show()
+
+        def work(task):                         # thousands of files take minutes
+            from ..fileops import trash         # stops when Windows would delete a file for good
+            failed = 0
+            for i, p in enumerate(todo):
+                if task.stop:
+                    break
+                try:
+                    trash([p])
+                    self.removed.append(p)
+                except Exception:
+                    failed += 1
+                task.sig.progress.emit(i + 1, len(todo))
+            return failed
+        self.task = _Task(work)
+        self.task.sig.progress.connect(lambda i, n: self.bar.setValue(i))
+        self.task.sig.done.connect(lambda failed: self._moved(failed, len(self.removed) - before))
+        QThreadPool.globalInstance().start(self.task)
+
+    def _moved(self, failed, moved):
+        self.scan_btn.setEnabled(True)
+        self.bar.hide()
+        self.tree.clear()
+        if isinstance(failed, Exception):
+            self.info.setText("Failed: %s" % failed)
+            return
+        self.info.setText("Moved %d files to the Recycle Bin.%s" % (
+            moved, (" %d failed." % failed) if failed else ""))
 
     def closeEvent(self, e):
         if self.task:

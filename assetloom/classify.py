@@ -5,6 +5,7 @@ Everything here is pure Python with no Qt dependency so it can be unit tested.
 from __future__ import annotations
 
 import functools
+import gzip
 import json
 import os
 import re
@@ -193,11 +194,11 @@ def gunzip(data: bytes, limit: int = 0) -> bytes:
     return out
 
 
-def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
+def read_duf_info(path: str, max_bytes: int = 65536, strict: bool = False) -> dict:
     """Read lightweight metadata from a .duf file (plain or gzipped JSON).
 
     Only the start of the file is read; .duf files keep ``asset_info`` at the top.
-    Returns {} on any failure.
+    Returns {} on any failure; with ``strict`` a file that can't be reached raises OSError.
     """
     try:
         with open(path, "rb") as fh:
@@ -207,7 +208,9 @@ def read_duf_info(path: str, max_bytes: int = 65536) -> dict:
                 raw = gunzip(fh.read(max_bytes), max_bytes)
             else:
                 raw = fh.read(max_bytes)
-    except (OSError, EOFError, zlib.error):       # a damaged file must not stop a whole scan
+    except (OSError, EOFError, zlib.error) as exc:       # a damaged file must not stop a whole scan
+        if strict and isinstance(exc, OSError) and not isinstance(exc, gzip.BadGzipFile):
+            raise
         return {}
     text = raw.decode("utf-8", errors="ignore")
     info: dict = {}
@@ -327,6 +330,20 @@ def is_directx_normal(name: str) -> bool:
 
 
 @functools.lru_cache(maxsize=20000)
+def hdr_size(path: str) -> tuple[int, int] | None:
+    """(width, height) from the head of a Radiance .hdr file."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return None
+    m = re.search(rb"\n[-+]([XY]) +(\d+) +[-+][XY] +(\d+)\s", head) if head[:2] == b"#?" else None
+    if not m:
+        return None
+    a, b = int(m.group(2)), int(m.group(3))
+    return (b, a) if m.group(1) == b"Y" else (a, b)
+
+
 def exr_size(path: str) -> tuple[int, int] | None:
     """(width, height) from the head of an EXR file."""
     try:

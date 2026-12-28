@@ -1,6 +1,7 @@
 """SQLite index of libraries and assets, with FTS5 search."""
 from __future__ import annotations
 
+import copy
 import json
 from collections import OrderedDict
 import os
@@ -12,7 +13,7 @@ from typing import Iterable
 
 from . import spelling
 from .query import fts_terms, parse as parse_query
-from .scanner import Asset
+from .scanner import Asset, item_id
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS libraries (
@@ -81,6 +82,9 @@ CREATE TABLE IF NOT EXISTS asset_props (      -- facts measured from the images
 CREATE TABLE IF NOT EXISTS asset_motion (     -- how long a preset moves (motion.py); 0: it does not
     asset_id TEXT PRIMARY KEY, mtime REAL, seconds REAL
 );
+CREATE TABLE IF NOT EXISTS asset_memory (     -- bytes of graphics memory an item's pictures take (gpumem.py)
+    asset_id TEXT PRIMARY KEY, mtime REAL, bytes INTEGER
+);
 CREATE TABLE IF NOT EXISTS asset_copies (     -- "Name (2).duf" next to "Name.duf"
     asset_id TEXT PRIMARY KEY, library_id INTEGER
 );
@@ -106,8 +110,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 class _Connection(sqlite3.Connection):
     """When another connection adds a table or an index at the very moment that this one opens the table of words,
     SQLite gives up with "vtable constructor failed". Nothing was read or changed then, so it is asked again."""
+    path = ""
 
     def _again(self, run, *args):
+        try:
+            return self._ask(run, *args)
+        except sqlite3.DatabaseError as exc:
+            from . import listfix
+            listfix.note(self.path, exc)
+            raise
+
+    def _ask(self, run, *args):
         for wait in (0, .01, .05, .2, .5):
             try:
                 return run(*args)
@@ -195,6 +208,17 @@ _WORDS_AGAIN = ("INSERT INTO assets_fts SELECT a.id, a.name, " + FTS_WORDS_SQL +
                 + FTS_TAGS_SQL + " FROM assets a LEFT JOIN user_data u ON u.asset_id = a.id ")
 
 
+_scan_json = json.JSONDecoder().scan_once
+
+
+def _decoded(text: str):
+    """json.loads for what AssetLoom wrote itself: half the time, which counts for a list of 100,000 items."""
+    try:
+        return _scan_json(text, 0)[0]
+    except StopIteration:            # a space in front, or no JSON
+        return json.loads(text)
+
+
 class LazyRows:
     """A read-only list of search results that loads rows a page at a time."""
     PAGE = 256
@@ -203,6 +227,7 @@ class LazyRows:
     def __init__(self, index: "Index", ids: list[str]):
         self.index, self.ids = index, ids
         self.everything = False        # the whole library, no filter
+        self.cards: dict[str, Row] = {}            # a card that stands for several items, by the id in its place
         self._pages: "OrderedDict[int, list[Row]]" = OrderedDict()
 
     def __len__(self) -> int:
@@ -231,6 +256,17 @@ class LazyRows:
             raise IndexError(i)
         return self._page(i // self.PAGE)[i % self.PAGE]
 
+    def part(self, places: list[int]) -> "LazyRows":
+        """The rows at these places, as a list that is not loaded yet either."""
+        out = copy.copy(self)
+        out.ids, out.everything, out._pages = [self.ids[n] for n in places], False, OrderedDict()
+        return out
+
+    def in_memory(self, ids) -> list[str]:
+        """Those of ``ids`` whose rows are loaded; the others are read when they come into view."""
+        ids = set(ids)
+        return [i for n in self._pages for i in self.ids[n * self.PAGE:(n + 1) * self.PAGE] if i in ids]
+
     def renew(self, rows: dict, pos: dict) -> list[int]:
         """Put changed rows ({id: Row}) in place of the loaded ones; pos is {id: place in the list}.
         Returns the places that changed."""
@@ -249,6 +285,16 @@ class LazyRows:
             yield from self.index.get_many(self.ids[n:n + 2000])
 
 
+def _chunks(items: list, n: int):
+    return (items[i:i + n] for i in range(0, len(items), n))
+
+
+def _body(a: Asset, formats: str) -> tuple:
+    """An item as it is written in the table, from "type" to "meta"."""
+    return (a.type, a.subtype, a.name, a.dir, a.primary, json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}",
+            formats, " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
+
+
 class Index:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -260,8 +306,18 @@ class Index:
         self.new_daz: list[str] = []
         self.picture_changed: set[str] = set()    # filled by scans, emptied by whoever drops the thumbnails
         self._stamp_now = ""       # set while one sidebar reload runs, to check the stamp once
+        self._early: dict[str, tuple] = {}      # what add_early put in since the last whole scan
+        self.gone: set[str] = set()             # deleted, renamed or moved in this window; until the scan after it
         self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
+        self.conn.path = path
+        try:
+            self._prepare(path)
+        except BaseException:
+            self.conn.close()           # Windows does not let go of the file before, and a damaged one must be moved
+            raise
+
+    def _prepare(self, path: str) -> None:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # SQLite keeps only 2 MB in memory unless told otherwise; a big library's lists are read again
@@ -288,6 +344,8 @@ class Index:
         if "mirror_of" not in {r[1] for r in self.conn.execute("PRAGMA table_info(libraries)")}:
             self.conn.execute("ALTER TABLE libraries ADD COLUMN mirror_of INTEGER")
         # adult (18+) content: a guess from words (assets.adult), overruled per item (user_data.adult)
+        if "view" not in {r[1] for r in self.conn.execute("PRAGMA table_info(saved_searches)")}:
+            self.conn.execute("ALTER TABLE saved_searches ADD COLUMN view TEXT")      # its filters: ui/searches.py
         if "adult" not in {r[1] for r in self.conn.execute("PRAGMA table_info(assets)")}:
             self.conn.execute("ALTER TABLE assets ADD COLUMN adult INTEGER DEFAULT 0")
         if "note" not in cols:        # added in 0.10
@@ -446,6 +504,22 @@ class Index:
             for o in others + [old]:
                 self._set_mirror(o, lib_id)
 
+    def files_moved(self, pairs) -> set[str]:
+        """The user's marks, tags and collections go along with files that got another place or name: an item is known
+        by its file. ``pairs``: (old file, new file). Returns the new ids."""
+        ids = [(item_id(new), item_id(old)) for old, new in pairs]
+        with self.conn:
+            for table in ("user_data", "collection_items"):
+                self.conn.executemany("UPDATE OR REPLACE %s SET asset_id=? WHERE asset_id=?" % table, ids)
+        self.gone |= {old for _new, old in ids}
+        self.gone -= {new for new, _old in ids}
+        return {new for new, _old in ids}
+
+    def files_in(self, folder: str) -> list[tuple[str, str]]:
+        """(id, main file) of all items in a folder and below it."""
+        cond, args = self._inside(folder.rstrip("\\/"))
+        return [tuple(r) for r in self.conn.execute("SELECT id, primary_path FROM assets WHERE " + cond, args)]
+
     def mirror_count(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM assets WHERE library_id IN "
                                  "(SELECT id FROM libraries WHERE mirror_of IS NOT NULL)").fetchone()[0]
@@ -456,12 +530,62 @@ class Index:
                 if r["id"] not in gone]
 
     # ------------------------------------------------------------ assets
-    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False) -> int:
+    def add_early(self, lib_id: int, assets: Iterable[Asset], expected=()) -> int:
+        """Put new main items (clothing, hair, props, pictures...) in the library while the scan still goes through
+        the rest; replace_library_assets gives them their final name and product afterwards. Styles and poses wait
+        for that: which item they belong to is not known yet, except those in ``expected`` (ids of items that were
+        only renamed or moved). Returns how many were added."""
+        from . import bases, parts
+        from .adult import mark
+        self._early = {}
+        assets = list(assets)
+        lib = self.conn.execute("SELECT path, mirror_of FROM libraries WHERE id=?", (lib_id,)).fetchone()
+        if not lib or lib["mirror_of"]:         # a copy of another library is hidden as a whole
+            return 0
+        waits = set(bases.NOT_LOADERS + parts.STYLES + parts.POSES + parts.HELPERS)
+        new = {}
+        for a in assets:
+            if a.id in expected or not a.meta.get("copy_of") and a.type != "material" and not (
+                    a.type == "daz" and a.subtype in waits):
+                new.setdefault(a.id, a)
+        for part in _chunks(list(new), 500):
+            for r in self.conn.execute("SELECT id FROM assets WHERE id IN (%s)" % ",".join("?" * len(part)), part):
+                del new[r[0]]
+        if not new:
+            return 0
+        # 18+ is known before they show: from everything in the changed folders and what was around them already
+        places = self._adult_places(lib_id, lib["path"], {a.dir for a in new.values()})
+        if places is None:
+            return 0
+        n = len(lib["path"].rstrip("\\/")) + 1
+        around = {r[0]: (r[0], (r[1] or "")[n:]) + tuple(r)[2:8] for r in self._adult_rows(lib_id, places)}
+        for a in assets:
+            around[a.id] = (a.id, a.primary[n:], a.name, a.subtype) + tuple(
+                a.meta.get(k) for k in ("product", "store", "smart", "category"))
+        adult = mark(list(around.values()))
+        now = time.time()
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO assets (id, library_id, type, subtype, name, dir, primary_path, files, maps, formats, "
+                "exts, preview, resolution, size, mtime, meta, added, adult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [(i, lib_id) + _body(a, json.dumps(a.formats)) + (now, 1 if i in adult else 0) for i, a in new.items()])
+            tags = {r[0]: _fts_tags(r[1], r[2]) for r in self.conn.execute(
+                "SELECT asset_id, tags, note FROM user_data") if r[0] in new}
+            self.conn.executemany("INSERT INTO assets_fts VALUES (?,?,?,?,?)", [
+                (i, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(i, "")) for i, a in new.items()])
+            self._hide_new(set(new))
+            self.conn.execute("UPDATE libraries SET last_scan=? WHERE id=?", (now, lib_id))
+        self._early = {i: (a.primary, a.type) for i, a in new.items()}
+        return len(new)
+
+    def replace_library_assets(self, lib_id: int, assets: Iterable[Asset], quick: bool = False,
+                               unread: Iterable[str] = (), failed=frozenset()) -> int:
         """Swap a library's assets for a fresh scan result (user data is kept).
 
         Only rows that really changed are written, so rescanning a 250,000-item
         library that barely changed takes a few seconds instead of a minute. ``quick``: after a scan of a few
-        folders, look for adult content only near the items that changed."""
+        folders, look for adult content only near the items that changed. ``unread``: folders and ``failed``: files
+        that could not be opened; what was known of them stays."""
         now = time.time()
         old: dict[str, tuple] = {}
         for r in self.conn.execute(
@@ -483,10 +607,10 @@ class Index:
             formats = kinds.get(tuple(a.formats))
             if formats is None:
                 formats = kinds[tuple(a.formats)] = json.dumps(a.formats)
-            body = (a.type, a.subtype, a.name, a.dir, a.primary,
-                    json.dumps(a.files), json.dumps(a.maps) if a.maps else "{}", formats,
-                    " ".join(a.exts), a.preview, a.resolution, a.size, a.mtime, json.dumps(a.meta))
             prev = old.get(aid)
+            if failed and prev is not None and a.primary in failed:
+                continue
+            body = _body(a, formats)
             if prev is not None and prev[:-1] == body:
                 continue
             if tags is None:
@@ -494,7 +618,7 @@ class Index:
                     "SELECT asset_id, tags, note FROM user_data")}
             if prev is not None:
                 changed.append((aid,))
-                if len(self.diff_samples) < 3:      # for the log: what a rescan saw differently
+                if len(self.diff_samples) < 3 and aid not in self._early:      # for the log: what a rescan saw differently
                     cols = ("type", "subtype", "name", "dir", "primary", "files", "maps", "formats",
                             "exts", "preview", "resolution", "size", "mtime", "meta")
                     self.diff_samples.append("%s (%s)" % (a.primary, ", ".join(
@@ -504,6 +628,13 @@ class Index:
             rows.append((aid, lib_id) + body + (prev[-1] if prev is not None else now,))
             fts.append((aid, a.name, _fts_words(a.subtype, a.meta, a.name, a.dir), a.dir, tags.get(aid, "")))
         gone = [(i,) for i in old if i not in seen]
+        if unread and gone:
+            below = tuple(os.path.normcase(os.path.join(d, "")) for d in unread)
+            kept_back = {i for i, in gone if os.path.normcase(os.path.join(old[i][3], "")).startswith(below)}
+            gone = [g for g in gone if g[0] not in kept_back]
+            seen |= kept_back
+            copies += [r[0] for r in self.conn.execute("SELECT asset_id FROM asset_copies WHERE library_id=?", (lib_id,))
+                       if r[0] in kept_back]
         # In short steps: a star or a tag set in the window meanwhile gets its turn. In one go a big scan
         # held the database for longer than the window waits (5 s), and that change was lost.
         # Each step leaves its items complete, so if the app closes halfway the next scan writes the rest.
@@ -542,10 +673,14 @@ class Index:
                                       [(i, lib_id) for i in copies])
         for i, in gone + changed:
             self._json_cache.pop(i, None)
-        self.last_diff = len(rows) + len(gone)      # 0: the scan found nothing new
+        early, self._early = self._early, {}
+        written = {r[0] for r in rows}
+        kept = [(i, p, t) for i, (p, t) in early.items() if i in seen and i not in written]     # right at once
+        self.last_diff = len(rows) + len(gone) + len(kept)      # 0: the scan found nothing new
         # DAZ items that came in since the last scan; a library that is read for the first time has none
-        self.new_daz = [r[6] for r in rows if r[0] not in old and r[2] == "daz"] if old else []
-        self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} if quick else None)
+        self.new_daz = [r[6] for r in rows if (r[0] not in old or r[0] in early) and r[2] == "daz"] if old else []
+        self.new_daz += [p for _i, p, t in kept if t == "daz"]
+        self.mark_adult(lib_id, {x[5] for x in rows} | {old[i][3] for i, in gone + changed} | {old[k[0]][3] for k in kept} if quick else None)
         return len(seen)
 
     def _word_rows(self, ids) -> dict[str, int]:
@@ -597,6 +732,14 @@ class Index:
             ranges.append((" AND (dir = ? OR (dir > ? AND dir < ?))", [d, d + sep, d + chr(ord(sep) + 1)]))
         return ranges
 
+    def _adult_rows(self, lib_id: int, places):
+        """What adult.mark() wants to know of the items in these places, and their mark now."""
+        for where, args in places:
+            yield from self.conn.execute(
+                "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
+                "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
+                "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?" + where, [lib_id] + args)
+
     def mark_adult(self, lib_id: int, dirs=None) -> int:
         """Work out which items of a library are adult content (see adult.py). Kept apart
         from the scan result, so it never counts as a change. Returns how many are.
@@ -606,14 +749,10 @@ class Index:
         n = len((lib["path"] if lib else "").rstrip("\\/")) + 1
         items, was = [], {}
         places = self._adult_places(lib_id, lib["path"], dirs) if lib and dirs is not None else None
-        for where, args in [("", [])] if places is None else places:
-            for r in self.conn.execute(
-                    "SELECT id, primary_path, name, subtype, json_extract(meta, '$.product'), "
-                    "json_extract(meta, '$.store'), json_extract(meta, '$.smart'), "
-                    "json_extract(meta, '$.category'), adult FROM assets WHERE library_id=?" + where, [lib_id] + args):
-                if r[0] not in was:
-                    items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
-                    was[r[0]] = 1 if r[8] else 0
+        for r in self._adult_rows(lib_id, [("", [])] if places is None else places):
+            if r[0] not in was:
+                items.append((r[0], (r[1] or "")[n:]) + tuple(r)[2:8])
+                was[r[0]] = 1 if r[8] else 0
         adult = mark(items)
         diff = [(1 if i in adult else 0, i) for i, w in was.items() if w != (1 if i in adult else 0)]
         if diff:
@@ -632,12 +771,14 @@ class Index:
 
     def user_state(self, asset_ids) -> dict:
         """The user's marks, tags and collections of these items as they are now."""
-        ids = json.dumps(list(asset_ids))
+        asset_ids = list(asset_ids)
+        ids = json.dumps(asset_ids)
         inside = "asset_id IN (SELECT value FROM json_each(?))"
-        rows = {r[0]: tuple(r)[1:] for r in self.conn.execute(
+        same: dict = {}         # most items have the same marks: those are kept once, also for a whole library
+        rows = {r[0]: same.setdefault(tuple(r)[1:], tuple(r)[1:]) for r in self.conn.execute(
             "SELECT asset_id, %s FROM user_data WHERE %s" % (", ".join(self._OWN), inside), (ids,))}
         new = (0, "", 0, None, 0, 0, None, None)
-        return {"rows": {i: rows.get(i, new) for i in json.loads(ids)}, "dirs": self.hidden_dirs(),
+        return {"rows": {i: rows.get(i, new) for i in asset_ids}, "dirs": self.hidden_dirs(),
                 "colls": [tuple(r) for r in self.conn.execute(
                     "SELECT collection_id, asset_id, added FROM collection_items WHERE " + inside, (ids,))]}
 
@@ -647,10 +788,11 @@ class Index:
         now = self.user_state(state["rows"])["rows"]
         tags, hidden = self._OWN.index("tags"), self._OWN.index("hidden")
         words = [(i,) for i, v in state["rows"].items() if (v[tags] or "") != (now[i][tags] or "")]
+        changed = {i: v for i, v in state["rows"].items() if v != now[i]}
         with self.conn:
-            self.conn.executemany("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", ids)
+            self.conn.executemany("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", [(i,) for i in changed])
             self.conn.executemany("UPDATE user_data SET %s WHERE asset_id=?" % ", ".join(c + "=?" for c in self._OWN),
-                                  [(*v, i) for i, v in state["rows"].items()])
+                                  [(*v, i) for i, v in changed.items()])
             self.conn.executemany("DELETE FROM collection_items WHERE asset_id=?", ids)
             self.conn.executemany("INSERT OR IGNORE INTO collection_items SELECT ?,?,? "
                                   "WHERE EXISTS (SELECT 1 FROM collections WHERE id=?)",
@@ -664,22 +806,15 @@ class Index:
 
     def set_adult(self, asset_ids, adult: bool | None) -> None:
         """The user's own word on an item: adult, not adult, or None for the app's guess."""
-        if isinstance(asset_ids, str):
-            asset_ids = [asset_ids]
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET adult=? WHERE asset_id=?",
-                                  (None if adult is None else int(bool(adult)), aid))
+            self._set_own("adult", asset_ids, None if adult is None else int(bool(adult)))
 
     def set_mark(self, asset_ids, mark: str, on: bool) -> None:
         """"miss_ok": the user says nothing is missing. "hidden": kept out of the library view."""
         if mark not in ("miss_ok", "hidden"):
             raise ValueError(mark)
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET %s=? WHERE asset_id=?" % mark, (int(on), aid))
+            self._set_own(mark, asset_ids, int(on))
             if mark == "hidden" and not on:
                 self._forget_hidden_dirs(asset_ids)
             if mark == "hidden":            # product cards without the items hidden before
@@ -761,8 +896,8 @@ class Index:
         hit = self._json_cache.get(r["id"])
         if hit is not None and hit[0] == key:
             return hit[1]
-        val = (json.loads(key[0] or "[]"), json.loads(key[1] or "{}"),
-               json.loads(key[2] or "[]"), json.loads(key[3] or "{}"))
+        val = (_decoded(key[0]) if key[0] else [], _decoded(key[1]) if key[1] else {},
+               _decoded(key[2]) if key[2] else [], _decoded(key[3]) if key[3] else {})
         if len(self._json_cache) > 60000:      # huge libraries: don't keep every row forever
             self._json_cache.clear()
         self._json_cache[r["id"]] = (key, val)
@@ -796,23 +931,27 @@ class Index:
         that are looked at, which keeps a 250,000-item library instant to browse."""
         q = parse_query(text)
         # taken out at the end, so the sorted list of the whole library stays usable
-        hidden = set() if with_hidden or q.hidden else self.marked_ids("hidden")
+        hidden = set() if with_hidden else set(self.gone) if q.hidden else self.marked_ids("hidden") | self.gone
         sql = ["SELECT a.*, u.favorite, u.tags, u.rating FROM assets a "
                "LEFT JOIN user_data u ON u.asset_id = a.id"]
         where, args = [], []
         sets = []           # for conditions that are a plain list of ids: what makes it. With only such conditions
         #                     the lists are laid over each other, which is much faster than looking up each item
+        nots = []           # the same for what must not be in the list
+        match = "SELECT group_concat(id, ' ') FROM assets_fts WHERE assets_fts MATCH ?"
         plain = q.words
         named = spelling.figure(plain) if self.fuzzy else None
         if named:                               # "g9 hair", "genesis 8 female dress"
             where.append(self._FOR_FIGURE)
             args += self._of_figure(named)
+            sets.append(lambda: self._ids_of_figure(named))
             plain = named[2]
         words = spelling.expand(plain, self.fuzzy)
         typed = self._typed_kinds(plain)
         if typed:
             where.append("a.id IN (%s)" % typed[0])
             args += typed[1]
+            sets.append(lambda: self._ids_from("SELECT group_concat(id, ' ') FROM (%s)" % typed[0], typed[1]))
             words = ""
         terms = ([words] if words else []) + ['"%s"' % p.replace('"', "") for p in q.phrases]
         for group in q.either:                  # "bikini or swimsuit"
@@ -829,15 +968,24 @@ class Index:
         if terms:
             where.append("a.id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" AND ".join(terms))
+            sets.append(lambda: self._ids_from(match, [" AND ".join(terms)]))
         no = {w: spelling.figure([w]) for w in q.exclude} if self.fuzzy else {}
         ex = fts_terms([w for w in q.exclude if not no.get(w)])
         for f in no.values():                   # -g9
             if f:
                 where.append("NOT " + self._FOR_FIGURE)
                 args += self._of_figure(f)
+                nots.append(lambda f=f: self._ids_of_figure(f))
         if ex:
             where.append("a.id NOT IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)")
             args.append(" OR ".join(ex))
+            nots.append(lambda: self._ids_from(match, [" OR ".join(ex)]))
+        for x in q.without:                     # -cat:pose, -in:Downloads: whatever that finds stays out
+            out = self.search(x, sort=sort if sort in ("name", "added") else "name", lazy=True, hide_copies=hide_copies, with_hidden=True).ids
+            where.append("a.id NOT IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(out))
+            nots.append(lambda out=out: set(out))
+        adult, missing = q.adult or adult, q.missing or missing
         types = list(types or []) + q.types
         if types:
             where.append("a.type IN (%s)" % ",".join("?" * len(types)))
@@ -889,8 +1037,12 @@ class Index:
                     ["(',' || REPLACE(LOWER(u.tags), ', ', ',') || ',') LIKE ?"] * len(any_of)))
                 args += ["%," + x + "%" for x in any_of]
         for au in q.authors:
-            where.append("LOWER(a.meta) LIKE ?")
-            args.append('%"author": "%' + au.lower() + '%')
+            where.append(self._AUTHOR + " LIKE ?")
+            args.append("%" + au.lower() + "%")
+        for x in q.makers:              # as its files say, or by the folder that makers put their things in
+            where.append("(%s LIKE ? OR LOWER(json_extract(a.meta, '$.store')) LIKE ? "
+                         "OR REPLACE(LOWER(a.dir), '\\', '/') LIKE ?)" % self._AUTHOR)
+            args += ["%" + x.lower() + "%"] * 2 + ["%/" + x.lower() + "%"]
         for pth in q.paths:
             where.append("LOWER(a.dir) LIKE ?")
             args.append("%" + pth.lower() + "%")
@@ -907,6 +1059,9 @@ class Index:
         if q.max_size is not None:
             where.append("a.size <= ?")
             args.append(q.max_size)
+        if (q.min_memory, q.max_memory) != (None, None):
+            where.append("a.id IN (SELECT asset_id FROM asset_memory WHERE bytes > 0 AND bytes >= ? AND bytes <= ?)")
+            args += [q.min_memory or 0, 2 ** 62 if q.max_memory is None else q.max_memory]
         spans = [(q.min_length, q.max_length)] if (q.min_length, q.max_length) != (None, None) else []
         if length:
             spans.append(tuple(float(x) if x else None for x in length.split("-")))
@@ -943,8 +1098,10 @@ class Index:
         own = "(SELECT asset_id FROM user_data WHERE miss_ok = 1)"
         if missing == "only":                   # checked DAZ items with / without missing files
             where.append("a.id IN (SELECT asset_id FROM missing_files WHERE n > 0) AND a.id NOT IN " + own)
+            sets.append(lambda: self._ids_from("SELECT group_concat(asset_id, ' ') FROM missing_files WHERE n > 0 AND asset_id NOT IN " + own))
         elif missing == "complete":
             where.append("(a.id IN (SELECT asset_id FROM missing_files WHERE n = 0) OR a.id IN %s)" % own)
+            sets.append(lambda: self._ids_from("SELECT group_concat(asset_id, ' ') FROM (SELECT asset_id FROM missing_files WHERE n = 0 UNION ALL %s)" % own[1:-1]))
         elif missing == "own":                  # taken off the missing files by the user
             where.append("a.id IN " + own)
         if q.hidden:
@@ -961,21 +1118,31 @@ class Index:
         figs = list(q.figures)
         if figure and figure.startswith("gender:"):
             q.genders.append(figure[7:])
+        elif figure and spelling.wearable_by(figure):        # "Fits" above the list: with what it can wear of others
+            q.fits.append(spelling.wearable_by(figure))
         elif figure:
             where.append("json_extract(a.meta, '$.figure') = ?")
             args.append(figure)
+            sets.append(lambda: self._ids_where("json_extract(meta, '$.figure')", [figure]))
         for gd in q.genders:
             where.append("LOWER(json_extract(a.meta, '$.gender')) = ?")
             args.append(gd.lower())
+            sets.append(lambda gd=gd: self._ids_with("gender", lambda x: x.lower() == gd.lower()))
+        for worn in q.fits:
+            where.append("json_extract(a.meta, '$.figure') IN (%s)" % ",".join("?" * len(worn)))
+            args += worn
+            sets.append(lambda worn=worn: self._ids_where("json_extract(meta, '$.figure')", worn))
         from .dazmeta import figure_from_text
         for f in figs:
             canon = figure_from_text(f)          # g9, g8f, genesis9, "genesis 8 female"...
             if canon and (canon.endswith(("Female", "Male")) or canon == "Genesis 9"):
                 where.append("json_extract(a.meta, '$.figure') = ?")
                 args.append(canon)
+                sets.append(lambda canon=canon: self._ids_where("json_extract(meta, '$.figure')", [canon]))
             elif canon:                          # "genesis 8": both genders and 8.1
                 where.append("json_extract(a.meta, '$.figure') LIKE ?")
                 args.append(canon + "%")
+                sets.append(lambda canon=canon: self._ids_with("figure", lambda x: x.lower().startswith(canon.lower())))
             else:
                 where.append("LOWER(json_extract(a.meta, '$.figure')) LIKE ?")
                 args.append("%" + f.lower() + "%")
@@ -1000,6 +1167,7 @@ class Index:
                  "size": "a.size DESC", "type": "a.type, a.subtype, a.name COLLATE NOCASE",
                  "recent": "u.last_used DESC NULLS LAST, a.name",
                  "rating": "COALESCE(u.rating, 0) DESC, a.name COLLATE NOCASE",
+                 "memory": "COALESCE((SELECT bytes FROM asset_memory m WHERE m.asset_id = a.id), 0) DESC, " + NAME_ORDER,
                  "product": "json_extract(a.meta, '$.product') IS NULL, "
                             "json_extract(a.meta, '$.product') COLLATE NOCASE, a.name COLLATE NOCASE"}.get(sort, "a.name")
         if q.color:
@@ -1055,7 +1223,7 @@ class Index:
                 return rows
             ids = None
             copies = int(hide_copies and q.copies is None and not q.picked)     # the list is without them already
-            if sort != "like" and limit >= 1000000 and len(where) == len(sets) + copies and hide_copies == self.hide_copies \
+            if sort != "like" and limit >= 1000000 and len(where) == len(sets) + len(nots) + copies and hide_copies == self.hide_copies \
                     and not self._stamp_now:
                 full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (sort, bool(hide_copies)))
                 if full is not None:
@@ -1063,6 +1231,9 @@ class Index:
                     ids = [i for i in full if i in keep[0]] if keep else full
                     for more in keep[1:]:
                         ids = [i for i in ids if i in more]
+                    for make in nots:
+                        out = make()
+                        ids = [i for i in ids if i not in out]
                     if by_adult:
                         marked = self.adult_ids()
                         ids = [i for i in ids if (i in marked) == (adult == "only")]
@@ -1072,6 +1243,8 @@ class Index:
                 ids = run()
             return LazyRows(self, [i for i in ids if i not in hidden] if hidden else ids)
         return [self._row(r) for r in self.conn.execute(" ".join(sql), args) if r["id"] not in hidden]
+
+    _AUTHOR = "LOWER(COALESCE(json_extract(a.meta, '$.author'), '') || ' ' || COALESCE(json_extract(a.meta, '$.artists'), ''))"
 
     # An item is for a figure, or its name or your tags say so. What its product is called only counts when the figure is
     # not known: "Curled Up Poses for Genesis 9 and 8 Female" holds both, and each pose is for one of them.
@@ -1084,6 +1257,36 @@ class Index:
     def _of_figure(named: tuple) -> list:
         """The arguments of _FOR_FIGURE for a spelling.figure()."""
         return [json.dumps(named[0]), "{name tags} : (%s)" % named[1], named[1]]
+
+    def _ids_of_figure(self, named: tuple) -> set[str]:
+        """What _FOR_FIGURE finds. In parts: SQLite looks each of 180,000 finds up again in the table. Kept until
+        something is written, here or by another connection: while you type, each letter asks for it again."""
+        state = (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes)
+        key = (tuple(named[0]), named[1])
+        if self._figure_mem[0] != state:
+            self._figure_mem = (state, {})
+        kept = self._figure_mem[1]
+        if key not in kept:
+            kept[key] = self._read_figure(named)
+        return kept[key]
+
+    def _read_figure(self, named: tuple) -> set[str]:
+        _names, words, all_ = self._of_figure(named)
+        match = "SELECT group_concat(id, ' ') FROM assets_fts WHERE assets_fts MATCH ?"
+        figure = "json_extract(meta, '$.figure')"
+        unknown = self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE %s IS NULL" % figure)
+        return self._ids_where(figure, named[0]) | self._ids_from(match, [words]) | (
+            unknown & self._ids_from(match, [all_]) if unknown else set())
+
+    def _ids_with(self, field: str, fits) -> set[str]:
+        """Items whose 'figure' or 'gender' passes ``fits``."""
+        column = "json_extract(meta, '$.%s')" % field
+        names = [r[0] for r in self.conn.execute("SELECT DISTINCT %s FROM assets" % column) if r[0] and fits(r[0])]
+        return self._ids_where(column, names) if names else set()
+
+    def _ids_from(self, sql: str, args=()) -> set[str]:
+        got = self.conn.execute(sql, args).fetchone()[0]
+        return set(got.split(" ")) if got else set()
 
     def _typed_kinds(self, words: list[str]) -> tuple[str, list] | None:
         """For typed words that name a category: "red clothes" finds what has both words, and all clothing that is red.
@@ -1107,16 +1310,15 @@ class Index:
 
     def _ids_where(self, column: str, values: list) -> set[str]:
         """Read from an index alone (speed_up)."""
-        got = self.conn.execute("SELECT group_concat(id, ' ') FROM assets WHERE %s IN (%s)"
-                                % (column, ",".join("?" * len(values))), values).fetchone()[0]
-        return set(got.split(" ")) if got else set()
+        return self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE %s IN (%s)"
+                              % (column, ",".join("?" * len(values))), values)
 
     def _in_known_order(self, sort: str, where: list, args: list, limit: int) -> list[str] | None:
         """A filtered list, put in order by a list of the whole library that is known already:
         sorting 250,000 names again for each filter takes seconds. None: sort it the usual way
         (no such list yet, or a scan is changing the library)."""
         base = sort if sort in ("name", "newest", "size", "type", "product") else "name"
-        if limit < 1000000 or sort not in (base, "recent", "rating", "added"):
+        if limit < 1000000 or sort not in (base, "recent", "rating", "added", "memory"):
             return None
         full = self._newest_first() if sort == "added" else self._known("ids|%s|%d" % (base, bool(self.hide_copies)))
         if full is None:
@@ -1132,10 +1334,11 @@ class Index:
                 return None
         else:
             out = full
-        if sort not in (base, "added"):      # the few items that were used or rated go first
-            rank = {"recent": "last_used", "rating": "rating"}[sort]
+        if sort not in (base, "added"):      # the items that were used, rated or measured go first
+            table, rank = {"recent": ("user_data", "last_used"), "rating": ("user_data", "rating"),
+                           "memory": ("asset_memory", "bytes")}[sort]
             marks = dict(self.conn.execute(
-                "SELECT asset_id, %s FROM user_data WHERE COALESCE(%s, 0) > 0" % (rank, rank)))
+                "SELECT asset_id, %s FROM %s WHERE COALESCE(%s, 0) > 0" % (rank, table, rank)))
             first = sorted((i for i in out if i in marks), key=lambda i: -marks[i])
             out = first + [i for i in out if i not in marks]
         return out
@@ -1158,7 +1361,7 @@ class Index:
         """Indexes that a list needs; without them every item is read from the drive. Takes seconds on a big library."""
         with self.conn:
             for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
-                               ("type_id", "type, id")):
+                               ("type_id", "type, id"), ("byname", NAME_ORDER.replace("a.name", "name") + ", id")):
                 self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
         if self.get_state("words_apart", "") != "1":        # an older version wrote the search words without them
             ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE apart(name, dir) != ''")]
@@ -1170,7 +1373,7 @@ class Index:
 
     def sped_up(self) -> bool:
         return self.get_state("words_apart", "") == "1" and self.conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_type_id'").fetchone() is not None
+            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_byname'").fetchone() is not None
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""
@@ -1191,6 +1394,7 @@ class Index:
         import random
         self.shuffle = (random.randrange(1000, 1000003), random.randrange(1000003))
 
+    _figure_mem: tuple = (None, {})     # see _ids_of_figure
     fuzzy = True          # accept other spellings of the typed words (see spelling.py)
 
     def vocabulary(self, renew: bool = False) -> list[tuple[str, int]]:
@@ -1273,6 +1477,15 @@ class Index:
                                   preview=None, resolution="", size=0, mtime=0, meta={},
                                   favorite=False, tags="") for i in ids]
 
+    def rows_of(self, ids) -> list[Row]:
+        """The items with these ids that are still there."""
+        return [r for r in self.get_many(list(ids)) if r.library_id]
+
+    def memory_of(self, asset_id: str) -> int:
+        """The graphics memory that an item's pictures take in a render, or 0 when it was not measured."""
+        r = self.conn.execute("SELECT bytes FROM asset_memory WHERE asset_id = ?", (asset_id,)).fetchone()
+        return r[0] or 0 if r else 0
+
     def get(self, asset_id: str) -> Row | None:
         r = self.conn.execute("SELECT a.*, u.favorite, u.tags, u.rating FROM assets a LEFT JOIN user_data u "
                               "ON u.asset_id=a.id WHERE a.id=?", (asset_id,)).fetchone()
@@ -1292,17 +1505,34 @@ class Index:
             out[tuple(r)[:n] if n > 1 else r[0]] = r[n]
         return out
 
+    # what the sidebar counts by, of an item's details
+    _COUNTED = ("category", "smart", "figure", "product", "store", "gender", "vendor")
+    _hidden_at = None
+
+    def _hidden_items(self) -> str:
+        """The table with the hidden items, for counting. One sidebar asks ten times; with many hidden items finding
+        them takes a while, so that is done once until something changes."""
+        now = lambda: (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes,     # noqa: E731
+                       self.hide_copies)
+        if self._hidden_at != now():
+            self.conn.execute("DROP TABLE IF EXISTS temp._hidden")
+            self.conn.execute(
+                # CROSS JOIN: SQLite starts at the few hidden items, not at all items of a type
+                "CREATE TEMP TABLE _hidden AS SELECT type, subtype, dir, library_id, json_object(%s) AS meta "
+                "FROM (SELECT asset_id AS hid FROM user_data WHERE hidden = 1) CROSS JOIN assets ON id = hid %s" % (
+                    ", ".join("'%s', json_extract(meta, '$.%s')" % (k, k) for k in self._COUNTED),
+                    "WHERE id NOT IN (SELECT asset_id FROM asset_copies)" if self.hide_copies else ""))
+            self._hidden_at = now()
+        return "temp._hidden"
+
     def _less_hidden(self, rows, exprs: str, where: str = "", args: tuple = (), n: int = 1) -> list:
         """[(value..., count)] without the items the user hid. Those few are looked up each time, so
         hiding one does not mean counting the whole library again."""
         if self.conn.execute("SELECT 1 FROM user_data WHERE hidden = 1 LIMIT 1").fetchone() is None:
             return rows
         off = {tuple(x)[:n]: x[n] for x in self.conn.execute(
-            # CROSS JOIN: SQLite starts at the few hidden items, not at all items of a type
-            "SELECT %s, COUNT(*) FROM (SELECT asset_id AS hid FROM user_data WHERE hidden = 1) "
-            "CROSS JOIN assets ON id = hid WHERE 1 %s %s "
-            "GROUP BY %s" % (exprs, "AND id NOT IN (SELECT asset_id FROM asset_copies)" if self.hide_copies else "",
-                             where, ",".join(str(i + 1) for i in range(n))), args)}
+            "SELECT %s, COUNT(*) FROM %s WHERE 1 %s GROUP BY %s" % (
+                exprs, self._hidden_items(), where, ",".join(str(i + 1) for i in range(n))), args)}
         return [y for x in rows for y in [(*x[:n], x[n] - off.get(tuple(x[:n]), 0))] if y[n] > 0]
 
     # ------------------------------------------------------------ cached sidebar counts
@@ -1432,10 +1662,21 @@ class Index:
     def _ensure_user(self, asset_id: str) -> None:
         self.conn.execute("INSERT OR IGNORE INTO user_data(asset_id) VALUES (?)", (asset_id,))
 
-    def set_favorite(self, asset_id: str, fav: bool) -> None:
+    def _set_own(self, column: str, asset_ids, value) -> None:
+        """The same mark for one item or for many, in one go."""
+        ids = [asset_ids] if isinstance(asset_ids, str) else asset_ids
+        self.conn.executemany("INSERT INTO user_data(asset_id, %s) VALUES (?, ?) ON CONFLICT(asset_id) DO UPDATE SET %s = "
+                              "excluded.%s" % (column, column, column), [(i, value) for i in ids])
+
+    def set_favorite(self, asset_ids, fav: bool) -> None:
         with self.conn:
-            self._ensure_user(asset_id)
-            self.conn.execute("UPDATE user_data SET favorite=? WHERE asset_id=?", (int(fav), asset_id))
+            self._set_own("favorite", asset_ids, int(fav))
+
+    def stars_of(self, asset_ids) -> dict:
+        """{id: (favorite, rating)} of those items that have either."""
+        return {r[0]: (bool(r[1]), r[2]) for r in self.conn.execute(
+            "SELECT asset_id, favorite, COALESCE(rating, 0) FROM user_data WHERE (favorite = 1 OR rating > 0) AND "
+            "asset_id IN (SELECT value FROM json_each(?))", (json.dumps(list(asset_ids)),))}
 
     def set_tags(self, asset_id: str, tags: str) -> None:
         tags = ", ".join(t.strip() for t in tags.split(",") if t.strip())
@@ -1461,13 +1702,8 @@ class Index:
             self.conn.execute("UPDATE assets_fts SET tags=? WHERE id=?", (_fts_tags(tags, note), asset_id))
 
     def set_rating(self, asset_ids, rating: int) -> None:
-        if isinstance(asset_ids, str):
-            asset_ids = [asset_ids]
-        rating = max(0, min(5, int(rating)))
         with self.conn:
-            for aid in asset_ids:
-                self._ensure_user(aid)
-                self.conn.execute("UPDATE user_data SET rating=? WHERE asset_id=?", (rating, aid))
+            self._set_own("rating", asset_ids, max(0, min(5, int(rating))))
 
     def bulk_tags(self, asset_ids, add=(), remove=()) -> int:
         """Add and/or remove tags on many assets at once. Returns how many changed."""
@@ -1544,7 +1780,7 @@ class Index:
                 ids += [r[0] for r in self.conn.execute(
                     "SELECT id FROM assets WHERE json_extract(meta, '$.%s') = ? AND id != ? "
                     "ORDER BY subtype, name COLLATE NOCASE LIMIT ?" % other, (v, row.id, limit))]
-        seen: set[str] = self.marked_ids("hidden")
+        seen: set[str] = self.marked_ids("hidden") | self.gone
         ids = [i for i in ids if not (i in seen or seen.add(i))][:limit]
         return self.get_many(ids)
 
@@ -1589,6 +1825,16 @@ class Index:
         with self.conn:
             self.conn.execute("DELETE FROM collections WHERE id=?", (cid,))
 
+    def collection_state(self, cid: int) -> tuple:
+        return (tuple(self.conn.execute("SELECT id, name, color, shared FROM collections WHERE id=?", (cid,)).fetchone()),
+                [tuple(r) for r in self.conn.execute("SELECT * FROM collection_items WHERE collection_id=?", (cid,))])
+
+    def put_collection_back(self, state: tuple) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO collections(id, name, color, shared) VALUES (?,?,?,?)", state[0])
+            cid = self.conn.execute("SELECT id FROM collections WHERE name=?", (state[0][1],)).fetchone()[0]
+            self.conn.executemany("INSERT OR IGNORE INTO collection_items VALUES (?,?,?)", [(cid, *r[1:]) for r in state[1]])
+
     def add_to_collection(self, cid: int, asset_ids: Iterable[str]) -> None:
         now = time.time()
         with self.conn:
@@ -1608,10 +1854,11 @@ class Index:
     def saved_searches(self) -> list[sqlite3.Row]:
         return list(self.conn.execute("SELECT * FROM saved_searches ORDER BY name COLLATE NOCASE"))
 
-    def save_search(self, name: str, query: str) -> None:
+    def save_search(self, name: str, query: str, view: str | None = None) -> None:
+        """``view``: the filters that go with the words, as JSON (ui/searches.py)."""
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO saved_searches(name, query) VALUES (?,?)",
-                              (name.strip(), query))
+            self.conn.execute("INSERT OR REPLACE INTO saved_searches(name, query, view) VALUES (?,?,?)",
+                              (name.strip(), query, view))
 
     def delete_search(self, sid: int) -> None:
         with self.conn:
@@ -1745,13 +1992,18 @@ class DufCache:
         self.mem = {r[0]: (r[1], r[2], r[3]) for r in
                     self.conn.execute("SELECT path, size, mtime, info FROM duf_cache")}
         self.new: list[tuple] = []
+        self.failed: set[str] = set()       # could not be opened: what they are is not known, and not remembered
 
     def __call__(self, path: str, stat: tuple | None = None) -> dict:
         from .classify import read_duf_info
         hit = self.mem.get(path)
         if hit and stat and hit[0] == stat[0] and abs(hit[1] - stat[1]) < 1:
             return json.loads(hit[2])
-        info = read_duf_info(path)
+        try:
+            info = read_duf_info(path, strict=True)
+        except OSError:
+            self.failed.add(path)
+            return {}
         if stat:
             self.new.append((path, stat[0], stat[1], json.dumps(info)))
         return info

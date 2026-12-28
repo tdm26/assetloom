@@ -25,6 +25,11 @@ RUNTIME_SUPPORT = {"textures", "support", "geometries", "weblinks", "templates"}
 TEXTURE_SUBDIRS = {"textures", "texture", "tex", "maps", "images", "materials", "sourceimages"}
 
 
+def item_id(primary: str) -> str:
+    """The id of the item with this main file."""
+    return hashlib.sha1(os.path.normcase(primary).encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class Asset:
     type: str                      # material | model | hdri | image | daz | poser
@@ -45,7 +50,7 @@ class Asset:
 
     @property
     def id(self) -> str:
-        return hashlib.sha1(os.path.normcase(self.primary).encode("utf-8")).hexdigest()[:16]
+        return item_id(self.primary)
 
     def _stat(self, f: str) -> tuple[int, float]:
         st = self.stats.get(f)
@@ -108,6 +113,18 @@ def _in_daz_library(d: str) -> bool:
     return False
 
 
+UNREAD: list[str] = []          # folders that the scan which runs now could not open
+
+
+def gone_away(root: str) -> bool:
+    """Is a library's folder out of reach, or empty because its drive is not there?"""
+    try:
+        with os.scandir(root) as it:
+            return next(it, None) is None
+    except OSError:
+        return True
+
+
 def _list_dir(d: str, include_dsf: bool):
     """One directory listing: files with (size, mtime) from the listing itself."""
     files, stats, subdirs = [], {}, []
@@ -115,6 +132,7 @@ def _list_dir(d: str, include_dsf: bool):
         with os.scandir(d) as it:
             entries = list(it)
     except OSError:
+        UNREAD.append(d)
         return d, files, stats, subdirs
     daz_root = None
     lows = {x.name.lower() for x in entries}
@@ -605,13 +623,18 @@ def _name_after_owner(out: list, root: str) -> None:
             a.meta["own_name"], a.name = a.name, name
 
 
+EARLY_FOLDERS = 400      # with more changed folders the first look takes about as long as the whole scan
+
+
 def scan_root(root: str, include_dsf: bool = False,
               progress: Callable[[str], None] | None = None,
               cancelled: Callable[[], bool] | None = None,
               duf_reader: Callable[[str], dict] = C.read_duf_info,
-              listing=None, named: Iterable[str] = (), dsx_cache=None) -> list[Asset] | None:
+              listing=None, named: Iterable[str] = (), dsx_cache=None,
+              early: Callable[[list[Asset]], None] | None = None) -> list[Asset] | None:
     """All assets below root. With ``listing`` (see listing.py) only folders that changed since it
-    was made, and those in ``named``, are opened; None when nothing changed at all."""
+    was made, and those in ``named``, are opened; None when nothing changed at all. ``early`` gets what is in
+    the changed folders before the whole library is gone through, with names and products that may still change."""
     root = os.path.abspath(root)
     out: list[Asset] = []
     stats: dict = {}
@@ -645,6 +668,13 @@ def scan_root(root: str, include_dsf: bool = False,
                                   workers=16 if is_network_path(root) else 4))
         if not first and not listing.changed and not (cancelled and cancelled()):
             return None
+        if early and 0 < len(listing.fresh) <= EARLY_FOLDERS and not (cancelled and cancelled()):
+            some = [a for d, names in listing.fresh for a in group_directory(d, names, root, reader, include_dsf)]
+            for a in some:
+                a.stats = stats
+            DM.enrich(some, root, products)
+            early([a for a in some if a.type != "daz" or (stats.get(a.primary) or (1,))[0] != 0])
+            skipped[0] = 0
     else:
         pairs = walk(root, include_dsf, progress, cancelled, stats_out=stats)
     for d, names in pairs:

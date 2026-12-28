@@ -4,6 +4,8 @@ import json
 import os
 import re
 import sqlite3
+import threading
+import time
 
 import pytest
 
@@ -17,10 +19,10 @@ ADDON = os.path.join(os.path.dirname(__file__), "..", "hosts", "blender", "asset
 @pytest.fixture
 def panel(tmp_path):
     tree = ast.parse(open(ADDON, encoding="utf-8").read())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Library")
+    cls = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name in ("Library", "Finder")]
     names = {"os": os, "re": re, "json": json, "Query": query.Query, "fts_terms": query.fts_terms,
-             "parse_query": query.parse, "expand": spelling.expand, "figure": spelling.figure, "sqlite3": sqlite3, "home_dir": lambda: str(tmp_path)}
-    exec(compile(ast.Module([cls], []), ADDON, "exec"), names)
+             "parse_query": query.parse, "expand": spelling.expand, "figure": spelling.figure, "sqlite3": sqlite3, "threading": threading, "time": time, "home_dir": lambda: str(tmp_path)}
+    exec(compile(ast.Module(cls, []), ADDON, "exec"), names)
     lib = tmp_path / "lib" / "People" / "Genesis 9" / "Clothing" / "Set"
     lib.mkdir(parents=True)
     for n in ("Coat", "Coat (2)", "Hat", "Scarf"):
@@ -91,14 +93,14 @@ def test_filters_in_the_search_box(panel):
         ix.conn.execute("UPDATE assets SET meta = json_set(meta, '$.figure', 'Genesis 8 Female') WHERE id = ?",
                         (ids["Scarf"],))
     for text in ("hat or scarf", "coat|scarf", '"scarf"', "genesis -hat", "tag:hero", "tag:hero,villain", "figure:g9",
-                 "figure:g8", "figure:g8f", "figure:g8m", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
+                 "figure:g8", "figure:g8f", "figure:g8m", "fits:g8f", "fits:g9", 'figure:"genesis 8 female"', "ext:duf hat", "type:daz -coat",
                  "in:clothing scarf", "is:fav", "rating>=1", "has:normal", "res:4k", "coll:none", "author:nobody",
                  'product:"set"', "cat:clothing", "g9", "g8f scarf", "genesis 9 coat"):
         app = [r.primary_path.rsplit(os.sep, 1)[1][:-4] for r in ix.search(text, hide_copies=True)]
         assert sorted(shown(lib, text)) == sorted(app), text
     assert shown(lib, "figure:g8f") == ["Scarf"] and shown(lib, "hat or scarf") == ["Hat", "Scarf"]
     assert lib.not_here("hat tag:x") == "" and "only works" in lib.not_here("hat color:red")
-    assert "unknown type" in lib.not_here("type:what")
+    assert "newer:7d" in lib.not_here("newer:what")
 
 
 def test_categories_missing_files_and_one_item(panel):
@@ -113,3 +115,59 @@ def test_categories_missing_files_and_one_item(panel):
     lib.search("", "daz", "ALL", False)
     assert [a["lacks"] for a in lib.results] == [0, 0, 0]
     assert lib.one(hat)["primary"].endswith("Hat.duf") and lib.one("nothing") is None and len(lib.results) == 3
+
+
+def answered(finder):
+    """What the timer in Blender does, until there is an answer."""
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        found = finder.answer()
+        if found is not None:
+            return found
+        time.sleep(0.005)
+    raise AssertionError("no answer")
+
+
+def test_search_runs_beside_blender(panel):
+    lib, _ix, home = panel
+    names = type(lib).search.__globals__
+
+    def only_in_the_main_thread():
+        assert threading.current_thread() is threading.main_thread()
+        return str(home)
+    names["home_dir"] = only_in_the_main_thread
+    finder = names["Finder"]()
+    # typed quickly: nothing is searched before the pause, and then only the last word
+    for word in ("sc", "sca", "hat"):
+        finder.ask(str(home), (word, "ALL", "ALL", False, "ALL"), 0.05)
+        assert finder.answer() is None and finder._thread is None
+    items, error = answered(finder)
+    assert error == "" and [a["name"] for a in items] == ["Hat"] and finder.asked is None
+
+
+def test_a_search_that_is_overtaken_is_not_shown(panel):
+    lib, _ix, home = panel
+    names, go, calls = type(lib).search.__globals__, threading.Event(), []
+    names["home_dir"] = lambda: str(home)
+    search = names["Library"].search
+
+    def slow(self, text, *more):
+        calls.append(text)
+        if text == "hat":
+            go.wait(5)
+        return search(self, text, *more)
+    names["Library"].search = slow
+    finder = names["Finder"]()
+    finder.ask(str(home), ("hat", "ALL", "ALL", False, "ALL"))
+    assert finder.answer() is None and finder.answer() is None      # the first one is still busy
+    finder.ask(str(home), ("scarf", "ALL", "ALL", False, "ALL"))
+    go.set()
+    assert [a["name"] for a in answered(finder)[0]] == ["Scarf"] and calls == ["hat", "scarf"]
+
+
+def test_a_search_without_a_library_says_so(panel, tmp_path):
+    names = type(panel[0]).search.__globals__
+    finder = names["Finder"]()
+    finder.ask(str(tmp_path / "nowhere"), ("", "ALL", "ALL", False, "ALL"))
+    items, error = answered(finder)
+    assert items == [] and "not found" in error

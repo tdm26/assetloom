@@ -1,5 +1,8 @@
 """A character that lies loose beside a folder of its parts owns what is in there."""
+import json
 import os
+
+import pytest
 
 from assetloom import kinds, parts
 from test_bases import FULL, _loader, _mat, _more, lib, rows, stem  # noqa: F401
@@ -113,3 +116,59 @@ def test_who_a_preset_is():
     assert parts._who("Venya 01 Rem All") is None is parts._who("Aubrey Lips")
     assert parts._lead([("a", "x/Bodies 01 Body Apply.duf"), ("b", "x/Bodies 02 Body Apply.duf")]) is None
     assert parts._lead([("a", "x/Ivie Body Apply.duf"), ("b", "x/Ivie Head Apply.duf"), ("c", "x/Ivie Body Remove.duf")]) == "a"
+
+
+@pytest.fixture
+def ivie(lib):
+    ix, _res, root = lib
+
+    def shape():
+        return {"asset_info": {"type": "preset_shape"}, "scene": {}}
+    d = C + "W/Ivie/"
+    files = {d + "%s.duf" % n: shape() for n in ("Ivie Body Apply", "Ivie Head Apply", "Ivie Body Remove", "Ivie Head Remove")}
+    files.update({d + n + ".duf": _mat("Face", FULL) for n in (
+        "3Delight/Ivie Skin", "Iray/02 Ivie Skin", "Iray/03 Ivie Eyes", "Iray/Eyes/Ivie Eyes 01", "Iray/Ivie Lips Red", "Iray/Ivie Skin No Brows")})
+    _more(root, ix, files)
+    with ix.conn:
+        ix.conn.execute("UPDATE assets SET meta = json_set(COALESCE(meta, '{}'), '$.product', 'Ivie') WHERE dir LIKE '%Ivie%'")
+    parts.forget(ix)
+    return ix
+
+
+def test_a_character_that_is_only_a_shape_brings_its_head_and_skin(ivie):
+    ix = ivie
+    body, lips = rows(ix, "Ivie Body Apply")[0], rows(ix, "Ivie Lips Red")[0]
+
+    def names(*a):
+        return [os.path.basename(r.primary_path)[:-4] for r in parts.companions(ix, *a)]
+    assert names(body) == []                                # not known yet: nothing is held up for it
+    assert body.id in parts.leads(ix)
+    assert names(body) == ["Ivie Head Apply", "02 Ivie Skin", "03 Ivie Eyes"]
+    assert names(body, [lips.id]) == ["Ivie Head Apply"]     # you chose a look yourself
+    assert names(rows(ix, "Ivie Head Apply")[0]) == []
+
+
+def test_dragging_a_shape_brings_the_whole_character(ivie, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom import config
+    from assetloom.ui import main_window
+    monkeypatch.setattr(config, "HOME", str(tmp_path / "home"))
+    ix = ivie
+    body, lips = rows(ix, "Ivie Body Apply")[0], rows(ix, "Ivie Lips Red")[0]
+    parts.leads(ix)
+    m = main_window.AssetModel()
+    m.library = ix
+
+    def dragged(*what):
+        m.rows = list(what)
+        md = m.mimeData([m.index(i) for i in range(len(what))])
+        ids = bytes(md.data(main_window.ASSET_MIME)).decode().split("\n")
+        assert ids == [r.id for r in what]              # inside AssetLoom only what was dragged
+        return [u.toLocalFile() for u in md.urls()]
+    got = [json.load(open(f, encoding="utf-8"))["asset"]["name"] for f in dragged(body)]
+    assert len(got) == 4 and body.name in got and sum("Head" in n for n in got) == 1, got
+    m.drag_target = "daz"
+    assert dragged(body) == []                          # DAZ Studio takes nothing itself: the Listener gets all
+    assert len(dragged(lips)) == 1
+    assert app is not None

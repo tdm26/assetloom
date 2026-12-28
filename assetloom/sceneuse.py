@@ -17,6 +17,7 @@ class Use:
     missing: list = field(default_factory=list)
     items: list = field(default_factory=list)   # ids of library items the scene loaded
     parked: bool = False
+    memory: dict = field(default_factory=dict)  # texmem.of_files, when it was asked for
 
 
 def _plain(s: str) -> str:

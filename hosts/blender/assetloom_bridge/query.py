@@ -3,17 +3,19 @@
 Examples
     oak floor type:material res:4k
     type:daz cat:pose author:"DAZ 3D" -sitting
+    cat:wardrobe -tag:old -in:Downloads maker:meshed memory>1gb is:complete
     has:normal has:height ext:exr size>50mb
     tag:hero is:fav newer:7d added:1d used:30d is:unused note:lamp color:#a05030 rating>=4
     cat:animation length>10s length<1m
     figure:"genesis 9" product:"Toon Dino"
+    fits:g8f                  (also what is made for Genesis 8.1 Female, or for Genesis 8 without saying who)
     coll:"Client X" in:Downloads
     like:"Red Dress"          (after "Find items that look like this")
 
     bikini or swimsuit figure:g9        black|white dress        tag:hero,villain
 
 "or" (or |) between two words finds items with either. Free words are AND-ed and prefix-matched; "quoted words" match as a phrase;
--word excludes. Unknown key:value pairs are treated as plain words.
+-word excludes, and so does - before a filter. Unknown key:value pairs are treated as plain words.
 
 hosts/blender/assetloom_bridge/query.py is an exact copy of this file.
 """
@@ -22,6 +24,8 @@ from __future__ import annotations
 import re
 import shlex
 from dataclasses import dataclass, field
+
+from .spelling import wearable_by
 
 TYPE_ALIASES = {
     "material": "material", "materials": "material", "mat": "material", "tex": "material",
@@ -43,6 +47,8 @@ NAMED_COLORS = {
 _SIZE_RE = re.compile(r"^size([<>]=?)(\d+(?:\.\d+)?)(b|kb|mb|gb|tb)?$", re.I)
 _UNITS = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
 _LENGTH_RE = re.compile(r"^(?:length|duration)([<>])=?(\d+(?:\.\d+)?)(s|sec|m|min)?$")
+_MEMORY_RE = re.compile(r"^(?:memory|gpu|vram)([<>])=?(\d+(?:\.\d+)?)(mb|gb)?$")
+_COLON_RE = re.compile(r"^(-?(?:size|length|duration|rating|stars?|memory|gpu|vram)):(?=[<>])", re.I)      # size:>50mb
 _AGE_RE = re.compile(r"^(\d+)([hdwmy])$")
 _AGE_S = {"h": 3600, "d": 86400, "w": 7 * 86400, "m": 30 * 86400, "y": 365 * 86400}
 
@@ -53,12 +59,14 @@ class Query:
     phrases: list[str] = field(default_factory=list)
     either: list[list[str]] = field(default_factory=list)      # one of each group must match
     exclude: list[str] = field(default_factory=list)
+    without: list[str] = field(default_factory=list)       # filters whose items are left out: -cat:pose
     types: list[str] = field(default_factory=list)
     subtypes: list[str] = field(default_factory=list)
     exts: list[str] = field(default_factory=list)
     resolutions: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     authors: list[str] = field(default_factory=list)
+    makers: list[str] = field(default_factory=list)        # author, store or the maker's folder
     paths: list[str] = field(default_factory=list)
     has_maps: list[str] = field(default_factory=list)
     collections: list[str] = field(default_factory=list)
@@ -66,6 +74,10 @@ class Query:
     max_size: int | None = None
     min_length: float | None = None    # seconds that an animation lasts
     max_length: float | None = None
+    min_memory: int | None = None      # graphics memory that the pictures of a DAZ item take in a render
+    max_memory: int | None = None
+    adult: str | None = None           # "only" or "hide"
+    missing: str | None = None         # "only": files are missing, "complete"
     newer_than: int | None = None      # seconds
     older_than: int | None = None
     added_within: int | None = None    # seconds since it was first seen in the library
@@ -75,6 +87,7 @@ class Query:
     notes: list[str] = field(default_factory=list)
     min_rating: int = 0
     figures: list[str] = field(default_factory=list)
+    fits: list[list[str]] = field(default_factory=list)    # fits:g8f, the figures whose things it can wear
     products: list[str] = field(default_factory=list)
     stores: list[str] = field(default_factory=list)
     smarts: list[str] = field(default_factory=list)     # Smart Content category paths
@@ -110,6 +123,7 @@ def _alternatives(parts: list[str], quoted: set[str], q: Query) -> list[str]:
     """Moves "a or b" and "a|b" to q.either; returns the parts that are left."""
     def plain(p):
         return p in quoted or not (p.startswith("-") or ":" in p or _SIZE_RE.match(p) or _LENGTH_RE.match(p.lower()) or
+                                   _MEMORY_RE.match(p.lower()) or
                                    re.match(r"^(?:rating|stars?)>", p, re.I))
 
     out: list[str] = []
@@ -159,6 +173,8 @@ def parse(text: str) -> Query:
         tok = raw.strip()
         if not tok:
             continue
+        if tok not in quoted:
+            tok = _COLON_RE.sub(r"\1", tok)
         low = tok.lower()
         if tok in quoted and re.search(r"\w", tok):          # one word as well: "sofa" is not a couch
             q.phrases.append(tok)
@@ -177,6 +193,15 @@ def parse(text: str) -> Query:
             continue
         if low in ("has:note", "is:noted"):
             q.notes.append("")
+            continue
+        if low in ("is:adult", "is:18+", "-is:adult", "-is:18+"):
+            q.adult = "hide" if low.startswith("-") else "only"
+            continue
+        if low in ("is:missing", "has:missing", "-is:complete"):
+            q.missing = "only"
+            continue
+        if low in ("is:complete", "-is:missing", "-has:missing"):
+            q.missing = "complete"
             continue
         if low in ("is:tileable", "is:seamless", "tiling:yes", "tileable", "seamless"):
             q.tileable = True
@@ -210,8 +235,24 @@ def parse(text: str) -> Query:
             else:
                 q.max_length = n
             continue
+        m = _MEMORY_RE.match(low)
+        if m:
+            n = int(float(m.group(2)) * _UNITS[m.group(3) or "mb"])
+            if m.group(1) == ">":
+                q.min_memory = n
+            else:
+                q.max_memory = n
+            continue
         if low.startswith("-") and len(low) > 1:
-            q.exclude.append(tok[1:])
+            key, _, val = tok[1:].partition(":")
+            inner = '%s:"%s"' % (key, val) if val else tok[1:]
+            got = parse(inner)
+            if got.errors:
+                q.errors += got.errors
+            elif got.words or got.phrases or got.either or got.exclude:     # no filter: just a word
+                q.exclude.append(tok[1:])
+            elif not got.empty:
+                q.without.append(inner)
             continue
         if ":" in tok and not tok.startswith(":"):
             key, _, val = tok.partition(":")
@@ -223,8 +264,8 @@ def parse(text: str) -> Query:
                 t = TYPE_ALIASES.get(val.lower())
                 if t:
                     q.types.append(t)
-                else:
-                    q.errors.append("unknown type '%s'" % val)
+                else:                           # type:prop, type:dress: a DAZ category
+                    q.subtypes.append(val)
             elif key in ("for", "app", "works"):
                 v = val.lower().replace("-", "_")
                 v = {"b": "blender", "d": "daz", "dazstudio": "daz"}.get(v, v)
@@ -232,7 +273,9 @@ def parse(text: str) -> Query:
                     q.works_with = v
                 else:
                     q.errors.append("for: takes blender, daz, blender-only or daz-only")
-            elif key in ("figure", "fig", "fits"):
+            elif key in ("fits", "fit") and wearable_by(val):
+                q.fits.append(wearable_by(val))
+            elif key in ("figure", "fig", "fits", "fit"):
                 q.figures.append(val)
             elif key in ("product", "prod", "sku"):
                 q.products.append(val)
@@ -241,8 +284,10 @@ def parse(text: str) -> Query:
                 q.genders.append({"f": "female", "m": "male", "woman": "female", "man": "male"}.get(v, v))
             elif key in ("smart", "smartcontent"):
                 q.smarts.append(val.strip("/"))
-            elif key in ("store", "vendor"):
+            elif key in ("store", "shop"):
                 q.stores.append(val)
+            elif key in ("maker", "vendor"):
+                q.makers.append(val)
             elif key in ("cat", "category", "kind"):
                 q.subtypes.append(val)
             elif key in ("ext", "format", "fmt"):
@@ -253,7 +298,7 @@ def parse(text: str) -> Query:
                 q.tags.append(val)
             elif key in ("note", "notes"):
                 q.notes.append(val)
-            elif key in ("author", "by"):
+            elif key in ("author", "by", "artist"):
                 q.authors.append(val)
             elif key in ("in", "path", "folder"):
                 q.paths.append(val)

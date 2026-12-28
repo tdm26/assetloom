@@ -12,6 +12,7 @@ import re
 import shutil
 
 from . import applog
+from .classify import daz_library_root
 
 try:
     from send2trash import send2trash
@@ -52,6 +53,10 @@ def rename_folder(path: str, new_name: str) -> str:
 def trash(paths: list[str]) -> None:
     if send2trash is None:
         raise FileOpError("Install the send2trash package to delete files safely.")
+    why = next(filter(None, (can_recycle(p) for p in paths if os.path.exists(p))), "")
+    if why:                                 # checked before the first one goes
+        raise FileOpError("Nothing was deleted: %s, so Windows would delete this for good. If you want that, delete it "
+                          "in File Explorer." % why)
     for p in paths:
         if os.path.exists(p):
             send2trash(os.path.normpath(p))
@@ -123,12 +128,25 @@ def plan_move(row, dest_dir: str) -> list[tuple[str, str]]:
 
 def move_asset(row, dest_dir: str, copy: bool = False) -> list[tuple[str, str]]:
     plan = plan_move(row, dest_dir)
-    for old, new in plan:
-        os.makedirs(os.path.dirname(new), exist_ok=True)
-        if copy:
-            shutil.copy2(old, new)
-        else:
-            shutil.move(old, new)
+    done = []
+    try:
+        for old, new in plan:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            done.append((old, new))
+            if copy:
+                shutil.copy2(old, new)
+            else:
+                shutil.move(old, new)
+    except OSError as exc:              # a full drive, a file in use: all of it goes back
+        for old, new in reversed(done):
+            try:
+                if os.path.exists(old):             # copied, or only half moved
+                    os.remove(new)
+                else:
+                    shutil.move(new, old)
+            except OSError:
+                pass
+        raise FileOpError(str(exc))
     # remove empty texture subfolders left behind
     if not copy:
         for old, _ in plan:
@@ -139,6 +157,39 @@ def move_asset(row, dest_dir: str, copy: bool = False) -> list[tuple[str, str]]:
                 except OSError:
                     pass
     return plan
+
+
+def move_back(pairs: list[tuple[str, str]]) -> None:
+    """Undo a move or a rename: ``pairs`` are the (old, new) paths it made, files or a folder. All of them or none."""
+    for old, new in pairs:
+        if not os.path.exists(new):
+            raise FileOpError("This can't be undone, %s is no longer there:\n%s" % (os.path.basename(new), os.path.dirname(new)))
+        if os.path.exists(old):
+            raise FileOpError("This can't be undone, there is another %s now:\n%s" % (os.path.basename(old), os.path.dirname(old)))
+    done = []
+    try:
+        for old, new in reversed(pairs):
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            done.append((old, new))
+            shutil.move(new, old)
+    except OSError as exc:
+        for old, new in reversed(done):
+            try:
+                if os.path.exists(new):             # only half moved: the whole one is still there
+                    if os.path.isfile(old):
+                        os.remove(old)
+                else:
+                    shutil.move(old, new)
+            except OSError:
+                pass
+        raise FileOpError(str(exc))
+    main = {os.path.dirname(new) for _old, new in pairs[:1]}
+    for d in {os.path.dirname(new) for _old, new in pairs} - main:       # texture subfolders that the move had made
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    applog.log("moved back: %s%s" % (pairs[0][1], " and %d more" % (len(pairs) - 1) if len(pairs) > 1 else ""))
 
 
 def delete_asset(row) -> list[str]:
@@ -174,6 +225,35 @@ def paste_folder(src: str, dest_parent: str, cut: bool = False) -> str:
     return dest
 
 
+def folder_size(path: str) -> tuple[int, int]:
+    """(files, bytes) of a file or a folder with everything in it."""
+    if not os.path.isdir(path):
+        return 1, os.path.getsize(path)
+    n = size = 0
+    for d, _subs, names in os.walk(path):
+        for name in names:
+            n += 1
+            try:
+                size += os.path.getsize(os.path.join(d, name))
+            except OSError:
+                pass
+    return n, size
+
+
+def needed_by_daz(path: str) -> bool:
+    """Is this a folder that DAZ Studio and other items look for by its name: "data" or "Runtime" of a DAZ library, a
+    folder in them, one that holds them, or a main folder such as "People"?"""
+    root = daz_library_root(os.path.join(path, "x"))
+    if root is None:
+        try:
+            return any(daz_library_root(os.path.join(path, n, "x")) for n in os.listdir(path)
+                       if os.path.isdir(os.path.join(path, n)))
+        except OSError:
+            return False
+    parts = [p for p in os.path.relpath(path, root).lower().split(os.sep) if p != "."]
+    return len(parts) < 2 or parts[0] in ("data", "runtime")
+
+
 def can_recycle(path: str) -> str:
     """'' when Windows would put this file in the Recycle Bin, else why not. Windows deletes a file for
     good, without asking, on drives that have no bin and when the file is too big for it."""
@@ -184,7 +264,7 @@ def can_recycle(path: str) -> str:
     try:
         if not drive or ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") != 3:       # 3: a fixed drive
             return "this drive has no Recycle Bin"
-        if os.path.getsize(path) > 0.04 * shutil.disk_usage(drive + "\\").total:       # the bin holds about 5%
+        if folder_size(path)[1] > 0.04 * shutil.disk_usage(drive + "\\").total:       # the bin holds about 5%
             return "it is too big for the Recycle Bin"
     except OSError as exc:
         return str(exc)

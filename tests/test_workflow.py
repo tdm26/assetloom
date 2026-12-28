@@ -532,6 +532,21 @@ def test_install_window_shows_each_download(home, monkeypatch):
     third.close()
     got = zipinstall.new_downloads(str(home / "dl"), [str(root)])
     assert sorted(os.path.basename(p.path) for p in got) == ["Broken.7z"]
+    # a product that was unpacked by hand is listed and installed like the others, and its folder stays
+    boots = home / "dl" / "Boots" / "data" / "V" / "Boots" / "b.dsf"
+    boots.parent.mkdir(parents=True)
+    boots.write_text("b")
+    fourth = InstallDialog(win)
+    wait(fourth)
+    row, = (it for it in fourth._rows() if it.data(0, 256).path == str(home / "dl" / "Boots"))
+    assert row.text(1) == "Not installed" and row.checkState(0) == Qt.Checked and "It stays" in row.toolTip(4)
+    for it in fourth._rows():
+        it.setCheckState(0, Qt.Checked if it is row else Qt.Unchecked)
+    fourth.install()
+    wait(fourth)
+    assert (root / "data/V/Boots/b.dsf").read_text() == "b" and boots.exists() and gone == ["Coat.7z", "Ring.zip"]
+    assert "a folder that you unpacked" in fourth.result.toPlainText() and not fourth._old_ones()
+    fourth.close()
 
 
 def test_a_download_is_copied_to_the_server(home, monkeypatch):
@@ -929,3 +944,53 @@ def test_downloads_in_folders_unpacked_by_hand(tmp_path):
     # Coat.rar is still there, so the zips deep in the folder it was unpacked to are not listed again
     assert sorted(os.path.basename(p) for p in zipinstall.find_archives(str(dl))) == ["Coat.rar", "Dress.zip", "Hat.zip", "Top.zip"]
     assert len(zipinstall._places(str(dl), limit=3)) == 3
+
+
+def test_products_in_folders_unpacked_by_hand(tmp_path):
+    dl, root = tmp_path / "dl", tmp_path / "lib"
+    (root / "data").mkdir(parents=True)
+
+    def put(rel, text="x"):
+        p = dl / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    put("Turbo/IM00090927-01_TurboLoader/Content/data/V/Turbo/t.dsf", "turbo")
+    put("Turbo/IM00090927-01_TurboLoader/Content/Runtime/Support/T.dsx", '<ProductName VALUE="Turbo Loader for Genesis 9"/>')
+    put("Turbo/IM00090927-01_TurboLoader/Manifest.dsx")
+    put("Turbo/IM00090927-01_TurboLoader/Extra.zip")                    # a download of its own
+    put("Turbo/promo.jpg")
+    put("Boots/data/V/Boots/b.dsf")
+    put("Coat/data/V/Coat/c.dsf")
+    put("Coat.rar")                                                       # its download is there too
+    put("Lib/data/V/x.dsf")
+    put("Notes/readme.txt")
+    found = zipinstall.find_folders(str(dl), [str(root), str(dl / "Lib")])
+    assert sorted(os.path.basename(p) for p in found) == ["Boots", "IM00090927-01_TurboLoader"]
+    assert zipinstall.find_folders(str(dl / "Boots")) == [] and zipinstall.find_folders(str(tmp_path / "no")) == []
+    turbo = next(p for p in found if "Turbo" in p)
+    before = sorted(str(p) for p in dl.rglob("*"))
+    pkg = zipinstall.peek(zipinstall.read_zip(turbo))
+    assert pkg.kind == "packed" and zipinstall.compare(pkg, [str(root)]).status == zipinstall.NEW
+    pkg = zipinstall.open_packed(turbo)
+    assert pkg.kind == "daz" and pkg.name == "Turbo Loader for Genesis 9" and pkg.path == turbo
+    rec = zipinstall.install(pkg, str(root))
+    temp = pkg.temp
+    zipinstall.forget(pkg)
+    assert not os.path.exists(temp)
+    assert (root / "data/V/Turbo/t.dsf").read_text() == "turbo" and not list(root.rglob("*.zip"))
+    assert "you unpacked" in zipinstall.remove_download(turbo, str(dl), delete=lambda p: pytest.fail("removed"))
+    assert sorted(str(p) for p in dl.rglob("*")) == before
+    again = zipinstall.peek(zipinstall.read_zip(turbo))
+    assert zipinstall.compare(again, [str(root)]).status == zipinstall.INSTALLED
+    zipinstall.undo(rec, delete=os.remove)
+    assert not (root / "data/V/Turbo/t.dsf").exists()
+
+
+def test_a_folder_with_too_much_in_it_is_no_product(tmp_path, monkeypatch):
+    for i in range(4):
+        p = tmp_path / "Big" / "data" / str(i) / "x.dsf"
+        p.parent.mkdir(parents=True)
+        p.write_text("x")
+    monkeypatch.setattr(zipinstall, "MOST_FILES", 2)
+    got = zipinstall.read_zip(str(tmp_path / "Big"))
+    assert got.kind == "bad" and "too many" in got.problem

@@ -185,6 +185,7 @@ def render_material(asset, shape="sphere"):
 def render_model(asset):
     path = AB._pick_model_file(asset)
     new = AB.import_file(path)
+    AB.core.find_near_images(bpy.data.images, path)
     meshes = [o for o in new if o.type == "MESH"]
     if asset.get("maps") and meshes:
         mat = None

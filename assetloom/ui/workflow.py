@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
-from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, saved, sceneindex, sceneuse, zipinstall
+from .. import APP_NAME, applog, backup, blenderassets, catalog, config, diskuse, gone, missing, owned, saved, sceneindex, sceneuse, texmem, zipinstall
 from ..db import Index
 from .tools import _Task
 
@@ -163,7 +163,7 @@ class InstallDialog(_Window):
         self.result.setMaximumHeight(190)
         self.result.hide()
         v.addWidget(self.result)
-        self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. DAZ products go "
+        self.info = QLabel("Save your downloads to the folder above, or drop .zip, .rar or .7z files here. Products that you unpacked there yourself are listed too. DAZ products go "
                            "into the library; textures and models go into your AssetLoom downloads folder.")
         self.info.setWordWrap(True)
         self.info.linkActivated.connect(self._info_link)
@@ -287,11 +287,11 @@ class InstallDialog(_Window):
         if self.busy():
             return
         d = self._start_dir()
-        gone = [p for p in self.packages if not os.path.isfile(p.path)]
+        gone = [p for p in self.packages if not os.path.exists(p.path)]
         for p in gone:
             zipinstall.forget(p)
         self.packages = [p for p in self.packages if p not in gone]
-        got = zipinstall.find_archives(d) + zipinstall.unfinished(d)
+        got = zipinstall.find_archives(d) + zipinstall.find_folders(d, self.roots) + zipinstall.unfinished(d)
         self.load(got, look=False)
         if not self.busy():
             self.fill()
@@ -378,7 +378,7 @@ class InstallDialog(_Window):
             it = QTreeWidgetItem([p.name, text, "{:,}".format(len(p.entries)) if p.entries else "",
                                   size_text(p.size) if p.entries else "", os.path.basename(p.path)])
             it.setData(0, Qt.UserRole, p)
-            it.setToolTip(4, p.path)
+            it.setToolTip(4, p.path + ("\nA folder that you unpacked. It stays when the product is installed." if os.path.isdir(p.path) else ""))
             tip = text
             if p.failed:
                 tip += "\nTick it and press Install to try again."
@@ -451,7 +451,7 @@ class InstallDialog(_Window):
         """Downloads in the downloads folder that were installed before."""
         top = os.path.normcase(os.path.realpath(self._start_dir())).rstrip("\\/") + os.sep
         return [p for p in self.packages if p.status == zipinstall.INSTALLED and p.kind in ("daz", "packed")
-                and not p.removed and not p.stays and os.path.normcase(os.path.realpath(p.path)).startswith(top)]
+                and not p.removed and not p.stays and os.path.isfile(p.path) and os.path.normcase(os.path.realpath(p.path)).startswith(top)]
 
     def clean(self):
         old = self._old_ones()
@@ -484,7 +484,7 @@ class InstallDialog(_Window):
 
         def weight(p):
             try:
-                return os.path.getsize(p.path) or 1
+                return (p.size if os.path.isdir(p.path) else os.path.getsize(p.path)) or 1
             except OSError:
                 return 1
         tidy, folder, copy_to = bool(again) or self.tidy.isChecked(), self._start_dir(), self._copy_dir()
@@ -793,10 +793,12 @@ class SceneDialog(_Window):
         top.addWidget(self.scene_label, 1)
         lay.addLayout(top)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Product", "By", "Files used", "Status"])
+        self.tree.setHeaderLabels(["Product", "By", "Files used", "Status", "Graphics memory"])
+        self.tree.headerItem().setToolTip(4, texmem.HINT)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.setColumnWidth(1, 190)
-        self.tree.setColumnWidth(3, 190)
+        self.tree.setColumnWidth(1, 170)
+        self.tree.setColumnWidth(3, 170)
+        self.tree.setColumnWidth(4, 120)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemDoubleClicked.connect(self._open_item)
@@ -811,8 +813,12 @@ class SceneDialog(_Window):
         self.b_copy = QPushButton("Copy product list")
         self.b_copy.setToolTip("For the credits of a render, or to rebuild the scene on another computer")
         self.b_copy.clicked.connect(self.copy)
+        self.b_lighter = QPushButton("Make a lighter copy...")
+        self.b_lighter.setToolTip("Makes a copy of this scene with smaller pictures, which takes less graphics memory in a render")
+        self.b_lighter.clicked.connect(lambda: self.win.make_lighter(self.paths[0]))
         row.addWidget(self.b_coll)
         row.addWidget(self.b_copy)
+        row.addWidget(self.b_lighter)
         row.addStretch(1)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
@@ -824,6 +830,7 @@ class SceneDialog(_Window):
 
     def _buttons(self):
         self.b_copy.setEnabled(bool(self.uses))
+        self.b_lighter.setEnabled(len(self.paths) == 1 and any(u.memory.get("largest", (0,))[0] > 1024 for u in self.uses))
         self.b_coll.setEnabled(any(u.items for u in self.uses))
 
     def pick(self):
@@ -847,7 +854,11 @@ class SceneDialog(_Window):
             try:
                 res = missing.Resolver(roots)
                 parked = Parked(vaults)
-                return sceneuse.merge([sceneuse.read_scene(index, p, res, parked) for p in paths])
+                uses = sceneuse.merge([sceneuse.read_scene(index, p, res, parked) for p in paths])
+                for u in uses:
+                    u.memory = texmem.of_files(u.files, res)
+                texmem.card()
+                return uses
             finally:
                 index.conn.close()
         self.run(work, self._loaded)
@@ -868,8 +879,10 @@ class SceneDialog(_Window):
                 state, color = "%s missing" % plural(len(u.missing), "file"), BAD
             elif u.parked:
                 state, color = "In a parked morph pack", WARN
-            it = QTreeWidgetItem([u.product, u.vendor, "{:,}".format(len(u.files)), state])
+            it = QTreeWidgetItem([u.product, u.vendor, "{:,}".format(len(u.files)), state,
+                                  texmem.size_text(u.memory["bytes"]) if u.memory.get("count") else ""])
             it.setForeground(3, color)
+            it.setToolTip(4, texmem.text(u.memory) if u.memory.get("count") else "")
             it.setData(0, Qt.UserRole, u)
             for r in self.win.index.get_many(u.items[:40]):
                 c = QTreeWidgetItem([r.name, "", "", r.subtype])
@@ -892,8 +905,24 @@ class SceneDialog(_Window):
             text += " Everything it needs is installed."
         else:
             text = "This file doesn't use any other files."
-        self.info.setText(text)
+        self.info.setText(text + self._memory_text(res))
         self._buttons()
+
+    def _memory_text(self, uses) -> str:
+        """What the pictures of all products take in a render, next to what the graphics card has."""
+        got = [u for u in uses if u.memory.get("count")]
+        if not got:
+            return ""
+        total = sum(u.memory["bytes"] for u in got)
+        name, has = texmem.card()
+        most = max(got, key=lambda u: u.memory["bytes"])
+        text = "\n%s %s of graphics memory in a render, or about %s with DAZ Studio's texture compression%s." % (
+            "Its pictures take" if len(self.paths) == 1 else "The pictures of these scenes together take",
+            texmem.size_text(total), texmem.size_text(total // texmem.PACKED),
+            "; your %s has %s" % (name, texmem.size_text(has)) if has else "")
+        if len(got) > 1:
+            text += " Most of it is for %s (%s)." % (most.product, texmem.size_text(most.memory["bytes"]))
+        return text
 
     def _open_item(self, it, _col=0):
         aid = it.data(0, Qt.UserRole + 1)

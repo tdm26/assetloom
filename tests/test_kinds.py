@@ -97,6 +97,14 @@ def test_what_a_filter_keeps_out_is_said(lib, tmp_path, monkeypatch):
         w._empty_link("free:cat_combo")
         w._refresh()
         assert box.currentData() is None and w.model.rowCount() == 2 and not w._kept_out
+        # nothing has all the words: without one of them there is something
+        w.search.setText("bob zeppelin")
+        w._refresh()
+        until(lambda: getattr(w, "_fewer", None))
+        assert w._fewer[0][1:] == ("zeppelin", "bob") and "Without \"zeppelin\": " in re.sub(r"<[^>]+>", "", w.empty_label.text()).replace("&quot;", '"')
+        w._empty_link("words:bob")
+        w._refresh()
+        assert w.search.text() == "bob" and w.model.rowCount() and not w._fewer
         # the length is asked for with animations only, and never stays on unseen
         w.search.setText("")
         assert w.length_combo.isHidden()
@@ -247,3 +255,39 @@ def test_what_the_name_of_a_worn_item_says():
             ("Prop", "/Environments/Shop", "Chair03", set()), ("Prop", "/Environments/Shop", "High Heels01", set()),
             ("Wardrobe", worn, "Red Dress", set()), ("Material Preset", worn, "Black Hair", set()), ("Wardrobe", worn, "02", set())):
         assert kinds.also(own, folder, name) == want, name
+
+
+def test_counting_again_reads_the_library_once(lib, tmp_path):
+    """The names come from an index in their order, and the parts and leads from one look at the items."""
+    from assetloom import parts
+    from assetloom.db import NAME_ORDER
+    ix = Index(str(tmp_path / "l.sqlite"))
+    ix.replace_library_assets(ix.add_library(lib), scan_root(lib))
+    plain = ix.search("", sort="name", lazy=True).ids
+    ix.speed_up()
+    plan = " ".join(r[3] for r in ix.conn.execute("EXPLAIN QUERY PLAN SELECT a.id FROM assets a ORDER BY %s, a.id" % NAME_ORDER))
+    assert "ix_assets_byname" in plan and "TEMP B-TREE" not in plan
+    ix._count_mem.clear()
+    ix.conn.execute("DELETE FROM count_cache")
+    assert ix.search("", sort="name", lazy=True).ids == plain
+    lead = parts.leads(ix)
+    assert parts.known(ix) == parts._work_out(ix)[0] and lead == parts._work_out(ix)[1]
+
+
+def test_a_change_while_counting_is_not_missed(lib, tmp_path, monkeypatch):
+    """Items that arrive while the parts are worked out: the old answer must not pass for the new one."""
+    from assetloom import parts
+    ix = Index(str(tmp_path / "l.sqlite"))
+    lid, real = ix.add_library(lib), parts._work_out
+
+    def slow(index):
+        got = real(index)
+        monkeypatch.setattr(parts, "_work_out", real)
+        index.replace_library_assets(lid, scan_root(lib))
+        return got
+    for ask in (parts.leads, parts.part_ids):
+        ix.replace_library_assets(lid, [])
+        monkeypatch.setattr(parts, "_work_out", slow)
+        ask(ix)
+        assert parts.known(ix) is None and ix._known(parts._LEADS) is None
+        assert parts.part_ids(ix) == real(ix)[0] != set()

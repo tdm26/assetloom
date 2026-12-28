@@ -89,7 +89,7 @@ def _lead(shapes) -> str | None:
 
 def leads(index) -> set[str]:
     """Ids of the presets that stand for a character without a file of its own."""
-    return index._cached(_LEADS, lambda: _work_out(index)[1])
+    return index._cached(_LEADS, lambda: _both(index, _KEY)[1])
 
 
 def is_main(row, index=None) -> bool:
@@ -101,11 +101,17 @@ def is_main(row, index=None) -> bool:
 
 def part_ids(index) -> set[str]:
     """Ids of everything that belongs to another item of the library. Kept until a scan changes something."""
-    def both():
-        out, lead = _work_out(index)
-        index._cached(_LEADS, lambda: lead)
-        return out
-    return index._cached(_KEY, both)
+    return index._cached(_KEY, lambda: _both(index, _LEADS)[0])
+
+
+def _both(index, other: str) -> tuple[set[str], set[str]]:
+    """The parts and the leads come from one look at the library. The one that was not asked for is kept too, unless
+    something changed meanwhile: it would count as up to date then, and the main list showed everything."""
+    before = index._stamp()
+    got = _work_out(index)
+    if index._stamp() == before:
+        index._cached(other, lambda: got[0 if other == _KEY else 1])
+    return got
 
 
 def before(index, what: str = "parts"):
@@ -298,3 +304,45 @@ def groups(index, ids) -> list[tuple[str, str, int]]:
     n = dict(index.conn.execute("SELECT subtype, COUNT(*) FROM assets WHERE id IN (SELECT value FROM json_each(?)) "
                                 "GROUP BY subtype", (json.dumps(list(ids)),)))
     return [(s, name, n[s]) for s, name in GROUPS if n.get(s)]
+
+
+# ------------------------------------------------------------------ the rest of a character that is only a shape
+_ALL_OF_IT = {"skin", "skins", "mat", "mats", "matr", "material", "materials", "maps", "all", "full", "base", "apply", "iray", "main"}
+_SAYS_SKIN = {"skin", "skins", "mat", "mats", "matr", "material", "materials", "maps", "all"}
+_ONE_PLACE = {"eyes", "eye", "mouth"}
+_G9_PARTS = {"eyelashes", "lashes", "tear", "tears"}        # they come with Genesis 9; older lashes are items of their own
+
+
+def _words(row) -> list[str]:
+    return re.findall(r"[a-z]+|\d+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", _stem(row.primary_path)).lower())
+
+
+def companions(index, row, picked=()) -> list:
+    """What makes the shape ``row`` (see leads) the character on its picture: the shape of the head, the skin, and eyes
+    and mouth when each has just one file. Without a skin when ``picked`` (ids) holds one of its materials."""
+    if row.id not in (index._known(_LEADS) or ()):      # not worked out here: that takes a while in a large library
+        return []
+    made_for = (row.meta or {}).get("figure")           # a product can hold her for Genesis 8 and for Genesis 9
+    mine = [r for r in index.rows_of(of_item(index, row)) if r.id != row.id and (r.meta or {}).get("figure") in (None, made_for)]
+    who, out = _words(row), []
+    if "body" in who:                                   # "Lissa Body Apply" and "Lissa Head Apply"
+        def but(words, part):
+            return [w for w in words if w != part and not w.isdigit()]
+        out += [r for r in mine if r.subtype in _SHAPES and "head" in _words(r) and but(_words(r), "head") == but(who, "body")][:1]
+    looks = [r for r in mine if r.subtype == "Material Preset"]
+    if any(r.id in set(picked) for r in looks):
+        return out
+
+    def rest(r):
+        """What its name says besides the character's."""
+        return [w for w in _words(r) if (w not in who or w in _ALL_OF_IT) and not w.isdigit()]
+
+    def old(r):
+        return "3delight" in r.primary_path.lower()
+    skins = [r for r in looks if (w := rest(r)) and set(w) <= _ALL_OF_IT and set(w) & _SAYS_SKIN]
+    skins.sort(key=lambda r: (old(r), len(rest(r)), len(r.primary_path), r.primary_path))
+    if skins:
+        out.append(skins[0])
+        for place in sorted(_ONE_PLACE | (_G9_PARTS if made_for == "Genesis 9" else set())):
+            out += [r for r in looks if rest(r) == [place] and not _stem(r.primary_path)[-1:].isdigit() and r.dir == skins[0].dir]
+    return out

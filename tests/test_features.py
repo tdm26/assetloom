@@ -34,7 +34,7 @@ def test_query_parser():
     assert q.min_size == 10 * 1024 ** 2 and q.tags == ["hero"] and q.favorite
     assert q.newer_than == 7 * 86400 and q.color == (200, 40, 40)
     assert q.authors == ["DAZ 3D"] and q.has_maps == ["normal"] and q.collections == ["Client"]
-    assert query.parse("type:banana").errors
+    assert query.parse("newer:banana").errors and query.parse("type:banana").subtypes == ["banana"]
 
 
 def test_pro_search(idx):
