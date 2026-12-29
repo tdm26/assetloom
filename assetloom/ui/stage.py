@@ -8,7 +8,7 @@ from PIL import Image
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QCheckBox
 
-from .. import applog, config
+from .. import applog, config, tailor, tailor_fix
 from . import viewer
 
 SHADOW = 2048
@@ -158,11 +158,40 @@ def pieces(w, pos_of, things=None) -> list:
     return out
 
 
+def _tucked(who, thing, worn) -> tuple:
+    """Clothes of the model's own that stay under the garment: (where they are, how far each point went in, which way is in)"""
+    have = worn.__dict__.setdefault("_tucks", {})
+    if thing.name not in have:
+        p = who.moved(thing, worn.turned)
+        s = tailor_fix.Skin(p, thing.tri)
+        out = worn.fig.normal[thing.who[:, 0]]
+        if worn.turned is not None:
+            out = np.einsum("nij,nj->ni", worn.turned[thing.who[:, 0]][:, :3, :3], out)
+        s.normal = np.where(((s.normal * out).sum(1) < 0)[:, None], -s.normal, s.normal)       # cloth can have an inside
+        by = tailor_fix.under(worn.pos, worn.tri, s, .1)
+        have[thing.name] = p - s.normal * by[:, None], by, -s.normal
+    return have[thing.name]
+
+
 def place(who, thing, worn) -> np.ndarray:
     """Where the points of a part of the model are when it wears something (tailor_fix.Worn)."""
+    low = who.below(worn.fig, worn.cloth) if worn.fig is not None else ()
+    if thing.name in low:
+        return _tucked(who, thing, worn)[0]
     p = who.moved(thing, worn.turned)
-    if worn.into is not None and thing.name == "body":
-        p = p + (worn.into[thing.who] * thing.much[..., None]).sum(1)
+    if thing.name == "body":
+        if worn.into is not None:
+            p = p + (worn.into[thing.who] * thing.much[..., None]).sum(1)
+        for t in who.things if low else ():                     # the skin below them goes in, too
+            if t.name in low:
+                at, by, way = _tucked(who, t, worn)
+                k = np.flatnonzero(by > .01)
+                if len(k):
+                    lo, hi = at[k].min(0) - 3, at[k].max(0) + 3
+                    q = np.flatnonzero(((p > lo) & (p < hi)).all(1))
+                    d, i = tailor.Near(at + -way * by[:, None], 1.5).query(p[q], 4)
+                    much = (by[i] * np.clip(3 - d, 0, 1)).max(1)
+                    p[q] += way[i[:, 0]] * much[:, None]
     return p
 
 

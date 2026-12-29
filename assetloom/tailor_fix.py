@@ -211,12 +211,13 @@ class Worn:
         from . import tailor, upgrade
         fig = g.figure
         self.pos, self.body, self.turned, self.model, self.fig = cloth.pos, None, None, model, fig
+        self.tri, self.cloth = cloth.tris()[0], g.cloth.pos
         self.into = None                        # how the skin was taken in, None: not at all
         if fig is None:
             self.pos = tailor.posed(g, cloth.pos, cloth.skin, joints, pose)
             return
         rest = fig.as_skin()
-        tri = cloth.tris()[0]
+        tri = self.tri
         moves = tailor.moves(pose)
         bound = Bound(cloth.pos, tri, rest) if guard and (moves or model is not None) else None
         small = _rigid(cloth) if bound else None
