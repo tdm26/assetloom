@@ -152,9 +152,9 @@ class _Body:
 
 class _Look:
     def __init__(self, fig):
-        self.fig, self.bones = fig, {}
+        self.fig, self.bones, self.stands = fig, {}, {}
 
-    def posed(self):
+    def posed(self, without=()):
         return self.fig.pos.copy()
 
 
@@ -403,3 +403,102 @@ def test_the_models_own_clothes_stay_under_the_garment(made):
     before = tailor_fix.poking(worn.pos, b, tailor_fix.Skin(fat.pos, t.tri))
     after = tailor_fix.poking(worn.pos, b, tailor_fix.Skin(p, t.tri))
     assert len(before) > 5 and after.sum() < .3 * before.sum()
+
+
+def test_tattoos_lie_on_the_skin(made, monkeypatch, tmp_path):
+    """A shell is painted on the picture of the skin: only its own surfaces, parts and shape, and none for private parts."""
+    from PIL import Image
+    root, _items, _c = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    fig = tailor.figure_for("Genesis 9", [root])
+    monkeypatch.setattr(upgrade, "body", lambda *_a: _Body(fig))
+    monkeypatch.setattr(wearer.upgrade_shape, "Look", lambda *_a: _Look(fig))
+    os.makedirs(os.path.join(root, "Runtime", "Textures"), exist_ok=True)
+    half = Image.new("L", (64, 64), 0)
+    half.paste(255, (0, 0, 32, 64))
+    half.save(os.path.join(root, "Runtime", "Textures", "half.png"))
+
+    def shell(name, color, cut, **vis):
+        """A shell as DAZ Studio saves it, and its material"""
+        ch = [{"channel": {"id": "Shell Node", "type": "node", "node": "#Genesis9"}}] + [
+            {"channel": {"id": k, "type": "bool", "current_value": v}} for k, v in vis.items()]
+        return ({"id": name, "url": "#x", "label": name, "parent": "#Genesis9", "geometries": [{"id": name + "-g", "url": "#geometry"}],
+                 "extra": [{"type": "studio/node/shell"}, {"type": "studio_node_channels", "channels": ch}]},
+                {"id": name + "-m", "geometry": "#" + name + "-g", "groups": ["Body"],
+                 "diffuse": {"channel": {"id": "diffuse", "type": "color", "value": color}},
+                 "extra": [{"type": "studio_material_channels", "channels": [{"channel": {"id": "Cutout Opacity", "type": "float", **cut}}]}]})
+
+    def skin(*shells):
+        doc = dazfile.load_json(os.path.join(root, "People", "Genesis 9", "Characters", "Loom.duf"))
+        doc["scene"]["nodes"] += [n for n, _m in shells]
+        doc["scene"]["materials"] += [m for _n, m in shells]
+        fx._write(root, "/People/Genesis 9/Characters/Inked.duf", doc)
+        wearer._SHOWN.clear()
+        import shutil
+        shutil.rmtree(str(tmp_path), ignore_errors=True)
+        w = wearer.load(os.path.join(root, "People", "Genesis 9", "Characters", "Inked.duf"), [root])
+        base = w.things[0].sheets[0].base
+        return np.asarray(Image.open(base).convert("RGB")).astype(int) if base else None
+    im = skin(shell("Ink", [0, 0, 1], {"value": 1, "image_file": "/Runtime/Textures/half.png"}))
+    h, w = im.shape[:2]
+    assert im[h // 2, w // 4, 2] > 240 and im[h // 2, w // 4, 0] < 15 and abs(im[h // 2, w * 3 // 4] - [204, 153, 128]).max() < 5
+    for nothing in (shell("Off", [0, 0, 1], {"value": 1}, material_group_Body_vis=False), shell("Hidden", [0, 0, 1], {"value": 1}, Visible=False),
+                    shell("Clear", [0, 0, 1], {"value": 0}), shell("Lost", [0, 0, 1], {"value": 1, "image_file": "/Runtime/gone.png"}),
+                    shell("Golden Palace Shell", [0, 0, 1], {"value": 1})):
+        assert skin(nothing) is None, nothing[0]["label"]
+
+
+def test_shoes_turn_with_the_foot(made, monkeypatch, tmp_path):
+    """High heels: the shoe goes with the bone and keeps its shape, and a foot that is too large for it goes in."""
+    root, _items, _c = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    fig = tailor.figure_for("Genesis 9", [root])
+    a = np.radians(35)
+    turn = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+    feet = {n: upgrade.about(turn, fig.bones[n][0]) for n in ("l_foot", "r_foot")}
+    way = upgrade.blend(feet, fig.joints, fig.skin)
+
+    class Body(_Body):
+        def __init__(self):
+            super().__init__(fig)
+            self.nodes = {n: {"name": n} for n in feet}
+            self.up = dict.fromkeys(feet, "")
+
+    class Look(_Look):
+        def posed(self, without=()):
+            self.stands = {n: np.eye(4) if n in without else m for n, m in feet.items()}
+            return self.fig.pos.copy() if without else upgrade.move(self.fig.pos, way)
+    monkeypatch.setattr(upgrade, "body", lambda *_a: Body())
+    monkeypatch.setattr(wearer.upgrade_shape, "Look", lambda *_a: Look(fig))
+    on = fig.skin[:, [i for i, j in enumerate(fig.joints) if j in feet]].sum(1) > .5
+    tri = fig.tri[on[fig.tri].all(1)]
+    use = np.unique(tri)
+    to = np.full(len(fig.pos), -1)
+    to[use] = np.arange(len(use))
+    pts = fig.pos[use] - fig.as_skin().normal[use] * .6         # too small
+    left = pts[:, 0] > 0
+    fx._write(root, "/data/Loom/Heels.dsf", {"asset_info": {}, "geometry_library": [{
+        "id": "heels", "name": "heels", "vertices": {"count": len(pts), "values": pts.tolist()},
+        "polylist": {"count": len(tri), "values": [[0, 0, *map(int, t)] for t in to[tri]]},
+        "polygon_material_groups": {"count": 1, "values": ["Leather"]}}],
+        "node_library": [{"id": "Heels", "name": "Heels", "type": "figure"}, *(
+            {"id": n, "name": n, "type": "bone", "parent": "#Heels"} for n in feet)],
+        "modifier_library": [{"id": "SkinBinding", "skin": {"geometry": "#heels", "joints": [
+            {"id": n, "node": "#" + n, "node_weights": {"values": [[int(i), 1.0] for i in np.flatnonzero(left == (n[0] == "l"))]}} for n in feet]}}]})
+    path = _worn_model(root, "Tall", [{"id": "heels", "url": "/data/Loom/Heels.dsf#Heels", "label": "High Heels", "parent": "#Genesis9",
+                                       "conform_target": "#Genesis9", "geometries": [{"id": "heels-1", "url": "/data/Loom/Heels.dsf#heels"}]}],
+                       [("heels-1", "Leather")])
+    wearer._SHOWN.clear()
+    w = wearer.load(path, [root])
+    shoe, body = next(t for t in w.things if t.name == "on: cloth High Heels"), w.things[0]
+    for n, k in (("l_foot", left), ("r_foot", ~left)):
+        assert np.abs(shoe.pos[k] - upgrade.move(pts[k], np.repeat(feet[n][None, :3], k.sum(), 0))).max() < .3
+    assert body.give is not None and .3 < np.linalg.norm(body.give, axis=1).max() < 3.6
+    skin = tailor_fix.Skin(w.pos, fig.tri)
+    bound = tailor_fix.Bound(shoe.pos, shoe.tri, skin)
+    now = tailor_fix.Skin(wearer.Wearer.moved(body, None)[:len(fig.pos)], fig.tri)
+    assert tailor_fix.poking(shoe.pos, bound, now).sum() < .1 * tailor_fix.poking(shoe.pos, bound, skin).sum()
+    # another pair is worked on: the model's own are off, and its feet as they are
+    bare = next(t for t in w.beside(pts) if t.name == "body")
+    assert bare.give is None and len(w.beside(pts)) == len(w.things) - 1
+    assert next(t for t in w.beside(pts + [0, 90, 0]) if t.name == "body").give is not None
