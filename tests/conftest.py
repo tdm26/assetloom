@@ -15,6 +15,24 @@ def _no_old_copies_journal():
     yield
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(item):
+    """After a failed test, a window that closes would ask about unsaved work, and wait forever. Comes before the test's
+    own fixtures close it."""
+    import sys
+    M = sys.modules.get("assetloom.ui.main_window")
+    if M is None:
+        return
+    from PySide6.QtWidgets import QApplication
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, M.MainWindow):
+            for page in (vars(w).get(n) for n in ("studio", "tailor", "upgrade")):
+                if page is not None:
+                    page.may_leave = lambda: True
+                    if getattr(page, "dlg", None) is not None:
+                        page.dlg.unsaved = lambda: False
+
+
 @pytest.fixture(autouse=True)
 def _no_windows_left():
     """A closed main window still has jobs planned for seconds later, such as a rescan. In a later
@@ -29,9 +47,6 @@ def _no_windows_left():
     for w in QApplication.topLevelWidgets():
         if isinstance(w, M.MainWindow):
             if hasattr(w, "restart_wanted"):        # some tests use a window that was never built up
-                for page in (getattr(w, n, None) for n in ("studio", "tailor", "upgrade")):
-                    if page is not None:            # after a failed test it would ask about unsaved work, and wait forever
-                        page.may_leave = lambda: True
                 w.close()
             w.deleteLater()
             QCoreApplication.sendPostedEvents(w, QEvent.DeferredDelete)
