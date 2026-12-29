@@ -29,6 +29,9 @@ WORN = "on: "                       # so begin the names of the things that a mo
 # parts and dials that have nothing to do with how clothes sit
 BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|cameltoe|labia|vagin|penis|\banus|rectum|lickalic|meipex|"
                   r"genesis ?tool|futa|dicktator|\bdick|\bcock\b|clitor|pubic|breastac|dildo|strap ?on|sex ?toy|butt ?plug|sperm|\bcum\b", re.I)
+# Full-body shape packs can include ordinary body morph dials; allow those dials while
+# continuing to exclude their add-on meshes and anatomical controls.
+DIAL_BARE = re.compile(BARE.pattern.replace("golden ?palace|platinum ?palace|", ""), re.I)
 FACE = {"Eyes": "Genesis 9 Eyes/Genesis9Eyes", "Mouth": "Genesis 9 Mouth/Genesis9Mouth",
         "Eyelashes": "Genesis 9 Eyelashes/Genesis9Eyelashes"}
 
@@ -454,7 +457,7 @@ class _Reader:
         if self.fig is None:
             raise CantDo("%s is not in your library." % self.figure)
         body = upgrade.body(self.figure, self.roots)
-        dials = {k: v for k, v in upgrade_shape.scene_dials(self.doc).items() if not BARE.search("%s %s" % k)}
+        dials = {k: v for k, v in upgrade_shape.scene_dials(self.doc).items() if not DIAL_BARE.search("%s %s" % k)}
         look = upgrade_shape.Look(body, dials, self.roots)
         self.dress = dress_line(self.fig)
         self._feet(body, look)

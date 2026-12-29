@@ -9,6 +9,13 @@ from assetloom import config, dazfile, design, meshview, stance, tailor, tailor_
 from assetloom.tailor import Shape
 
 
+def test_full_body_palace_morph_dials_are_not_filtered_but_anatomical_dials_are():
+    assert not wearer.DIAL_BARE.search("Platinum Palace_G9 Body Shape")
+    assert not wearer.DIAL_BARE.search("Golden Palace Full Body")
+    assert wearer.DIAL_BARE.search("Genital Shape")
+    assert wearer.BARE.search("Platinum Palace_G9")  # add-on meshes remain excluded
+
+
 @pytest.fixture(scope="module")
 def made(tmp_path_factory):
     root = str(tmp_path_factory.mktemp("lib"))
