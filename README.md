@@ -1,8 +1,12 @@
-# AssetLoom 0.12.42
+# AssetLoom 0.12.43
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.43
+
+- **Update AssetLoom with your own zip.** Click *Update* in the toolbar and drop your zip in the window. The new version is started once out of sight first, so a mistake in it changes nothing. A zip made from an older AssetLoom gets a warning, and *Go back* brings back the version before.
 
 ## New in 0.12.42
 
@@ -1619,6 +1623,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.43: **Install your own changes from a zip**, and go back. *Update* in the toolbar.
 - 0.12.37: **Put clothes on a model of another Genesis figure.** In the *Tailor* or *Design* tab, choose the character with *Model*: the clothes are converted.
 - 0.12.36: **See your clothes on a real model** and shape them by hand. In the *Tailor* tab; *Model* chooses who wears them.
 - 0.12.27: **Your saved cards from Brave.** In the *Online* tab, choose "My saved cards (Brave)".
