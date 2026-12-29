@@ -12,18 +12,19 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import unquote
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
 from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-VERSION = 4
+VERSION = 5
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
+SHOE = re.compile(r"shoe|heel|boot|sandal|pump|stiletto|sneaker|slipper|loafer|flip ?flop|footwear|platform|mule|clog|espadrille", re.I)
 WORN = "on: "                       # so begin the names of the things that a model wears
 # parts and dials that have nothing to do with how clothes sit
 BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|cameltoe|labia|vagin|penis|\banus|rectum|lickalic|meipex|"
@@ -141,6 +142,7 @@ class Thing:
     much: np.ndarray                # (n, 4)
     dress: np.ndarray               # (n,) over 0: under the underwear
     sheets: list = field(default_factory=list)
+    give: np.ndarray | None = None  # (n, 3) how the feet go in, so that they are in the shoes the model wears
 
 
 class Wearer:
@@ -178,7 +180,10 @@ class Wearer:
             gone |= {t.name for t in out if t.name.startswith(WORN + "part ") and any(
                 t.name[len(WORN) + 5:].startswith(g[len(WORN) + 6:] + " > ") for g in gone if g.startswith(WORN + "cloth "))}
             self._beside = cloth, gone
-        return [t for t in out if t.name not in self._beside[1]]
+        gone = self._beside[1]
+        if any(SHOE.search(g) for g in gone):                   # the feet are as they are again
+            out = [replace(t, give=None) if t.give is not None else t for t in out]
+        return [t for t in out if t.name not in gone]
 
     def below(self, fig: tailor.Figure, cloth) -> set:
         """The names of the clothes that are worn under a garment where the two meet."""
@@ -199,6 +204,8 @@ class Wearer:
     def moved(t: Thing, m, base=False) -> np.ndarray:
         """The points of a thing in a pose."""
         p = (t.base if base else t.pos).astype(float)
+        if t.give is not None and not base:
+            p = p + t.give
         if m is None:
             return p
         return upgrade.move(p, np.einsum("nk,nkij->nij", t.much, m[t.who]))
@@ -226,6 +233,8 @@ class Wearer:
             w, k = t.much, np.clip((much[t.who] * t.much).sum(1), 0, 1)[:, None]
             if t.name == "body":
                 return t.base + (by[t.who] * w[..., None]).sum(1) + (into[t.who] * w[..., None]).sum(1)
+            if t.name.startswith(WORN) and SHOE.search(t.name):         # made for the figure's own feet
+                return t.base
             return t.base + (t.pos - t.base - shift) * k
         return things, where
 
@@ -309,6 +318,13 @@ def _tris(face):
     return np.concatenate([face[:, :3], face[q][:, [0, 2, 3]]]), np.concatenate([np.arange(len(face)), q])
 
 
+def _stiff(a, b, w):
+    """``a`` moved and made larger or smaller as a whole, to be where ``b`` is as well as it can. ``w``: how much each counts"""
+    ma, mb = (a * w).sum(0) / w.sum(), (b * w).sum(0) / w.sum()
+    size = np.clip(((b - mb) * (a - ma) * w).sum(0) / np.maximum(((a - ma) ** 2 * w).sum(0), 1e-9), .8, 1.25)
+    return (a - ma) * size + mb
+
+
 def _corners(face, uv):
     """(the point of each corner, its texture place, the corners of each face)"""
     f, k = np.nonzero(face >= 0)
@@ -344,7 +360,7 @@ class _Reader:
         self.doc = upgrade_skin.settled(doc)
         self.pics = upgrade_skin.Pictures(self.doc, self.roots)
         self.saved: dict = {}
-        self._skin = None
+        self._skin = self._map = None
         self.home = {}
         for n in self.doc["scene"]["nodes"]:
             for g in n.get("geometries") or ():
@@ -427,14 +443,94 @@ class _Reader:
         dials = {k: v for k, v in upgrade_shape.scene_dials(self.doc).items() if not BARE.search("%s %s" % k)}
         look = upgrade_shape.Look(body, dials, self.roots)
         self.dress = dress_line(self.fig)
+        self._feet(body, look)
         self.pos = look.posed()
         face = _faces(body.geo)[0]
         self.pos = _even(self.pos, face, np.clip(self.dress / 1.5, 0, 1), 5)
         self.base = _even(self.fig.pos, face, np.clip(self.dress / 1.5, 0, 1), 5)
+        self.give = np.zeros_like(self.pos)
         self.centres = {}
         for (b, what), v in look.bones.items():
             if b and what == "center_point":
                 self.centres[str(body.nodes[b].get("name") or b)] = np.asarray(v, float)
+
+    def _feet(self, body, look) -> None:
+        """High heels: the feet are turned as in the file, by a dial or by hand, and shoes go along with the bones."""
+        names = {i: str(n.get("name") or i) for i, n in body.nodes.items()}
+        foot = [i for i, n in names.items() if re.fullmatch(r"[lr]_?foot", n, re.I)]
+        low = {i for i in body.nodes if any(self._under(body, i, f) for f in foot)}
+        self.feet = {names[i] for i in low}
+        if not any(n.get("conform_target") and SHOE.search("%s %s" % (n.get("label"), n.get("url"))) for n in self.doc["scene"]["nodes"]):
+            low = set()
+        by_name: dict = {}
+        for n in self.doc["scene"]["nodes"]:
+            name = unquote(str(n.get("url") or "")).split("#")[-1]
+            if name and unquote(str(n.get("url"))).split("#")[0].lower() == unquote(str(self.body[0].get("url"))).split("#")[0].lower():
+                by_name.setdefault(name, upgrade.vec(n, "rotation"))
+                size = upgrade._number(n["general_scale"]) if n.get("general_scale") else 1.0
+                i = next((i for i in low if names[i] == name), None)
+                if i is not None and .2 < size < .98 and (i, "size") not in look.bones:     # toes made small, for a closed shoe
+                    look.bones[(i, "size")] = size - 1
+        for a in low:                                           # only up and down, and only when both feet do the same: no step
+            b = next((x for x in low if names[x][1:] == names[a][1:] and names[x][:1].lower() != names[a][:1].lower()), None)
+            if b is None:
+                continue
+            x, y = (float(by_name.get(i, np.zeros(3))[0]) for i in (a, b))
+            if abs(x - y) < 12 and x * y > 0:
+                v = look.bones.get((a, "rotation"), np.zeros(3)).copy()
+                v[0] += (x + y) / 2
+                look.bones[(a, "rotation")] = v
+        self.flat = look.posed(without=low)
+        before = look.stands
+        look.posed()
+        self.turned = {names[i]: look.stands[i] @ np.linalg.inv(before[i]) for i in body.nodes if i in look.stands}
+
+    @staticmethod
+    def _under(body, i, top) -> bool:
+        k = 0
+        while i and i != top and k < 60:
+            i, k = body.up.get(i), k + 1
+        return i == top
+
+    def _shoe(self, base, pos, joints, weights, tri):
+        """Shoes keep their shape: they turn with the foot. The skin goes in where it would come through."""
+        far, i = self.fig.near.query(base, 12)
+        w = 1 / (far + 1 + .5 * far[:, :1]) ** 2
+        w /= w.sum(1, keepdims=True)
+        out = base + ((self.flat - self.fig.pos)[i] * w[..., None]).sum(1)
+        size = np.ptp(self.fig.pos[:, 1]) / 170
+        much = np.clip((15 * size - base[:, 1]) / (5 * size), 0, 1)[:, None]    # all but the shaft of a boot stays as stiff as it is
+        for side in (base[:, 0] >= 0, base[:, 0] < 0):
+            k = np.flatnonzero(side & (much[:, 0] > 0))
+            if len(k) > 3:
+                out[k] += (_stiff(base[k], out[k], much[k]) - out[k]) * much[k]
+        if joints:
+            out = upgrade.move(out, upgrade.blend(self.turned, joints, weights))
+        else:
+            out = pos
+        # where it is now: at rest the front of a high heel looks up, and the toes are not in it
+        b = tailor_fix.Bound(out, tri, tailor_fix.Skin(self.pos, self.fig.tri))
+        best = self.pos + self.give
+        least = tailor_fix.poking(out, b, tailor_fix.Skin(best, self.fig.tri)).sum()
+        low = np.flatnonzero(self.pos[:, 1] < self.pos[:, 1].min() + 30 * size)
+        middle = np.zeros_like(self.pos)                        # toes are thin: they go in towards their middle, not through each other
+        middle[low] = self.pos[low[tailor.Near(self.pos[low], 1.5).query(self.pos[low], 60)[1]]].mean(1) - self.pos[low]
+        middle /= np.maximum(np.linalg.norm(middle, axis=1, keepdims=True), 1e-9)
+        for inner in (False, True):
+            body, now = best, tailor_fix.Skin(best, self.fig.tri)
+            for _ in range(5):
+                if least < .1:
+                    break
+                into = tailor_fix.under(out, tri, now, .05, b)
+                gone = np.linalg.norm(body - self.pos, axis=1)
+                way = middle if inner else -now.normal
+                body = body + way * np.clip(into, 0, np.maximum(3.5 - gone, 0))[:, None]
+                now = tailor_fix.Skin(body, self.fig.tri)
+                left = tailor_fix.poking(out, b, now).sum()
+                if left < least:
+                    best, least = body, left
+        self.give = best - self.pos
+        return out
 
     def carried(self, p, stiff=False):
         """Points beside the body go with it. (where they are on this model, which points of the body they go with, how much)"""
@@ -492,7 +588,11 @@ class _Reader:
             to[used] = np.arange(len(used))
             face, base = to[face], pts[used]
             pos, who, much = self.carried(base, stiff)
-            if name.startswith(WORN + "cloth"):
+            if name.startswith(WORN + "cloth") and SHOE.search(name) and self._on_foot(base):
+                got = tailor._skin(doc, len(pts), str(geo.get("id")))
+                joints, weights = self._bones_of(doc, got[0]) if got else [], got[1][used] if got else None
+                pos = self._shoe(base, pos, joints, weights, _tris(face)[0])
+            elif name.startswith(WORN + "cloth"):
                 pos = self._over_skin(base, pos, _tris(face)[0])
                 if pos is None:
                     applog.log("model: %s does not fit the way the model stands, left out" % name[len(WORN):])
@@ -528,6 +628,141 @@ class _Reader:
                 uv = uv or str(m.get("uv_set") or "")
         return out, uv
 
+    def _full(self, m) -> dict:
+        """The settings of a material with those its file has it from."""
+        f, _h, i = unquote(str(m.get("url") or "")).partition("#")
+        p = meshview.find(f, self.roots) if f else None
+        doc = (dazfile.load_json(p) if p else None) if f else self.doc
+        own = next((x for x in (doc or {}).get("material_library") or () if unquote(str(x.get("id") or "")) == i), None)
+        if not own:
+            return m
+        have = {k for k, _c in upgrade_skin.channels(m)}
+        more = [{"channel": dict(c, id=k)} for k, c in upgrade_skin.channels(own) if k not in have]
+        return {**m, "extra": [*(m.get("extra") or ()), {"type": "studio_material_channels", "channels": more}]}
+
+    def coats(self, node) -> list:
+        """Tattoos and paint that lie on a part as a shell: [{surface: its look}], the lowest first."""
+        out = []
+        for n in self.doc["scene"]["nodes"]:
+            extra = n.get("extra") or ()
+            f, _h, i = unquote(str(n.get("url") or "")).partition("#")
+            p = meshview.find(f, self.roots) if f else None
+            own = (dazfile.load_json(p) if p else None) if f else self.doc
+            own = next((x for x in (own or {}).get("node_library") or () if unquote(str(x.get("id") or "")) == i), {})
+            if not any(x.get("type") == "studio/node/shell" for x in extra) or BARE.search("%s %s" % (n.get("url"), n.get("label"))):
+                continue
+            ch = {str((c.get("channel") or {}).get("id")): c.get("channel") or {} for x in [*(own.get("extra") or ()), *extra]
+                  for c in x.get("channels") or ()}
+            on = (ch.get("Shell Node") or {}).get("node") or n.get("parent")
+            if self._node(on) is not node or any(
+                    ch.get(k, {}).get("current_value", True) is False for k in ("Visible", "Visible in Render", "Renderable")):
+                continue
+            hidden = {k[12:-4] for k, c in ch.items() if k.startswith("facet_group_") and c.get("current_value", True) is False}
+            ids, one = {str(g.get("id")) for g in n.get("geometries") or ()}, {}
+            for m in self.doc["scene"].get("materials") or ():
+                if design._id(m.get("geometry")) in ids:
+                    full = self._full(m)
+                    low = {k.lower(): c for k, c in upgrade_skin.channels(full)}
+                    glass = (low.get("refraction weight") or {}).get("current_value", 0)
+                    if m.get("uv_set") or isinstance(glass, (int, float)) and glass > .5:       # water, or it has other places
+                        continue
+                    for g in m.get("groups") or ():
+                        if hidden:
+                            full = {**full, "_hidden": hidden}
+                        if ch.get("material_group_%s_vis" % g, {}).get("current_value", True) is not False:
+                            one[g] = full
+            if one:
+                self.say(str(n.get("label") or "Tattoo"))
+                out.append(one)
+        return out
+
+    def painted(self, looks: dict, coats: list) -> dict:
+        """The looks of a part with its shells painted on."""
+        out = dict(looks)
+        for g, lo in looks.items():
+            im = None
+            for c in coats:
+                try:
+                    im = self._paint(im, lo, c[g], g) if g in c else im
+                except (OSError, ValueError, KeyError) as e:
+                    applog.log("model: a shell on %s: %r" % (g, e))
+            if im is not None:
+                n = "%s.jpg" % hashlib.sha1(repr((g, lo, [design._id(c.get(g, {}).get("id")) for c in coats])).encode()).hexdigest()[:14]
+                im.save(os.path.join(self.folder, n), quality=93, subsampling=0)
+                out[g] = {**lo, "base": n, "color": (1.0, 1.0, 1.0)}
+        return out
+
+    def _paint(self, im, lo, m, surface):
+        """``im``: what was painted so far, None: nothing. Gives it with one more coat, or as it was when that shows nothing"""
+        low = {k.lower(): c for k, c in upgrade_skin.channels(m)}
+        c = next((low[k] for k in ("diffuse", "diffuse color", "base color") if k in low), {})
+        cut = next((low[k] for k in ("cutout opacity", "opacity strength") if k in low), {})
+
+        def value(x, usual):
+            v = x.get("current_value", x.get("value", usual))
+            return v if v is not None else usual
+        much = value(cut, 1)
+        w = self.pics.of(cut)
+        if isinstance(much, list) or much < .02:
+            return im
+        mask = self.pics.open(w) if w else None
+        if w and mask is None:
+            return im                                           # its picture is missing: all of the skin would be covered
+        if mask is not None:
+            mask = mask.convert("L")
+            if mask.getextrema()[1] < 6:
+                return im
+        size = (SKIN, SKIN)
+        if im is None:
+            if lo["base"]:
+                with Image.open(os.path.join(self.folder, lo["base"])) as f:
+                    im = f.convert("RGB")
+                size = im.size
+                if tuple(lo["color"]) != (1.0, 1.0, 1.0):
+                    im = im.point([min(255, round(i * lo["color"][b])) for b in range(3) for i in range(256)])
+            else:
+                im = Image.new("RGB", (SKIN // 2,) * 2, tuple(round(255 * v) for v in lo["color"]))
+        size = im.size
+        v = value(c, [1, 1, 1])
+        v = [float(x) for x in v[:3]] if isinstance(v, list) else [1.0] * 3
+        w = self.pics.of(c)
+        top = self.pics.open(w) if w else None
+        if top is not None:
+            top = top.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+            if v != [1.0] * 3:
+                top = top.point([min(255, round(i * v[b])) for b in range(3) for i in range(256)])
+        else:
+            top = Image.new("RGB", size, tuple(round(255 * x) for x in v))
+        mask = Image.new("L", size, 255) if mask is None else mask.resize(size, Image.Resampling.LANCZOS)
+        if m.get("_hidden"):
+            mask = ImageChops.multiply(mask, self._shown_part(surface, m["_hidden"], size))
+        im.paste(top, (0, 0), mask.point([min(255, round(i * much)) for i in range(256)]))
+        return im
+
+    def _shown_part(self, surface, hidden, size) -> Image.Image:
+        """Where on the picture of a surface the parts of the body are that a shell shows. ``hidden``: the names of the others"""
+        if self._map is None:
+            doc = dazfile.load_json(self.fig.path)
+            geo = doc["geometry_library"][0]
+            face, mat, pid = _faces(geo)
+            uv = next((str(m["uv_set"]) for m in self.doc["scene"].get("materials") or ()
+                       if design._id(m.get("geometry")) == str(self.body[1].get("id")) and m.get("uv_set")), "")
+            part = np.array([p[0] for p in geo["polylist"]["values"]])[pid]
+            self._map = face, mat, _uvs(uv, geo, doc, self.roots, face, pid), part, \
+                (geo.get("polygon_groups") or {}).get("values") or [], (geo.get("polygon_material_groups") or {}).get("values") or []
+        face, mat, uv, part, parts, names = self._map
+        if uv is None or surface not in names:
+            return Image.new("L", size, 255)
+        of = mat == names.index(surface)
+        no = np.array([n in hidden for n in parts] or [False])
+        out = Image.new("L", size, 0)
+        pen = ImageDraw.Draw(out)
+        for k in np.flatnonzero(of & ~no[np.minimum(part, len(no) - 1)]):
+            q = uv[k][face[k] >= 0]
+            q = q - np.floor(q[:3].mean(0))
+            pen.polygon([(x * size[0], (1 - y) * size[1]) for x, y in q], fill=255, outline=255)
+        return out
+
     def all(self) -> Wearer:
         self.shape()
         self.say("Skin")
@@ -540,6 +775,8 @@ class _Reader:
         looks, uv = self.scene_looks(str(g["id"]), of_body)
         if not looks:
             raise CantDo("%s has no skin of its own." % os.path.basename(self.path))
+        skin = {k: v for k, v in looks.items() if v["kind"] == "skin"}
+        looks = {**looks, **self.painted(skin, self.coats(n))}
         things = [self.thing("body", unquote(str(n["url"])), looks, uv, round_=True)]
         if things[0] is None:
             raise CantDo("%s has no skin that can be shown." % os.path.basename(self.path))
@@ -565,6 +802,9 @@ class _Reader:
                 things.append(t)
         if self.figure == "Genesis 9":
             things += [t for t in (self._usual(w) for w in FACE if w not in have) if t is not None]
+        if np.abs(self.give).max() > .01:
+            b = things[0]
+            b.give = (self.give[b.who] * b.much[..., None]).sum(1)
         return Wearer(os.path.splitext(os.path.basename(self.path))[0], self.figure, self.pos, self.centres, things)
 
     def _add(self, text, kind, url, gid, have):
@@ -683,6 +923,28 @@ class _Reader:
         return self.thing(WORN + what + label, "", looks, uv, geo=geo, put=put,
                           stiff="one" if put is not None else False, own=doc)
 
+    def _on_foot(self, base) -> bool:
+        """Whether something goes down to the feet, and a good part of it is there."""
+        k = [i for i, j in enumerate(self.fig.joints) if j in self.feet]
+        i = self.fig.near.query(base, 1)[1][:, 0]
+        return bool(k) and (self.fig.skin[:, k].sum(1)[i] > .5).mean() > .25
+
+    def _bones_of(self, doc, joints) -> list:
+        """For each bone of a shoe the figure's one it follows: its own name, or the next one above it."""
+        up = {}
+        nodes = doc.get("node_library") or ()
+        names = {str(n.get("id")): str(n.get("name") or n.get("id")) for n in nodes}
+        for n in nodes:
+            u = design._id(n.get("parent"))
+            up[str(n.get("name") or n.get("id"))] = names.get(u, u)
+        out = []
+        for j in joints:
+            k = 0
+            while j not in self.turned and j in up and k < 30:
+                j, k = up[j], k + 1
+            out.append(j)
+        return out
+
     def _over_skin(self, base, pos, tri):
         """Clothes the model wears, kept off its skin. None: they are made for feet that stand on heels, or the like"""
         rest = self.fig.as_skin()
@@ -744,7 +1006,7 @@ def _write(folder: str, w: Wearer) -> None:
     arrays, info = {"pos": w.pos.astype(np.float32)}, {"name": w.name, "figure": w.figure, "things": []}
     info["centres"] = {k: v.tolist() for k, v in w.centres.items()}
     for i, t in enumerate(w.things):
-        for k in ("pos", "base", "tri", "pick", "uv", "who", "much", "dress"):
+        for k in ("pos", "base", "tri", "pick", "uv", "who", "much", "dress", "give"):
             v = getattr(t, k)
             if v is not None:
                 arrays["%d_%s" % (i, k)] = v.astype(np.float32 if v.dtype.kind == "f" else np.int32)
@@ -765,7 +1027,7 @@ def _read(folder: str) -> Wearer | None:
         things = []
         with np.load(os.path.join(folder, "mesh.npz")) as z:
             for i, t in enumerate(info["things"]):
-                a = {k: z["%d_%s" % (i, k)] if "%d_%s" % (i, k) in z else None for k in ("pos", "base", "tri", "pick", "uv", "who", "much", "dress")}
+                a = {k: z["%d_%s" % (i, k)] if "%d_%s" % (i, k) in z else None for k in ("pos", "base", "tri", "pick", "uv", "who", "much", "dress", "give")}
                 sheets = []
                 for j, s in enumerate(t["sheets"]):
                     s["color"] = tuple(s["color"])
