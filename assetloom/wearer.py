@@ -24,7 +24,7 @@ from .design import CantDo
 VERSION = 5
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
-SHOE = re.compile(r"shoe|heel|boot|sandal|pump|stiletto|sneaker|slipper|loafer|flip ?flop|footwear|platform|mule|clog|espadrille", re.I)
+SHOE = re.compile(r"shoe|heel|boot(?!y|leg|cut)|sandal|pump(?!kin)|stiletto|sneaker|slipper|loafer|flip ?flop|footwear|platform|mule|clog|espadrille", re.I)
 WORN = "on: "                       # so begin the names of the things that a model wears
 # parts and dials that have nothing to do with how clothes sit
 BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|cameltoe|labia|vagin|penis|\banus|rectum|lickalic|meipex|"
