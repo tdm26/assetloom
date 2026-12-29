@@ -18,10 +18,10 @@ from urllib.parse import unquote
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
-from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_shape, upgrade_skin
+from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-VERSION = 5
+VERSION = 6
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
 SHOE = re.compile(r"shoe|heel|boot(?!y|leg|cut)|sandal|pump(?!kin)|stiletto|sneaker|slipper|loafer|flip ?flop|footwear|platform|mule|clog|espadrille", re.I)
@@ -318,6 +318,20 @@ def _tris(face):
     return np.concatenate([face[:, :3], face[q][:, [0, 2, 3]]]), np.concatenate([np.arange(len(face)), q])
 
 
+def _chain(order, up, how, centre, names) -> dict:
+    """{name of a bone: what takes it from the rest to where ``how`` turns it (as a whole, not on top of the bone above)}"""
+    out = {}
+    for i in order:
+        if i in how and i in centre:
+            m, c = np.eye(4), centre[i]
+            m[:3, :3] = how[i]
+            m[:3, 3] = (out.get(up.get(i), np.eye(4)) @ np.append(c, 1))[:3] - how[i] @ c
+            out[i] = m
+        elif up.get(i) in out:
+            out[i] = out[up[i]]
+    return {names[i]: m for i, m in out.items()}
+
+
 def _stiff(a, b, w):
     """``a`` moved and made larger or smaller as a whole, to be where ``b`` is as well as it can. ``w``: how much each counts"""
     ma, mb = (a * w).sum(0) / w.sum(), (b * w).sum(0) / w.sum()
@@ -482,8 +496,51 @@ class _Reader:
                 look.bones[(a, "rotation")] = v
         self.flat = look.posed(without=low)
         before = look.stands
+        rig = upgrade_pose.Rig(body)
+        self.raised = {}                                        # {id of a shoe: how the foot stood when it was made}
+        if low:
+            rest = {i: rig.c[i] for i in rig.sorted}
+            now = {i: (before[i] @ np.append(c + look.bones.get((i, "center_point"), np.zeros(3)), 1))[:3] for i, c in rest.items() if i in before}
+            for shoe, how in self._made(body, names, low).items():
+                self.raised[shoe] = [_chain(rig.sorted, body.up, how, c, names) for c in (rest, now)]
+                look.posed()
+                turned = look.stands
+                for f in (i for i in low if names[i].lower().endswith("foot")):
+                    x = upgrade.angles(how.get(f, np.eye(3)))[0]
+                    if abs(x) < 5 or abs(upgrade.angles((turned[f] @ np.linalg.inv(before[f]))[:3, :3])[0]) > 5:
+                        continue                                # the file says how the foot stands
+                    toes = next((i for i in low if re.fullmatch(r"[lr]_?toes?", names[i], re.I) and self._under(body, i, f)), None)
+                    for i, v in ((f, x), (toes, (upgrade.angles(how.get(toes, np.eye(3)))[0] if toes else 0) - x)):
+                        if i:
+                            look.bones[(i, "rotation")] = look.bones.get((i, "rotation"), np.zeros(3)) + (v, 0, 0)
         look.posed()
         self.turned = {names[i]: look.stands[i] @ np.linalg.inv(before[i]) for i in body.nodes if i in look.stands}
+
+    def _made(self, body, names, low) -> dict:
+        """Some shoes are made on a foot that is raised already: their bones say so. {id: {bone of the figure: its turn}}"""
+        out, nodes = {}, self.doc["scene"]["nodes"]
+        for top in nodes:
+            if not (top.get("conform_target") and SHOE.search("%s %s" % (top.get("label"), top.get("url")))):
+                continue
+            file = unquote(str(top.get("url") or "")).split("#")[0].lower()
+            path = meshview.find(str(top.get("url") or "").split("#")[0], self.roots)
+            doc = dazfile.load_json(path) if path else None
+            own = {str(n.get("name") or n.get("id")): n for n in (doc or {}).get("node_library") or ()}
+            here = {str(n.get("name") or unquote(str(n.get("url"))).split("#")[-1]): n for n in nodes
+                    if unquote(str(n.get("url") or "")).split("#")[0].lower() == file}
+            how = {}
+            for i in low:
+                n = own.get(names[i])
+                if not n:
+                    continue
+                o = upgrade.vec(n, "orientation")
+                for c in (here.get(names[i]) or {}).get("orientation") or ():
+                    if c.get("id") in ("x", "y", "z") and "current_value" in c:
+                        o["xyz".index(c["id"])] = upgrade._number(c)
+                how[i] = upgrade.turn(o) @ upgrade.turn(upgrade.vec(body.nodes[i], "orientation")).T
+            if any(abs(upgrade.angles(m)[0]) > 5 for i, m in how.items() if names[i].lower().endswith("foot")):
+                out[str(top.get("id"))] = how
+        return out
 
     @staticmethod
     def _under(body, i, top) -> bool:
@@ -492,12 +549,15 @@ class _Reader:
             i, k = body.up.get(i), k + 1
         return i == top
 
-    def _shoe(self, base, pos, joints, weights, tri):
+    def _shoe(self, base, pos, joints, weights, tri, shoe=""):
         """Shoes keep their shape: they turn with the foot. The skin goes in where it would come through."""
-        far, i = self.fig.near.query(base, 12)
+        rest, now = self.raised.get(shoe) or ({}, {})           # it was made on a raised foot: look for the skin there
+        plain = upgrade.move(self.fig.pos, upgrade.blend(rest, self.fig.joints, self.fig.skin)) if rest else self.fig.pos
+        flat = upgrade.move(self.flat, upgrade.blend(now, self.fig.joints, self.fig.skin)) if rest else self.flat
+        far, i = (tailor.Near(plain, 1.5) if rest else self.fig.near).query(base, 12)
         w = 1 / (far + 1 + .5 * far[:, :1]) ** 2
         w /= w.sum(1, keepdims=True)
-        out = base + ((self.flat - self.fig.pos)[i] * w[..., None]).sum(1)
+        out = base + ((flat - plain)[i] * w[..., None]).sum(1)
         size = np.ptp(self.fig.pos[:, 1]) / 170
         much = np.clip((15 * size - base[:, 1]) / (5 * size), 0, 1)[:, None]    # all but the shaft of a boot stays as stiff as it is
         for side in (base[:, 0] >= 0, base[:, 0] < 0):
@@ -505,10 +565,19 @@ class _Reader:
             if len(k) > 3:
                 out[k] += (_stiff(base[k], out[k], much[k]) - out[k]) * much[k]
         if joints:
-            out = upgrade.move(out, upgrade.blend(self.turned, joints, weights))
+            out = upgrade.move(out, upgrade.blend({k: m @ np.linalg.inv(now[k]) if k in now else m for k, m in self.turned.items()}, joints, weights))
         else:
             out = pos
         # where it is now: at rest the front of a high heel looks up, and the toes are not in it
+        # a lid inside the shaft of a boot is made to be in the leg: the leg stays as it is
+        k = [i for i, j in enumerate(self.fig.joints) if j in self.feet]
+        foot = np.clip(self.fig.skin[:, k].sum(1) * 2, 0, 1)
+        skin = tailor_fix.Skin(plain, self.fig.tri)
+        near = skin.near.query(base, tailor_fix.Bound.MANY)[1]
+        lid = (tailor_fix.over(base, near, skin)[0] < -.8 * size) & (foot[near[:, 0]] < 1)
+        to = np.cumsum(~lid) - 1
+        all_of_it, out, tri = out, out[~lid], to[tri[~lid[tri].any(1)]]
+        most = 1 + 2.5 * foot
         b = tailor_fix.Bound(out, tri, tailor_fix.Skin(self.pos, self.fig.tri))
         best = self.pos + self.give
         least = tailor_fix.poking(out, b, tailor_fix.Skin(best, self.fig.tri)).sum()
@@ -524,13 +593,13 @@ class _Reader:
                 into = tailor_fix.under(out, tri, now, .05, b)
                 gone = np.linalg.norm(body - self.pos, axis=1)
                 way = middle if inner else -now.normal
-                body = body + way * np.clip(into, 0, np.maximum(3.5 - gone, 0))[:, None]
+                body = body + way * np.clip(into, 0, np.maximum(most - gone, 0))[:, None]
                 now = tailor_fix.Skin(body, self.fig.tri)
                 left = tailor_fix.poking(out, b, now).sum()
                 if left < least:
                     best, least = body, left
         self.give = best - self.pos
-        return out
+        return all_of_it
 
     def carried(self, p, stiff=False):
         """Points beside the body go with it. (where they are on this model, which points of the body they go with, how much)"""
@@ -552,7 +621,7 @@ class _Reader:
         return p + (d[i] * w[..., None]).sum(1), i[:, :4], w[:, :4] / w[:, :4].sum(1, keepdims=True)
 
     # -------------------------------------------------------------- things
-    def thing(self, name, dsf_url, mats, uv_url="", kind_of=None, stiff=False, round_=False, geo=None, put=None, own=None) -> Thing | None:
+    def thing(self, name, dsf_url, mats, uv_url="", kind_of=None, stiff=False, round_=False, geo=None, put=None, own=None, shoe="") -> Thing | None:
         """``mats``: {surface: look}. ``geo``: its mesh when the scene itself has it. ``put``: a matrix that places it"""
         doc = own or self.doc
         if geo is None:
@@ -591,7 +660,7 @@ class _Reader:
             if name.startswith(WORN + "cloth") and SHOE.search(name) and self._on_foot(base):
                 got = tailor._skin(doc, len(pts), str(geo.get("id")))
                 joints, weights = self._bones_of(doc, got[0]) if got else [], got[1][used] if got else None
-                pos = self._shoe(base, pos, joints, weights, _tris(face)[0])
+                pos = self._shoe(base, pos, joints, weights, _tris(face)[0], shoe)
             elif name.startswith(WORN + "cloth"):
                 pos = self._over_skin(base, pos, _tris(face)[0])
                 if pos is None:
@@ -921,7 +990,7 @@ class _Reader:
             if x is not None:
                 what = "part %s > " % (x.get("label") or x.get("name") or "")
         return self.thing(WORN + what + label, "", looks, uv, geo=geo, put=put,
-                          stiff="one" if put is not None else False, own=doc)
+                          stiff="one" if put is not None else False, own=doc, shoe=str(node.get("id")))
 
     def _on_foot(self, base) -> bool:
         """Whether something goes down to the feet, and a good part of it is there."""
