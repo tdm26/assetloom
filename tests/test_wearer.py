@@ -565,3 +565,18 @@ def test_shoes_made_on_a_raised_foot(made, monkeypatch, tmp_path, said):
     shoe = next(t for t in w.things if t.name == "on: cloth High Heels")
     assert np.abs(shoe.pos - pts).max() < .3
     assert np.abs(w.pos[use] - upgrade.move(fig.pos, way)[use]).max() < .3
+
+
+def test_a_change_to_the_code_reads_the_models_again(tmp_path, monkeypatch):
+    """The user's own version from a zip must not show the models as the version before made them."""
+    model = tmp_path / "Ann.duf"
+    model.write_text("{}")
+    keys = []
+    for text in ("a = 1\n", "a = 1\r\n", "a = 2\n"):
+        mine = tmp_path / "wearer.py"
+        mine.write_bytes(text.encode())
+        monkeypatch.setattr(wearer, "__file__", str(mine))
+        wearer._made_by.cache_clear()
+        keys.append(wearer._key(str(model)))
+    wearer._made_by.cache_clear()
+    assert keys[0] == keys[1] != keys[2]

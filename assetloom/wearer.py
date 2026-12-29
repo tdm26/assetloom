@@ -8,6 +8,7 @@ those added later: body parts are taken only at the head. A model is worked out 
 so it opens fast."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -1069,9 +1070,23 @@ def _home() -> str:
     return os.path.join(config.HOME, "models")
 
 
+@functools.lru_cache(None)
+def _made_by() -> str:
+    """What stands for the code that reads a model. With the user's own changes in it the kept models are read again, too:
+    who changes this file wouldn't think of VERSION, and would see no difference."""
+    out = hashlib.sha1(b"%d" % VERSION)
+    for m in (__file__, upgrade_shape.__file__, upgrade_skin.__file__, upgrade_eyes.__file__):
+        try:
+            with open(m, "rb") as fh:
+                out.update(fh.read().replace(b"\r\n", b"\n"))
+        except OSError:                 # the installed program has no such files
+            pass
+    return out.hexdigest()
+
+
 def _key(path: str) -> str:
     s = os.stat(path)
-    return hashlib.sha1(("%d|%s|%d|%d" % (VERSION, os.path.normcase(os.path.abspath(path)), s.st_size, int(s.st_mtime))).encode()).hexdigest()[:16]
+    return hashlib.sha1(("%s|%s|%d|%d" % (_made_by(), os.path.normcase(os.path.abspath(path)), s.st_size, int(s.st_mtime))).encode()).hexdigest()[:16]
 
 
 def _write(folder: str, w: Wearer) -> None:
