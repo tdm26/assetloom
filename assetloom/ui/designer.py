@@ -1577,7 +1577,7 @@ class DesignerDialog(QDialog):
                     g = tailor.Garment(w.item_path, w.roots, w.pieces.index(w.piece))
                     if g.figure is not None and np.array_equal(g.cloth.pos, w.mesh.pos):
                         worn = tailor_fix.Worn(g, g.cloth, g.joints, who if own else None, pose)
-                        return stage.pieces(who, lambda t: stage.place(who, t, worn)), worn.pos
+                        return stage.pieces(who, lambda t: stage.place(who, t, worn), who.beside(g.cloth.pos)), worn.pos
                 except (design.CantDo, OSError, ValueError, KeyError, IndexError) as e:
                     applog.log("design: shown as it was made: %r" % e)
             things, where = who.as_made(fig, w.mesh, not hair)

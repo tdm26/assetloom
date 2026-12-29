@@ -2,8 +2,10 @@
 eyes, brows and hair, read from its DAZ file without DAZ Studio.
 
 What it can't take over is what DAZ Studio adds only when it renders (HD details, hair made of strands). It wears plain
-underwear, which is drawn on it: clothes are cut and fitted on top of that. Parts that are only for undressed scenes are
-left out. A model is worked out once and then kept in AssetLoom's folder, so it opens fast."""
+underwear, which is drawn on it: clothes are cut and fitted on top of that. What the character wears in its file comes along,
+except where the garment goes that is worked on. Parts that are only for undressed scenes are left out on purpose, also
+those added later: body parts are taken only at the head. A model is worked out once and then kept in AssetLoom's folder,
+so it opens fast."""
 from __future__ import annotations
 
 import hashlib
@@ -19,11 +21,13 @@ from PIL import Image
 from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-VERSION = 3
+VERSION = 4
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
+WORN = "on: "                       # so begin the names of the things that a model wears
 # parts and dials that have nothing to do with how clothes sit
-BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|cameltoe|labia|vagin|penis|anus|rectum|lickalic|meipex", re.I)
+BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|cameltoe|labia|vagin|penis|\banus|rectum|lickalic|meipex|"
+                  r"genesis ?tool|futa|dicktator|\bdick|\bcock\b|clitor|pubic|breastac|dildo|strap ?on|sex ?toy|butt ?plug|sperm|\bcum\b", re.I)
 FACE = {"Eyes": "Genesis 9 Eyes/Genesis9Eyes", "Mouth": "Genesis 9 Mouth/Genesis9Mouth",
         "Eyelashes": "Genesis 9 Eyelashes/Genesis9Eyelashes"}
 
@@ -145,6 +149,7 @@ class Wearer:
     def __init__(self, name: str, figure: str, pos: np.ndarray, centres: dict, things: list):
         self.name, self.figure, self.pos, self.centres, self.things = name, figure, pos, centres, things
         self.skin = None                        # for tailor_fix
+        self._beside = self._below = None
 
     def bones(self, fig: tailor.Figure) -> dict:
         """The figure's bones, where they are in this model."""
@@ -154,6 +159,41 @@ class Wearer:
         """How every point of the figure's own mesh is moved by a pose, None when it is not."""
         m = tailor.turns(self.bones(fig), pose)
         return upgrade.blend(m, fig.joints, fig.skin) if m else None
+
+    def beside(self, cloth, hair=True) -> list:
+        """The parts to show with a garment (the places of its points, None: no garment): of what the model wears, not what
+        is worn at the same place."""
+        out = [t for t in self.things if (hair or t.name != "hair")]
+        if cloth is None or not len(cloth) or not any(t.name.startswith(WORN) for t in out):
+            return out
+        if self._beside is None or self._beside[0] is not cloth:
+            gone, at = set(), tailor.Near(cloth, 2)
+            for t in out:
+                if t.name.startswith(WORN):
+                    near = tailor.Near(t.base, 2).query(cloth, 1)[0] < 4
+                    mine = at.query(t.base, 1)[0] < 4
+                    if near.mean() > .6 or t.name.startswith(WORN + "cloth ") and mine.mean() > .35:
+                        gone.add(t.name)
+            # a zipper pull goes with its jacket
+            gone |= {t.name for t in out if t.name.startswith(WORN + "part ") and any(
+                t.name[len(WORN) + 5:].startswith(g[len(WORN) + 6:] + " > ") for g in gone if g.startswith(WORN + "cloth "))}
+            self._beside = cloth, gone
+        return [t for t in out if t.name not in self._beside[1]]
+
+    def below(self, fig: tailor.Figure, cloth) -> set:
+        """The names of the clothes that are worn under a garment where the two meet."""
+        if self._below is None or self._below[0] is not cloth:
+            out = set()
+            for t in self.beside(cloth):
+                if t.name.startswith(WORN + "cloth "):
+                    d, i = tailor.Near(cloth, 2).query(t.base, 1)
+                    k = np.flatnonzero(d[:, 0] < 4)
+                    if len(k):
+                        high = [np.median(fig.above(p)[2]) for p in (t.base[k], cloth[np.unique(i[k, 0])])]
+                        if high[0] <= high[1]:
+                            out.add(t.name)
+            self._below = cloth, out
+        return self._below[1]
 
     @staticmethod
     def moved(t: Thing, m, base=False) -> np.ndarray:
@@ -180,7 +220,7 @@ class Wearer:
             skin = fig.as_skin()
             deep = tailor_fix.under(cloth.pos, cloth.tri, skin)
             into = skin.normal * -deep[:, None]
-        things = [t for t in self.things if hair or t.name != "hair"]
+        things = self.beside(None if cloth is None else cloth.pos, hair)
 
         def where(t):
             w, k = t.much, np.clip((much[t.who] * t.much).sum(1), 0, 1)[:, None]
@@ -304,6 +344,7 @@ class _Reader:
         self.doc = upgrade_skin.settled(doc)
         self.pics = upgrade_skin.Pictures(self.doc, self.roots)
         self.saved: dict = {}
+        self._skin = None
         self.home = {}
         for n in self.doc["scene"]["nodes"]:
             for g in n.get("geometries") or ():
@@ -360,11 +401,18 @@ class _Reader:
             out = {"kind": kind, "color": tuple(float(x) for x in v[:3]) if isinstance(v, list) else (1.0,) * 3,
                    "base": self.picture(c, SKIN if kind == "skin" else FINE),
                    "relief": self.picture(first("normal map") if self.pics.of(first("normal map") or {}) else first("detail normal map"), FINE)
-                   if kind == "skin" else "",
+                   if kind in ("skin", "cloth") else "",
                    "rough": self.picture(rough, FINE, True) if kind == "skin" else "",
                    "cut": self.picture(cut, FINE, True), "shine": float(value(rough, .5)) if not isinstance(value(rough, .5), list) else .5}
             if not isinstance(cut_v, list) and cut_v < .05 and not out["cut"]:
                 out["kind"] = "none"
+            if kind in ("cloth", "plain"):
+                many = [value(first(n), 1) for n in ("horizontal tiles", "vertical tiles")]
+                if many != [1, 1]:
+                    out["tiles"] = [float(v) if isinstance(v, (int, float)) and v else 1.0 for v in many]
+                glass = value(first("refraction weight"), 0)
+                if kind == "plain" and not out["base"] and isinstance(glass, (int, float)) and glass > .5:
+                    out["kind"] = "clear"
             return out
         finally:
             self.pics = old
@@ -408,14 +456,18 @@ class _Reader:
         return p + (d[i] * w[..., None]).sum(1), i[:, :4], w[:, :4] / w[:, :4].sum(1, keepdims=True)
 
     # -------------------------------------------------------------- things
-    def thing(self, name, dsf_url, mats, uv_url="", kind_of=None, stiff=False, round_=False) -> Thing | None:
-        """``mats``: {surface: look}"""
-        p = meshview.find(dsf_url.split("#")[0], self.roots)
-        doc = dazfile.load_json(p) if p else None
-        geo = ((doc or {}).get("geometry_library") or [None])[0]
+    def thing(self, name, dsf_url, mats, uv_url="", kind_of=None, stiff=False, round_=False, geo=None, put=None, own=None) -> Thing | None:
+        """``mats``: {surface: look}. ``geo``: its mesh when the scene itself has it. ``put``: a matrix that places it"""
+        doc = own or self.doc
+        if geo is None:
+            p = meshview.find(dsf_url.split("#")[0], self.roots)
+            doc = dazfile.load_json(p) if p else None
+            geo = ((doc or {}).get("geometry_library") or [None])[0]
         if not geo:
             return None
         pts = np.array((geo.get("vertices") or {}).get("values") or [], float).reshape(-1, 3)
+        if put is not None and len(pts):
+            pts = pts @ put[:3, :3].T + put[:3, 3]
         face, mat, pid = _faces(geo)
         if not len(pts) or not len(face):
             return None
@@ -428,6 +480,9 @@ class _Reader:
         if not keep.any():
             return None
         face, mat, uv = face[keep], mat[keep], uv[keep]
+        for k, n in enumerate(names):                           # a weave that is repeated
+            if (mats.get(n) or {}).get("tiles"):
+                uv[mat == k] *= mats[n]["tiles"]
         if name == "body":
             pos, base, who = self.pos, self.base, np.repeat(np.arange(len(pts))[:, None], 4, 1)
             much, dress = np.tile([1.0, 0, 0, 0], (len(pts), 1)), self.dress
@@ -437,6 +492,11 @@ class _Reader:
             to[used] = np.arange(len(used))
             face, base = to[face], pts[used]
             pos, who, much = self.carried(base, stiff)
+            if name.startswith(WORN + "cloth"):
+                pos = self._over_skin(base, pos, _tris(face)[0])
+                if pos is None:
+                    applog.log("model: %s does not fit the way the model stands, left out" % name[len(WORN):])
+                    return None
             dress = np.full(len(used), -50.0)
         if round_:
             pos, base, dress, uv, mat, who, much, face = _round(pos, base, dress, uv, mat, len(who), face)
@@ -447,7 +507,7 @@ class _Reader:
         sheets, done = [], {}
         for k, n in enumerate(names):
             t = ct[mat[cm] == k]
-            lo = mats.get(n)
+            lo = {a: b for a, b in (mats.get(n) or {}).items() if a != "tiles"}
             if not len(t) or not lo or lo["kind"] == "none":
                 continue
             key = json.dumps(lo, sort_keys=True)
@@ -489,13 +549,18 @@ class _Reader:
                 continue
             u = unquote(str(node.get("url") or ""))
             text = "%s %s" % (u, node.get("label") or "")
-            if BARE.search(text) or not u.split("#")[0]:
+            if BARE.search(text):
                 continue
-            p = meshview.find(u.split("#")[0], self.roots)
+            p = meshview.find(u.split("#")[0], self.roots) if u.split("#")[0] else None
             doc = dazfile.load_json(p) if p else None
             kind = " ".join(str((x.get("presentation") or {}).get("type") or "") for x in (doc or {}).get("node_library") or ()
                             if x.get("type") == "figure")
             t = self._add(text, kind, u, gid, have)
+            if t is None and "/tear" not in kind.lower():
+                try:
+                    t = self._worn(node, _g, doc, gid)
+                except (ValueError, IndexError, KeyError, TypeError, AttributeError) as e:
+                    applog.log("model: %s was left out: %r" % (text, e))
             if t is not None:
                 things.append(t)
         if self.figure == "Genesis 9":
@@ -522,7 +587,112 @@ class _Reader:
         if "follower/hair" in low or " hair" in low:
             self.say("Hair")
             return self.thing("hair", url, *self.scene_looks(gid, one("hair")))
-        return None                                             # what it wears stays in the wardrobe
+        return None
+
+    # -------------------------------------------------------------- what it wears
+    def _node(self, ref) -> dict | None:
+        ref = unquote(str(ref or "")).lstrip("#")
+        return next((x for x in self.doc["scene"]["nodes"] if unquote(str(x.get("id") or "")) == ref), None) if ref else None
+
+    def _centre(self, node, doc=None) -> np.ndarray:
+        """Where a node turns, as its file has it."""
+        if node.get("center_point"):
+            return upgrade.vec(node, "center_point")
+        f, _h, i = unquote(str(node.get("url") or "")).partition("#")
+        if doc is None:
+            p = meshview.find(f, self.roots) if f else None
+            doc = dazfile.load_json(p) if p else self.doc
+        own = next((x for x in (doc or {}).get("node_library") or () if unquote(str(x.get("id") or "")) == i), None)
+        return upgrade.vec(own, "center_point") if own else np.zeros(3)
+
+    def _put(self, node, doc=None, deep=0) -> np.ndarray | None:
+        """The matrix that places a prop that hangs on the figure, or on something it wears. None: it does not hang on it"""
+        up = self._node(node.get("parent"))
+        if up is None or deep > 40:
+            return None
+        c, up_c = self._centre(node, doc), self._centre(up)
+        out = np.eye(4)
+        if up is not self.body[0]:
+            if up.get("geometries") and not up.get("conform_target"):
+                out = self._put(up, None, deep + 1)
+            else:                                               # a bone, or something that follows the body: has it the figure above?
+                x, k = up, 0
+                while x is not None and x is not self.body[0] and k < 80:
+                    x, k = self._node(x.get("conform_target") or x.get("parent")), k + 1
+                out = out if x is self.body[0] else None
+            if out is None:
+                return None
+        size = upgrade.vec(node, "scale", 1.0) * (upgrade._number(node["general_scale"]) if node.get("general_scale") else 1.0)
+        o = upgrade.turn(upgrade.vec(node, "orientation"))
+        order = str(node.get("rotation_order") or "XYZ")
+        r = o @ upgrade.turn(upgrade.vec(node, "rotation"), order) @ np.diag(size) @ o.T
+        return out @ upgrade.about(r, c, upgrade.vec(node, "translation") + up_c)
+
+    def _worn(self, node, g, doc, gid) -> Thing | None:
+        """Clothes, shoes, jewelry and other things that are on the figure."""
+        if any("shell" in str(x.get("type") or "") for x in node.get("extra") or ()):
+            return None
+        geo = None
+        if doc is None:
+            i = unquote(str(g.get("url") or "")).split("#")[-1]
+            geo = next((x for x in self.doc.get("geometry_library") or () if unquote(str(x.get("id") or "")) == i), None)
+        else:
+            geo = (doc.get("geometry_library") or [None])[0]
+        if not geo or BARE.search("%s %s" % (geo.get("id"), geo.get("name"))):
+            return None
+        put = follows = None
+        if not node.get("conform_target"):
+            put = self._put(node, doc)
+            if put is None:
+                return None
+            up = self._node(node.get("parent"))
+            if up is not self.body[0] and str(up.get("url") or "").startswith("#") and not up.get("geometries"):
+                follows = np.eye(4)                             # hangs on a spot of the cloth that only DAZ Studio finds
+        elif self._node(node.get("conform_target")) is not self.body[0]:
+            return None                                         # goes with the eyes, the mouth or the hair
+        label = str(node.get("label") or node.get("name") or "")
+        first = next(iter((doc or {}).get("node_library") or ()), {})
+        kind = str((first.get("presentation") or {}).get("type") or "").lower()
+        pts = np.array((geo.get("vertices") or {}).get("values") or [], float).reshape(-1, 3)
+        if not len(pts):
+            return None
+        if follows is not None:                                 # makers model such things where they belong
+            put = follows
+            if np.median(self.fig.near.query(pts, 1)[0]) > 12:
+                return None
+        if put is not None:
+            pts = pts @ put[:3, :3].T + put[:3, 3]
+        far, i = (x[:, 0] for x in self.fig.near.query(pts, 1))
+        if np.median(far) > 30:
+            return None
+        part = "anatomy" in (kind + " " + str(node.get("url"))).lower() or bool((geo.get("graft") or {}).get("vertex_count"))
+        if part:                                                # ears and horns; nothing of the body below
+            top = [k for k, j in enumerate(self.fig.joints) if tailor._is_below(self.fig.bones, j, ["head"])]
+            if not top or (self.fig.skin[:, top].sum(1)[i] < .5).any():
+                return None
+        what = "skin" if part else "cloth" if put is None and re.search("wardrobe|^$|^follower$", kind) else "plain"
+        self.say(label)
+        looks, uv = self.scene_looks(gid, lambda s: "plain" if part else what)
+        what = "cloth " if what == "cloth" else "thing "
+        if put is not None:
+            x = self._node(node.get("parent"))
+            while x is not None and not x.get("conform_target"):
+                x = self._node(x.get("parent"))
+            if x is not None:
+                what = "part %s > " % (x.get("label") or x.get("name") or "")
+        return self.thing(WORN + what + label, "", looks, uv, geo=geo, put=put,
+                          stiff="one" if put is not None else False, own=doc)
+
+    def _over_skin(self, base, pos, tri):
+        """Clothes the model wears, kept off its skin. None: they are made for feet that stand on heels, or the like"""
+        rest = self.fig.as_skin()
+        if self._skin is None:
+            self._skin = tailor_fix.Skin(self.pos, self.fig.tri)
+        b = tailor_fix.Bound(base, tri, rest)
+        deep = tailor_fix.poking(base, b, rest)
+        if len(deep) > .06 * len(base) and np.percentile(deep, 80) > 1:
+            return None
+        return tailor_fix.lift(pos, b, self._skin, .12)[0]
 
     def _usual(self, what) -> Thing | None:
         """Eyes, teeth and lashes that DAZ Studio only adds when it loads the character."""

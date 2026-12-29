@@ -319,3 +319,87 @@ def test_cloth_gets_no_streaks_from_a_body_that_moves_unevenly(made):
     raw = tailor_fix.carry(cloth.pos, fig.as_skin(), big - fig.pos)
     even = tailor_fix.Worn(g, cloth, g.joints, who, guard=False).pos
     assert rough(even) < rough(raw) * .9
+
+
+def _worn_model(root, name, extra, mats=()):
+    """The character of ``made`` with more on it. ``extra``: scene nodes"""
+    doc = dazfile.load_json(os.path.join(root, "People", "Genesis 9", "Characters", "Loom.duf"))
+    doc["scene"]["nodes"] += extra
+    doc["scene"]["materials"] += [{"id": "m-%d" % i, "geometry": "#" + g, "groups": [s],
+                                   "diffuse": {"channel": {"id": "diffuse", "type": "color", "value": [.1, .1, .1]}}} for i, (g, s) in enumerate(mats)]
+    return fx._write(root, "/People/Genesis 9/Characters/%s.duf" % name, doc) or os.path.join(
+        root, "People", "Genesis 9", "Characters", name + ".duf")
+
+
+def test_what_the_model_wears_comes_along(made, monkeypatch, tmp_path):
+    """Clothes and props that are on the character are shown, but not where the garment itself goes, and no private parts."""
+    root, items, _c = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    from urllib.parse import unquote
+    g = tailor.Garment(items["shirt"], [root])
+    scene = dazfile.load_json(items["shirt"])["scene"]
+    node = next(n for n in scene["nodes"] if n.get("geometries"))
+    url, geo = node["url"], node["geometries"][0]["url"]
+    own = dazfile.load_json(meshview.find(unquote(url).split("#")[0], [root]))
+    names = own["geometry_library"][0]["polygon_material_groups"]["values"]
+    ring = {"id": "ring", "name": "ring", "label": "Ring", "vertices": {"count": 4, "values": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]},
+            "polylist": {"count": 1, "values": [[0, 0, 0, 1, 2, 3]]}, "polygon_material_groups": {"count": 1, "values": ["Gold"]}}
+    for what in ("Ring", "Secret Vagina"):
+        fx._write(root, "/data/Loom/%s.dsf" % what, {"asset_info": {}, "geometry_library": [ring], "node_library": [
+            {"id": what, "type": "node", "presentation": {"type": "Prop"}}]})
+    at = g.figure.pos[int(np.argmax(g.figure.pos[:, 1]))]
+
+    def prop(what, up):
+        return {"id": what, "url": "/data/Loom/%s.dsf#%s" % (what.replace(" ", "%20"), what), "label": what, "parent": up,
+                "translation": [{"id": k, "current_value": float(v)} for k, v in zip("xyz", at)],
+                "geometries": [{"id": what + "-1", "url": "/data/Loom/x.dsf#ring"}]}
+    shirt = {"id": "top", "url": url, "label": "Top", "parent": "#Genesis9", "conform_target": "#Genesis9",
+             "geometries": [{"id": "top-1", "url": geo}]}
+    path = _worn_model(root, "Dressed", [shirt, prop("Ring", "#Genesis9"), prop("Secret Vagina", "#Genesis9"),
+                                         {**prop("Ring", "#top"), "id": "pull", "label": "Pull", "geometries": [{"id": "pull-1", "url": "/data/Loom/x.dsf#ring"}]},
+                                         {**prop("Ring", None), "id": "loose", "label": "On the floor", "geometries": [{"id": "loose-1", "url": "/data/Loom/x.dsf#ring"}]}],
+                       [("top-1", s) for s in names] + [(x + "-1", "Gold") for x in ("Ring", "Secret Vagina", "pull", "loose")])
+    w = wearer.load(path, [root])
+    got = [t.name for t in w.things if t.name.startswith(wearer.WORN)]
+    assert got == ["on: cloth Top", "on: thing Ring", "on: part Top > Pull"], got
+    ring_ = next(t for t in w.things if t.name == "on: thing Ring")
+    assert np.linalg.norm(ring_.base[0] - at) < .01
+    # on a spot of the cloth that only DAZ Studio finds: it stays where its maker put it
+    ring["vertices"]["values"] = (np.array(ring["vertices"]["values"]) + g.cloth.pos[0]).tolist()
+    fx._write(root, "/data/Loom/Tag.dsf", {"asset_info": {}, "geometry_library": [ring], "node_library": [{"id": "Tag", "type": "node"}]})
+    path = _worn_model(root, "Tagged", [shirt, {"id": "spot", "url": "#spot", "label": "Spot", "parent": "#top"}, prop("Tag", "#spot")],
+                       [("top-1", s) for s in names] + [("Tag-1", "Gold")])
+    tag = wearer.load(path, [root]).things[-1]
+    assert tag.name == "on: part Top > Tag" and np.linalg.norm(tag.base[0] - g.cloth.pos[0]) < .01
+    # the shirt is worked on: the model's own is taken off, with the pull that hangs on it
+    assert [t.name for t in w.beside(g.cloth.pos) if t.name.startswith("on: ")] == ["on: thing Ring"]
+    # something elsewhere: all stay
+    assert len(w.beside(g.cloth.pos + [0, -70, 0])) == len(w.things) and len(w.beside(None)) == len(w.things)
+
+
+def test_the_models_own_clothes_stay_under_the_garment(made):
+    root, items, _c = made
+    from assetloom.ui import stage
+    g = tailor.Garment(items["shirt"], [root])
+    fig, c = g.figure, g.cloth
+    who = wearer.plain(fig)
+    n = len(fig.pos)
+    skin = fig.as_skin()
+    keep = (fig.pos[:, 1] > 60) & (fig.pos[:, 1] < c.pos[:, 1].min() + 8)
+    tri = fig.tri[keep[fig.tri].all(1)]
+    to = np.full(n, -1)
+    use = np.unique(tri)
+    to[use] = np.arange(len(use))
+    leg = fig.pos[use] + skin.normal[use] * .02
+    t = wearer.Thing("on: cloth Pants", leg, leg, to[tri], np.arange(len(use)), np.zeros((len(use), 2)), np.repeat(use[:, None], 4, 1),
+                     np.tile([1.0, 0, 0, 0], (len(use), 1)), np.full(len(use), -50.0), [])
+    w = wearer.Wearer("Loom", fig.name, fig.pos, {}, [*who.things, t])
+    worn = tailor_fix.Worn(g, c, g.joints, w)
+    assert w.below(fig, g.cloth.pos) == {"on: cloth Pants"}
+    fat = wearer.Thing(**{**vars(t), "pos": leg + skin.normal[use] * 1.5})
+    w.things[-1] = fat
+    p = stage.place(w, fat, worn)
+    b = tailor_fix.Bound(worn.pos, worn.tri, tailor_fix.Skin(leg, t.tri))
+    before = tailor_fix.poking(worn.pos, b, tailor_fix.Skin(fat.pos, t.tri))
+    after = tailor_fix.poking(worn.pos, b, tailor_fix.Skin(p, t.tri))
+    assert len(before) > 5 and after.sum() < .3 * before.sum()

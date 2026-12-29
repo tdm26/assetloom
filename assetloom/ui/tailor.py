@@ -1198,19 +1198,20 @@ class TailorDialog(QDialog):
         body = []
         if g.figure is not None:
             who = model or wearer.plain(g.figure)
-            key = id(who), pose
+            key = id(who), pose, id(g)
             m = worn.turned
-            skin, rest = [t for t in who.things if t.name == "body"], [t for t in who.things if t.name != "body"]
+            things, low = who.beside(g.cloth.pos), who.below(g.figure, g.cloth.pos)
+            skin, rest = [t for t in things if t.name == "body"], [t for t in things if t.name != "body" and t.name not in low]
             if key not in seen:
                 while len(seen) > 3:
                     seen.pop(next(iter(seen)))
                 seen[key] = [None, stage.pieces(who, lambda t: who.moved(t, m), rest)]
             have = seen[key]
-            if worn.into is not None:                           # this one is for this garment only
+            if worn.into is not None or low:                    # this one is for this garment only
                 own = stage.pieces(who, lambda t: stage.place(who, t, worn), skin)
             else:
                 own = have[0] = have[0] or stage.pieces(who, lambda t: who.moved(t, m), skin)
-            body = own + have[1]
+            body = own + have[1] + stage.pieces(who, lambda t: stage.place(who, t, worn), [t for t in things if t.name in low])
         return k.mesh(g.surfaces if old else b.surfaces), worn, k, body, old
 
     def _say_fixed(self) -> None:
