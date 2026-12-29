@@ -1744,6 +1744,14 @@ On macOS or Linux, use `./run.sh`. To build a standalone `.exe`, run `run.bat` o
 
 To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. AssetLoom finds it automatically; if it doesn't, set the path in *Settings > Blender*.
 
+### Your own changes, from a zip
+
+Click **Update** in the toolbar (or *Help > Update AssetLoom from a zip*) and drop your zip in the window. It can hold all of AssetLoom, also GitHub's zip, or only the files you changed in their folders.
+
+- The new version is started once out of sight before anything is replaced. A zip with a mistake in it changes nothing, and the window says where the mistake is.
+- A zip made from an older AssetLoom gets a warning that names the versions you would lose. *Save my AssetLoom as a zip* gives you the current one to start from.
+- AssetLoom restarts by itself, after a running scan or send. **Go back** in the same window brings back the version before. If AssetLoom no longer opens, double-click `undo-last-zip-update.bat` in its folder.
+
 ## Connect Blender (4.2 or newer)
 
 1. In AssetLoom, click **Blender add-on** in the toolbar, close Blender, and click **Install**. (Or drag the zip into your Blender window, or in Blender: **Edit > Preferences > Get Extensions > ⌄ > Install from Disk** and pick the zip.)
@@ -1810,6 +1818,7 @@ assetloom/
   unpack.py          unpacks .rar and .7z with a program on the PC
   watcher.py         folder watching with debounced rescans
   updates.py         GitHub Releases update check
+  zipupdate.py       updates AssetLoom from the user's own zip: checks it, tries it, keeps the version before
   services.py        shared operations
   ui/                main window, 3D viewer, online browser, dialogs
 hosts/blender/       Blender add-on (extension: drag and drop, sidebar browser), thumbnail renderer, GLB converter

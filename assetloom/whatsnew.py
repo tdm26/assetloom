@@ -16,6 +16,10 @@ def versions(readme: str) -> list[tuple[str, str]]:
             text = fh.read()
     except OSError:
         return []
+    return versions_in(text)
+
+
+def versions_in(text: str) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2).strip()) for m in
             re.finditer(r"^## New in (\d+(?:\.\d+)+)[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)]
 
