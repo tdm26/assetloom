@@ -9,6 +9,13 @@ from assetloom import config, dazfile, design, meshview, stance, tailor, tailor_
 from assetloom.tailor import Shape
 
 
+def test_full_body_palace_morph_dials_are_not_filtered_but_anatomical_dials_are():
+    assert not wearer.DIAL_BARE.search("Platinum Palace_G9 Body Shape")
+    assert not wearer.DIAL_BARE.search("Golden Palace Full Body")
+    assert wearer.DIAL_BARE.search("Genital Shape")
+    assert wearer.BARE.search("Platinum Palace_G9")  # add-on meshes remain excluded
+
+
 @pytest.fixture(scope="module")
 def made(tmp_path_factory):
     root = str(tmp_path_factory.mktemp("lib"))
@@ -502,3 +509,59 @@ def test_shoes_turn_with_the_foot(made, monkeypatch, tmp_path):
     bare = next(t for t in w.beside(pts) if t.name == "body")
     assert bare.give is None and len(w.beside(pts)) == len(w.things) - 1
     assert next(t for t in w.beside(pts + [0, 90, 0]) if t.name == "body").give is not None
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_shoes_made_on_a_raised_foot(made, monkeypatch, tmp_path, said):
+    """The bones of some heels say that the foot was raised when they were made: they are not turned once more. When the
+    file leaves the feet flat, they are raised for such shoes. A lid inside the shaft leaves the leg as it is."""
+    root, _items, _c = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    fig = tailor.figure_for("Genesis 9", [root])
+    names = ("l_foot", "r_foot")
+
+    class Body(_Body):
+        def __init__(self):
+            super().__init__(fig)
+            self.nodes = {n: {"name": n, "center_point": [{"id": k, "value": float(v)} for k, v in zip("xyz", fig.bones[n][0])]} for n in names}
+            self.up = dict.fromkeys(names, "")
+
+    def turned(x):
+        return {n: upgrade.about(upgrade.turn((x, 0, 0)), fig.bones[n][0]) for n in names}
+
+    class Look(_Look):
+        def __init__(self):
+            super().__init__(fig)
+            if said:
+                self.bones = {(n, "rotation"): np.array([35.0, 0, 0]) for n in names}
+
+        def posed(self, without=()):
+            now = {n: turned(0 if n in without else self.bones.get((n, "rotation"), (0,))[0])[n] for n in names}
+            self.stands = now
+            return upgrade.move(self.fig.pos, upgrade.blend(now, fig.joints, fig.skin))
+    monkeypatch.setattr(upgrade, "body", lambda *_a: Body())
+    monkeypatch.setattr(wearer.upgrade_shape, "Look", lambda *_a: Look())
+    on = fig.skin[:, [i for i, j in enumerate(fig.joints) if j in names]].sum(1) > .5
+    tri = fig.tri[on[fig.tri].all(1)]
+    use = np.unique(tri)
+    to = np.full(len(fig.pos), -1)
+    to[use] = np.arange(len(use))
+    way = upgrade.blend(turned(35), fig.joints, fig.skin)
+    pts = upgrade.move(fig.pos + fig.as_skin().normal * .5, way)[use]
+    left = pts[:, 0] > 0
+    fx._write(root, "/data/Loom/Raised.dsf", {"asset_info": {}, "geometry_library": [{
+        "id": "heels", "name": "heels", "vertices": {"count": len(pts), "values": pts.tolist()},
+        "polylist": {"count": len(tri), "values": [[0, 0, *map(int, t)] for t in to[tri]]},
+        "polygon_material_groups": {"count": 1, "values": ["Leather"]}}],
+        "node_library": [{"id": "Raised", "name": "Raised", "type": "figure"}, *(
+            {"id": n, "name": n, "type": "bone", "parent": "#Raised", "orientation": [{"id": "x", "value": 35.0}]} for n in names)],
+        "modifier_library": [{"id": "SkinBinding", "skin": {"geometry": "#heels", "joints": [
+            {"id": n, "node": "#" + n, "node_weights": {"values": [[int(i), 1.0] for i in np.flatnonzero(left == (n[0] == "l"))]}} for n in names]}}]})
+    path = _worn_model(root, "Raised %s" % said, [{"id": "heels", "url": "/data/Loom/Raised.dsf#Raised", "label": "High Heels", "parent": "#Genesis9",
+                                                   "conform_target": "#Genesis9", "geometries": [{"id": "heels-1", "url": "/data/Loom/Raised.dsf#heels"}]}],
+                       [("heels-1", "Leather")])
+    wearer._SHOWN.clear()
+    w = wearer.load(path, [root])
+    shoe = next(t for t in w.things if t.name == "on: cloth High Heels")
+    assert np.abs(shoe.pos - pts).max() < .3
+    assert np.abs(w.pos[use] - upgrade.move(fig.pos, way)[use]).max() < .3
