@@ -2184,6 +2184,7 @@ class MainWindow(QMainWindow):
         self._add_rating_keys()
         QTimer.singleShot(2500, self.start_watching)
         QTimer.singleShot(3000, self._after_repair)
+        QTimer.singleShot(3000, self._tell_own_version)
         QTimer.singleShot(3500, lambda: cutoff.ask(self))
         QTimer.singleShot(8000, self.rescan_after_update)
         QTimer.singleShot(15000, self.resume_analyze)
@@ -2360,6 +2361,7 @@ class MainWindow(QMainWindow):
         self._act(h, "Open DAZ log", lambda: self._open_home_file("logs/daz.log"))
         self._act(h, "Open DAZ self-test report", lambda: self._open_home_file("logs/daz-selftest.txt"))
         h.addSeparator()
+        self._act(h, "Update AssetLoom from a zip...", lambda: self.update_from_zip())
         self._act(h, "Check for updates", lambda: self.check_updates(quiet=False))
         self._act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, "%s %s\nA local 3D asset library for Blender and DAZ Studio.\n\n"
@@ -2466,6 +2468,10 @@ class MainWindow(QMainWindow):
         self.b_addon = bl
         QTimer.singleShot(5000, self._refresh_addon)
         tb.addWidget(bl)
+        up = QToolButton(text=" Update ")
+        up.setToolTip("Update AssetLoom with a zip of your own changes, or go back to the version before")
+        up.clicked.connect(lambda: self.update_from_zip())
+        tb.addWidget(up)
         settings = QToolButton(text="\u2699")
         settings.setToolTip("Settings")
         settings.clicked.connect(self.open_settings)
@@ -7218,7 +7224,9 @@ class MainWindow(QMainWindow):
         if got:
             e.acceptProposedAction()
             # after the drop is finished: a window opened here would freeze the program it came from
-            QTimer.singleShot(0, lambda: self.install_zips(got))
+            from .. import zipupdate
+            own = len(got) == 1 and zipupdate.is_assetloom(got[0])
+            QTimer.singleShot(0, lambda: self.update_from_zip(got[0]) if own else self.install_zips(got))
 
     def install_zips(self, paths=(), ready=False):
         from .workflow import InstallDialog
@@ -7690,14 +7698,45 @@ class MainWindow(QMainWindow):
         why = "it is being used" if self._idle_minutes < self.RESTART_AFTER else \
             self.busy_with(left_open=self._idle_minutes >= self.LEFT_OPEN)
         if not why:
-            for d in self.findChildren(QDialog):
-                d.close()                                  # each remembers its things when it is closed
-            why = self.busy_with()                         # one that didn't close has its reasons
+            why = self._close_windows()
         if not why:
             self.restart_for_update()
         elif why != getattr(self, "_restart_waits", ""):   # once for each reason
             applog.log("restart waits: " + why)
         self._restart_waits = why
+
+    def _close_windows(self) -> str:
+        for d in self.findChildren(QDialog):
+            d.close()                                      # each remembers its things when it is closed
+        return self.busy_with()                            # one that didn't close has its reasons
+
+    # the user's own version from a zip (see zipupdate.py)
+    def update_from_zip(self, path=""):
+        from .zipupdate import ZipUpdateDialog
+        ZipUpdateDialog(self, path).exec()
+
+    def restart_when_free(self, version: str):
+        """The user has just put ``version`` in place: start it now, or as soon as nothing would be interrupted."""
+        self._new_version = version              # _look_for_new_version has nothing to add to the bar
+        why = self.busy_with(left_open=True) or self._close_windows()
+        if not why:
+            self.restart_for_update()
+            if self.restart_wanted:
+                return
+        self.restart_text.setText("AssetLoom %s is in place. It starts when AssetLoom is no longer busy with %s." % (
+            version, why) if why else "AssetLoom %s is in place and starts next time." % version)
+        self.restart_bar.show()
+        if why:
+            applog.log("restart waits: " + why)
+            QTimer.singleShot(3000, lambda: self.restart_bar.isHidden() or self.restart_when_free(version))
+
+    def _tell_own_version(self):
+        from .. import zipupdate
+        got = zipupdate.just_installed()
+        if got:
+            applog.log("own zip: %s started" % __version__)
+            self.statusBar().showMessage("Your changes from %s are in. This is AssetLoom %s." % (
+                os.path.basename(got["zip"]), __version__), 20000)
 
     def look_in_saved(self):
         """Nobody uses AssetLoom: read what is new in the downloads the user keeps, so that a missing item can name
