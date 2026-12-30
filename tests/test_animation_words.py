@@ -1,0 +1,51 @@
+"""Directions in plain English for the Animation tab."""
+import pytest
+
+from assetloom import animation_take as motion
+from assetloom.animation_words import read
+
+
+def kinds(text):
+    return [(step.kind, step.name) for step in read(text)[0]]
+
+
+def test_the_runner_who_trips_and_runs_on():
+    steps, unknown = read("The runner trips on a pebble and almost goes down, catches himself for 3 seconds, looks around, then continues the run")
+    assert [step.kind for step in steps] == ["rock", "look", "look"] and not unknown
+    assert steps[0].duration == 3.0 and "fall" not in steps[0].live
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("slips and falls down", [("rock", "Slippery spot")]),
+    ("is pushed from the left", [("push", "Push from the left")]),
+    ("turns right, then limps on the right leg", [("go", "Turns right"), ("mood", "Limping right")]),
+    ("stops for two seconds", [("wait", "Stop and wait")]),
+    ("runs faster", [("pace", "Speed 135%")]),
+    ("jumps", [("jump", "Jump")]),
+    ("recovers", [("mood", "Normal")]),
+])
+def test_what_it_knows(text, expected):
+    steps, unknown = read(text)
+    assert [(step.kind, step.name) for step in steps] == expected and not unknown
+
+
+def test_times_and_things_that_happen_together():
+    steps, _ = read("after 2 seconds jumps, turns left and walks slowly while tired")
+    assert [step.after for step in steps] == [2.0, 0.0, 0.0, 0.0]
+    assert [step.together for step in steps] == [False, False, False, True]
+    assert read("slips and falls down")[0][0].live == {"slick": True, "fall": True}
+
+
+def test_it_says_what_it_does_not_know():
+    steps, unknown = read("does a cartwheel, then waits")
+    assert [step.kind for step in steps] == ["wait"] and unknown == ["does a cartwheel"]
+    assert read("") == ([], [])
+
+
+def test_every_step_can_be_saved_in_a_take():
+    text = "is pushed from behind, turns around scared, looks up, limps, walks slowly, jumps, waits, falls down"
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 61, 30.0)
+    take.cues = [motion.Cue(step.kind, 1.0, step.duration, step.name, amount=step.amount, live=step.live)
+                 for step in read(text)[0]]
+    assert len(take.cues) >= 8
+    assert motion.from_dict(motion.to_dict(take)) == take

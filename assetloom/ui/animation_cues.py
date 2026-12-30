@@ -107,7 +107,7 @@ class CueEditor(QWidget):
         self.redo.setEnabled(enabled and bool(self._redo))
         self.remove.setEnabled(selected)
         self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend", "ground"))
-        self.duration.setEnabled(selected and cue.kind not in ("jump", "pace", "ground"))
+        self.duration.setEnabled(selected and cue.kind not in ("jump", "pace", "mood", "ground"))
         self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait"))
         self.start.setToolTip("The pause is anchored to the stance found on the walking surface."
                               if cue and cue.kind == "recovery" else
@@ -132,8 +132,10 @@ class CueEditor(QWidget):
     def add(self, cue):
         self.add_many([cue])
 
-    def add_many(self, cues):
-        self._remember()
+    def add_many(self, cues, again=False):
+        """`again`: they belong to what was added before, and Undo takes all of it back."""
+        if not again:
+            self._remember()
         self.take.cues.extend(cues)
         self._changed(cues[0].id)
 

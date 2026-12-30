@@ -1,0 +1,172 @@
+"""Directions in plain English for the live performance: "trips on a rock, looks around, then goes on tired".
+
+`read` gives the steps in the order in which they happen. No AI and nothing online: it knows the words below, and says
+which parts it did not understand.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+
+
+@dataclass
+class Step:
+    kind: str                       # of the cue, see animation_take.LIVE
+    name: str
+    duration: float = 1.0
+    amount: float = 1.0
+    live: dict = field(default_factory=dict)
+    after: float = 0.0              # seconds after the step before is over
+    together: bool = False          # at the same time as the step before
+
+
+_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+            "ten": 10, "half a": 0.5}
+_NUMBER = r"(\d+(?:\.\d+)?|half a|a|an|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of)"
+_SECONDS = _NUMBER + r"\s*(?:s|secs?|seconds?|moments?)\b"
+_FAR = _NUMBER + r"\s*(m|meters?|metres?|steps?|feet|ft)\b"
+_SPLIT = re.compile(r"\s*(?:[,;.!\n]+|\b(?:and then|after that|afterwards|then|and|but|before|while|as)\b)\s*", re.I)
+_MOODS = (
+    ("limping", r"\b(limp\w*|hobbl\w+|hurts? (?:\w+ )?(?:left |right )?(?:leg|foot|knee|ankle)|injured|twist\w* (?:\w+ )?(?:left |right )?ankle)\b"),
+    ("tired", r"\b(tired\w*|exhausted|worn out|out of breath|weary|wearily|sleepy)\b"),
+    ("sad", r"\b(sad\w*|depressed|disappointed|upset|gloomy)\b"),
+    ("happy", r"\b(happy|happily|cheerful\w*|joyful\w*|glad\w*|excited\w*)\b"),
+    ("proud", r"\b(proud\w*|confiden\w+|brave\w*)\b"),
+    ("angry", r"\b(angry|angrily|furious\w*|mad|annoyed)\b"),
+    ("scared", r"\b(scared|afraid|frightened|nervous\w*|terrified|panic\w*|anxious\w*|fearful\w*)\b"),
+    ("cold", r"\b(cold|freez\w+|shiver\w*|chilly)\b"),
+    ("dizzy", r"\b(dizzy|drunk\w*|dazed|woozy|tipsy|stagger\w*|sways?|swaying)\b"),
+    ("sneaking", r"\b(sneak\w*|creep\w*|tiptoe\w*|stealth\w*|quietly)\b"),
+    ("old", r"\b(old|elderly|frail)\b"),
+    ("normal", r"\b(normal\w*|recovers?|feels? (?:better|fine)|shakes? it off|as before)\b"),
+)
+_EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
+                    r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continues?|running|run|runs|walk|walks|walking|"
+                    r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
+
+
+def _number(text):
+    text = text.lower()
+    return {"a few": 3.0, "a couple of": 2.0}.get(text) or float(_NUMBERS.get(text, 0) or text)
+
+
+def _seconds(clause, otherwise):
+    found = re.search(r"\bfor (?:about )?" + _SECONDS, clause, re.I)
+    return max(0.1, min(60.0, _number(found[1]))) if found else otherwise
+
+
+def _metres(clause, otherwise):
+    found = re.search(_FAR, clause, re.I)
+    if not found:
+        return otherwise
+    unit = {"s": 0.75, "f": 0.305}.get(found[2][0].lower(), 1.0)
+    return max(0.3, min(50.0, _number(found[1]) * unit))
+
+
+def _side(clause):
+    found = re.search(r"\b(left|right)\b", clause, re.I)
+    return found[1].lower() if found else ""
+
+
+def _clause(text):
+    """The steps of one part of the sentence."""
+    has = lambda pattern: re.search(pattern, text, re.I)    # noqa: E731
+    side, found = _side(text), []
+    sign = -1.0 if side == "right" else 1.0
+    falls = bool(has(r"\bfalls?\b|\bfell\b|\bcollaps\w+|\bfaints?\b|\bgoes down\b|\bknocked (?:over|down)\b"))
+    caught = has(r"\b(almost|nearly)\b")
+    falls = falls and not caught
+    hard = 1.4 if has(r"\b(hard|badly|strong\w*|violent\w*|big|high)\b") else 0.7 if has(r"\b(soft\w*|gent\w*|light\w*|small|slightly|a little)\b") else 1.0
+    pause = _seconds(text, 1.5)
+    down = {"fall": True} if falls else {}
+    if has(r"\bslip\w*|\bslid\w*|\bbanana\b|\bice\b"):
+        found.append(Step("rock", "Slippery spot", pause, hard, {"slick": True, **down}))
+    elif has(r"\btrip\w*|\bstumbl\w*|\brocks?\b|\bpebbles?\b|\bstones?\b") and not has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
+        found.append(Step("rock", "Rock", pause, hard, down))
+    elif has(r"\bpush\w*|\bshov\w*|\bhit\b|\bbump\w*|\bknocked\b|\bpunch\w*"):
+        way = (0.0, -sign * 2.6, 0.0) if side else (-2.6, 0.0, 0.0) if has(r"\b(front|back ?wards?)\b") else (2.6, 0.0, 0.0)
+        name = f"Push from the {side}" if side else "Push from the front" if way[0] < 0 else "Push from behind"
+        found.append(Step("push", name, pause, hard, {"push": list(way), "own": True, **down}))
+    elif falls:
+        found.append(Step("push", "Falls down", pause, 1.0, {"push": [1.2, 0.0, 0.0], "own": True, "fall": True}))
+    if has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
+        found.append(Step("jump", "Jump", 0.8, hard))
+    if has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks?\b"):
+        seconds = _seconds(text, 1.2)
+        if has(r"\baround\b|\babout\b|\bboth\b"):
+            found += [Step("look", "Looks left", seconds, live={"own": [8.0, 20.0, 1.4]}),
+                      Step("look", "Looks right", seconds, live={"own": [8.0, -20.0, 1.4]})]
+        else:
+            where = "behind" if has(r"\b(behind|back)\b") else side or ("up" if has(r"\b(up|sky)\b") else
+                                                                       "down" if has(r"\b(down|ground|floor|feet)\b") else "")
+            own = {"left": [4.0, 20.0, 1.4], "right": [4.0, -20.0, 1.4], "behind": [-20.0, 12.0 * sign, 1.4], "up": [20.0, 0.0, 14.0],
+                   "down": [3.0, 0.0, 0.0]}.get(where)
+            if own:
+                found.append(Step("look", f"Looks {where}", seconds, live={"own": own}))
+    elif has(r"\bturn\w*|\bveers?\b|\bheads?\b|\bgoes (?:left|right|back)\b|\b(?:walk|run)s? (?:left|right|back)\b|" + _FAR):
+        far = _metres(text, 0.0)
+        if has(r"\b(around|back)\b"):
+            found.append(Step("go", "Turns around", 0.001, live={"own": [-(far or 4.0), 1.0 * sign, 0.0]}))
+        elif side:
+            found.append(Step("go", f"Turns {side}", 0.001, live={"own": [1.0, sign * (far or 4.0), 0.0]}))
+        elif far:
+            found.append(Step("go", f"Goes {far:g} m", 0.001, live={"own": [far, 0.0, 0.0]}))
+    if has(r"\bstops?\b|\bwaits?\b|\bpauses?\b|\bstands? still\b|\bfreezes\b|\brests?\b|\bthinks?\b|\bcatch\w* (?:\w+ )?breath\b"):
+        found.append(Step("wait", "Stop and wait", _seconds(text, 1.5)))
+    pace = (1.35 if has(r"\b(fast\w*|speeds? up|hurr\w+|quick\w*|sprint\w*)\b") else
+            0.65 if has(r"\b(slow\w*)\b") else 0.0)
+    if pace:
+        found.append(Step("pace", f"Speed {pace:.0%}", 1.0, pace))
+    for mood, words in _MOODS:
+        if has(words):
+            if mood == "cold" and has(r"\bfreezes\b"):
+                continue
+            mood = f"limping {side or 'left'}" if mood == "limping" else mood
+            found.append(Step("mood", mood.capitalize(), 1.0, live={"mood": mood}))
+            break
+    return found
+
+
+def read(text):
+    """(steps, parts that were not understood)"""
+    steps, unknown = [], []
+    joints = [match[0] for match in _SPLIT.finditer(text)]
+    for i, clause in enumerate(_SPLIT.split(text)):
+        clause = clause.strip()
+        if not clause:
+            continue
+        wait = re.search(r"\b(?:after|in) (?:about )?" + _SECONDS, clause, re.I) or re.search(_SECONDS + r" later\b", clause, re.I)
+        after = _number(wait[1]) if wait else 0.0
+        if wait:
+            clause = clause.replace(wait[0], " ")
+        found = _clause(clause)
+        before = steps[-1] if steps else None
+        if before and before.kind in ("rock", "push") and not after:      # more about the same accident
+            if re.search(r"\b(almost|nearly|catch\w*|caught|figur\w+|think\w*|thinks|realiz\w+|confused)\b", clause, re.I):
+                before.duration = _seconds(clause, before.duration)
+                continue
+            if len(found) == 1 and found[0].name == "Falls down":
+                before.live["fall"], before.duration = True, _seconds(clause, before.duration)
+                continue
+        if re.search(r"\bover (?:the |a |an )?(?:rock|stone|pebble)", clause, re.I) and any(step.kind == "jump" for step in found):
+            unknown.append("over a rock: drop the rock first, then let the character jump")
+        if after and not found and not _EXTRA.sub("", clause):      # "after 2 seconds, ..."
+            steps.append(Step("", "", after=after))
+            continue
+        if not found:
+            if _EXTRA.sub("", clause):
+                unknown.append(clause)
+            continue
+        found[0].after = after
+        found[0].together = bool(i and re.search(r"\b(while|as)\b", joints[i - 1], re.I))
+        for step in found[1:]:                  # said in one breath
+            step.together = step.kind in ("mood", "pace")
+        steps += found
+    result, more = [], 0.0
+    for step in steps:
+        if not step.kind:
+            more += step.after
+            continue
+        step.after, more = step.after + more, 0.0
+        result.append(step)
+    return result, unknown
