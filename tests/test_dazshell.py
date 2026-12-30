@@ -45,3 +45,18 @@ def test_clothing_and_a_figure_with_a_tattoo_are_no_tattoo():
 
 def test_layers_for_private_parts_stay_out():
     assert dazshell.BARE.search("/People/Golden Palace/Shell.duf") and not dazshell.BARE.search("Tattoos/PawPrints/ThighLeft-8.duf")
+
+
+def test_a_look_for_a_tattoo_is_laid_over_it():
+    preset = {"image_library": [{"id": "two", "map": [{"url": "/a.jpg", "operation": "blend_source_over"}, {"url": "/b.jpg", "operation": "add"}]}],
+              "scene": {"materials": [{"url": "#Arms", "groups": ["Body"]}], "animations": [
+                  {"url": "name://@selection#materials/Legs:?diffuse/value", "keys": [[0, [1, 0, 0]]]},
+                  {"url": "name://@selection#materials/Legs:?diffuse/image", "keys": [[0, None]]},
+                  {"url": "name://@selection#materials/Legs:?diffuse/image_file", "keys": [[0, "/new.png"]]},
+                  {"url": "name://@selection#materials/Body:?extra/studio_material_channels/channels/Cutout%20Opacity/value", "keys": [[0, 1]]},
+                  {"url": "name://@selection#materials/Body:?extra/studio_material_channels/channels/Cutout%20Opacity/image", "keys": [[0, "#two"]]},
+                  {"url": "name://@selection#materials/Arms:?diffuse/value", "keys": [[0, [0, 1, 0]]]}]}}
+    looks = dazshell.read(_tattoo(), lambda url: None, preset)[0]["looks"]
+    assert set(looks) == {"Legs", "Body"}            # the arms stay switched off
+    assert looks["Legs"]["color"] == (1, 0, 0) and looks["Legs"]["picture"] == "/new.png" and looks["Legs"]["opacity"] == 0.75
+    assert looks["Body"]["mask"] == [("/a.jpg", "MIX", 1.0), ("/b.jpg", "ADD", 1.0)]

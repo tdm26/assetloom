@@ -1,8 +1,13 @@
-# AssetLoom 0.12.51
+# AssetLoom 0.12.52
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.52
+
+- **Colors for face markings, tattoos and other layers on the skin work in Blender.** The marking gets the new color, metal or glow; before, the skin of the whole face was changed.
+- Belts, ties and other pieces with bones of their own are put on the character in Blender. Before, they were refused as made for another figure.
 
 ## New in 0.12.51
 
