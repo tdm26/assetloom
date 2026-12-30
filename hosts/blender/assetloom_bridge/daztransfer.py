@@ -349,7 +349,7 @@ def _read_duf(path):
 
 def duf_kind(path):
     """What the file is for, from the asset type written in it: "wearable", "pose", "animation",
-    "material", "shape", or "" for figures, props, scenes and files that can't be read."""
+    "material", "shape", "parts" (shows or hides them), or "" for figures, props, scenes and files that can't be read."""
     try:
         doc = _read_duf(path)
         kind = (doc.get("asset_info") or {}).get("type", "").lower()
@@ -362,7 +362,7 @@ def duf_kind(path):
                 return "material"
             if any(re.search(r"/[^/#:]+:\?rotation/", u) for u in urls):
                 return "pose"
-            return "shape" if any(u.endswith(":?value/value") for u in urls) else ""
+            return "shape" if any(u.endswith(":?value/value") for u in urls) else "parts"
         if kind in ("preset_pose", "preset_hierarchical_pose"):
             keys = [a.get("keys") or () for a in (doc.get("scene") or {}).get("animations") or ()]
             return "animation" if any(len(k) > 1 for k in keys) else "pose"
@@ -726,11 +726,124 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
             raise TransferError("%s is selected, and this shader would cover all of it. Select the clothing, or drop "
                                 "the shader on one part." % ob.name)
         return shade(path, ob, slot)
+    bases, others = [b for b in bases if os.path.isfile(b)], [b for b in others if os.path.isfile(b)]
+    if kind == "parts":
+        return _send_parts(path, context, bases, person, others, dirs, joints, thing)
+    if kind in ("shape", "material"):           # some do both: folded cuffs with their buttons left out
+        try:
+            doc = _read_duf(path)
+            both = (doc.get("asset_info") or {}).get("type", "").lower() == "preset_properties" and _beside("dazparts").read(doc)
+        except (OSError, EOFError, ValueError, AttributeError, TypeError):
+            both = ()
+        if both:
+            said, failed = "", None
+            try:
+                said = _send_styled(path, context, dirs, joints, bases, person, others, thing, kind)
+            except TransferError as e:
+                failed = e
+            meshes, _whole = _part_meshes(both, context, bases, person, others, thing)
+            _found, new = _show_parts(both, meshes, [])
+            if failed and not new:
+                raise failed
+            return ". ".join(s for s in (said.rstrip("."), _parts_said(both, new) if new else "") if s) + "."
+    return _send_styled(path, context, dirs, joints, bases, person, others, thing, kind)
+
+
+def _part_meshes(changes, context, bases, person, others, thing):
+    """(the meshes these parts belong to, the objects of the whole item): what the preset is made for when that is in the
+    scene, else what is selected, else the clothing that has such a part, and the character's skin last."""
+    parts, diff = _beside("dazparts"), diffeo()
+
+    def has(o):
+        return any(parts.knows(diff, o, p, what, os.path.dirname(_library_file(_daz_file(o)) or ""), _read_duf) for p, what, _on in changes)
+    rig = find_rig(context, thing=thing)
+    made = _in_scene([*bases, *others], context, rig)
+    active = context.object
+    if made and not person:
+        # a car's window can be an object of its own: the whole car counts
+        top = {o.parent if o.parent is not None and (o.parent.type != "ARMATURE" or o.parent.get(THING)) else o for o in made}
+        return made, [x for o in top for x in (o, *o.children_recursive)]
+    if active is not None and active.type == "MESH" and has(active):
+        return [active], [active]
+    if rig is None:
+        whole = [active, *active.children_recursive] if active is not None else []
+        return [o for o in whole if o.type == "MESH"], whole
+    kids = [o for o in rig.children_recursive if o.type == "MESH"]
+    body = main_mesh(rig)
+    if rig.get(THING):
+        return kids, [rig, *rig.children_recursive]
+    # clothing has faces that are named after bones as well, but a part of the skin is meant then
+    own = [body] if body is not None and has(body) else [o for o in kids if o != body and has(o)]
+    return own, []
+
+
+def _show_parts(changes, meshes, whole):
+    """Returns ({parts found}, {parts that look different now})."""
+    parts, rna = _beside("dazparts"), sys.modules[diffeo().__name__ + ".utils"].dazRna
+    found, new = set(), set()
+    for ob in meshes:
+        folder = os.path.dirname(_library_file(_daz_file(ob)) or "")
+        f, n = parts.put_on(diffeo(), ob, changes, folder, _read_duf)
+        found |= f
+        new |= n
+    for part, what, on in changes:
+        if what == "Enable" or part in found:
+            continue
+        for o in whole:                          # a part that is an object of its own, or all of the item
+            if part and part.lower() not in (o.name.split(".")[0].lower(), str(getattr(rna(o), "DazId", "")).lower()):
+                continue
+            found.add(part)
+            for x in (o, *o.children_recursive) if part else (o,):
+                if x.type not in ("MESH", "EMPTY", "CURVES", "CURVE"):
+                    continue
+                for flag in {"Visible": ("hide_viewport", "hide_render"), "Visible in Viewport": ("hide_viewport",),
+                             "Renderable": ("hide_render",)}[what]:
+                    if getattr(x, flag) == on:
+                        setattr(x, flag, not on)
+                        new.add(part)
+    return found, new
+
+
+def _parts_said(changes, new):
+    hidden = sorted({p for p, what, on in changes if p in new and on == (what == "Enable")})
+    shown = sorted(set(new) - set(hidden))
+    out = []
+    for word, names in (("Hidden", hidden), ("Shown", shown)):
+        if names == [""]:
+            out.append("%s: the whole item" % word)
+        elif names:
+            names = [n for n in names if n]
+            out.append("%s: %s%s" % (word, ", ".join(names[:4]), " and %d more parts" % (len(names) - 4) if len(names) > 4 else ""))
+    return ". ".join(out)
+
+
+def _send_parts(path, context, bases, person, others, dirs, joints, thing):
+    """A preset that shows or hides parts of an item. The item comes along when it isn't in the scene."""
+    name, changes = os.path.splitext(os.path.basename(path))[0], _beside("dazparts").read(_read_duf(path))
+    if not changes:
+        raise TransferError("%s only changes settings that DAZ Studio uses itself, such as smoothing. Blender doesn't have those, "
+                            "so nothing was changed." % name)
+    said = ""
+    meshes, whole = _part_meshes(changes, context, bases, person, others, thing)
+    if bases and not person and not _in_scene([*bases, *others], context, None) and not meshes:
+        for b in bases:
+            said += send(b, context, dirs, joints, thing=thing).rstrip(".") + ". "
+        meshes, whole = _part_meshes(changes, context, bases, person, others, thing)
+    found, new = _show_parts(changes, meshes, whole)
+    if new:
+        return said + _parts_said(changes, new) + "."
+    if found:
+        return said + "Nothing to change: it already looks like that."
+    raise TransferError(said + "The part it is for (%s) isn't in the Blender scene. Send the item first, or select it." % (
+        ", ".join(sorted({p for p, _w, _o in changes if p})[:3]) or name))
+
+
+def _send_styled(path, context, dirs, joints, bases, person, others, thing, kind):
+    """The rest of _send: everything that goes through Diffeomorphic."""
     rig = find_rig(context, thing=thing and kind in ("pose", "animation")) if kind else None
-    bases = [b for b in bases if os.path.isfile(b)]
     if kind == "material" and bases:
         return _send_material(path, context, rig if rig is not None and rig.type == "ARMATURE" else None,
-                              bases, person, [b for b in others if os.path.isfile(b)], dirs, joints)
+                              bases, person, others, dirs, joints)
     first = ""
     if kind == "shape" and person and bases and (rig is None or rig.type != "ARMATURE"):
         # a character that is only a shape for the Genesis figure: the figure comes first
