@@ -290,6 +290,10 @@ class AnimationPage(QWidget):
         return (self.take.is_live or self._want_rock or (self._draft is not None and self._draft["kind"] == "grab")
                 or self.take.last - self.take.first <= _READ_AT_ONCE)
 
+    def unsaved(self) -> bool:
+        """Changes, or work in Blender: AssetLoom doesn't restart by itself then."""
+        return bool(self.dirty or self._job)
+
     def may_leave(self):
         if self._job:
             QMessageBox.information(self, "Animation", "Finish or cancel the active Blender operation first.")

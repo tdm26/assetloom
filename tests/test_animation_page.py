@@ -108,3 +108,12 @@ def test_a_character_without_known_bones_keeps_the_other_tools(page):
     select(page, ["thigh_l"])
     assert page.mode.currentData() == "reach" and not page.rock.isEnabled() and page.stumble.isEnabled()
     assert "frame" in page.asked[-1][1] and "time" not in page.asked[-1][1]
+
+
+def test_unsaved_animation_work_keeps_a_restart_waiting(page):
+    assert not page.unsaved()
+    page.dirty = True
+    assert page.unsaved()
+    page.dirty, page._job = False, "export"
+    assert page.unsaved()
+    page._job = ""
