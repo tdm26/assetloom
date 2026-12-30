@@ -76,7 +76,7 @@ class RockPreview:
         self.height = height                    # of the character
         self.shown = {}
 
-    def add(self, payload, take, ground=None):
+    def add(self, payload, take, ground=None, rolled=None):
         data = []
         wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
         for cue in take.cues if take else ():
@@ -89,9 +89,10 @@ class RockPreview:
             payload["removed"].append(name)
             del self.shown[name]
         for name, cue in wanted.items():
-            place, size = cue.live["place"], cue.live["size"]
+            at, size = cue.live["place"], cue.live["size"]
+            place = [float(a + b) for a, b in zip(at, rolled(cue))] if rolled else at      # the handle stays where it was put
             slick = bool(cue.live.get("slick"))
-            payload["handles"][name] = (place[0], place[2] + size * (0.02 if slick else 0.4), -place[1])
+            payload["handles"][name] = (at[0], at[2] + size * (0.02 if slick else 0.4), -at[1])
             old = self.shown.get(name)
             if old is None or old[0] != size:
                 points, normals = self._shape(size, cue.id, slick)
@@ -322,6 +323,15 @@ class Performance:
     @property
     def duration(self):
         return self.doll.duration
+
+    def rolled(self, cue, time):
+        """How far the rock of a cue has rolled since a foot hit it, also down or up to the ground that is there."""
+        way = self.doll.rock_at(cue.id, time)
+        if self.doll.ground is not None and way.any():
+            x, y, z = np.asarray(cue.live["place"], float) + way
+            high = self.doll.ground(float(x), float(y), z + 0.1 * self.preview.height)
+            way = way + (0.0, 0.0, (self.track.floor if high is None else high) - z)
+        return way
 
     def pulls(self, time, draft=None):
         """What hands hold at this moment: recorded pulls, and the one that is going on."""

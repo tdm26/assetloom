@@ -217,11 +217,22 @@ class AnimationPage(QWidget):
         side.addLayout(said)
         self.mood = QComboBox()
         self.mood.setAccessibleName("Mood")
-        self.mood.addItem("Mood from here on…", "")
+        self.mood.addItem("Mood…", "")
         for mood in motion.MOODS:
             self.mood.addItem(mood.capitalize(), mood)
         self.mood.activated.connect(self._feel)
-        side.addWidget(self.mood)
+        self.gesture = QComboBox()
+        self.gesture.setAccessibleName("Gesture")
+        self.gesture.addItem("Gesture…", "")
+        for gesture in motion.ACTS:
+            self.gesture.addItem(gesture.capitalize(), gesture)
+        self.gesture.activated.connect(self._gesture)
+        chosen = QHBoxLayout()
+        for box in (self.mood, self.gesture):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(9)
+            chosen.addWidget(box, 1)
+        side.addLayout(chosen)
         self.rock = QPushButton("Drop a rock", clicked=lambda: self._drop_rock())
         self.slick = QPushButton("Slippery spot", clicked=lambda: self._drop_rock(slick=True))
         self.jump = QPushButton("Jump", clicked=lambda: self._tell("jump", 0.8, "Jump"))
@@ -305,6 +316,7 @@ class AnimationPage(QWidget):
                              (self.faster, "From this moment on the character is faster."),
                              (self.further, "The motion goes on after its end."),
                              (self.mood, "From this moment on the character moves like that. Strength in the list sets how much."),
+                             (self.gesture, "The character does this now. For a bow or to pick something up it stops first."),
                              (self.words, "For example: trips on a rock, looks around, then limps on\n"
                                           "It starts at this moment. One thing follows the other."),
                              (self.act, "The character does what you wrote, from this moment on.")):
@@ -875,6 +887,12 @@ class AnimationPage(QWidget):
         if mood:
             self._tell("mood", 1.0, mood.capitalize(), mood=mood)
 
+    def _gesture(self, index):
+        gesture = self.gesture.itemData(index)
+        self.gesture.setCurrentIndex(0)
+        if gesture:
+            self._tell("gesture", animation_words.SECONDS.get(gesture, 1.8), gesture.capitalize(), gesture=gesture)
+
     # what was written happens step by step: each one begins when Blender knows how long the one before takes
     def _act_out(self):
         steps, unknown = animation_words.read(self.words.text())
@@ -1044,7 +1062,7 @@ class AnimationPage(QWidget):
         if len(selected) > 1:
             reactions.addItem(f"Replay {len(selected)} selected cues", selected)
         for cue in self.take.cues:
-            if cue.kind in motion.GESTURES:
+            if cue.kind in motion.ACTS:
                 reactions.addItem(f"{cue.name} gesture at {cue.start:.2f} s", [cue])
         for index in range(self.clip.count()):
             reference = self.clip.itemData(index)

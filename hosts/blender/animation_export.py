@@ -193,7 +193,7 @@ def _performance_binding(preview, action, slot, first, last, fps, program):
 
 
 @contextmanager
-def _rocks(preview, take):
+def _rocks(preview, take, live=None, first=0, count=0):
     """The rocks of the take are real objects in the saved copy."""
     made = []
     try:
@@ -202,11 +202,20 @@ def _rocks(preview, take):
             obj = bpy.data.objects.new(mesh.name, mesh)
             obj.location = cue.live["place"]
             preview.scene.collection.objects.link(obj)
+            hit = live.doll.met.get(cue.id) if live else None
+            if hit is not None and not cue.live.get("slick"):       # it rolls away
+                begin = max(0, int(hit * take.fps))
+                for index in range(begin, min(count, begin + int(2.0 * take.fps)) + 1):
+                    obj.location = [a + float(b) for a, b in zip(cue.live["place"], live.rolled(cue, index / take.fps))]
+                    obj.keyframe_insert("location", frame=first + index)
             made.append((obj, mesh))
         yield
     finally:
         for obj, mesh in made:
+            action = obj.animation_data.action if obj.animation_data else None
             bpy.data.objects.remove(obj)
+            if action is not None:
+                bpy.data.actions.remove(action)
             bpy.data.meshes.remove(mesh)
 
 
@@ -286,7 +295,7 @@ def export_take(preview, take, source, request, publish):
         action.use_frame_range = True
         action.frame_start, action.frame_end = first, last
         with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)), \
-                _rocks(preview, take):
+                _rocks(preview, take, live, first, steps):
             _write_new(destination, cancelled)
     finally:
         if action is not None and action.users == 0:

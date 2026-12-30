@@ -34,6 +34,10 @@ With that cue the character also looks where it is going (`_clear`, `_around`): 
 
 A `mood` cue changes the way the character moves from that moment on: `MOODS` holds for each mood how the trunk bends, how far the head hangs, how fast the source motion runs, how much the arms swing or where they go, and what comes and goes by itself (swaying, shivering, glancing around, wandering off the straight line). A limp follows the feet: the clock hurries while the bad leg carries the body, and the trunk leans over it. The feet of the source motion stay where they are. *Strength* sets how much of the mood is seen.
 
+A `gesture` cue (`GESTURES`) points arms and forearms in directions seen from the character, and bends trunk and head, for as long as it lasts. The legs go on meanwhile. For the ones in `STANDING` (bow, crouch, pick something up) the character stops first. Hands don't hold anything.
+
+A rock that a foot hits rolls ahead and comes to rest, less far the bigger it is; it is keyframed in the exported copy. Its handle stays where it was put.
+
 *Act it out* takes plain English. `assetloom/animation_words.py` turns "trips on a rock, looks around, then limps on" into the cues above. It is a list of words and works offline, without AI; the page says which parts it did not understand. One step follows the other: the worker reports for each cue when it is over (`Doll.over`), and only then the page places the next one. Turns, looks and pushes from such a sentence are seen from the character (`own` in `live`) and are turned into places when their time has come.
 
 Limits: the hands and head can still go through things. A character needs known hips, chest, head and legs.
