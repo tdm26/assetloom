@@ -7,6 +7,7 @@ import copy
 import gzip
 import json
 import os
+import pickle
 import re
 from urllib.parse import quote, unquote
 
@@ -357,13 +358,18 @@ def bones_of(got: upgrade.Fitted, b: upgrade.Body, w: upgrade.Worn, root: str) -
     return out
 
 
+def _copy(v):
+    """Hair files hold millions of numbers: this is many times faster than copy.deepcopy."""
+    return pickle.loads(pickle.dumps(v, pickle.HIGHEST_PROTOCOL))
+
+
 def fitted_file(p: Piece, got: upgrade.Fitted, w: upgrade.Worn, b: upgrade.Body, urls: dict, dsf_url: str) -> dict:
     """The new mesh, its bones and weights. ``urls``: {plain path of a file: its new address}"""
     # DAZ Studio reads a file from top to bottom: the mesh must stay before the bones and weights, and its points before
     # what counts on them (it dropped a towel whose "rigidity" came first), so the maker's order is kept
-    doc = copy.deepcopy({k: None if k == "geometry_library" else v for k, v in p.dsf.items()})
+    doc = _copy({k: None if k == "geometry_library" else v for k, v in p.dsf.items()})
     points = {"count": len(got.pos), "values": got.pos.round(5).tolist()}
-    geo = {k: points if k == "vertices" else copy.deepcopy(v) for k, v in p.geo.items() if k != "graft"}
+    geo = {k: points if k == "vertices" else _copy(v) for k, v in p.geo.items() if k != "graft"}
     fig = next((n for n in doc.get("node_library") or [] if n.get("type") != "bone"), None)
     root = str(fig["id"])
     pres = fig.setdefault("presentation", {"type": "Follower/Wardrobe", "label": "", "description": "", "icon_large": "",

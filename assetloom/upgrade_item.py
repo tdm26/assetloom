@@ -130,6 +130,9 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
         p.kind, p.source = _of_surfaces(doc, item, roots)
     elif kind != "scene" or shelf(item):
         worn = upgrade_save.pieces(doc, roots)
+        if worn and not any((w.geo.get("vertices") or {}).get("values") for w in worn):
+            p.text = "This is a second skin (a \"geometry shell\") that lies over the maker's figure and has no shape of its own, so it can't be changed for another one."
+            return p
         if worn:
             p.kind = "wear"
             p.source = next((f for w in worn if (f := _made_for(w))), "") or shelf(item) or _said(item, worn) or _nearest(worn, roots)

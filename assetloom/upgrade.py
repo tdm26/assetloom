@@ -579,9 +579,19 @@ def _stiff(q, q2, isle, big, whole) -> np.ndarray:
 def _bones(w, go, skin, home, own, mass, i, x, far, edges):
     a, b = go.a, go.b
     n = len(w.pos)
-    joints = list(b.joints) + [w.joints[k] for k in own]
-    part = np.array([PARTS.index(b.part[j]) for j in b.joints])
-    face = [k for k, j in enumerate(b.joints) if b.part[j] == "head" and j != b.bone("head")]
+    # hair can have two million points: only the bones that can get a share of them
+    spots, main = np.unique(i), {}
+    for r in ROWS:
+        y = b.bone(r[b.kind])
+        if y in b.joints:
+            main.setdefault(PARTS.index(r[0]), y)
+    some = {b.joints[k] for v in b.hub_maps.values() for k in np.flatnonzero(v[spots].any(0))} | set(main.values()) | {b.bone("head")}
+    cols = [k for k, j in enumerate(b.joints) if j in some]
+    kept = [b.joints[k] for k in cols]
+    main = {p: kept.index(y) for p, y in main.items()}
+    joints = kept + [w.joints[k] for k in own]
+    part = np.array([PARTS.index(b.part[j]) for j in kept])
+    face = [k for k, j in enumerate(kept) if b.part[j] == "head" and j != b.bone("head")]
     wants_face = any(home[j] and a.part[home[j]] == "head" and home[j] != a.bone("head") and skin[:, k].any() for k, j in enumerate(w.joints))
     mine = np.zeros((n, len(PARTS)))                # how much of each part the maker gave this point, own bones left out
     for k, j in enumerate(w.joints):
@@ -593,18 +603,14 @@ def _bones(w, go, skin, home, own, mass, i, x, far, edges):
     t = np.where(tot < 1e-3, 0, t * t * (3 - 2 * t))[:, None]
     if w.hair:                                      # long hair on the shoulders must not follow the arms
         t[:] = np.where(tot[:, None] < 1e-3, 0, 1)
-    main = {}
-    for r in ROWS:
-        y = b.bone(r[b.kind])
-        if y in b.joints:
-            main.setdefault(PARTS.index(r[0]), b.joints.index(y))
     maps = {}
     for m, v in b.hub_maps.items():
-        here = np.zeros((n, v.shape[1]))
+        v = v[:, cols]
+        here = np.zeros((n, v.shape[1]), np.float32)
         for k in range(i.shape[1]):
             here += x[:, k, None] * v[i[:, k]]
         if not wants_face and face:
-            h = b.joints.index(b.bone("head"))
+            h = kept.index(b.bone("head"))
             here[:, h] += here[:, face].sum(1)
             here[:, face] = 0
         if len(edges):
@@ -618,7 +624,9 @@ def _bones(w, go, skin, home, own, mass, i, x, far, edges):
                 share[np.ix_(no, part == p)] = 0
                 share[no, main[p]] = 1
         theirs = share * (mine / np.maximum(tot, 1e-9)[:, None])[:, part]
+        del share
         both = here * (1 - t) + theirs * t
+        del here, theirs
         both[both < .004] = 0
         both = both / np.maximum(both.sum(1, keepdims=True), 1e-9) * (1 - rest[:, None])
         maps[m] = np.concatenate([both, skin[:, own]], 1).astype(np.float32)
