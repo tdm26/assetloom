@@ -1,4 +1,5 @@
 """Cue list, timing controls and performance edit history."""
+import math
 from copy import deepcopy
 from dataclasses import replace
 
@@ -6,7 +7,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
-from ..animation_take import GESTURES, HOLD_RAMP, MIN_RECOVERY_DURATION
+from ..animation_take import HOLD_RAMP, MIN_RECOVERY_DURATION, PULLS
 
 
 class CueEditor(QWidget):
@@ -16,6 +17,8 @@ class CueEditor(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.take = None
+        self.height = 1.0                       # of the character, in the units of its scene
+        self.times = {}                         # cue id -> when it happens, once Blender has worked it out
         self._selection = ""
         self._undo, self._redo = [], []
         self._refreshing = False
@@ -41,6 +44,13 @@ class CueEditor(QWidget):
             field.setAccessibleName(name)
             properties.addRow(name, field)
             field.editingFinished.connect(self._edit)
+        self.size = QDoubleSpinBox(minimum=1.0, maximum=60.0, singleStep=1.0, decimals=1, suffix=" cm")
+        self.size.setKeyboardTracking(False)
+        self.size.setAccessibleName("Size")
+        self.size.setToolTip("Measured for a person 1.70 m tall.")
+        self.size.valueChanged.connect(self._resize)
+        properties.addRow("Size", self.size)
+        self.properties = properties
         layout.addLayout(properties)
         self.latch = QCheckBox("Keep the final adjustment")
         self.latch.setToolTip("Keep this offset after the gesture ends so it affects later motion.")
@@ -78,7 +88,7 @@ class CueEditor(QWidget):
     def use_take(self, take):
         if take is not self.take:
             self.take = take
-            self._selection = ""
+            self._selection, self.times = "", {}
             self._undo.clear()
             self._redo.clear()
             self._reload()
@@ -91,12 +101,18 @@ class CueEditor(QWidget):
         self.undo.setEnabled(enabled and bool(self._undo))
         self.redo.setEnabled(enabled and bool(self._redo))
         self.remove.setEnabled(selected)
-        self.start.setEnabled(selected and cue.kind != "recovery")
+        self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend"))
         self.duration.setEnabled(selected)
-        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction"))
+        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend"))
         self.start.setToolTip("The pause is anchored to the stance found on the walking surface."
-                              if cue and cue.kind == "recovery" else "")
-        self.latch.setVisible(cue is not None and cue.kind in GESTURES)
+                              if cue and cue.kind == "recovery" else
+                              "It happens when a foot reaches the rock. Drag the rock to change that."
+                              if cue and cue.kind == "rock" else "")
+        self.properties.setRowVisible(self.size, cue is not None and cue.kind == "rock")
+        self.size.setEnabled(selected)
+        self.properties.labelForField(self.duration).setText("Pause after" if cue and cue.kind in ("rock", "push")
+                                                             else "Duration")
+        self.latch.setVisible(cue is not None and cue.kind in PULLS)
         self.latch.setEnabled(selected)
         for option in (self.upper_body, self.pause_source, self.keep_travel):
             option.setVisible(cue is not None and cue.reaction is not None)
@@ -136,8 +152,8 @@ class CueEditor(QWidget):
         ident = ident or self._selection
         self.list.clear()
         if self.take:
-            for cue in sorted(self.take.cues, key=lambda item: item.start):
-                item = QListWidgetItem(f"{cue.start:.2f} s    {cue.name}")
+            for cue in sorted(self.take.cues, key=self._when):
+                item = QListWidgetItem(self._label(cue))
                 item.setData(Qt.UserRole, cue.id)
                 item.setToolTip(cue.detail or "Double-click to jump to this cue.")
                 item.setCheckState(Qt.Checked if cue.enabled else Qt.Unchecked)
@@ -146,6 +162,45 @@ class CueEditor(QWidget):
                     self.list.setCurrentItem(item)
         self._refreshing = False
         self._select(self.list.currentItem(), None)
+
+    def _when(self, cue):
+        when = self.times.get(cue.id, cue.start)
+        return math.inf if when is None or (cue.kind in ("rock", "extend") and cue.id not in self.times) else when
+
+    def _label(self, cue):
+        when = self._when(cue)
+        return f"{when:.2f} s    {cue.name}" if when < math.inf else f"–    {cue.name}" + \
+            (" (nobody steps on it)" if cue.enabled and cue.kind == "rock" and cue.id in self.times else "")
+
+    def set_times(self, times):
+        """Blender's answer to when the cues happen. Fields that are being typed in stay as they are."""
+        if times == self.times:
+            return
+        self.times = times
+        cues = {cue.id: cue for cue in self.take.cues}
+        self._refreshing = True
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            if cue := cues.get(item.data(Qt.UserRole)):
+                item.setText(self._label(cue))
+        self._refreshing = False
+
+    def begin_change(self):
+        """Before a cue is changed from outside, so that Undo knows how it was."""
+        self._remember()
+
+    def end_change(self, ident):
+        self._changed(ident)
+
+    def _resize(self, value):
+        cue = self._cue()
+        if self._refreshing or cue is None or cue.kind != "rock":
+            return
+        size = value / 170.0 * self.height
+        if abs(size - cue.live["size"]) > 1e-4 * self.height:
+            self._remember()
+            cue.live["size"] = size
+            self._changed(cue.id)
 
     def _select(self, item, _previous):
         if self._refreshing:
@@ -157,6 +212,10 @@ class CueEditor(QWidget):
             self.duration.setMinimum(MIN_RECOVERY_DURATION if cue.kind == "recovery" else 0.001)
             self.duration.setValue(cue.duration)
             self.amount.setValue(cue.amount)
+            if cue.kind == "rock":
+                self.size.blockSignals(True)
+                self.size.setValue(cue.live["size"] / self.height * 170.0)
+                self.size.blockSignals(False)
             self.latch.blockSignals(True)
             self.latch.setChecked(cue.latch)
             self.latch.blockSignals(False)
@@ -182,11 +241,13 @@ class CueEditor(QWidget):
     def _jump_to(self, item):
         cue = self._cue(item.data(Qt.UserRole))
         if cue:
-            self.seek_requested.emit(cue.start + HOLD_RAMP / 2.0 if cue.kind == "recovery" else cue.start)
+            when = self._when(cue)
+            if when < math.inf:
+                self.seek_requested.emit(when + HOLD_RAMP / 2.0 if cue.kind == "recovery" else when)
 
     def _latch_toggled(self, checked):
         cue = self._cue()
-        if cue and cue.kind in GESTURES and cue.latch != checked:
+        if cue and cue.kind in PULLS and cue.latch != checked:
             self._remember()
             cue.latch = checked
             self._changed(cue.id)

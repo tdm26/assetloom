@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..animation_take import BONE_PREFIX, ROLE_LABELS, role_label
+from ..animation_take import BONE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
 from .viewer import GL, GLView, Part
 
 
@@ -29,14 +29,19 @@ class HandleOverlay(QWidget):
     def paintEvent(self, _event):
         view = self.view
         points = view.projected()
-        if not points or not view.show_handles:
-            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        if view.caption:
+            painter.setPen(QColor("#fff0e2"))
+            painter.drawText(QPointF(14, 14 + painter.fontMetrics().ascent()), view.caption)
+        if not points or not view.show_handles:
+            return
         painter.setPen(QPen(QColor(37, 33, 29, 190), 3.5))
         for start, end in _LINKS:
             if start in points and end in points:
                 painter.drawLine(points[start], points[end])
+        if view.mode == "push" and view.drag_role in ROLE_LABELS and view.drag_role in points:
+            self._arrow(painter, points[view.drag_role], QPointF(view.last))
         for role, point in points.items():
             active = role in (view.highlight, view.drag_role)
             available = view.can_drag(role)
@@ -52,6 +57,19 @@ class HandleOverlay(QWidget):
                 painter.fillRect(rect, QColor(28, 25, 23, 225))
                 painter.setPen(QColor("#fff0e2"))
                 painter.drawText(origin, label)
+
+
+    @staticmethod
+    def _arrow(painter, start, end):
+        way = end - start
+        length = math.hypot(way.x(), way.y())
+        if length < 6.0:
+            return
+        painter.setPen(QPen(QColor("#fcaa60"), 4.0, Qt.SolidLine, Qt.RoundCap))
+        painter.drawLine(start, end)
+        for angle in (2.6, -2.6):
+            c, s = math.cos(angle) * 13.0 / length, math.sin(angle) * 13.0 / length
+            painter.drawLine(end, end + QPointF(way.x() * c - way.y() * s, way.x() * s + way.y() * c))
 
 
 class AnimationViewport(GLView):
@@ -72,10 +90,13 @@ class AnimationViewport(GLView):
         self.reach_roles = set()
         self.character_height = 1.0
         self.mode = "reach"
+        self.caption = ""                       # what the character is doing, over the picture
         self.focused_control = ""
         self.highlight = ""
         self.drag_role = ""
         self.drag_total = np.zeros(3)
+        self.floor = None                       # height of the ground, once Blender has worked it out
+        self._tile = None
         self.meshes = {}
         self._changed = set()
         self._retired = []
@@ -92,6 +113,7 @@ class AnimationViewport(GLView):
     def clear_scene(self):
         self.cancel_drag()
         self.handles.clear()
+        self.floor = None
         self.highlight = ""
         self._retired.extend(self.parts)
         self.meshes.clear()
@@ -139,7 +161,7 @@ class AnimationViewport(GLView):
         previous = self.handles.get("pelvis")
         first = not self.handles
         self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
-                        if role in ROLE_LABELS or role == self.focused_control}
+                        if role in ROLE_LABELS or role == self.focused_control or role.startswith(ROCK_PREFIX)}
         current = self.handles.get("pelvis")
         if current is not None and previous is not None and self.follow:
             delta = current - previous
@@ -177,7 +199,30 @@ class AnimationViewport(GLView):
                         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, buffer)
                         GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, array.nbytes, array)
             self._changed.clear()
+            if self.floor is not None and self._tile != self._under_foot():
+                self._build_grid()              # the ground goes along with the character
         super().paintGL()
+
+    def _under_foot(self):
+        step = self.character_height * 0.3
+        return round(float(self.target[0]) / step), round(float(self.target[2]) / step), self.floor
+
+    def _build_grid(self):
+        if self.floor is None:
+            super()._build_grid()
+            return
+        step, half = self.character_height * 0.3, 16
+        self._tile = self._under_foot()
+        x, z = self._tile[0] * step, self._tile[1] * step
+        line = np.arange(-half, half + 1) * step
+        far = half * step
+        lines = np.empty((len(line), 4, 3), np.float32)
+        lines[..., 1] = self.floor
+        lines[:, 0, 0] = lines[:, 1, 0] = x + line
+        lines[:, 0, 2], lines[:, 1, 2] = z - far, z + far
+        lines[:, 2, 2] = lines[:, 3, 2] = z + line
+        lines[:, 2, 0], lines[:, 3, 0] = x - far, x + far
+        self._send_grid(lines.reshape(-1))
 
     def projected(self):
         if not self.handles:
@@ -187,17 +232,32 @@ class AnimationViewport(GLView):
         w, h = self.width(), self.height()
         points = {}
         for role, position in self.handles.items():
-            x, y, _z, depth = vp @ np.append(position, 1.0)
+            x, y, _z, depth = vp @ np.append(position, np.float32(1.0))
             if depth > 0:
                 points[role] = QPointF(w * (x / depth + 1.0) * 0.5, h * (1.0 - y / depth) * 0.5)
         return points
 
+    def _on_ground(self, point):
+        """The place at the height of the held rock that is under the mouse."""
+        proj, view, eye = self._matrices()
+        x = 2.0 * point.x() / max(1, self.width()) - 1.0
+        y = 1.0 - 2.0 * point.y() / max(1, self.height())
+        far = np.linalg.inv((proj @ view).astype(float)) @ (x, y, 1.0, 1.0)
+        way = far[:3] / far[3] - eye
+        if way[1] > -1e-6 * np.linalg.norm(way):
+            return None
+        spot = eye + way * ((self._ground - eye[1]) / way[1])
+        middle = self.handles.get("pelvis", self.target)
+        return spot if np.linalg.norm(spot - middle) < 12.0 * self.character_height else None
+
     def can_drag(self, role):
+        if role.startswith(ROCK_PREFIX):
+            return self.editable
         if self.focused_control and self.mode == "rotate":
             return self.editable and role == self.focused_control
         if role.startswith(BONE_PREFIX):
             return False
-        return self.editable and (self.mode == "rotate" or (self.mode == "translate" and role == "pelvis")
+        return self.editable and (self.mode in ("rotate", "grab", "push") or (self.mode == "translate" and role == "pelvis")
                                   or (self.mode == "reach" and role in self.reach_roles))
 
     def _at(self, position, *, available=False):
@@ -217,27 +277,39 @@ class AnimationViewport(GLView):
             self.drag_role = self._at(event.position(), available=True)
             if self.drag_role:
                 self.drag_total[:] = 0.0
-                self.gesture_started.emit(self.drag_role, self.mode)
+                self._ground = self.handles[self.drag_role][1]
+                self.gesture_started.emit(self.drag_role, "rock" if self.drag_role.startswith(ROCK_PREFIX) else self.mode)
 
     def mouseMoveEvent(self, event):
         if self.drag_role:
             pos = event.position().toPoint()
             delta = pos - self.last
             self.last = pos
+            if self.drag_role.startswith(ROCK_PREFIX):
+                spot = self._on_ground(event.position())
+                if spot is not None:
+                    self.gesture_moved.emit((float(spot[0]), float(-spot[2]), 0.0))
+                return
             _, view, _ = self._matrices()
             right, up = view[0, :3], view[1, :3]
-            if self.mode == "rotate":
+            if self.mode == "push":             # along the ground: up on the screen is away from the viewer
+                away = np.cross((0.0, 1.0, 0.0), right)
+                metre_per_pixel = 2.0 * self.dist * math.tan(math.radians(20)) / max(1, self.height())
+                self.drag_total += (right * delta.x() - away * delta.y()) * metre_per_pixel / self.character_height
+                maximum = 0.60
+            elif self.mode == "rotate":
                 self.drag_total += (right * delta.y() + up * delta.x()) * 0.5
                 maximum = 62.0
             else:
                 metre_per_pixel = 2.0 * self.dist * math.tan(math.radians(20)) / max(1, self.height())
                 self.drag_total += (right * delta.x() - up * delta.y()) * metre_per_pixel / self.character_height
-                maximum = 0.44 if self.mode == "translate" else 0.22
+                maximum = {"translate": 0.44, "grab": 0.60}.get(self.mode, 0.22)
             length = np.linalg.norm(self.drag_total)
             if length > maximum:
                 self.drag_total *= maximum / length
             x, y, z = self.drag_total
             self.gesture_moved.emit((float(x), float(-z), float(y)))
+            self.overlay.update()
             return
         self.highlight = self._at(event.position()) if not event.buttons() else ""
         super().mouseMoveEvent(event)

@@ -444,7 +444,7 @@ class ScenePreview:
         handles = {}
         for role, source in self.roles.items():
             bone = self.physical_bone(evaluated, role, source)
-            point = bone.tail if role.startswith(("hand_", "foot_")) else bone.head
+            point = bone.tail if role.startswith(("hand_", "foot_", "head")) else bone.head
             handles[role] = _stage_point(matrix @ point)
         focused = evaluated.pose.bones.get(focus_bone) if focus_bone else None
         if focused:

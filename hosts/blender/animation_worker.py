@@ -12,6 +12,7 @@ import traceback
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from animation_doll_rig import Performance, RockPreview, missing
 from animation_scene import ScenePreview
 
 
@@ -48,6 +49,17 @@ def _take_loader(path):
     return sys.modules[name]
 
 
+def _performance(preview, request, model, publish_progress):
+    """The doll for this request's take. The take is only sent again after it changed."""
+    live = getattr(preview, "performance", None)
+    if live is None:
+        live = preview.performance = Performance(preview)
+    if "take" in request:
+        cancel = Path(request["cancel"]) if request.get("cancel") else None
+        live.use(model.from_dict(request["take"]), model, publish_progress, lambda: bool(cancel and cancel.exists()))
+    return live
+
+
 def _serve(source, take_module, shared):
     preview = None
     publish("ready", {"blender": bpy.app.version_string})
@@ -65,11 +77,20 @@ def _serve(source, take_module, shared):
                     preview.configure_preview(False)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
-                publish("selection", preview.metadata(), serial=serial)
+                rocks = RockPreview()
+                publish("selection", {**preview.metadata(), "missing": missing(preview)}, serial=serial)
             elif command == "frame":
-                preview.evaluate(float(request["frame"]), request.get("controls", {}),
-                                 request.get("clips", ()), float(request.get("clock", 0.0)))
+                extra = {}
+                if "time" in request:
+                    live = _performance(preview, request, _take_loader(take_module),
+                                        lambda text: publish("progress", {"message": text}, serial=serial))
+                    extra = live.play(float(request["time"]), request.get("draft"))
+                else:
+                    preview.evaluate(float(request["frame"]), request.get("controls", {}),
+                                     request.get("clips", ()), float(request.get("clock", 0.0)))
                 payload, data = preview.capture(request.get("focus_bone", ""))
+                payload.update(extra)
+                data += rocks.add(payload, preview.performance.take if extra else None)
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:
@@ -77,6 +98,10 @@ def _serve(source, take_module, shared):
                         raise ValueError("This Blender mesh exceeds the live preview buffer.")
                     shared[:len(data)] = data
                     publish("frame", {**payload, "bytes": len(data)}, serial=serial)
+            elif command == "spot":
+                live = _performance(preview, request, _take_loader(take_module),
+                                    lambda text: publish("progress", {"message": text}, serial=serial))
+                publish("spot", live.spot(float(request["time"]), float(request["size"])), serial=serial)
             elif command == "export":
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])

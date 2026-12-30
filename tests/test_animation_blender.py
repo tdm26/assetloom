@@ -82,6 +82,47 @@ class BlenderAnimationTests(unittest.TestCase):
             self.assertGreater(math.dist(upper[2]["handles"]["head"], upper[3]["handles"]["head"]), 0.04)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), signature)
 
+    def test_rock_pull_and_longer_motion_match_the_saved_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Scene.blend")
+            destination = Path(directory, "Live.blend")
+            buffer = Path(directory, "frame.bin")
+            with buffer.open("wb") as file:
+                file.truncate(64 * 1024 * 1024)
+            self.fixture(source)
+            signature = hashlib.sha256(source.read_bytes()).hexdigest()
+            take = Take(str(source), "Scene", "Actor", 1, 33, 24)
+            plain = to_dict(take)
+            rock = Cue("rock", 0.0, 0.6, "Rock", live={"place": [-0.4, -0.1, 0.0], "size": 0.26})
+            take.cues += [rock, Cue("hold", 0.2, 0.3, "Wait"), Cue("extend", 0.0, 2.0, "Keep going"),
+                          Cue("grab", 0.25, 0.4, "Pull", "hand_l", points=[(0.0, (0, 0, 0)), (0.2, (0.05, -0.05, 0.12))])]
+            frame = {"command": "frame"}
+            pull = {"role": "head", "kind": "grab", "value": [0.1, 0, 0]}
+            packets = self.worker(source, buffer,
+                                  {**frame, "serial": 2, "time": 0.5, "take": plain},
+                                  {**frame, "serial": 3, "frame": 13},
+                                  {**frame, "serial": 4, "time": 0.5, "take": to_dict(take)},
+                                  {**frame, "serial": 5, "time": 0.5, "draft": pull},
+                                  {**frame, "serial": 6, "time": 2.0},
+                                  {"command": "export", "serial": 7, "path": str(destination), "take": to_dict(take)},
+                                  {"command": "spot", "serial": 8, "time": 0.1, "size": 0.07, "take": plain},
+                                  {**frame, "serial": 9, "time": 0.5})
+            self.assertEqual(packets[1]["missing"], [])
+            self.assertEqual(packets[2]["handles"], packets[3]["handles"])
+            self.assertEqual(packets[2]["handles"], packets[9]["handles"])
+            self.assertIn(f"rock:{rock.id}", packets[4]["handles"])
+            self.assertIn(f"rock:{rock.id}", packets[9]["removed"])
+            self.assertGreater(packets[4]["duration"], packets[2]["duration"] + 2.0)
+            self.assertIsNotNone(packets[4]["times"][rock.id])
+            self.assertGreater(math.dist(packets[4]["handles"]["head"], packets[5]["handles"]["head"]), 0.05)
+            self.assertEqual(len(packets[8]["place"]), 3)
+            reopened = self.worker(destination, buffer, {**frame, "serial": 2, "frame": 13}, {**frame, "serial": 3, "frame": 49})
+            self.assertIn("AssetLoom rock", reopened[1]["props"])
+            for live, saved in ((4, 2), (6, 3)):
+                for role, place in reopened[saved]["handles"].items():
+                    self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), signature)
+
     def test_live_reach_contact_and_saved_blender_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory, "Scene.blend")

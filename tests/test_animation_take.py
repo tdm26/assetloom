@@ -3,13 +3,32 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from assetloom.animation_take import (Cue, HOLD_RAMP, MotionClip, Reaction, REACTION_VERSION,
+from assetloom.animation_take import (Cue, HOLD_RAMP, LIVE_VERSION, MotionClip, Reaction, REACTION_VERSION,
                                       Recovery, RECOVERY_VERSION, Take, VERSION, from_dict, load, save, to_dict)
 
 
 class AnimationTakeTests(unittest.TestCase):
     def setUp(self):
         self.take = Take("source.blend", "Scene", "Actor", 1, 121, 24)
+
+    def test_live_cues_are_saved_and_leave_the_old_clock_alone(self):
+        take = self.take
+        take.cues += [Cue("rock", 0.0, 1.5, "Rock", live={"place": [1.0, -2.0, 0.5], "size": 0.1}),
+                      Cue("push", 1.0, 1.0, "Push", "chest", live={"push": [2.0, 0.0, 0.0]}),
+                      Cue("grab", 90.0, 0.5, "Pull", "head", points=[(0.0, (0, 0, 0)), (0.2, (0, 0.1, 0))], latch=True),
+                      Cue("extend", 0.0, 5.0, "Keep going")]
+        self.assertTrue(take.is_live)
+        self.assertEqual(take.duration, take.source_duration)
+        self.assertEqual(take.sample(91.0)[1], {})
+        data = to_dict(take)
+        self.assertEqual(data["version"], LIVE_VERSION)
+        self.assertEqual(from_dict(data).cues, take.cues)
+        for spoiled in ({"place": [0, 0], "size": 1}, {"place": [0, 0, float("nan")], "size": 1}, {"place": [0, 0, 0], "size": 0}):
+            data["cues"][0]["live"] = spoiled
+            with self.assertRaises(ValueError):
+                from_dict(data)
+        with self.assertRaises(ValueError):
+            from_dict({**to_dict(take), "version": VERSION})
 
     def test_recovery_holds_at_the_measured_stance_then_resumes(self):
         take = self.take

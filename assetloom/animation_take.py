@@ -14,8 +14,11 @@ from uuid import uuid4
 VERSION = 1
 RECOVERY_VERSION = 2
 REACTION_VERSION = 3
+LIVE_VERSION = 4
 GESTURES = {"rotate", "reach", "translate"}
-CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"}
+PULLS = GESTURES | {"grab"}                 # recorded with the mouse
+LIVE = ("grab", "push", "rock", "extend")   # worked out by hosts/blender/animation_doll.py, in performed time
+CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
 MIN_RECOVERY_DURATION = 0.55
 STUMBLE_DURATION = 1.28
@@ -29,9 +32,12 @@ ROLE_LABELS = {
 Vec = tuple[float, float, float]
 ZERO: Vec = (0.0, 0.0, 0.0)
 BONE_PREFIX = "bone:"
+ROCK_PREFIX = "rock:"
 
 
 def role_label(role: str) -> str:
+    if role.startswith(ROCK_PREFIX):
+        return "Rock"
     return ROLE_LABELS.get(role, role.removeprefix(BONE_PREFIX))
 
 
@@ -84,6 +90,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
+    live: dict = field(default_factory=dict)    # rock: place, size; push: push (metres a second)
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -167,9 +174,14 @@ class Take:
         return delay
 
     @property
+    def is_live(self) -> bool:
+        return any(cue.enabled and cue.kind in LIVE for cue in self.cues)
+
+    @property
     def duration(self) -> float:
+        """Without what the live cues add: only the evaluator in Blender knows that."""
         end = max((self.recovery_span(cue.start, cue.duration)[1] if cue.kind == "recovery" else cue.start + cue.duration
-                   for cue in self.cues if cue.enabled), default=0.0)
+                   for cue in self.cues if cue.enabled and cue.kind not in LIVE), default=0.0)
         last_motion = self.source_duration
         holds = self._holds()
         for cue in self.cues:
@@ -266,8 +278,22 @@ def _number(value, lower, upper):
     return value
 
 
+def _live(kind, raw, version):
+    if version < LIVE_VERSION:
+        raise ValueError("Live reactions require a newer take format.")
+    vector = {"rock": "place", "push": "push"}.get(kind)
+    if vector is None:
+        return {}
+    if len(raw[vector]) != 3:
+        raise ValueError("Invalid live reaction.")
+    result = {vector: [_number(axis, -1e9, 1e9) for axis in raw[vector]]}
+    if kind == "rock":
+        result["size"] = _number(raw["size"], 1e-6, 1e6)
+    return result
+
+
 def from_dict(data: dict) -> Take:
-    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION):
+    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION, LIVE_VERSION):
         raise ValueError("Unsupported AssetLoom take format.")
     first = _number(data["first"], -1048574, 1048574)
     take = Take(str(data["source"]), str(data["scene"]), str(data["rig"]), first,
@@ -280,11 +306,11 @@ def from_dict(data: dict) -> Take:
                   bool(item["enabled"]), id=str(item["id"]), detail=str(item.get("detail", "")))
         has_bone = cue.kind == "rotate" and cue.role.startswith(BONE_PREFIX) and bool(cue.role[len(BONE_PREFIX):])
         if (cue.kind not in CUE_TYPES or not cue.id or cue.id in ids
-                or (cue.kind in GESTURES and cue.role not in ROLE_LABELS and not has_bone)):
+                or (cue.kind in PULLS and cue.role not in ROLE_LABELS and not has_bone)):
             raise ValueError("Invalid or duplicate performance cue.")
         ids.add(cue.id)
         cue.contact_side = str(item.get("contact_side", ""))
-        cue.latch = cue.kind in GESTURES and bool(item.get("latch", False))
+        cue.latch = cue.kind in PULLS and bool(item.get("latch", False))
         if cue.contact_side not in ("", "l", "r"):
             raise ValueError("Invalid foot-contact side.")
         if cue.kind in ("clip", "reaction"):
@@ -315,6 +341,8 @@ def from_dict(data: dict) -> Take:
                     raise ValueError("Invalid recovery anchor.")
                 vectors.append(tuple(_number(axis, -1e9, 1e9) for axis in value))
             cue.recovery = Recovery(str(raw["surface"]), *vectors)
+        if cue.kind in LIVE:
+            cue.live = _live(cue.kind, item.get("live") or {}, data["version"])
         for seconds, vector in item.get("points", []):
             seconds = _number(seconds, 0, cue.duration)
             if len(vector) != 3 or (cue.points and seconds <= cue.points[-1][0]):
@@ -325,7 +353,7 @@ def from_dict(data: dict) -> Take:
 
 
 def to_dict(take: Take) -> dict:
-    formats = {"recovery": RECOVERY_VERSION, "reaction": REACTION_VERSION}
+    formats = {"recovery": RECOVERY_VERSION, "reaction": REACTION_VERSION, **{kind: LIVE_VERSION for kind in LIVE}}
     version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
     return {"version": version, **asdict(take)}
 

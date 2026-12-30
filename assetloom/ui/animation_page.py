@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import math
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -19,6 +20,11 @@ from .animation_viewport import AnimationViewport
 
 
 _FILE_FILTER = "AssetLoom takes (*.altake)"
+_READ_AT_ONCE = 1500        # frames; the motion of a longer scene is read when something first happens to the character
+_ROCK = 0.07                # of the character's height
+_PUSH = 6.0                 # metres a second for a drag as long as the character is tall
+_DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "looking": "Looking what happened",
+          "going on": "Going on"}
 
 
 class AnimationPage(QWidget):
@@ -49,6 +55,13 @@ class AnimationPage(QWidget):
         self._recovery_preview = ""
         self._compare_take_time = 0.0
         self._draft = None
+        self._length = None         # of the performance, as Blender worked it out
+        self._inside = 0.0          # the moment of the source motion that is shown
+        self._take_news = True      # the take has changes that Blender has not seen
+        self._take_sent = False     # and has not answered yet
+        self._want_rock = False
+        self._reading = False
+        self._go_to = ""
         self._last_clock = 0.0
         self.timer = QTimer(self, interval=16)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -149,7 +162,9 @@ class AnimationPage(QWidget):
         splitter.setSizes([930, 305])
         side.addWidget(self._heading("Direct the character"))
         self.mode = QComboBox()
-        self.mode.addItem("Move hands and feet", "reach")
+        self.mode.addItem("Grab like a doll", "grab")
+        self.mode.addItem("Push", "push")
+        self.mode.addItem("Move only a hand or foot", "reach")
         self.mode.addItem("Turn a body part", "rotate")
         self.mode.addItem("Move the character", "translate")
         self.mode.currentIndexChanged.connect(self._mode_changed)
@@ -182,6 +197,12 @@ class AnimationPage(QWidget):
 
         side.addSpacing(7)
         side.addWidget(self._heading("Performance cues"))
+        happen = QHBoxLayout()
+        self.rock = QPushButton("Drop a rock", clicked=self._drop_rock)
+        self.further = QPushButton("Keep going +5 s", clicked=self._go_further)
+        happen.addWidget(self.rock)
+        happen.addWidget(self.further)
+        side.addLayout(happen)
         buttons = QHBoxLayout()
         self.stumble = QPushButton("Stumble && catch", clicked=self._stumble)
         self.hold = QPushButton("Hold motion", clicked=self._hold)
@@ -242,6 +263,11 @@ class AnimationPage(QWidget):
             widget.setEnabled(ready)
         for widget in (self.mode, self.stumble, self.hold, self.keep):
             widget.setEnabled(editable)
+        missing = self.metadata.get("missing", [])
+        for widget, text in ((self.rock, "Put a rock in the way of the next step. Drag it to another place at any time."),
+                             (self.further, "The motion goes on after its end.")):
+            widget.setEnabled(editable and not missing)
+            widget.setToolTip(text if not missing else self._not_a_doll())
         self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
         self.cue_editor.set_editable(editable)
         self.contact.setEnabled(editable and bool(self.metadata.get("props")))
@@ -252,6 +278,17 @@ class AnimationPage(QWidget):
         self.clip.setEnabled(editable and self.clip.count() > 0)
         self.continue_clip.setEnabled(editable and self.clip.count() > 0)
         self.react_clip.setEnabled(editable and self.clip.count() > 0)
+
+    def _not_a_doll(self):
+        names = ", ".join(motion.role_label(role).lower() for role in self.metadata.get("missing", []))
+        return f"AssetLoom does not know which bones of this character are: {names}."
+
+    def _is_live(self):
+        """Blender works out the whole performance, and the page only says which moment to show."""
+        if self.take is None or self.original.isChecked() or self.metadata.get("missing", True):
+            return False
+        return (self.take.is_live or self._want_rock or (self._draft is not None and self._draft["kind"] == "grab")
+                or self.take.last - self.take.first <= _READ_AT_ONCE)
 
     def may_leave(self):
         if self._job:
@@ -338,7 +375,9 @@ class AnimationPage(QWidget):
         self.pause()
         self._selected = False
         self._request = None
-        self._need_frame = False
+        self._need_frame = self._want_rock = self._take_sent = False
+        self._length = None
+        self.viewport.caption = ""
         self._draft = None
         if self.source_watcher.files():
             self.source_watcher.removePaths(self.source_watcher.files())
@@ -370,6 +409,7 @@ class AnimationPage(QWidget):
             return
         if kind == "progress" and result["serial"] == self._request:
             self._status(result["message"])
+            self._reading = not self._job
             return
         if kind == "error" and not result["serial"]:
             self._failed(result["error"])
@@ -386,6 +426,7 @@ class AnimationPage(QWidget):
                 self._failed(f"Could not display the Blender frame. {exc}")
                 return
             self._displayed_time = self._sent_time
+            self._performed(result)
             if self.stage.currentWidget() != self.viewport:
                 self.stage.setCurrentWidget(self.viewport)
                 self._scene_status(result.get("skipped", []))
@@ -393,6 +434,9 @@ class AnimationPage(QWidget):
             if recovery == "released" and self._recovery_preview != recovery:
                 self._status("The braced stance released to preserve the current pose.")
             self._recovery_preview = recovery
+        elif kind == "spot":
+            self._take_sent = False
+            self._place_rock(result)
         elif kind == "exported":
             self._job = ""
             self._update_controls()
@@ -417,7 +461,9 @@ class AnimationPage(QWidget):
     def _select(self, result):
         self.metadata = result
         self._selected = True
-        self.viewport.character_height = result["height"]
+        self.viewport.character_height = self.cue_editor.height = result["height"]
+        self._take_news, self._length = True, None
+        self._allow_doll(not result["missing"])
         self.viewport.reach_roles = set(result["reach"])
         if self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) not in result["bones"]:
             self.viewport.focused_control = ""
@@ -446,6 +492,38 @@ class AnimationPage(QWidget):
         self._update_controls()
         self._show_clock()
         self._need_frame = True
+
+    def _allow_doll(self, allowed):
+        for mode in ("grab", "push"):
+            index = self.mode.findData(mode)
+            self.mode.model().item(index).setEnabled(allowed)
+            self.mode.setItemData(index, "" if allowed else self._not_a_doll(), Qt.ToolTipRole)
+        if not allowed and self.mode.currentData() in ("grab", "push"):
+            self.mode.setCurrentIndex(self.mode.findData("reach"))
+
+    def _performed(self, result):
+        """What Blender says about the performance besides the picture."""
+        if "duration" not in result:
+            self.viewport.caption = ""
+            return
+        self._take_sent = False
+        self._inside = result["clock"]
+        self.viewport.floor = result["floor"]
+        if self._reading:
+            self._reading = False
+            self._scene_status(result.get("skipped", []))
+        self.viewport.caption = _DOING.get(result["doing"], "")
+        self.cue_editor.set_times(result["times"])
+        if self._length != result["duration"]:
+            self._length = result["duration"]
+            if not self._draft and not self._take_news and self.position > self._length:
+                self.position = self._length
+                self._need_frame = True
+            self._show_clock()
+        when = result["times"].get(self._go_to)
+        if when is not None and not self._take_news:
+            self._go_to = ""
+            self._set_position(when)
 
     def _scene_status(self, skipped):
         data = self.metadata
@@ -500,7 +578,8 @@ class AnimationPage(QWidget):
             return 0.0
         if self.original.isChecked():
             return self.take.source_duration
-        return max(self.position if self._draft else 0.0, self.take.duration)
+        length = self._length if self._length is not None and self._is_live() else self.take.duration
+        return max(self.position if self._draft else 0.0, length)
 
     def _show_clock(self):
         extent = self._extent()
@@ -546,6 +625,8 @@ class AnimationPage(QWidget):
             self.position = target
             self._show_clock()
             self._refresh_frame()
+        elif target >= extent and (self._take_news or self._take_sent):
+            self._set_position(extent)          # what was just added can make it longer
         elif target >= extent:
             if self.loop.isChecked() and extent > 0.0:
                 self._set_position(target % extent)
@@ -562,13 +643,28 @@ class AnimationPage(QWidget):
     def _send_frame(self):
         if self._request is not None or not self._selected or not self._need_frame or self._job:
             return
+        focus = self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) if self.viewport.mode == "rotate" else ""
+        if self._is_live():
+            news = {}
+            if self._take_news:
+                news["take"] = motion.to_dict(self.take)
+                self._take_news, self._take_sent = False, True
+            if self._want_rock:
+                self._want_rock = False
+                self._request = self.session.send("spot", time=self.position, size=_ROCK, **news)
+                return
+            if self._draft is not None and self._draft["kind"] not in ("rock", "push"):
+                news["draft"] = {key: self._draft[key] for key in ("role", "kind", "value")}
+            self._request = self.session.send("frame", time=self.position, focus_bone=focus, **news)
+            self._sent_time = self.position
+            self._need_frame = False
+            return
         frame, controls = self.take.sample(self.position, original=self.original.isChecked())
-        if self._draft is not None:
+        if self._draft is not None and self._draft["kind"] not in ("rock", "push"):
             role, kind = self._draft["role"], self._draft["kind"]
             channels = controls.setdefault(role, {})
             channels[kind] = tuple(a + b for a, b in zip(channels.get(kind, motion.ZERO), self._draft["value"]))
         clips = [] if self.original.isChecked() else self.take.clip_plan(self.position)
-        focus = self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) if self.viewport.mode == "rotate" else ""
         self._request = self.session.send("frame", frame=frame, controls=controls, clips=clips, focus_bone=focus,
                                           clock=self.take.playback_time(self.position))
         self._sent_time = self.position
@@ -589,6 +685,10 @@ class AnimationPage(QWidget):
             self.help.setText(f"Drag the highlighted control for {motion.role_label(self.viewport.focused_control)}.")
         elif self.viewport.mode == "rotate":
             self.help.setText("Drag any highlighted handle to turn that body part.")
+        elif self.viewport.mode == "grab":
+            self.help.setText("Pull any handle, also while it plays. The whole body follows and swings back when you let go.")
+        elif self.viewport.mode == "push":
+            self.help.setText("Drag from a handle in the direction of the push. The character has to catch itself.")
         elif self.viewport.mode == "translate":
             self.help.setText("Drag the hips handle to move the whole character.")
         elif self._selected and not self.viewport.reach_roles:
@@ -618,7 +718,12 @@ class AnimationPage(QWidget):
     def _compare(self, original):
         if self.take is not None:
             # Compare the same position in the source even when the take has a hold.
-            if original:
+            if self._length is not None and not self.metadata.get("missing", True):
+                if original:
+                    self._compare_take_time, self.position = self.position, self._inside
+                else:
+                    self.position = self._compare_take_time
+            elif original:
                 self._compare_take_time = self.position
                 frame, _ = self.take.sample(self.position)
                 self.position = (frame - self.take.first) / self.take.fps
@@ -628,7 +733,10 @@ class AnimationPage(QWidget):
         self._update_controls()
 
     def _begin_gesture(self, role, kind):
-        self._draft = {"role": role, "kind": kind, "start": self._cue_time(), "playing": self.playing,
+        if kind == "rock":
+            self.cue_editor.begin_change()
+        moment = self._cue_time() if kind in motion.LIVE else self._source_time()
+        self._draft = {"role": role, "kind": kind, "start": moment, "began": self._cue_time(), "playing": self.playing,
                        "value": motion.ZERO, "points": [(0.0, motion.ZERO)]}
 
     def _move_gesture(self, value):
@@ -636,7 +744,12 @@ class AnimationPage(QWidget):
             return
         draft = self._draft
         draft["value"] = value
-        elapsed = self.position - draft["start"]
+        if draft["kind"] == "rock":
+            cue = next((cue for cue in self.take.cues if motion.ROCK_PREFIX + cue.id == draft["role"]), None)
+            if cue:
+                cue.live["place"] = [value[0], value[1], cue.live["place"][2]]
+                self._take_news = True
+        elapsed = self.position - draft["began"]
         if draft["playing"] and elapsed - draft["points"][-1][0] >= 1.0 / 30.0:
             draft["points"].append((elapsed, value))
         self._refresh_frame()
@@ -646,28 +759,63 @@ class AnimationPage(QWidget):
         if not draft:
             return
         value = draft["value"]
+        if draft["kind"] == "rock":
+            self.cue_editor.end_change(draft["role"].removeprefix(motion.ROCK_PREFIX))
+            return
+        if draft["kind"] == "push":
+            self._add_push(draft)
+            return
         if self.keep.isChecked() and (value != motion.ZERO or len(draft["points"]) > 1):
             points = draft["points"]
             if draft["playing"]:
-                elapsed = max(0.07, self.position - draft["start"], points[-1][0] + 0.001)
+                elapsed = max(0.07, self.position - draft["began"], points[-1][0] + 0.001)
                 points.append((elapsed, value))
             else:
                 elapsed = 0.50
                 points.extend([(0.15, value), (elapsed, value)])
-            self.cue_editor.add(motion.Cue(draft["kind"], draft["start"], elapsed + 0.24,
+            settle = 0.0 if draft["kind"] == "grab" else 0.24       # a doll swings back by itself
+            self.cue_editor.add(motion.Cue(draft["kind"], draft["start"], elapsed + settle,
                                           motion.role_label(draft["role"]), draft["role"], points=points))
             if not draft["playing"]:
-                self._set_position(draft["start"] + 0.15)
+                self._set_position(draft["began"] + 0.15)
         else:
             self._set_position(self.position)
 
+    def _add_push(self, draft):
+        push = [axis * _PUSH for axis in draft["value"]]
+        if math.hypot(*push) < 0.15:
+            self._set_position(self.position)
+            return
+        self.cue_editor.add(motion.Cue("push", self._cue_time(), 1.0, f"Push at {motion.role_label(draft['role']).lower()}",
+                                       draft["role"], live={"push": push}))
+        if not self.playing:
+            self.toggle_play()
+
+    def _drop_rock(self):
+        self._want_rock = True
+        self._refresh_frame()
+
+    def _place_rock(self, spot):
+        self.cue_editor.add(motion.Cue("rock", 0.0, 1.5, "Rock", live={"place": spot["place"], "size": spot["size"]}))
+        self._status("Drag the rock to change where the character trips." if spot["hit"] else
+                     "Nobody walks here soon. Drag the rock to where a foot passes.")
+        if spot["hit"] and not self.playing:
+            self.toggle_play()
+
+    def _go_further(self):
+        self.cue_editor.add(motion.Cue("extend", 0.0, 5.0, "Keep going"))
+
+    def _source_time(self):
+        """The moment for cues that belong to the source motion, not to the performance."""
+        return self._inside if self._length is not None and self._is_live() else self._cue_time()
+
     def _stumble(self):
-        self.cue_editor.add(motion.Cue("stumble", self._cue_time(), motion.STUMBLE_DURATION, "Stumble & catch"))
+        self.cue_editor.add(motion.Cue("stumble", self._source_time(), motion.STUMBLE_DURATION, "Stumble & catch"))
         if not self.playing:
             self.toggle_play()
 
     def _hold(self):
-        self.cue_editor.add(motion.Cue("hold", self._cue_time(), 1.15, "Hold motion"))
+        self.cue_editor.add(motion.Cue("hold", self._source_time(), 1.15, "Hold motion"))
         if not self.playing:
             self.toggle_play()
 
@@ -677,7 +825,7 @@ class AnimationPage(QWidget):
         return self.position
 
     def _clip_cue(self, reference):
-        return motion.Cue("clip", self._cue_time(), (reference.last - reference.first) / self.take.fps,
+        return motion.Cue("clip", self._source_time(), (reference.last - reference.first) / self.take.fps,
                           reference.action, clip=reference)
 
     def _continue_clip(self):
@@ -689,7 +837,7 @@ class AnimationPage(QWidget):
 
     def _reaction_cue(self, reference):
         duration = (reference.last - reference.first) / self.take.fps
-        return motion.Cue("reaction", self._cue_time(), duration, f"React with {reference.action}",
+        return motion.Cue("reaction", self._source_time(), duration, f"React with {reference.action}",
                           clip=reference, reaction=motion.Reaction())
 
     def _react_clip(self):
@@ -758,7 +906,7 @@ class AnimationPage(QWidget):
             self._contact_response = deepcopy(reactions.currentData())
             ground = ""
         self._start_job("contact", "Looking for foot contact…", obstacle=props.currentText(),
-                        start=self.position, ground=ground)
+                        start=self._source_time(), ground=ground)
 
     def _complete_contact(self, contact):
         responses, self._contact_response = self._contact_response, []
@@ -781,16 +929,19 @@ class AnimationPage(QWidget):
             elif "recovery" in contact:
                 detail += " Added the stumble. The feet were outside reach of a braced stance on the selected surface."
             self.cue_editor.add_many(responses)
-            self._set_position(contact["time"])
+            if self._is_live():
+                self._go_to = responses[0].id
+            else:
+                self._set_position(contact["time"])
             self._status(detail)
         else:
             self._update_controls()
             self._status("No close foot contact found in the next 12 seconds of this take.")
 
     def _changed(self):
-        self.dirty = True
+        self.dirty = self._take_news = True
         self._update_controls()
-        if self._draft is None:
+        if self._draft is None and not self._is_live():
             self.position = min(self.position, self._extent())
         self._show_clock()
         self._refresh_frame()

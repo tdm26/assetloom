@@ -1,16 +1,18 @@
 """Write the performed character as a new Action in an independent .blend copy."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import math
 import os
+import sys
 from pathlib import Path
 import tempfile
 
 import bpy
 import numpy as np
 
+from animation_doll_rig import Performance, rock_mesh, rocks
 from animation_clips import ROTATION_PROPERTY, action_curves, restore_transform, transform_state
 
 
@@ -190,6 +192,24 @@ def _performance_binding(preview, action, slot, first, last, fps, program):
             del scene[output_name]
 
 
+@contextmanager
+def _rocks(preview, take):
+    """The rocks of the take are real objects in the saved copy."""
+    made = []
+    try:
+        for cue in rocks(take):
+            mesh = rock_mesh(cue.live["size"], cue.id)
+            obj = bpy.data.objects.new("AssetLoom rock", mesh)
+            obj.location = cue.live["place"]
+            preview.scene.collection.objects.link(obj)
+            made.append((obj, mesh))
+        yield
+    finally:
+        for obj, mesh in made:
+            bpy.data.objects.remove(obj)
+            bpy.data.meshes.remove(mesh)
+
+
 def export_take(preview, take, source, request, publish):
     destination = Path(request["path"]).resolve()
     if destination == Path(source).resolve() or destination.exists() or destination.suffix.lower() != ".blend":
@@ -203,7 +223,13 @@ def export_take(preview, take, source, request, publish):
     def cancelled():
         return bool(cancel_path and Path(cancel_path).exists())
 
-    steps = math.ceil(take.duration * take.fps - 1e-8)
+    live = None
+    if take.is_live:
+        live = Performance(preview)
+        live.use(take, sys.modules[type(take).__module__], lambda text: publish("progress", {"message": text}, serial=serial),
+                 cancelled)
+    length = live.duration if live else take.duration
+    steps = math.ceil(length * take.fps - 1e-8)
     first, last = math.ceil(take.first), math.ceil(take.first) + steps
     if steps < 0 or steps + 1 > _BATCH_LIMIT or last > 1048574:
         raise ValueError(f"This take is too long for a single export ({_BATCH_LIMIT:,} frames maximum).")
@@ -217,6 +243,8 @@ def export_take(preview, take, source, request, publish):
                 raise ValueError(f"The saved clip {cue.clip.action} is missing from this Blender scene.")
             extra.append(clip)
     extra_controls = {cue.role[5:] for cue in take.cues if cue.enabled and cue.role.startswith("bone:")}
+    if live:
+        extra_controls |= live.controls()
     if any(preview.rig.pose.bones.get(name) is None for name in extra_controls):
         raise ValueError("A recorded rig control is missing from this Blender scene.")
     channels = tuple(_channels(preview, extra, extra_controls))
@@ -228,23 +256,28 @@ def export_take(preview, take, source, request, publish):
     released = 0
     try:
         preview.configure_preview(False)
-        for index in range(steps + 1):
-            if cancelled():
-                raise ValueError("Blender export cancelled.")
-            if index % max(1, (steps + 1) // 100) == 0:
-                publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
-            seconds = min(take.duration, index / take.fps)
-            frame, controls = take.sample(seconds)
-            preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
-            if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
-                released += 1
-            rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
-            previous = ""
-            for column, (path, component, scalar, _discrete) in enumerate(channels):
-                if path != previous:
-                    value = rig.path_resolve(path)
-                    previous = path
-                samples[index, column] = float(value if scalar else value[component])
+        with live.light() if live else nullcontext():
+            for index in range(steps + 1):
+                if cancelled():
+                    raise ValueError("Blender export cancelled.")
+                if index % max(1, (steps + 1) // 100) == 0:
+                    publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
+                seconds = min(length, index / take.fps)
+                if live:
+                    live.evaluate(seconds)
+                    controls = {}
+                else:
+                    frame, controls = take.sample(seconds)
+                    preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+                if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
+                    released += 1
+                rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                previous = ""
+                for column, (path, component, scalar, _discrete) in enumerate(channels):
+                    if path != previous:
+                        value = rig.path_resolve(path)
+                        previous = path
+                    samples[index, column] = float(value if scalar else value[component])
         preview.restore()
         publish("progress", {"message": "Writing the new Blender Action and performance copy…"}, serial=serial)
         action, slot, action_curves = _new_action(preview.rig, f"{destination.stem} | AssetLoom Performance")
@@ -252,7 +285,8 @@ def export_take(preview, take, source, request, publish):
         _fill(action_curves, frames, samples, channels, cancelled)
         action.use_frame_range = True
         action.frame_start, action.frame_end = first, last
-        with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)):
+        with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)), \
+                _rocks(preview, take):
             _write_new(destination, cancelled)
     finally:
         if action is not None and action.users == 0:

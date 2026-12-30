@@ -516,7 +516,9 @@ class GLView(QOpenGLWidget):
             z = self.target[2] + i * step
             lines += [x, y, self.target[2] - n * step, x, y, self.target[2] + n * step,
                       self.target[0] - n * step, y, z, self.target[0] + n * step, y, z]
-        arr = np.array(lines, np.float32)
+        self._send_grid(np.array(lines, np.float32))
+
+    def _send_grid(self, arr):
         if self.grid_vao is None:
             self.grid_vao = GL.glGenVertexArrays(1)
             self.grid_vbo = GL.glGenBuffers(1)
