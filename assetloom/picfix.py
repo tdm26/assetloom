@@ -104,10 +104,16 @@ def info(index, asset_id: str):
     return index.conn.execute("SELECT * FROM picture_fixes WHERE asset_id=?", (asset_id,)).fetchone()
 
 
-def fixed_ids(index) -> set[str]:
+def fixed_ids(index, asset_ids=None) -> set[str]:
     """All items that info() knows."""
-    ensure_table(index)
-    return {r[0] for r in index.conn.execute("SELECT asset_id FROM picture_fixes")}
+    if not index.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'picture_fixes'").fetchone():
+        return set()
+    sql = "SELECT asset_id FROM picture_fixes"
+    if asset_ids is not None and len(asset_ids) <= 2000:
+        return {r[0] for r in index.conn.execute(sql + " WHERE asset_id IN (SELECT value FROM json_each(?))",
+                                               (json.dumps(list(asset_ids)),))}
+    ids = {r[0] for r in index.conn.execute(sql)}
+    return ids if asset_ids is None else ids.intersection(asset_ids)
 
 
 def restore(index, asset_ids) -> int:

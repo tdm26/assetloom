@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMenu
 app = QApplication([])
 from assetloom.db import Row
 from assetloom.ui.main_window import MainWindow, apply_theme
+from assetloom import bases
 apply_theme(app)
 MainWindow.first_run = lambda s: None       # the welcome window would wait for a click
 w = MainWindow()
@@ -45,11 +46,16 @@ assert not w.dsf_action.isChecked()
 row = Row(id="a", library_id=1, type="daz", subtype="Wardrobe", name="Red Dress", dir="E:/x", files=[], maps={},
           primary_path="E:/x/Red Dress.duf", formats=[], exts=[], preview=None, resolution="", size=1, mtime=0,
           meta={}, favorite=False, tags="")
+def block_style_probe(*args):
+    raise AssertionError("checking styles must not block menu construction")
+
+bases.may_have_styles = block_style_probe
 menu = w._items_menu([row])
 top = [a for a in menu.actions() if not a.isSeparator() and a.isVisible()]
 assert top[0].text().startswith("Send to Blender") and top[-1].text().startswith("Delete") and len(top) <= 17, len(top)
 have = leaves(menu)
 for text in ("Show in Explorer", "Name", "Path", "The files", "Items that look like", "Mark as adult", "Send to DAZ",
+             "All styles for this item",
              "Compatible morphs", "What does it use", "New collection", "Add to favorites", "Tag / rate", "Auto-tag",
              "Missing textures", "Cut", "Rename", "Move to folder", "Remove from my view", "Make it sharper",
              "Render thumbnail", "Export as asset pack", "Open with default app"):
@@ -60,6 +66,13 @@ have["Path"].trigger()
 assert QApplication.clipboard().text() == "E:/x/Red Dress.duf"
 two = leaves(w._items_menu([row, row]))
 assert not any(t.startswith("Items that look like") for t in two)
+assert not have["Restore original picture"].isEnabled()
+from assetloom import picfix
+picfix.flag(w.index, [row])
+have = leaves(w._items_menu([row]))
+assert have["Restore original picture"].isEnabled()
+have["Restore original picture"].trigger()
+assert not picfix.fixed_ids(w.index, [row.id])
 if len(sys.argv) > 1:
     for name, m in (("tools", tools), ("items", menu)):
         m.ensurePolished(); m.adjustSize(); m.grab().save(os.path.join(sys.argv[1], name + ".png"))

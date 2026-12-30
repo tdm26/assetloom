@@ -22,7 +22,7 @@ def test_how_the_last_run_ended(tmp_path, monkeypatch):
     said = applog.how_it_ended()
     assert "last sign of life " + time.strftime("%Y-%m-%d") in said and " 0 MB in use" not in said, said
     (logs / "crash.log").write_text("d  start\nFatal Python error: old\nd  start\nWindows fatal exception: code 0x8001010d\nThread 1\n")
-    assert "ended from outside" in applog.how_it_ended()        # the app went on after that one
+    assert "ended from outside" in applog.how_it_ended()        # the main process continued after this COM exception
     with open(logs / "crash.log", "a") as f:
         f.write("Windows fatal exception: access violation\n")
     assert "it crashed (Windows fatal exception: access violation)" in applog.how_it_ended()

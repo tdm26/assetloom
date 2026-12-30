@@ -877,18 +877,29 @@ def _styles_of_product(index, row, limit: int) -> list[str]:
     return [i for i, fig in got if not (fig and mine[0]) or dazmeta.same_figure(mine, dazmeta.figure_key({"figure": fig}))]
 
 
-def may_have_styles(index, row) -> bool:
-    """Quick: is there anything styles_of() or family_of() could find?"""
-    if row.type == "daz" and row.subtype in STYLES and row.subtype != "Shader Preset":
-        return row.primary_path.lower().endswith(".duf")
-    if row.type != "daz" or row.subtype in NOT_LOADERS:
+def style_hint(row, index=None) -> bool | None:
+    """A style answer from the row or nearby indexed styles. None needs a deeper lookup."""
+    if row is None or row.type != "daz":
         return False
+    if row.subtype in STYLES and row.subtype != "Shader Preset":
+        return row.primary_path.lower().endswith(".duf")
+    if row.subtype in NOT_LOADERS:
+        return False
+    if index is not None:
+        from .design import own_folder
+        if index.conn.execute("SELECT 1 FROM assets WHERE library_id = ? AND dir = ? LIMIT 1",
+                              (row.library_id, own_folder(row.primary_path))).fetchone() or _styles_below(index, row, 1, ""):
+            return True
+    return None
+
+
+def may_have_styles(index, row) -> bool:
+    """Is there anything styles_of() or family_of() could find? May read the DAZ file."""
+    answer = style_hint(row, index)
+    if answer is not None:
+        return answer
     from . import addons
-    from .design import own_folder
-    if index.conn.execute("SELECT 1 FROM assets WHERE library_id = ? AND dir = ? LIMIT 1",
-                          (row.library_id, own_folder(row.primary_path))).fetchone():
-        return True
-    return bool(_styles_below(index, row, 1, "")) or any(r.subtype in STYLES for r in index.made_for(row, 5)) \
+    return any(r.subtype in STYLES for r in index.made_for(row, 5)) \
         or bool(_styles_of_product(index, row, 1500)) or bool(addons.for_item(index, {
             i["dir"] for i in Finder(index).items(row)}, 1))
 

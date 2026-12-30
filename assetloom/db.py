@@ -857,11 +857,16 @@ class Index:
                     self._ensure_user(aid)
                     self.conn.execute("UPDATE user_data SET hidden=1 WHERE asset_id=?", (aid,))
 
-    def marked_ids(self, mark: str) -> set:
+    def marked_ids(self, mark: str, asset_ids=None) -> set:
         """Items with a mark of set_mark()."""
         if mark not in ("miss_ok", "hidden"):
             raise ValueError(mark)
-        return {r[0] for r in self.conn.execute("SELECT asset_id FROM user_data WHERE %s = 1" % mark)}
+        sql = "SELECT asset_id FROM user_data WHERE %s = 1" % mark
+        if asset_ids is not None and len(asset_ids) <= 2000:
+            return {r[0] for r in self.conn.execute(sql + " AND asset_id IN (SELECT value FROM json_each(?))",
+                                                   (json.dumps(list(asset_ids)),))}
+        ids = {r[0] for r in self.conn.execute(sql)}
+        return ids if asset_ids is None else ids.intersection(asset_ids)
 
     def set_listed(self, asset_ids, which: str, on: bool) -> None:
         """Put items in the list of the Design or Tailor tab (``which``: one of LISTS), or take them out of it."""
@@ -1090,8 +1095,12 @@ class Index:
             where.append("a.library_id = ?")
             args.append(library_id)
         if dir_prefix:
-            where.append("(a.dir = ? OR a.dir LIKE ? OR a.dir LIKE ?)")
-            args += [dir_prefix, dir_prefix + "/%", dir_prefix + "\\%"]
+            pattern = dir_prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            in_folder = "(dir = ? COLLATE NOCASE OR dir LIKE ? ESCAPE '!' OR dir LIKE ? ESCAPE '!')"
+            folder_args = [dir_prefix, pattern + "/%", pattern + "\\%"]
+            where.append("a.id IN (SELECT id FROM assets WHERE " + in_folder + ")")
+            args += folder_args
+            sets.append(lambda: self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE " + in_folder, folder_args))
         if collection_id:
             where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
             args.append(collection_id)
@@ -1361,7 +1370,8 @@ class Index:
         """Indexes that a list needs; without them every item is read from the drive. Takes seconds on a big library."""
         with self.conn:
             for name, cols in (("newest", "mtime DESC, id"), ("bysize", "size DESC, id"), ("subtype_id", "subtype, id"),
-                               ("type_id", "type, id"), ("byname", NAME_ORDER.replace("a.name", "name") + ", id")):
+                               ("type_id", "type, id"), ("byname", NAME_ORDER.replace("a.name", "name") + ", id"),
+                               ("bydir", "dir COLLATE NOCASE, id")):
                 self.conn.execute("CREATE INDEX IF NOT EXISTS ix_assets_%s ON assets(%s)" % (name, cols))
         if self.get_state("words_apart", "") != "1":        # an older version wrote the search words without them
             ids = [r[0] for r in self.conn.execute("SELECT id FROM assets WHERE apart(name, dir) != ''")]
@@ -1373,7 +1383,7 @@ class Index:
 
     def sped_up(self) -> bool:
         return self.get_state("words_apart", "") == "1" and self.conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'ix_assets_byname'").fetchone() is not None
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('ix_assets_byname', 'ix_assets_bydir')").fetchone()[0] == 2
 
     def _known(self, key: str):
         """A cached value when it still holds, else None."""

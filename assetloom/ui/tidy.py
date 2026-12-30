@@ -88,7 +88,8 @@ class Tidy(QObject):
         if gc.isenabled():               # a library switched it on again
             gc.disable()
         waited = time.monotonic() - self.last
-        if waited < IDLE_SECONDS or self.busy() or (waited < USED_SECONDS and not self.idle()):
+        if waited < IDLE_SECONDS or QApplication.activePopupWidget() or self.busy() \
+                or (waited < USED_SECONDS and not self.idle()):
             return
         with applog.timed("tidy up"):
             gc.collect()
