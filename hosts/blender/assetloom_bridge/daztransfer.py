@@ -392,17 +392,19 @@ def _rig_props(rig):
 
 def _images_ok(meshes):
     total, missing = 0, []
-    for ob in meshes:
-        for slot in ob.material_slots:
-            mat = slot.material
-            if not mat or not mat.node_tree:
-                continue
-            for n in mat.node_tree.nodes:
-                if n.type == "TEX_IMAGE" and n.image is not None:
-                    total += 1
-                    fp = bpy.path.abspath(n.image.filepath)
-                    if not n.image.packed_file and fp and not os.path.exists(fp):
-                        missing.append(os.path.basename(fp))
+    trees = [slot.material.node_tree for ob in meshes for slot in ob.material_slots if slot.material and slot.material.node_tree]
+    seen = set()
+    while trees:                        # layers of makeup are in groups, also in groups inside those
+        tree = trees.pop()
+        for n in tree.nodes:
+            if n.type == "TEX_IMAGE" and n.image is not None:
+                total += 1
+                fp = bpy.path.abspath(n.image.filepath)
+                if not n.image.packed_file and fp and not os.path.exists(fp):
+                    missing.append(os.path.basename(fp))
+            elif n.type == "GROUP" and n.node_tree and n.node_tree.name not in seen:
+                seen.add(n.node_tree.name)
+                trees.append(n.node_tree)
     return total, missing
 
 
@@ -804,6 +806,9 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
             raise TransferError("%s is selected, and this shader would cover all of it. Select the clothing, or drop "
                                 "the shader on one part." % ob.name)
         return shade(path, ob, slot)
+    if kind and _is_empty(path):
+        raise TransferError("%s holds nothing to load: it is only a card in the library, such as a heading or a note."
+                            % os.path.basename(path))
     bases, others = [b for b in bases if os.path.isfile(b)], [b for b in others if os.path.isfile(b)]
     if kind == "parts":
         return _send_parts(path, context, bases, person, others, dirs, joints, thing)
@@ -1109,7 +1114,12 @@ def apply_mod(mod, context, rig=None, value=None):
             return {"ok": True, "message": r["message"] + " There is no DAZ character in the scene to wear it.",
                     "detail": detail}
         try:
-            worn = _hang(path, context, rig, new) if not mod.get("thing") else None
+            thing, wants = mod.get("thing"), _named_bones(path)
+            if thing and wants and not any(_bone(rig, n) for n in wants):       # a sword, with a chair selected
+                other = find_rig(context)
+                rig = other if other is not None and any(_bone(other, n) for n in wants) else rig
+            worn = _hang(path, context, rig, new) if not thing or thing == "Accessory" and not rig.get(THING) \
+                or any(_bone(rig, n) for n in wants) else None
             worn = worn or wear(context, rig, new)
         except (TransferError, RuntimeError, ReferenceError) as e:
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
@@ -1991,6 +2001,26 @@ def _bone(rig, name):
     return plain.get(re.sub(r"[_ ]", "", name).lower(), "")
 
 
+def _is_empty(path):
+    """Some makers put headings and notes between their items: files with a picture and nothing in them."""
+    try:
+        doc = _read_duf(path)
+        scene = doc.get("scene")
+        return isinstance(scene, dict) and not any(scene.values()) and not any(k.endswith("_library") and v for k, v in doc.items())
+    except (OSError, EOFError, ValueError, AttributeError):
+        return False
+
+
+def _named_bones(path):
+    """The bones a ring, bag or sword is to go on, as its file says it."""
+    from urllib.parse import unquote
+    try:
+        nodes = (_read_duf(path).get("scene") or {}).get("nodes") or ()
+    except (OSError, EOFError, ValueError, AttributeError):
+        return []
+    return [m.group(1) for n in nodes for m in [re.search(r"@selection/([^/:]+):", unquote(str(n.get("parent"))))] if m]
+
+
 def _hang(path, context, rig, new):
     """A flower, clip or earring that doesn't bend: it goes on the bone its file names, or on the one the skin next to it
     has. Returns what wear() returns, None when this is something to wear, or nothing for a person at all."""
@@ -2420,6 +2450,30 @@ def _other_figure(path, rig):
     return _beside("dazpose").other_figure(path, getattr(_daz_props(rig), "DazMesh", ""))
 
 
+def _nothing_moved(path, rig):
+    """Why a pose or an expression changed nothing, as far as its file tells."""
+    from urllib.parse import unquote
+    other = _other_figure(path, rig)
+    try:
+        moves = (_read_duf(path).get("scene") or {}).get("animations") or ()
+        urls = [unquote(str(a.get("url"))) for a in moves]
+        turned = [u for u, a in zip(urls, moves) if any(k[1] for k in a.get("keys") or ())]      # many are set to zero
+    except (OSError, EOFError, ValueError, AttributeError, TypeError, IndexError):
+        urls = turned = []
+    parts = {m.group(1) for u in urls for m in [re.search(r"@selection/([^:?]+):", u)] if m}
+    dials = {m.group(1) for u in turned for m in [re.search(r"@selection#([^:?/]+):\?value", u)] if m}
+    if parts and not other and not any(_bone(rig, p.rsplit("/", 1)[-1]) for p in parts):
+        return "Nothing moved: this is for something with parts %s doesn't have (%s). Select that item first." % (
+            rig.name, ", ".join(sorted(parts)[:3]))
+    if dials and not parts and not other:
+        have = set(rig.keys()) | set(rig.data.keys())
+        lost = sorted(d for d in dials if d not in have)
+        if lost:
+            return "Nothing moved: %s doesn't have the dials it sets (%s%s)." % (
+                rig.name, ", ".join(lost[:3]), " and %d more" % (len(lost) - 3) if len(lost) > 3 else "")
+    return "Loaded, but no bone or vertex moved." + other
+
+
 def pose_conversion(path, rig):
     """Options for import_pose when a pose is made for another figure than the character in the scene.
     Diffeomorphic finds that out by itself for the whole body only: a hand, an arm or a leg stays still."""
@@ -2500,7 +2554,7 @@ def _apply_pose(mod, context, rig, mesh):
     return {"ok": ok, "message": _with_dials(
             ("The character moves%s.%s" % (frames, _turned(turned))) if whole and frames else
             ("Posed %d bones%s.%s" % (len(bones), frames, _turned(turned))) if bones else
-            ("Changed the face (%d vertices)." % moved if moved else "Loaded, but no bone or vertex moved." + _other_figure(path, rig)), dials),
+            ("Changed the face (%d vertices)." % moved if moved else _nothing_moved(path, rig)), dials),
             "detail": {"bones": bones[:50], "moved": moved}}
 
 
@@ -2755,7 +2809,7 @@ def _apply_material(mod, context, rig, mesh, only=()):
                 "the item it is for from AssetLoom, or a full material first." % ", ".join(sorted(set(left))[:3])}
     if not changed:
         return {"ok": False, "message": "No material changed%s." % (": " + errors[0] if errors else "")}
-    msg = "Materials changed on %s; %d image textures" % (", ".join(changed[:3]), total)
+    msg = "Materials changed on %s; %d image texture%s" % (", ".join(changed[:3]), total, "" if total == 1 else "s")
     if missing:
         msg += ", %d missing (%s)" % (len(missing), ", ".join(missing[:3]))
     return {"ok": not missing, "message": msg + ".", "detail": {"changed": changed, "missing_images": missing}}

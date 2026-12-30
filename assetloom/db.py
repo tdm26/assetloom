@@ -1095,12 +1095,14 @@ class Index:
             where.append("a.library_id = ?")
             args.append(library_id)
         if dir_prefix:
-            pattern = dir_prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-            in_folder = "(dir = ? COLLATE NOCASE OR dir LIKE ? ESCAPE '!' OR dir LIKE ? ESCAPE '!')"
-            folder_args = [dir_prefix, pattern + "/%", pattern + "\\%"]
-            where.append("a.id IN (SELECT id FROM assets WHERE " + in_folder + ")")
+            # Everything below a folder starts with its name and a slash, so it lies between that and the next character.
+            # In parts, not with OR: only then SQLite goes straight to them with ix_assets_bydir.
+            below = "SELECT id FROM assets WHERE dir COLLATE NOCASE > ? AND dir COLLATE NOCASE < ?"
+            in_folder = "SELECT id FROM assets WHERE dir = ? COLLATE NOCASE UNION ALL %s UNION ALL %s" % (below, below)
+            folder_args = [dir_prefix] + [dir_prefix + c for c in ("/", "0", "\\", "]")]
+            where.append("a.id IN (" + in_folder + ")")
             args += folder_args
-            sets.append(lambda: self._ids_from("SELECT group_concat(id, ' ') FROM assets WHERE " + in_folder, folder_args))
+            sets.append(lambda: self._ids_from("SELECT group_concat(id, ' ') FROM (" + in_folder + ")", folder_args))
         if collection_id:
             where.append("a.id IN (SELECT asset_id FROM collection_items WHERE collection_id=?)")
             args.append(collection_id)

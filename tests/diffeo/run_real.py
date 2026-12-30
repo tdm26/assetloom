@@ -243,6 +243,26 @@ panel.apply_asset({"type": "daz", "subtype": "Accessory", "primary": shirt_path}
 on = {r.name: sum(o.type == "MESH" for o in r.children) for r in (rig, other, chair)}
 assert on == {rig.name: 1, other.name: 4, chair.name: 1}, on
 
+# a note between the items, a ring for a finger, and poses for things the character doesn't have
+note = os.path.join(tmp, "note.duf")
+def says(doc, **how):
+    json.dump(doc, open(note, "w"))
+    try:
+        return dt.send(note, C, **how)
+    except dt.TransferError as e:
+        return str(e)
+assert "holds nothing to load" in says({"asset_info": {"type": "wearable"}, "scene": {}})
+assert "holds nothing to load" in says({"asset_info": {"type": "preset_material"}, "scene": {"materials": []}})
+turn = [[0, 30]]
+lost = says({"asset_info": {"type": "preset_pose"}, "scene": {"animations": [
+    {"url": "name://@selection/GasLift%20Dn:?rotation/x/value", "keys": turn}]}})
+assert "GasLift Dn" in lost, lost
+lost = says({"asset_info": {"type": "preset_pose"}, "scene": {"animations": [
+    {"url": "name://@selection#facs_ctrl_Nowhere:?value/value", "keys": [[0, 1]]}]}})
+assert "facs_ctrl_Nowhere" in lost, lost
+json.dump({"scene": {"nodes": [{"parent": "name://@selection/r_pinky2:"}, {"parent": "#a"}]}}, open(note, "w"))
+assert dt._named_bones(note) == ["r_pinky2"]
+
 C.view_layer.objects.active = None
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
