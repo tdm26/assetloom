@@ -292,3 +292,37 @@ def test_the_tab_from_the_list_to_the_new_item(win, tmp_path, monkeypatch):
     assert new.meta.get("figure") == G8
     assert not page.openable(new)
     d.helper.close()
+
+
+def _sword(lib, name, at, bone="lHand"):
+    """A thing that hangs on a bone and says nowhere for which figure it is."""
+    mesh = {"file_version": "0.6.0.0", "geometry_library": [{"id": "g", "vertices": {"count": 3, "values": [[0, 0, 0], [0, 1, 0], [0, 0, 1]]},
+            "polylist": {"count": 1, "values": [[0, 0, 0, 1, 2]]}}], "node_library": [{"id": "Sword", "name": "Sword", "type": "node"}]}
+    doc = {"file_version": "0.6.0.0", "asset_info": {"type": "wearable"}, "scene": {"nodes": [{
+        "id": "Sword", "url": "/data/Loom/Sword/Sword.dsf#Sword", "name": "Sword", "parent": "name://@selection/%s:" % bone,
+        "geometries": [{"id": "g-1", "url": "/data/Loom/Sword/Sword.dsf#g"}],
+        "translation": [{"id": k, "current_value": float(v)} for k, v in zip("xyz", at)]}]}}
+    for rel, d in (("data/Loom/Sword/Sword.dsf", mesh), ("Props/Loom/%s.duf" % name, doc)):
+        p = os.path.join(lib, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    return p
+
+
+def test_a_sword_that_does_not_say_its_figure(lib):
+    hand = [c["value"] for c in upgrade.body(G8, [lib]).nodes["lHand"]["center_point"]]
+    for name in ("Sword G8F", "Sword"):                 # the name says it, or the hand it lies in
+        item = _sword(lib, name, hand)
+        assert (upgrade_item.look(item, [lib]).kind, upgrade_item.look(item, [lib]).source) == ("wear", G8)
+        new = dazfile.load_json(upgrade_item.make(item, G9, [lib])[0])
+        assert new["scene"]["nodes"][0]["parent"] == "name://@selection/l_hand:"
+    assert upgrade_item.look(_sword(lib, "Far Sword", [300, 0, 300]), [lib]).kind == ""      # in no hand: no guess
+    assert upgrade_item.look(_sword(lib, "Odd Sword", hand, "tail"), [lib]).kind == ""
+
+
+def test_the_figure_in_a_name():
+    said = lambda p: upgrade_item._said(p, [])
+    assert said("C:\\Props\\G8M\\Food\\Pie G8F.duf") == G8 and said("/Props/G8M/Food/Pie.duf") == "Genesis 8 Male"
+    assert said("/Props/Bow G8.1F.duf") == "Genesis 8.1 Female" and said("/Props/Bow Genesis 9.duf") == G9
+    assert said("/Props/G9 and G8F/Bow.duf") == said("/Props/G8/Bow.duf") == said("/Props/Bag8f.duf") == ""
