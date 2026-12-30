@@ -1,7 +1,7 @@
 ; Inno Setup script: wraps dist\AssetLoom into AssetLoom-Setup-<version>.exe
-; Build: iscc /DMyVersion=0.12.66 packaging\assetloom.iss
+; Build: iscc /DMyVersion=0.12.67 packaging\assetloom.iss
 #ifndef MyVersion
-  #define MyVersion "0.12.66"
+  #define MyVersion "0.12.67"
 #endif
 
 [Setup]

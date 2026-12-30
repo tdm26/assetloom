@@ -78,6 +78,37 @@ def version():
     return ""
 
 
+@contextlib.contextmanager
+def _read_once(mod, keep=3, least=1000000):
+    """While one operation runs, Diffeomorphic gets a big file it asks for again from memory. It reads
+    an item's file anew for every shape that is stored inside it, a dozen times for some hair."""
+    loader = getattr(sys.modules.get(getattr(mod, "__name__", "") + ".load_json"), "JL", None)
+    load, held = getattr(loader, "load", None), {}
+    if load is None or "load" in vars(loader):          # another version, or already inside an operation
+        yield
+        return
+
+    def once(filepath, *a, **kw):
+        try:
+            seen = os.stat(filepath)
+        except (OSError, TypeError, ValueError):
+            return load(filepath, *a, **kw)
+        if seen.st_size < least:
+            return load(filepath, *a, **kw)
+        key = (filepath, seen.st_mtime_ns, seen.st_size)
+        struct = held.pop(key, None) or load(filepath, *a, **kw)
+        if struct:                                      # one that could not be read is tried again
+            held[key] = struct
+            if len(held) > keep:
+                del held[next(iter(held))]              # the one asked for longest ago
+        return struct
+    loader.load = once
+    try:
+        yield
+    finally:
+        del loader.load
+
+
 def _run(op_name, selection=None, **kw):
     """Run a daz.* operator; raise TransferError with Diffeomorphic's own message on failure.
     ``selection``: the names an operator should work on (it asks in a window otherwise)."""
@@ -100,7 +131,8 @@ def _run(op_name, selection=None, **kw):
     except Exception:
         pass
     try:
-        res = op(**kw)
+        with _read_once(mod):
+            res = op(**kw)
     except (RuntimeError, TypeError) as e:
         raise TransferError(_error_line(str(e)) or repr(e))
     msg = ""
@@ -2657,6 +2689,13 @@ def shade(path, ob, slot=None):
     return "%s is on %s." % (name, ob.name)
 
 
+def _simulation_only(doc):
+    """Is this a preset for dForce alone, with nothing about how a surface looks?"""
+    scene = doc.get("scene") or {}
+    urls = [a.get("url") or "" for a in scene.get("animations") or ()]
+    return bool(urls) and not scene.get("materials") and all("studio_modifier_channels/" in u for u in urls)
+
+
 def _apply_material(mod, context, rig, mesh, only=()):
     """``only``: the meshes of the item the material is made for, when that is known."""
     path = mod["path"]
@@ -2667,6 +2706,10 @@ def _apply_material(mod, context, rig, mesh, only=()):
         doc = _read_duf(path)
     except (OSError, EOFError, ValueError):
         doc = {}
+    if _simulation_only(doc):
+        return {"ok": False, "message": "%s only holds settings for DAZ Studio's simulation (dForce). Blender has no use for "
+                "them. To let clothing fall over the body here, use Drape Clothing in the AssetLoom panel."
+                % os.path.splitext(os.path.basename(path))[0]}
     names = _doc_surfaces(doc)
     if names:
         have = [set(_surfaces(o)) for o in meshes]
