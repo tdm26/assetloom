@@ -271,3 +271,61 @@ def test_flat_ground_changes_nothing():
     track = runner()
     actor = doll.Doll(track, [], lambda x, y, z: track.floor + 0.004)
     assert not actor.pose(1.7)[1].changed
+
+
+class Room:
+    """Flat ground with a box in it: x and y of its corners."""
+
+    def __init__(self, *box):
+        self.box = np.array(box, float).reshape(2, 2)
+
+    def __call__(self, x, y, z):
+        return 0.0
+
+    def wall(self, start, way, far):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            hits = np.sort((self.box - start[:2]) / way[:2], axis=0)
+        near, back = np.nanmax(hits[0]), np.nanmin(hits[1])
+        return min(far, max(0.0, near)) if near < back and back > 0 else far
+
+
+def test_it_goes_around_a_table_and_still_gets_to_the_place():
+    track = runner(speed=2.5, extra=4.0)
+    actor = doll.Doll(track, [told("go", 0.2, place=(0.0, -9.0, 0.0))], Room(-0.6, -5.5, 0.9, -4.5))
+    way = np.array([hips(actor, t / 30) for t in range(int(actor.duration * 30))])
+    inside = (way[:, 0] > -0.6) & (way[:, 0] < 0.9) & (way[:, 1] > -5.5) & (way[:, 1] < -4.5)
+    assert not inside.any() and [ident for ident, _ in actor.states[-1].done] == ["go"]
+
+
+def test_it_runs_into_a_wall_that_leaves_no_way_and_turns_back():
+    class Corner(Room):
+        def wall(self, start, way, far):
+            return min(Room(-4, -8.3, 4, -8).wall(start, way, far), Room(-1.3, -8, -1, -3).wall(start, way, far),
+                       Room(1, -8, 1.3, -3).wall(start, way, far))
+    track = runner(speed=3.0, extra=3.0)
+    actor = doll.Doll(track, [], Corner(0, 0, 0, 0))
+    way = np.array([hips(actor, t / 30) for t in range(int(actor.duration * 30))])
+    assert actor.states[-1].bumps >= 1 and doll.CATCH in [state.mode for state in actor.states]
+    assert way[:, 1].min() > -8.1 and way[-1, 1] > way[:, 1].min() + 1.0
+
+
+def test_stairs_are_no_wall_and_an_edge_is_not_walked_over():
+    class Stairs:
+        def __call__(self, x, y, z):
+            if abs(x) > 1.5 or y < -9:
+                return None
+            return min(6, max(0, math.floor((-y - 2.0) / 0.35) + 1)) * 0.17
+
+        def wall(self, start, way, far):
+            for k in range(int(far / 0.02) + 1):
+                place = start + way * k * 0.02
+                if (self(*place) or 0.0) > place[2]:
+                    return k * 0.02
+            return far
+    track = runner(speed=1.8, extra=2.0)
+    actor = doll.Doll(track, [], Stairs())
+    way = np.array([hips(actor, t / 30) for t in range(int(actor.duration * 30))])
+    assert max(state.level for state in actor.states) == pytest.approx(1.02, abs=0.06)
+    top = next(i for i, state in enumerate(actor.states) if state.level > 0.9) // 2
+    assert np.abs(way[:top, 0]).max() < 0.3                         # straight up
+    assert way[:, 1].min() > -9.2 and np.abs(way[top:, 0]).max() < 1.6      # and it stays on the platform

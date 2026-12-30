@@ -30,7 +30,9 @@ When the source motion only stands, `go` lets the character walk with steps of i
 
 *Use the ground* is a cue (`ground`) that reads the top of the scene's props once into a search tree. Each foot of the source motion then rises or sinks on its way to where it comes down next, clears what is in between, and the hips follow. The highest step is 36 % of the character's height. Without the cue the ground is one flat height, taken from where the feet of the source motion come down.
 
-Limits: walls do not stop the character, and the feet stay level on a ramp. A character needs known hips, chest, head and legs.
+With that cue the character also looks where it is going (`_clear`, `_around`): it turns away from walls, furniture and edges that are too deep to step down, slower when it gets tight. When there is no way past, it runs into the thing, staggers back, walks a few steps to where the way is free and goes on. After four times it stays there. The way around is found step by step and is not a planned route. The soles lie on slopes.
+
+Limits: the hands and head can still go through things. A character needs known hips, chest, head and legs.
 
 ## Assisted recovery
 

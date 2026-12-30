@@ -77,7 +77,7 @@ def _serve(source, take_module, shared):
                     preview.configure_preview(False)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
-                rocks = RockPreview()
+                rocks = RockPreview(preview.height)
                 publish("selection", {**preview.metadata(), "missing": missing(preview)}, serial=serial)
             elif command == "frame":
                 extra = {}
@@ -90,7 +90,8 @@ def _serve(source, take_module, shared):
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 payload.update(extra)
-                data += rocks.add(payload, preview.performance.take if extra else None)
+                data += rocks.add(payload, preview.performance.take if extra else None,
+                                  preview.performance.doll.ground if extra else None)
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:
