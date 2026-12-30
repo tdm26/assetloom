@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit,
+                               QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
-from .. import APP_NAME, __version__, applog, config, zipupdate
+from .. import APP_NAME, __version__, applog, codehistory, config, zipupdate
 from .tools import _Task
 
 
@@ -39,6 +40,61 @@ def _versions(names: list[str]) -> str:
     if len(names) > 4:
         return "%s and %d older versions" % (", ".join(names[:3]), len(names) - 3)
     return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+def _day(when: float) -> str:
+    t, today = time.localtime(when), time.localtime()
+    day = "Today" if t[:3] == today[:3] else "Yesterday" if t[:3] == time.localtime(time.time() - 86400)[:3] else \
+        time.strftime("%a %b ", t) + str(t.tm_mday)
+    return "%s, %d:%02d %s" % (day, (t.tm_hour + 11) % 12 + 1, t.tm_min, "AM" if t.tm_hour < 12 else "PM")
+
+
+def _short(files: list[str]) -> str:
+    names = [f[len("assetloom/"):] if f.startswith("assetloom/") else f for f in files]
+    return ", ".join(names[:4]) + (" and %d more" % (len(names) - 4) if len(names) > 4 else "")
+
+
+class HistoryDialog(QDialog):
+    """The copies AssetLoom kept of its own files; ``chosen`` is the zip to put back."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.chosen = ""
+        self.setWindowTitle("Earlier program files")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("AssetLoom keeps a copy when its program files change, by an update or by your own coding. "
+                             "The newest %d stay." % codehistory.KEEP, wordWrap=True))
+        self.list = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
+        self.list.setHeaderLabels(["Kept", "Version", "Files that changed"])
+        for c in codehistory.copies():
+            what = "the first copy" if c["first"] else _short(c["changed"])
+            it = QTreeWidgetItem([_day(c["when"]), c["version"], what])
+            it.setData(0, Qt.UserRole, c["path"])
+            it.setToolTip(2, "\n".join(c["changed"][:40]))
+            self.list.addTopLevelItem(it)
+        self.list.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.list.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.list.itemDoubleClicked.connect(lambda *_a: self.take())
+        self.list.itemSelectionChanged.connect(lambda: self.b_take.setEnabled(bool(self.list.selectedItems())))
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        self.b_take = QPushButton("Go back to this one...")
+        self.b_take.setToolTip("Shows first what would change")
+        self.b_take.setEnabled(False)
+        self.b_take.clicked.connect(self.take)
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        row.addStretch(1)
+        row.addWidget(self.b_take)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.resize(640, 380)
+
+    def take(self):
+        got = self.list.selectedItems()
+        if got:
+            self.chosen = got[0].data(0, Qt.UserRole)
+            self.accept()
 
 
 class ZipUpdateDialog(QDialog):
@@ -84,13 +140,18 @@ class ZipUpdateDialog(QDialog):
         self.b_pack.clicked.connect(self.save_copy)
         self.b_undo = QPushButton("Go back")
         self.b_undo.clicked.connect(self.go_back)
+        self.b_history = QPushButton("Earlier files...")
+        self.b_history.setToolTip("Copies AssetLoom kept of its program files, also of what you changed in its folder")
+        self.b_history.clicked.connect(self.show_history)
+        self.b_history.setVisible(bool(codehistory._names()))
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         row.addWidget(self.b_pack)
+        row.addWidget(self.b_history)
         row.addWidget(self.b_undo)
         row.addStretch(1)
         row.addWidget(close)
-        for b in (self.b_pack, self.b_undo, close, self.b_files):
+        for b in (self.b_pack, self.b_history, self.b_undo, close, self.b_files):
             b.setAutoDefault(False)
         lay.addLayout(row)
         self.resize(560, 400)
@@ -98,6 +159,7 @@ class ZipUpdateDialog(QDialog):
             self.box.setEnabled(False)
             self.b_pack.setEnabled(False)
             self.b_undo.hide()
+            self.b_history.hide()
             self.state.setText("This AssetLoom was installed with the setup program, which can't be changed with a zip. "
                                "Use the AssetLoom folder with run.bat for that.")
             return
@@ -111,6 +173,11 @@ class ZipUpdateDialog(QDialog):
         if got and got["can"]:
             self.b_undo.setText("Go back to %s" % got["from"] if got["from"] != got["to"] else "Undo the last zip")
             self.b_undo.setToolTip("Takes back %s" % os.path.basename(got["zip"]))
+
+    def show_history(self):
+        dlg = HistoryDialog(self)
+        if self.task is None and dlg.exec() and dlg.chosen:
+            self.check(dlg.chosen)
 
     def dragEnterEvent(self, e):
         if dropped_zip(e.mimeData()) and self.box.isEnabled():
@@ -176,19 +243,23 @@ class ZipUpdateDialog(QDialog):
             "This is version %s." % p.version if p.version != p.now else
             "Its version number is the same as yours (%s)." % p.now, n - new, "" if n - new == 1 else "s",
             " and adds %d" % new if new else "")
-        if p.outdated:
+        back = codehistory.is_copy(p.zip_path)
+        if p.outdated and back:
+            text += "\n\nWhat came in %s goes away with it." % _versions(p.lacks) if p.lacks else ""
+        elif p.outdated:
             what = "It doesn't have what came in %s" % _versions(p.lacks) if p.lacks else \
                 "It is older than the version you have"
             text = "Careful: this zip was made from an older AssetLoom. %s, so you would lose that.\n\n" \
                    "Better: save your AssetLoom as a zip below and make your changes in that one.\n\n%s" % (what, text)
+        where = "this copy" if back else "the zip"
         if p.absent:
-            p.notes.append("%d file%s of your AssetLoom %s not in the zip and stay%s as they are." % (
-                len(p.absent), *(("", "is", "s") if len(p.absent) == 1 else ("s", "are", ""))))
+            p.notes.append("%d file%s of your AssetLoom %s not in %s and stay%s as they are." % (
+                len(p.absent), *(("", "is", where, "s") if len(p.absent) == 1 else ("s", "are", where, ""))))
         self.state.setText("\n\n".join([text] + p.notes))
         self.files.setPlainText("\n".join(["%s  %s" % ("new    " if r in p.new else "changed", r) for r in p.files] +
-                                          ["not in the zip  " + r for r in p.absent]))
+                                          ["not in %s  %s" % (where, r) for r in p.absent]))
         self.b_files.show()
-        self.b_update.setText("Update anyway" if p.outdated else "Update to %s" % p.version if p.version != p.now else
+        self.b_update.setText("Go back to this one" if back else "Update anyway" if p.outdated else "Update to %s" % p.version if p.version != p.now else
                               "Update")
         self.b_update.setEnabled(True)
         self.b_update.setDefault(not p.outdated)
