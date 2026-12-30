@@ -11,6 +11,8 @@ from .. import applog, config, design, meshview, refit, wearer
 from ..upgrade_item import _same
 from .tools import _Task
 
+TO_BLENDER = ("Puts it on the character in the Blender scene. When there is none, the character chosen here is sent along, with "
+              "its bones, skin and body shapes. Needs the AssetLoom add-on and Diffeomorphic in Blender")
 PLAIN = "plain"
 # characters that come with the figures, for a figure the user chose none for
 USUAL = {"Genesis 9": ("/People/Genesis 9/Genesis 9.duf",),

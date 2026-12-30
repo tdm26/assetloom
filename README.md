@@ -1,8 +1,14 @@
-# AssetLoom 0.12.46
+# AssetLoom 0.12.47
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.47
+
+- **The model's underwear is real cloth now.** In the Tailor and Design tabs it follows the hips, waist, seat and legs of your character, standing and in poses, with smooth edges. It also follows your character's own body shapes. The front stays plain and smooth.
+- **Save and send to Blender** from the Tailor and Design tabs. The new fit, with your design on it, goes on the character in your Blender scene. When there is none, the character you chose comes along, with its bones, skin and body shapes.
+- **Skin no longer comes through clothes in Blender.** Clothing you send is moved off the skin, and stays off it in every pose and in animations. The add-on in Blender updates itself (version 0.10.42).
 
 ## New in 0.12.46
 
@@ -1718,6 +1724,7 @@ What's new shows these first after many updates at once. One line for each: the 
 - **By hand.** *Pull* takes the cloth anywhere, *Smooth* evens out dents and folds, *Looser* and *Tighter* move it away from the skin or closer, *Put back* takes back what you did there. The circle shows how much cloth goes along; [ and ] change it. *Both sides at once* does the same on the other side. Escape puts the tool away.
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
 - It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change this item > Change shape and fit...* to go on with it.
+- **To Blender.** *Save and send to Blender* puts it on the character in the Blender scene, or brings the character you chose along when there is none. The *Design* tab has the same button. Clothes get a modifier called *AssetLoom keeps skin out*: it holds them off the skin while the character moves. Very detailed clothes (more than 60,000 points) are only fitted once, to keep Blender quick.
 
 ### Items for another Genesis model (the Upgrade tab)
 

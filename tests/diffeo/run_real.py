@@ -80,6 +80,8 @@ assert dt.duf_kind(P["material"]) == "material" and dt.duf_kind(P["figure_duf"])
 msg = dt.send(shirt_path, C)
 assert "follows its poses and" in msg, msg
 shirt = bpy.data.objects["Mini Shirt Mesh"]
+keeps = shirt.modifiers.get(dt.OUT)                # skin stays below it in every pose
+assert keeps is None or (keeps.target == body and keeps.wrap_mode == "OUTSIDE"), keeps
 assert shirt.parent == rig and "Mini Shirt" not in bpy.data.objects, [o.name for o in bpy.data.objects]
 assert "My Prop Rig" in bpy.data.objects and extra.parent == rig and not extra.hide_get()
 assert C.view_layer.objects.active == rig and tuple(rig.location) == (2, 1, 0)
@@ -106,7 +108,7 @@ msg = dt.send(minigen._shirt(root, "Old Shirt", "g8_", "/Old/Female"), C)
 assert "was fitted to this one" in msg and "heels" not in msg and len(rig.data.bones) == bones, msg
 old = bpy.data.objects["Old Shirt Mesh"]
 assert old.parent == rig and "Old Shirt" not in bpy.data.objects
-assert {g.name for g in old.vertex_groups} <= set(rig.data.bones.keys())
+assert {g.name for g in old.vertex_groups} <= {*rig.data.bones.keys(), dt.OUT}
 wide = [max(v.co.x for v in o.data.vertices) for o in (body, old)]     # 12 cm, and 13.2 made for a body of 14.4
 assert abs(wide[1] / wide[0] - (13.2 - 2.4) / 12) < 0.03, wide
 before = dt._mesh_positions(old, C)
@@ -653,4 +655,13 @@ assert "sun and sky" in dt.send(render_settings("Sun", 2, SKY + "sky.png"), C)
 nodes = {n.type: n for n in C.scene.world.node_tree.nodes}
 assert "TEX_ENVIRONMENT" not in nodes and 0.5 < nodes["TEX_SKY"].sun_elevation < 0.9, nodes["TEX_SKY"].sun_elevation
 assert nodes["BACKGROUND"].inputs["Color"].is_linked and nodes["BACKGROUND"].inputs["Strength"].default_value > 0
+# from the Design and Tailor tabs: the character comes along when nobody is in the scene, and only then
+for ob in list(bpy.data.objects):
+    bpy.data.objects.remove(ob)
+msg = dt.send(shirt_path, C, wearer=P["figure_duf"])
+assert "Imported" in msg and "follows its poses" in msg, msg
+people = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+assert len(people) == 1 and bpy.data.objects["Mini Shirt Mesh"].parent == people[0]
+assert "Imported" not in dt.send(shirt_path, C, wearer=P["figure_duf"])
+assert len([o for o in bpy.data.objects if o.type == "ARMATURE"]) == 1
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

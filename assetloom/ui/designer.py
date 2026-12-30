@@ -21,7 +21,7 @@ from . import draw, stage, viewer
 from .dialogs import ColorButton, pil_to_pixmap
 from .drawpanel import DrawPanel
 from .poses import PoseBox, standing_in
-from .model import Fitting, ModelButton, keep, name_of, put_in_list
+from .model import TO_BLENDER, Fitting, ModelButton, keep, name_of, put_in_list
 from .tools import _Task
 
 DRAG, STILL = 768, 2048             # texture sizes shown while something moves, and when it rests
@@ -867,7 +867,7 @@ class DesignerDialog(QDialog):
     """The Design Studio for one item. It is shown in the Design tab of the main window (studio.py).
 
     ``open_it``: () -> design.Work, called beside the window. ``styles``: () -> [(name, file)] to start from."""
-    saved = Signal(str, bool)       # the new style, and whether to send it to DAZ Studio
+    saved = Signal(str, str)        # the new style, and where to send it: "", "daz" or "blender"
     fitted = Signal(str)            # the item was converted for another figure: the new file
 
     def __init__(self, title: str, open_it, styles, settings: dict, parent=None):
@@ -1110,6 +1110,9 @@ class DesignerDialog(QDialog):
         row.addWidget(self.save_btn)
         row.addWidget(self.send_btn)
         g.addLayout(row)
+        self.blend_btn = QPushButton("Save and send to Blender")
+        self.blend_btn.setToolTip(TO_BLENDER)
+        g.addWidget(self.blend_btn)
         s.addWidget(box)
         s.addStretch(1)
         area = QScrollArea()
@@ -1177,8 +1180,9 @@ class DesignerDialog(QDialog):
         self.piece_box.activated.connect(lambda _i: self._other_start())
         self.style_box.activated.connect(lambda _i: self._other_start())
         self.name.textChanged.connect(lambda _t: self._say_where())
-        self.save_btn.clicked.connect(lambda: self.save(False))
-        self.send_btn.clicked.connect(lambda: self.save(True))
+        self.save_btn.clicked.connect(lambda: self.save())
+        self.send_btn.clicked.connect(lambda: self.save("daz"))
+        self.blend_btn.clicked.connect(lambda: self.save("blender"))
         QShortcut(QKeySequence(Qt.Key_Delete), self.layer_list, lambda: self._drop_layer(), context=Qt.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key_Delete), self.clean_list, lambda: self._drop_clean(), context=Qt.WidgetShortcut)
         self.set_mode("3d")
@@ -1577,11 +1581,12 @@ class DesignerDialog(QDialog):
                     g = tailor.Garment(w.item_path, w.roots, w.pieces.index(w.piece))
                     if g.figure is not None and np.array_equal(g.cloth.pos, w.mesh.pos):
                         worn = tailor_fix.Worn(g, g.cloth, g.joints, who if own else None, pose)
-                        return stage.pieces(who, lambda t: stage.place(who, t, worn), who.beside(g.cloth.pos)), worn.pos
+                        things, at = who.beside(g.cloth.pos), lambda t: stage.place(who, t, worn)
+                        return stage.pieces(who, at, things) + stage.underwear(who, at, things, worn.pos), worn.pos
                 except (design.CantDo, OSError, ValueError, KeyError, IndexError) as e:
                     applog.log("design: shown as it was made: %r" % e)
             things, where = who.as_made(fig, w.mesh, not hair)
-            return stage.pieces(who, where, things), None
+            return stage.pieces(who, where, things) + stage.underwear(who, where, things, w.mesh.pos), None
 
         def done(res):
             if isinstance(res, Exception):
@@ -2230,7 +2235,7 @@ class DesignerDialog(QDialog):
         except design.CantDo as e:
             self.where.setText(str(e))
 
-    def save(self, send: bool):
+    def save(self, send: str = ""):
         if self.busy:
             return
         if not self.work.layers and not self.work.cleans:
@@ -2328,7 +2333,7 @@ def open_designer(win, row) -> DesignerDialog:
                 return
             dlg.found = found.get("row"), new
             if send:
-                win.send_rows([new], "daz")
+                win.send_rows([new], send, dlg.model.path)
         win.rescan(only=lib["id"], then=then, quick=_folders(lib["path"], os.path.dirname(path)))
     dlg.saved.connect(saved)
     dlg.fitted.connect(lambda path: put_in_list(win, path, lambda r: r is not None and found.update(row=r)))

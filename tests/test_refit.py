@@ -124,7 +124,7 @@ def test_in_the_tailor_tab(win, lib):
     assert d.shape.length["sleeve l"] > 0 and d.unsaved()       # what was done is still there, to be saved
     _until(app, lambda: _row(w, new) is not None)
     assert all(F.before(lib)[k] == v for k, v in before.items())
-    d.save(False)
+    d.save()
     _until(app, idle)
     assert not said and not d.unsaved()
 

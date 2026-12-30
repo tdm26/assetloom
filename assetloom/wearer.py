@@ -258,12 +258,24 @@ def dress_line(fig: tailor.Figure) -> np.ndarray:
     chest = (x < 14 * size) & (y > crotch + 26 * size) & (y < crotch + 60 * size) & (arms < .3)
     k = np.flatnonzero(chest)
     bust = y[k[np.argmax(z[k])]] if len(k) else crotch + 43 * size
-    pants = np.minimum(crotch + 14 * size - y, y - crotch + 1.2 * size - np.maximum(0, x - 3 * size) * .72)
+    # the legs of it: in front up along the groin, behind over the seat, and one line where the two meet at the hip
+    out = np.logaddexp(0, (x / size - 3) / .8) * .8
+    hip = np.abs(y - crotch - 8 * size) < 3 * size
+    wide = hip & (x > .8 * x[hip & (arms < .3)].max(initial=1))
+    front = z - (np.median(z[wide]) if wide.any() else 0)
+    front = np.clip(front / (6 * size) + .5, 0, 1)
+    leg = size * (front * 10.5 * (1 - np.exp(-out / 7)) + (1 - front) * .68 * out)
+    pants = _less(crotch + 14 * size - y, y - crotch + 1.2 * size - leg, size)
     pants = np.minimum(pants, (.5 - arms) * 40)
     if fig.name.endswith("Male") and "Female" not in fig.name:
         return pants
     top = np.minimum(np.minimum(bust + 6.5 * size + .12 * x - y, y - bust + 8.5 * size), (.22 - arms) * 30)
     return np.maximum(pants, top)
+
+
+def _less(a, b, soft):
+    """The smaller of two, with a round corner where they are the same"""
+    return np.minimum(a, b) - np.maximum(soft - np.abs(a - b), 0) ** 2 / (4 * soft)
 
 
 def _even(p, face, much, times):

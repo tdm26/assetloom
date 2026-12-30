@@ -5766,8 +5766,9 @@ class MainWindow(QMainWindow):
             return
         self.send_rows(self.selected_rows(), host)
 
-    def send_rows(self, rows, host: str) -> bool | None:
-        """True when they are on their way."""
+    def send_rows(self, rows, host: str, wearer: str = "") -> bool | None:
+        """True when they are on their way. ``wearer``: the file of the character that puts them on in Blender when there
+        is none in the scene."""
         allowed = BLENDER_TYPES if host == "blender" else DAZ_TYPES
         ok = [r for r in rows if r and r.type in allowed]
         if not ok:
@@ -5812,6 +5813,8 @@ class MainWindow(QMainWindow):
         opts = {"assign": self.settings.get("blender_material_assign", "selected"),
                 "diffeo_mode": self.settings.get("diffeomorphic_mode", "easy")} \
             if host == "blender" else self.daz_options()
+        if host == "blender" and wearer:
+            opts["wearer"] = wearer
         made_for = {}
         if host == "blender" and any(bases.is_variation(r) for r in ok):
             QApplication.setOverrideCursor(Qt.WaitCursor)

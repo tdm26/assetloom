@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 41),
+    "version": (0, 10, 42),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -111,7 +111,8 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         try:
             return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints,
                                     asset.get("bases") or (), bool(asset.get("base_person")),
-                                    on=target, slot=slot, others=asset.get("others") or (), thing=_for_a_thing(asset))
+                                    on=target, slot=slot, others=asset.get("others") or (), thing=_for_a_thing(asset),
+                                    wearer=asset.get("wearer") or "")
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))
     raise RuntimeError("Blender can't import %s assets" % kind)
@@ -132,7 +133,7 @@ def _context_override():
 
 def _with_options(asset, opts):
     asset.setdefault("diffeo_mode", opts.get("diffeo_mode", "easy"))
-    for k in ("bases", "base_person", "others"):          # the item a DAZ material is made for
+    for k in ("bases", "base_person", "others", "wearer"):          # the item a DAZ material is made for
         asset.setdefault(k, opts.get(k))
     return asset
 

@@ -8,7 +8,8 @@ from PIL import Image
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QCheckBox
 
-from .. import applog, config, tailor, tailor_fix
+from .. import applog, config, cover, tailor, tailor_fix
+from ..wearer import WORN, Sheet
 from . import viewer
 
 SHADOW = 2048
@@ -28,7 +29,7 @@ FRAG = """
 #version 330 core
 in vec3 vPos; in vec3 vNor; in vec2 vUV; in vec3 vTan; in vec4 vSha; in float vDress;
 uniform sampler2D tBase, tNormal, tRough, tCut; uniform sampler2DShadow tShadow;
-uniform int hasBase, hasNormal, hasRough, hasCut, uKind, uUnder;
+uniform int hasBase, hasNormal, hasRough, hasCut, uKind, uUnder, uCover;
 uniform vec3 uColor, uCam, uKey, uFill, uRim, uHead, uTone; uniform float uShine, uTexel;
 out vec4 frag;
 const float PI = 3.14159265;
@@ -104,6 +105,7 @@ void main(){
   }
   col *= 1.02;
   col = (col*(2.51*col+.03))/(col*(2.43*col+.59)+.14);          // film-like highlights
+  if(uCover == 1 && vDress < 0.) discard;
   frag = vec4(pow(clamp(col,0.,1.), vec3(1./2.2)), cut);
 }
 """
@@ -134,6 +136,8 @@ class Piece(viewer.Part):
         self.files = {"base": sheet.base, "normal": sheet.relief, "rough": sheet.rough, "cut": sheet.cut}
         self.dress = None if dress is None else np.ascontiguousarray(dress, np.float32)
 
+    cover = False                   # the underwear: only there while it is worn
+
     def tone_of(self, picture) -> tuple | None:
         """The color of the skin around the underwear. ``picture``: as it goes to the graphics card, its first row at the bottom"""
         h, w = picture.shape[:2]
@@ -151,11 +155,27 @@ def pieces(w, pos_of, things=None) -> list:
     for t in things if things is not None else w.things:
         p = pos_of(t)
         nor = _normals(p, t.tri)[t.pick]
+        dress = cover.line(t) if t.name == "body" else t.dress
         for s in t.sheets:
             used, idx = np.unique(s.idx, return_inverse=True)
             out.append(Piece(p[t.pick[used]], nor[used], t.uv[used], idx.reshape(-1), s,
-                             t.dress[t.pick[used]] if s.kind == "skin" else None))
+                             dress[t.pick[used]] if s.kind == "skin" else None))
     return out
+
+
+def underwear(who, pos_of, things=None, garment=None) -> list:
+    """The model's underwear, as cloth on its body. ``pos_of(thing)``: where its points are, ``garment``: the points of the
+    garment on top; the clothes among ``things`` are on top of it, too."""
+    things = who.things if things is None else things
+    over = [garment] + [pos_of(t) for t in things if t.name.startswith(WORN + "cloth ")]
+    for t in things:
+        if t.name == "body":
+            c = cover.layer(t, pos_of(t), over)
+            if c is not None and len(c.tri):
+                p = Piece(c.pos, c.normal, np.zeros((len(c.pos), 2)), c.tri.reshape(-1), Sheet("skin", c.tri), c.dress)
+                p.cover = True
+                return [p]
+    return []
 
 
 def _tucked(who, thing, worn) -> tuple:
@@ -408,7 +428,7 @@ class Stage:
         GL.glActiveTexture(GL.GL_TEXTURE0 + 6)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.s_depth)
         GL.glUniform1i(self._loc(P, "tShadow"), 6)
-        solid = [p for p in self.model if p.kind not in (CLEAR, HAIR)]
+        solid = [p for p in self.model if p.kind not in (CLEAR, HAIR) and (self.underwear or not getattr(p, "cover", False))]
         hair, clear = [p for p in self.model if p.kind == HAIR], [p for p in self.model if p.kind == CLEAR]
         lace = [p for p in self.parts if getattr(p, "cut", "")]
         for p in solid + [p for p in self.parts if p not in lace]:
@@ -451,6 +471,7 @@ class Stage:
         GL.glUniform3f(self._loc(P, "uTone"), *[float(v) for v in (tones.get(files["base"], color) if files else color)])
         GL.glUniform1f(self._loc(P, "uShine"), float(getattr(p, "shine", .72)))
         GL.glUniform1i(self._loc(P, "uKind"), kind)
+        GL.glUniform1i(self._loc(P, "uCover"), int(getattr(p, "cover", False)))
         GL.glBindVertexArray(p.vao)
         if getattr(p, "dress", None) is None:
             GL.glVertexAttrib1f(4, -50.0)
@@ -459,7 +480,7 @@ class Stage:
     def _shadows(self, key):
         """Draws what the main light sees. Gives its matrix."""
         GL = viewer.GL
-        all_ = [p for p in [*self.parts, *self.model] if getattr(p, "kind", CLOTH) != CLEAR]
+        all_ = [p for p in [*self.parts, *self.model] if getattr(p, "kind", CLOTH) != CLEAR and not getattr(p, "cover", False)]
         if not all_:
             return np.eye(4, dtype=np.float32)
         for p in all_:

@@ -230,7 +230,7 @@ class Worn:
             p = cloth.pos + (go if small is None else np.where((small >= 0)[:, None], p - cloth.pos, go))
             if bound:
                 if model.skin is None:
-                    model.skin = Skin(model.pos, fig.tri)
+                    model.skin = Skin(model.pos, fig.tri, fig.pos)      # thighs that touch have no room for cloth between them
                 p = lift(p, bound, model.skin, room, small=small)[0]
         if moves:
             m, before = tailor.turns(bones, pose), p

@@ -393,8 +393,8 @@ def test_the_window(lib, monkeypatch):
     d.poses.setCurrentText("As it is")
     d.name.setText("Zip Tee")
     sent = []
-    monkeypatch.setattr(w, "send_rows", lambda rows, host: sent.append((rows[0].name, host)))
-    d.save(True)
+    monkeypatch.setattr(w, "send_rows", lambda rows, host, wearer="": sent.append((rows[0].name, host)))
+    d.save("daz")
     _until(app, lambda: sent)
     assert [(n.lower(), h) for n, h in sent] == [("zip tee", "daz")]
     _until(app, lambda: not d.busy)
