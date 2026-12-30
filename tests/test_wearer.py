@@ -609,3 +609,33 @@ def test_the_underwear_goes_with_the_box(made, shirt, monkeypatch):
     got = stage.underwear(w, lambda t: w.moved(t, None))
     assert len(got) == 1 and got[0].cover and got[0].count % 3 == 0 and got[0].count > 30
     assert not any(p.cover for p in stage.pieces(w, lambda t: w.moved(t, None)))
+
+
+def test_parts_of_the_character_can_be_switched_off(made, shirt, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from dataclasses import replace
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom.ui import model
+    b = wearer.plain(shirt.figure).things[0]
+    shoes, hat = wearer.WORN + "cloth High Heels", wearer.WORN + "thing Hat"
+    w = wearer.Wearer("Loom", shirt.figure.name, shirt.figure.pos, {}, [
+        replace(b, give=np.ones_like(b.pos)), *(replace(b, name=n) for n in ("hair", shoes, hat))])
+    names = lambda: [t.name for t in w.beside(None)]
+    assert names() == ["body", "hair", shoes, hat] and w.beside(None)[0].give is not None
+    d = model.PartsDialog(w)
+    assert set(d.items) == {"hair", shoes, hat} and not d.hidden()             # the body always stays
+    d.items[shoes].setCheckState(0, model.Qt.Unchecked)
+    d.tree.topLevelItem(0).setCheckState(0, model.Qt.Unchecked)                 # a group with all that is in it
+    assert d.hidden() == {"hair", shoes}
+    settings = {}
+    monkeypatch.setattr(config, "save", lambda s: None)
+    monkeypatch.setattr(model.PartsDialog, "exec", lambda self: self.items[shoes].setCheckState(0, model.Qt.Unchecked) or model.QDialog.Accepted)
+    btn = model.ModelButton(settings)
+    btn.w, btn.path = w, "/x/Loom.duf"
+    btn.parts()
+    assert names() == ["body", "hair", hat] and w.beside(None)[0].give is None  # and the feet are flat again
+    assert model.hidden_parts(settings, "/x/Loom.duf") == {shoes} and not model.hidden_parts(settings, "/x/Other.duf")
+    w.hide({"body"})
+    assert names()[0] == "body"
+    app.processEvents()

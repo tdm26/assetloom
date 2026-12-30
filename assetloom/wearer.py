@@ -155,6 +155,7 @@ class Wearer:
     def __init__(self, name: str, figure: str, pos: np.ndarray, centres: dict, things: list):
         self.name, self.figure, self.pos, self.centres, self.things = name, figure, pos, centres, things
         self.skin = None                        # for tailor_fix
+        self.hidden = frozenset()               # the names of the parts that are switched off
         self._beside = self._below = None
 
     def bones(self, fig: tailor.Figure) -> dict:
@@ -166,10 +167,17 @@ class Wearer:
         m = tailor.turns(self.bones(fig), pose)
         return upgrade.blend(m, fig.joints, fig.skin) if m else None
 
+    def hide(self, names) -> None:
+        """Switches parts off, never the body."""
+        self.hidden = frozenset(names) - {"body"}
+        self._beside = self._below = None
+
     def beside(self, cloth, hair=True) -> list:
         """The parts to show with a garment (the places of its points, None: no garment): of what the model wears, not what
         is worn at the same place."""
-        out = [t for t in self.things if (hair or t.name != "hair")]
+        out = [t for t in self.things if (hair or t.name != "hair") and t.name not in self.hidden]
+        if any(SHOE.search(n) for n in self.hidden if n.startswith(WORN)):      # without its shoes the feet are as they were
+            out = [replace(t, give=None) if t.give is not None else t for t in out]
         if cloth is None or not len(cloth) or not any(t.name.startswith(WORN) for t in out):
             return out
         if self._beside is None or self._beside[0] is not cloth:
