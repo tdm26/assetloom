@@ -584,6 +584,9 @@ class Garment:
         self.number = min(piece, len(self.pieces) - 1)
         self.piece = self.pieces[self.number]
         self.doc = dazfile.load_json(item_path)
+        if design.shell_of(self.doc, self.piece, self.roots) is not None:
+            raise CantDo("%s lies on the skin like paint (DAZ Studio calls it a geometry shell), so it has no cut or fit to change. "
+                         "The Design tab shows it on the body. On a character that wears it, it comes along with the model." % self.piece.label)
         url = self.piece.geometry_url
         self.dsf_url = url.split("#")[0]
         self.dsf_path = meshview.find(url, self.roots) if self.dsf_url else None

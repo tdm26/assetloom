@@ -455,6 +455,121 @@ def test_tattoos_lie_on_the_skin(made, monkeypatch, tmp_path):
         assert skin(nothing) is None, nothing[0]["label"]
 
 
+def _shell(name, url="#x", on="#Genesis9", groups=("Body",), own=False, uvs=(), channels=(), color=(0, 0, 1), cut="/Runtime/Textures/half.png", vis=()):
+    """(node, its place in the node_library, material) of a shell"""
+    says = [{"type": "studio/node/shell", "material_uvs": [list(u) for u in uvs]}, {"type": "studio_node_channels", "channels": [
+        {"channel": {"id": "Shell Node", "type": "node", "node": on}}] + [{"channel": {"id": k, "type": "bool", "current_value": False}} for k in vis]}]
+    node = {"id": name, "url": url, "label": name, "parent": on, "geometries": [{"id": name + "-g", "url": "#geometry"}], "extra": [] if own else says}
+    more = [{"channel": {"id": "Cutout Opacity", "type": "float", "value": 1, "image_file": cut}}, *({"channel": c} for c in channels)]
+    return (node, {"id": url[1:], "type": "node", "extra": says if own else []},
+            {"id": name + "-m", "geometry": "#" + name + "-g", "groups": list(groups), "diffuse": {"channel": {"id": "diffuse", "type": "color", "value": list(color)}},
+             "extra": [{"type": "studio_material_channels", "channels": more}]})
+
+
+def _add_shell(doc, shell):
+    node, own, mat = shell
+    doc["scene"]["nodes"].append(node)
+    doc.setdefault("node_library", []).append(own)
+    doc["scene"].setdefault("materials", []).append(mat)
+    doc.setdefault("geometry_library", []).append({"id": "geometry", "vertices": {"count": 0, "values": []}, "polylist": {"count": 0, "values": []}})
+    return doc
+
+
+@pytest.fixture
+def inked(made, monkeypatch, tmp_path):
+    """(library folder, function that reads the character with shells on it)"""
+    from PIL import Image
+    root, _items, path = made
+    monkeypatch.setattr(config, "HOME", str(tmp_path))
+    fig = tailor.figure_for("Genesis 9", [root])
+    monkeypatch.setattr(upgrade, "body", lambda *_a: _Body(fig))
+    monkeypatch.setattr(wearer.upgrade_shape, "Look", lambda *_a: _Look(fig))
+    d = os.path.join(root, "Runtime", "Textures")
+    os.makedirs(d, exist_ok=True)
+    half = Image.new("L", (64, 64), 0)
+    half.paste(255, (0, 0, 32, 64))
+    half.save(os.path.join(d, "half.png"))
+    Image.new("RGB", (64, 64), (220, 128, 200)).save(os.path.join(d, "bumpy.png"))
+
+    def read(*shells):
+        doc = dazfile.load_json(path)
+        for s in shells:
+            _add_shell(doc, s)
+        fx._write(root, "/People/Genesis 9/Characters/Cut.duf", doc)
+        wearer._SHOWN.clear()
+        w = wearer.load(os.path.join(root, "People", "Genesis 9", "Characters", "Cut.duf"), [root])
+        assert [t.name for t in w.things] == ["body"]           # one mesh, whatever lies on it
+        s = w.things[0].sheets[0]
+        return [np.asarray(Image.open(f).convert("RGB")).astype(int) if f else None for f in (s.base, s.relief)]
+    return root, read
+
+
+def test_a_cut_brings_its_relief(inked):
+    _root, read = inked
+    im, relief = read(_shell("Cut", channels=[{"id": "Normal Map", "type": "float", "value": 1, "image_file": "/Runtime/Textures/bumpy.png"}]))
+    h, w = relief.shape[:2]
+    assert abs(relief[h // 2, w // 4] - [220, 128, 200]).max() < 6 and abs(relief[h // 2, w * 3 // 4] - [128, 128, 255]).max() < 6
+    assert im[h // 2, w // 4, 2] > 240
+    assert read(_shell("Flat"))[1] is None
+
+
+def test_a_shell_is_known_wherever_its_file_says_so(inked):
+    """Some files only say it where the node comes from, and some lie on "what is selected"."""
+    _root, read = inked
+    for s in (_shell("Ink", own=True), _shell("Ink", on="name://@selection:")):
+        im, _r = read(s)
+        h, w = im.shape[:2]
+        assert im[h // 2, w // 4, 2] > 240 and im[h // 2, w * 3 // 4, 2] < 140
+    assert read(_shell("Off", own=True, vis=["material_group_Body_vis"]))[0] is None
+
+
+def _uv_sets(root):
+    """Gives the figure its UV set, and one more where left and right have changed places."""
+    doc = dazfile.load_json(tailor.figure_for("Genesis 9", [root]).path)
+    geo = doc["geometry_library"][0]
+    p = np.array(geo["vertices"]["values"])
+    u, v = ((p[:, k] - p[:, k].min()) / np.ptp(p[:, k]) * .98 + .01 for k in (0, 1))
+    at = "/data/DAZ 3D/Genesis 9/Base/UV Sets/%s/Base/%s.dsf"
+    for who, name, x in (("DAZ 3D", "Usual", u), ("Loom", "Turned", 1 - u)):
+        fx._write(root, at % (who, name), {"uv_set_library": [{"id": name, "name": name, "vertex_count": len(p), "polygon_vertex_indices": [],
+                                                               "uvs": {"count": len(p), "values": np.stack([x, v], 1).round(5).tolist()}}]})
+    geo["default_uv_set"] = (at % ("DAZ 3D", "Usual")).replace(" ", "%20") + "#Usual"
+    fx._write(root, "/data/DAZ 3D/" + tailor.FIGURES["Genesis 9"], doc)
+    tailor._FIGURES.clear()
+
+
+def test_a_shell_with_another_uv_set(inked):
+    """The tattoo lies where the shell's own UV set has it, not where the skin's has."""
+    root, read = inked
+    _uv_sets(root)
+    plain, _r = read(_shell("Ink"))
+    other, _r = read(_shell("Ink", uvs=[("Body", "Turned")]))
+    blue = [np.argwhere(x[..., 2] > 230)[:, 1].mean() / x.shape[1] for x in (plain, other)]
+    assert blue[0] < .4 and blue[1] > .6
+    assert read(_shell("Ink", uvs=[("Body", "Nowhere")]))[0] is None        # better none than at the wrong place
+
+
+def test_a_tattoo_is_seen_on_the_body_in_the_design_tab(inked):
+    root, read = inked
+    _uv_sets(root)
+    doc = _add_shell({"asset_info": {"type": "wearable"}, "scene": {"nodes": []}}, _shell("Paw", on="name://@selection:"))
+    fx._write(root, "/People/Genesis 9/Tattoos/Paw.duf", doc)
+    p = os.path.join(root, "People", "Genesis 9", "Tattoos", "Paw.duf")
+    w = design.Work(p, [root])
+    fig = tailor.figure_for("Genesis 9", [root])
+    assert not w.mesh.flat and len(w.mesh.tri) == len(fig.tri) and w.sheets[0].surfaces == ["Body"]
+    assert np.linalg.norm(w.mesh.pos - fig.pos, axis=1).max() < .05
+    # on a model with another shape, and in a pose, it stays on the skin and nothing of the body hides it
+    who = wearer.Wearer("Big", fig.name, fig.pos * [1.2, 1.0, 1.2], {}, wearer.plain(fig).things)
+    for pose in ("As it is", "Arms up"):
+        _at, pos = who.with_shell(fig, w.points, w.mesh.tri, pose)
+        m = who.turned(fig, pose)
+        skin = who.pos if m is None else upgrade.move(who.pos, m)
+        assert np.linalg.norm(pos - skin[w.points], axis=1).max() < .05
+    with pytest.raises(design.CantDo, match="like paint"):
+        tailor.Garment(p, [root])
+
+
 def test_shoes_turn_with_the_foot(made, monkeypatch, tmp_path):
     """High heels: the shoe goes with the bone and keeps its shape, and a foot that is too large for it goes in."""
     root, _items, _c = made

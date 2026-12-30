@@ -1,8 +1,13 @@
-# AssetLoom 0.12.47
+# AssetLoom 0.12.48
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.48
+
+- **Tattoos, cuts, bites and bruises are part of the skin.** On your character in the Tailor and Design tabs they are never a second mesh. Cuts and scars bring their relief, tattoos made for another texture layout lie at the right place, and what lies on clothes or on the eyes shows too. Each character is read again once, so the first opening takes up to a minute.
+- **Open a tattoo in the Design tab** and it is on the body of your character, in its shape and pose. Before, it was a flat sheet.
 
 ## New in 0.12.47
 
@@ -1644,6 +1649,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.48: **Tattoos, cuts and bruises on the skin of your character**, also when you open one by itself. *Design* tab.
 - 0.12.43: **Install your own changes from a zip**, and go back. *Update* in the toolbar.
 - 0.12.37: **Put clothes on a model of another Genesis figure.** In the *Tailor* or *Design* tab, choose the character with *Model*: the clothes are converted.
 - 0.12.36: **See your clothes on a real model** and shape them by hand. In the *Tailor* tab; *Model* chooses who wears them.

@@ -183,6 +183,13 @@ def pieces(path: str) -> list[Piece]:
     return out
 
 
+def shell_of(doc: dict, piece: Piece, roots):
+    """The shell that a piece of an item is; None for everything with a mesh of its own."""
+    from . import shells
+    node = next((n for n in (doc.get("scene") or {}).get("nodes") or () if any(_id(g.get("id")) == piece.geometry_id for g in n.get("geometries") or ())), None)
+    return shells.of(node, doc, roots) if node else None
+
+
 # ------------------------------------------------------------------ textures
 @dataclass
 class Sheet:
@@ -298,10 +305,24 @@ class Work:
         self._cleaned: dict = {}
         self._files: dict = {}
         self.item_look = read_look(item_path, self.piece.geometry_id)
-        self.mesh = meshview.read(self.item_look.doc, self.piece.geometry_url, self.piece.uv, self.roots)
+        self.points = None              # of a tattoo or the like: which points of the figure it lies on
+        self.mesh = meshview.read(self.item_look.doc, self.piece.geometry_url, self.piece.uv, self.roots) or self._as_shell()
         self.set_style(style_path)
         if self.mesh is None:
             self.mesh = meshview.sheet_mesh([s.surfaces[0] for s in self.sheets])
+
+    def _as_shell(self) -> meshview.Mesh | None:
+        """A tattoo, cut or bite has no mesh in its file: it is seen on the body of the figure it was made for."""
+        from . import shells, tailor
+        shell = shell_of(self.item_look.doc, self.piece, self.roots)
+        name = tailor._made_for(self.item_look.doc, self.item_path) if shell else ""
+        rel = tailor.FIGURES.get(name)
+        path = meshview.find("/data/DAZ 3D/" + rel, self.roots) if rel else None
+        got = shells.mesh(shell, path, self.roots) if path else None
+        if got is None:
+            return None
+        self.points = got[1]
+        return got[0]
 
     # -------------------------------------------------------------- the look it starts from
     def set_style(self, style_path: str = "") -> None:

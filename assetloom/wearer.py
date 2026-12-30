@@ -19,10 +19,10 @@ from urllib.parse import unquote
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
-from . import applog, bending, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
+from . import applog, bending, config, dazfile, design, meshview, shells, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
 from .design import CantDo
 
-VERSION = 6
+VERSION = 7
 SKIN, FINE = 4096, 2048             # how large the pictures of the skin and its relief are at most
 KEEP = 6                            # so many models are kept
 SHOE = re.compile(r"shoe|heel|boot(?!y|leg|cut)|sandal|pump(?!kin)|stiletto|sneaker|slipper|loafer|flip ?flop|footwear|platform|mule|clog|espadrille", re.I)
@@ -213,6 +213,21 @@ class Wearer:
             self._below = cloth, out
         return self._below[1]
 
+    def with_shell(self, fig: tailor.Figure, points, tri, pose: str) -> tuple:
+        """A tattoo, cut or the like that is worked on: it lies on this model's own skin, in every shape and pose.
+        ``points``: which points of the figure it has, ``tri``: its triangles. (where a thing's points are, where its own are)"""
+        if self.skin is None:
+            self.skin = tailor_fix.Skin(self.pos, fig.tri, fig.pos)
+        m = self.turned(fig, pose)
+        at = (self.pos + self.skin.normal * shells.ABOVE)[points]
+        into = self.skin.normal * -tailor_fix.under(at, tri, self.skin, .06)[:, None]     # the rounder skin would come through
+
+        def where(t):
+            if t.name == "body":
+                t = replace(t, pos=t.pos + (into[t.who] * t.much[..., None]).sum(1))
+            return self.moved(t, m)
+        return where, at if m is None else upgrade.move(at, m[points])
+
     @staticmethod
     def moved(t: Thing, m, base=False) -> np.ndarray:
         """The points of a thing in a pose."""
@@ -399,7 +414,7 @@ class _Reader:
         self.doc = upgrade_skin.settled(doc)
         self.pics = upgrade_skin.Pictures(self.doc, self.roots)
         self.saved: dict = {}
-        self._skin = self._map = None
+        self._skin, self._maps = None, {}
         self.home = {}
         for n in self.doc["scene"]["nodes"]:
             for g in n.get("geometries") or ():
@@ -735,23 +750,14 @@ class _Reader:
         return {**m, "extra": [*(m.get("extra") or ()), {"type": "studio_material_channels", "channels": more}]}
 
     def coats(self, node) -> list:
-        """Tattoos and paint that lie on a part as a shell: [{surface: its look}], the lowest first."""
+        """Tattoos, cuts, blood and paint that lie on a part as a shell: [{surface: its material}], the lowest first."""
         out = []
         for n in self.doc["scene"]["nodes"]:
-            extra = n.get("extra") or ()
-            f, _h, i = unquote(str(n.get("url") or "")).partition("#")
-            p = meshview.find(f, self.roots) if f else None
-            own = (dazfile.load_json(p) if p else None) if f else self.doc
-            own = next((x for x in (own or {}).get("node_library") or () if unquote(str(x.get("id") or "")) == i), {})
-            if not any(x.get("type") == "studio/node/shell" for x in extra) or BARE.search("%s %s" % (n.get("url"), n.get("label"))):
+            shell = shells.of(n, self.doc, self.roots)
+            if shell is None or not shell.seen() or BARE.search("%s %s" % (n.get("url"), n.get("label"))):
                 continue
-            ch = {str((c.get("channel") or {}).get("id")): c.get("channel") or {} for x in [*(own.get("extra") or ()), *extra]
-                  for c in x.get("channels") or ()}
-            on = (ch.get("Shell Node") or {}).get("node") or n.get("parent")
-            if self._node(on) is not node or any(
-                    ch.get(k, {}).get("current_value", True) is False for k in ("Visible", "Visible in Render", "Renderable")):
+            if (self.body[0] if shell.on_selected() else self._node(shell.on)) is not node:
                 continue
-            hidden = {k[12:-4] for k, c in ch.items() if k.startswith("facet_group_") and c.get("current_value", True) is False}
             ids, one = {str(g.get("id")) for g in n.get("geometries") or ()}, {}
             for m in self.doc["scene"].get("materials") or ():
                 if design._id(m.get("geometry")) in ids:
@@ -761,36 +767,48 @@ class _Reader:
                     if m.get("uv_set") or isinstance(glass, (int, float)) and glass > .5:       # water, or it has other places
                         continue
                     for g in m.get("groups") or ():
-                        if hidden:
-                            full = {**full, "_hidden": hidden}
-                        if ch.get("material_group_%s_vis" % g, {}).get("current_value", True) is not False:
-                            one[g] = full
+                        if shell.shows(g):
+                            one[g] = {**full, "_hidden": shell.hidden, "_uv": shell.uvs.get(g, "")}
             if one:
                 self.say(str(n.get("label") or "Tattoo"))
                 out.append(one)
         return out
 
-    def painted(self, looks: dict, coats: list) -> dict:
-        """The looks of a part with its shells painted on."""
+    def with_coats(self, looks: dict, node) -> dict:
+        """The looks of a part with everything that lies on it as a shell: one mesh, one picture."""
+        coats = self.coats(node)
+        return self.painted(looks, coats, node) if coats else looks
+
+    def painted(self, looks: dict, coats: list, node=None) -> dict:
+        """The looks of a part with its shells painted on: their color, and the relief of cuts and scars."""
+        node = node or self.body[0]
         out = dict(looks)
         for g, lo in looks.items():
-            im = None
+            if lo["kind"] in ("none", "clear", "hair") or lo.get("tiles"):      # a weave that is repeated would repeat the tattoo
+                continue
+            im = relief = None
             for c in coats:
+                if g not in c:
+                    continue
                 try:
-                    im = self._paint(im, lo, c[g], g) if g in c else im
+                    im, relief = self._paint(im, relief, lo, c[g], g, node)
                 except (OSError, ValueError, KeyError) as e:
                     applog.log("model: a shell on %s: %r" % (g, e))
-            if im is not None:
-                n = "%s.jpg" % hashlib.sha1(repr((g, lo, [design._id(c.get(g, {}).get("id")) for c in coats])).encode()).hexdigest()[:14]
-                im.save(os.path.join(self.folder, n), quality=93, subsampling=0)
-                out[g] = {**lo, "base": n, "color": (1.0, 1.0, 1.0)}
+            key = repr((g, lo, [(design._id(c.get(g, {}).get("geometry")), design._id(c.get(g, {}).get("id"))) for c in coats]))
+            for what, x in (("base", im), ("relief", relief)):
+                if x is not None:
+                    n = "%s.jpg" % hashlib.sha1((what + key).encode()).hexdigest()[:14]
+                    x.save(os.path.join(self.folder, n), quality=93, subsampling=0)
+                    out[g] = {**out[g], what: n, **({"color": (1.0, 1.0, 1.0)} if what == "base" else {})}
         return out
 
-    def _paint(self, im, lo, m, surface):
-        """``im``: what was painted so far, None: nothing. Gives it with one more coat, or as it was when that shows nothing"""
+    def _paint(self, im, relief, lo, m, surface, node) -> tuple:
+        """``im``, ``relief``: what was painted so far, None: nothing. Gives them with one more coat, or as they were when that
+        shows nothing"""
         low = {k.lower(): c for k, c in upgrade_skin.channels(m)}
         c = next((low[k] for k in ("diffuse", "diffuse color", "base color") if k in low), {})
         cut = next((low[k] for k in ("cutout opacity", "opacity strength") if k in low), {})
+        same = im, relief
 
         def value(x, usual):
             v = x.get("current_value", x.get("value", usual))
@@ -798,53 +816,116 @@ class _Reader:
         much = value(cut, 1)
         w = self.pics.of(cut)
         if isinstance(much, list) or much < .02:
-            return im
+            return same
         mask = self.pics.open(w) if w else None
         if w and mask is None:
-            return im                                           # its picture is missing: all of the skin would be covered
+            return same                                         # its picture is missing: all of the skin would be covered
         if mask is not None:
             mask = mask.convert("L")
             if mask.getextrema()[1] < 6:
-                return im
-        size = (SKIN, SKIN)
+                return same
+        if m.get("_uv") and self._to_uv(node, surface, m["_uv"]) is None:
+            applog.log("model: a shell on %s uses the UV set %s, which is not in the library" % (surface, m["_uv"]))
+            return same
         if im is None:
             if lo["base"]:
                 with Image.open(os.path.join(self.folder, lo["base"])) as f:
                     im = f.convert("RGB")
-                size = im.size
                 if tuple(lo["color"]) != (1.0, 1.0, 1.0):
                     im = im.point([min(255, round(i * lo["color"][b])) for b in range(3) for i in range(256)])
             else:
                 im = Image.new("RGB", (SKIN // 2,) * 2, tuple(round(255 * v) for v in lo["color"]))
+        else:
+            im = im.copy()
         size = im.size
+
+        def place(x):
+            return self._placed(x, node, surface, m.get("_uv"), size)
         v = value(c, [1, 1, 1])
         v = [float(x) for x in v[:3]] if isinstance(v, list) else [1.0] * 3
         w = self.pics.of(c)
         top = self.pics.open(w) if w else None
         if top is not None:
-            top = top.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+            top = place(top.convert("RGB"))
             if v != [1.0] * 3:
                 top = top.point([min(255, round(i * v[b])) for b in range(3) for i in range(256)])
         else:
             top = Image.new("RGB", size, tuple(round(255 * x) for x in v))
-        mask = Image.new("L", size, 255) if mask is None else mask.resize(size, Image.Resampling.LANCZOS)
+        mask = Image.new("L", size, 255) if mask is None else place(mask)
         if m.get("_hidden"):
-            mask = ImageChops.multiply(mask, self._shown_part(surface, m["_hidden"], size))
-        im.paste(top, (0, 0), mask.point([min(255, round(i * much)) for i in range(256)]))
-        return im
+            mask = ImageChops.multiply(mask, self._shown_part(node, surface, m["_hidden"], size))
+        mask = mask.point([min(255, round(i * much)) for i in range(256)])
+        im.paste(top, (0, 0), mask)
 
-    def _shown_part(self, surface, hidden, size) -> Image.Image:
-        """Where on the picture of a surface the parts of the body are that a shell shows. ``hidden``: the names of the others"""
-        if self._map is None:
-            doc = dazfile.load_json(self.fig.path)
-            geo = doc["geometry_library"][0]
+        bump = low.get("normal map") or {}
+        w, much = self.pics.of(bump), value(bump, 1)
+        top = self.pics.open(w) if w and isinstance(much, (int, float)) and much > .02 else None
+        if top is not None:                                     # the edges of a cut, a scar that stands out
+            flat = (128, 128, 255)
+            if relief is None and lo["relief"]:
+                with Image.open(os.path.join(self.folder, lo["relief"])) as f:
+                    relief = f.convert("RGB")
+            relief = Image.new("RGB", tuple(min(x, FINE) for x in size), flat) if relief is None else relief.copy()
+            top = place(top.convert("RGB")).resize(relief.size, Image.Resampling.LANCZOS)
+            top = Image.blend(Image.new("RGB", relief.size, flat), top, min(1.0, float(much)))
+            relief.paste(top, (0, 0), mask.resize(relief.size, Image.Resampling.LANCZOS))
+        return im, relief
+
+    def _layout(self, node) -> tuple:
+        """How a part's surfaces lie on their pictures: its mesh, faces, surfaces, places and the numbers of its polygons."""
+        k = str(node.get("id"))
+        if k not in self._maps:
+            g = next(g for g in node["geometries"])
+            f = unquote(str(node.get("url") or "")).split("#")[0]
+            p = self.fig.path if node is self.body[0] else meshview.find(f, self.roots) if f else None
+            doc = dazfile.load_json(p) if p else self.doc
+            i = unquote(str(g.get("url") or "")).split("#")[-1]
+            lib = doc.get("geometry_library") or ()
+            geo = next((x for x in lib if unquote(str(x.get("id") or "")) == i), lib[0])
             face, mat, pid = _faces(geo)
             uv = next((str(m["uv_set"]) for m in self.doc["scene"].get("materials") or ()
-                       if design._id(m.get("geometry")) == str(self.body[1].get("id")) and m.get("uv_set")), "")
-            part = np.array([p[0] for p in geo["polylist"]["values"]])[pid]
-            self._map = face, mat, _uvs(uv, geo, doc, self.roots, face, pid), part, \
-                (geo.get("polygon_groups") or {}).get("values") or [], (geo.get("polygon_material_groups") or {}).get("values") or []
-        face, mat, uv, part, parts, names = self._map
+                       if design._id(m.get("geometry")) == str(g.get("id")) and m.get("uv_set")), "")
+            self._maps[k] = geo, doc, face, mat, pid, _uvs(uv, geo, doc, self.roots, face, pid), uv
+        return self._maps[k]
+
+    def _to_uv(self, node, surface, name) -> str | None:
+        """The UV set that a shell uses on a surface: "" when it is the part's own, None when it can't be found."""
+        geo, *_x, uv = self._layout(node)
+        own = unquote((uv or str(geo.get("default_uv_set") or "")).split("#")[-1])
+        if not name or name.lower() == own.lower():
+            return ""
+        return shells.uv_file(geo, name, self.roots) or None
+
+    def _placed(self, im, node, surface, name, size) -> Image.Image:
+        """A picture of a shell as it has to lie on the picture of the part below. They only differ with another UV set."""
+        url = self._to_uv(node, surface, name)
+        if not url:
+            return im.resize(size, Image.Resampling.LANCZOS)
+        geo, doc, face, mat, pid, uv, _u = self._layout(node)
+        names = (geo.get("polygon_material_groups") or {}).get("values") or []
+        there = _uvs(url, geo, doc, self.roots, face, pid)
+        if uv is None or there is None or surface not in names:
+            return im.resize(size, Image.Resampling.LANCZOS)
+        of = np.flatnonzero(mat == names.index(surface))
+        a = np.asarray(im)
+        out = np.zeros((size[1], size[0]) + a.shape[2:], a.dtype)
+        for corners in ((0, 1, 2), (0, 2, 3)):
+            k = of[face[of][:, corners[-1]] >= 0]
+            if not len(k):
+                continue
+            here, src = uv[k][:, corners], there[k][:, corners]
+            here, src = here - np.floor(uv[k][:, :3].mean(1))[:, None], src - np.floor(there[k][:, :3].mean(1))[:, None]
+            src = meshview.to_pixels(src, im.width, im.height)
+            for t, x, y, b in meshview.raster(meshview.to_pixels(here, *size), 0, 0, *size, 1.0):
+                q = np.rint((src[t] * b[..., None]).sum(1)).astype(int)
+                out[y, x] = a[np.clip(q[:, 1], 0, im.height - 1), np.clip(q[:, 0], 0, im.width - 1)]
+        return Image.fromarray(out)
+
+    def _shown_part(self, node, surface, hidden, size) -> Image.Image:
+        """Where on the picture of a surface the parts of the body are that a shell shows. ``hidden``: the names of the others"""
+        geo, _d, face, mat, pid, uv, _u = self._layout(node)
+        part = np.array([p[0] for p in geo["polylist"]["values"]])[pid]
+        parts, names = ((geo.get(k) or {}).get("values") or [] for k in ("polygon_groups", "polygon_material_groups"))
         if uv is None or surface not in names:
             return Image.new("L", size, 255)
         of = mat == names.index(surface)
@@ -870,7 +951,7 @@ class _Reader:
         if not looks:
             raise CantDo("%s has no skin of its own." % os.path.basename(self.path))
         skin = {k: v for k, v in looks.items() if v["kind"] == "skin"}
-        looks = {**looks, **self.painted(skin, self.coats(n))}
+        looks = {**looks, **self.with_coats(skin, n)}
         things = [self.thing("body", unquote(str(n["url"])), looks, uv, round_=True)]
         if things[0] is None:
             raise CantDo("%s has no skin that can be shown." % os.path.basename(self.path))
@@ -886,7 +967,7 @@ class _Reader:
             doc = dazfile.load_json(p) if p else None
             kind = " ".join(str((x.get("presentation") or {}).get("type") or "") for x in (doc or {}).get("node_library") or ()
                             if x.get("type") == "figure")
-            t = self._add(text, kind, u, gid, have)
+            t = self._add(text, kind, u, gid, have, node)
             if t is None and "/tear" not in kind.lower():
                 try:
                     t = self._worn(node, _g, doc, gid)
@@ -901,26 +982,30 @@ class _Reader:
             b.give = (self.give[b.who] * b.much[..., None]).sum(1)
         return Wearer(os.path.splitext(os.path.basename(self.path))[0], self.figure, self.pos, self.centres, things)
 
-    def _add(self, text, kind, url, gid, have):
+    def _add(self, text, kind, url, gid, have, node):
         def one(k):
             return lambda s: k
+
+        def looks_of(kind_of):
+            looks, uv = self.scene_looks(gid, kind_of)
+            return self.with_coats(looks, node), uv
         low = (kind + " " + text).lower()
         if "/tear" in kind.lower():
             return None
         if "face/eyes" in low:
             have.add("Eyes")
-            looks, uv = self.scene_looks(gid, lambda s: "clear" if "moisture" in s.lower() else "eye")
+            looks, uv = looks_of(lambda s: "clear" if "moisture" in s.lower() else "eye")
             return self.thing("eyes", url, looks, uv, stiff="two")
         if "face/mouth" in low:
             have.add("Mouth")
-            return self.thing("mouth", url, *self.scene_looks(gid, one("plain")), stiff="one")
+            return self.thing("mouth", url, *looks_of(one("plain")), stiff="one")
         if "lash" in low or "brow" in low or "beard" in low:
             if "lash" in low:
                 have.add("Eyelashes")
-            return self.thing("lashes", url, *self.scene_looks(gid, one("hair")))
+            return self.thing("lashes", url, *looks_of(one("hair")))
         if "follower/hair" in low or " hair" in low:
             self.say("Hair")
-            return self.thing("hair", url, *self.scene_looks(gid, one("hair")))
+            return self.thing("hair", url, *looks_of(one("hair")))
         return None
 
     # -------------------------------------------------------------- what it wears
@@ -964,7 +1049,7 @@ class _Reader:
 
     def _worn(self, node, g, doc, gid) -> Thing | None:
         """Clothes, shoes, jewelry and other things that are on the figure."""
-        if any("shell" in str(x.get("type") or "") for x in node.get("extra") or ()):
+        if shells.of(node, self.doc, self.roots) is not None:       # never a mesh of its own: it is painted on what it lies on
             return None
         geo = None
         if doc is None:
@@ -1007,6 +1092,7 @@ class _Reader:
         what = "skin" if part else "cloth" if put is None and re.search("wardrobe|^$|^follower$", kind) else "plain"
         self.say(label)
         looks, uv = self.scene_looks(gid, lambda s: "plain" if part else what)
+        looks = self.with_coats(looks, node)
         what = "cloth " if what == "cloth" else "thing "
         if put is not None:
             x = self._node(node.get("parent"))
@@ -1096,7 +1182,7 @@ def _made_by() -> str:
     """What stands for the code that reads a model. With the user's own changes in it the kept models are read again, too:
     who changes this file wouldn't think of VERSION, and would see no difference."""
     out = hashlib.sha1(b"%d" % VERSION)
-    for m in (__file__, upgrade_shape.__file__, upgrade_skin.__file__, upgrade_eyes.__file__):
+    for m in (__file__, shells.__file__, upgrade_shape.__file__, upgrade_skin.__file__, upgrade_eyes.__file__):
         try:
             with open(m, "rb") as fh:
                 out.update(fh.read().replace(b"\r\n", b"\n"))
