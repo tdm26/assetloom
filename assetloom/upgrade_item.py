@@ -22,9 +22,10 @@ from .tailor_save import _info
 
 KINDS = {"wear": "Worn on the figure", "pose": "Pose", "expression": "Expression", "shape": "Shape", "character": "Character", "skin": "Skin or make-up"}
 MORPHS = "Morphs/AssetLoom/Upgrades"
-_SHELF = re.compile(r"[\\/]people[\\/](genesis(?: ?(?:9|8[._]1|8|3|2))?(?: (?:fe)?male)?)[\\/]", re.I)
+_SHELF = re.compile(r"[\\/]people[\\/](genesis(?: ?(?:9|8[._]1|8|3|2))?(?: (?:fe)?male)?|genesis 9 (?:toon|feminine|masculine))[\\/]", re.I)
 _CLOTHES = re.compile(r"[\\/](clothing|wardrobe|hair|accessories|props|outfits?|shoes|footwear)[\\/]", re.I)
 _FACE = re.compile(r"eye|jaw|brow|lip|cheek|nas|nose|mouth|tongue|squint|face|chin|ear$|teeth", re.I)
+_STYLE = "This is a style for an item, not for the figure. It works on the upgraded item, too."
 _FREE = "This is not made for one Genesis figure. It works with all of them as it is."
 
 
@@ -46,7 +47,35 @@ def figure_name(text: str) -> str:
 def shelf(item: str) -> str:
     """The figure of the folder in "People" the item is in"""
     m = _SHELF.search(item)
+    if m and m[1].lower().startswith("genesis 9"):
+        return "Genesis 9"          # one body for all: "Genesis 9 Female", "Genesis 9 Toon"
     return (figure_name(m[1]) or figure_name(m[1] + " Female")) if m else ""
+
+
+_CHOSEN = re.compile(r"^name://@selection/([^/:]+):$")
+
+
+def own_skin(doc: dict) -> dict:
+    """Some skins come in one file with the eyes, the lashes and more that the figure wears. What is for the figure itself, as in a
+    plain skin; the same file when it is none of these. "apart" in it: the names of the rest."""
+    scene = doc.get("scene") or {}
+    nodes = scene.get("nodes") or []
+    if (doc.get("asset_info") or {}).get("type") != "preset_hierarchical_material" or not nodes:
+        return doc
+    names = {re.sub(r"\W", "", os.path.splitext(os.path.basename(rel))[0]).lower() for rel in tailor.FIGURES.values()}
+    fig = next((n for n in nodes if (m := _CHOSEN.match(unquote(str(n.get("url") or "")))) and re.sub(r"\W", "", m[1]).lower() in names), None)
+    if not fig:
+        return doc
+    ids = {str(g.get("id")) for g in fig.get("geometries") or []}
+    mats = [m for m in scene.get("materials") or [] if design._id(m.get("geometry")) in ids]
+    if not mats:
+        return doc
+    name = _CHOSEN.match(unquote(str(fig["url"])))[1]
+    keys = [a for a in scene.get("animations") or [] if unquote(str(a.get("url") or "")).split("#")[0].replace("name://@selection/", "").rstrip(":") in (name, str(fig.get("id")))]
+    worn = {design._id(m.get("geometry")) for m in scene["materials"]} - ids
+    return {**{k: v for k, v in doc.items() if k != "scene"}, "asset_info": {**doc["asset_info"], "type": "preset_material"}, "apart": sorted(
+        re.sub(r"^Genesis ?[\d_. ]+(?:fe)?male|^Genesis ?[\d_. ]+(?=[A-Z])", "", str(n.get("label") or n.get("name") or n.get("id")), flags=re.I).strip() for n in nodes if any(str(g.get("id")) in worn for g in n.get("geometries") or [])),
+        "scene": {"materials": mats, **({"animations": keys} if keys else {})}}
 
 
 def of_file(url: str) -> str:
@@ -83,14 +112,18 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
     if _made_here(item, doc):
         p.text = "AssetLoom made this one for %s. Upgrade the maker's own item instead." % (_target_in(item) or "another figure")
         return p
+    doc = own_skin(doc)
     scene, kind = doc.get("scene") or {}, str((doc.get("asset_info") or {}).get("type") or "")
     nodes = scene.get("nodes") or []
     figure = next((of_file(n.get("url")) for n in nodes if n.get("geometries") and of_file(n.get("url"))), "")
     if figure and kind != "scene":
         p.kind, p.source = "character", figure
-    elif scene.get("materials") and scene.get("animations") and all(upgrade_skin.key_of(a) for a in scene["animations"]) and not any(
+    elif scene.get("materials") and scene.get("animations") and all("#materials/" in str(a.get("url")) for a in scene["animations"]) and not any(
             n.get("geometries") for n in nodes):        # a skin with the settings among the "animations"
         p.kind, p.source = _of_surfaces(doc, item, roots)
+    elif kind == "preset_layered_image":
+        p.text = _STYLE if _CLOTHES.search(item) else "This lays a picture over the maker's skin, and it fits only that skin's own layout. Upgrade the skin or make-up itself instead."
+        return p
     elif scene.get("animations") and not any(n.get("geometries") for n in nodes) or kind.startswith(("preset_pose", "preset_hier", "preset_shape")):
         p.kind, p.source = _of_keys(doc, kind, item)
     elif scene.get("materials") and not any(n.get("geometries") for n in nodes):
@@ -100,6 +133,8 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
         if worn:
             p.kind = "wear"
             p.source = next((f for w in worn if (f := _made_for(w))), "") or shelf(item) or _said(item, worn) or _nearest(worn, roots)
+            if not p.source and not any(w.worn or w.bone for w in worn):
+                p.kind, p.text = "", _FREE          # lies at the figure, on no part of it
     if not p.kind:
         p.text = p.text or _why_not(item, doc, roots)
         return p
@@ -120,11 +155,15 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
 
 def _why_not(item, doc, roots) -> str:
     sc = doc.get("scene") or {}
-    lost = [u for n in sc.get("nodes") or [] if n.get("geometries") and n.get("url") and not meshview.find(u := str(n["url"]), roots)]
+    lost = [u for n in sc.get("nodes") or [] if n.get("geometries") and n.get("url") and "@selection" not in str(n["url"]) and not meshview.find(u := str(n["url"]), roots)]
     if lost and shelf(item):
         return "The file %s that holds its shape is not in your library, so there is nothing to change." % os.path.basename(unquote(lost[0]).split("#")[0])
+    if any(n.get("geometries") and "@selection" not in str(n.get("url")) for n in sc.get("nodes") or []):
+        return _FREE
+    if sc.get("materials") and (doc.get("asset_info") or {}).get("type") == "preset_hierarchical_material":
+        return "This is a style for things that the figure wears, such as clothes, hair or eyes. It is not for its skin."
     if sc.get("materials") and _CLOTHES.search(item):
-        return "This is a style for an item, not for the figure. It works on the upgraded item, too."
+        return _STYLE
     return "There is nothing in this file that belongs to one Genesis figure only." if shelf(item) else _FREE
 
 
@@ -222,7 +261,7 @@ def _of_keys(doc, kind, item) -> tuple[str, str]:
     bones, dials = set(), 0
     for a in (doc.get("scene") or {}).get("animations") or []:
         s = upgrade_pose.split(a.get("url"))
-        if not s:
+        if not s or "#materials/" in str(a.get("url")):
             continue
         if s[1]:
             dials += any(k[1] for k in a.get("keys") or [] if isinstance(k, list) and len(k) > 1 and isinstance(k[1], (int, float)))
@@ -264,7 +303,7 @@ def make(item: str, target: str, roots, progress=lambda text: None) -> tuple[str
     doc = dazfile.load_json(item)
     p = look(item, roots, doc)
     if p.kind in ("skin", "character"):
-        doc = upgrade_skin.settled(doc)
+        doc = upgrade_skin.settled(own_skin(doc))
     if not p.kind:
         raise CantDo(p.text)
     if _same(p.source, target):
@@ -392,6 +431,8 @@ def _dial(p, doc, go, w, root, name, progress):
 
 def _skin(p, doc, go, w, root, name, progress):
     mats, libs, notes = upgrade_skin.convert(doc, go, w, root, name, "name://@selection:", progress)
+    if doc.get("apart"):
+        notes = [*notes, "Only the skin was taken over. The file also has colors for other parts (%s), which %s has in another way." % (", ".join(doc["apart"][:4]), go.b.name)]
     return _preset("preset_material", {"materials": mats}, **libs), notes
 
 

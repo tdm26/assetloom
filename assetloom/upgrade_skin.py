@@ -442,10 +442,8 @@ def convert(doc: dict, go: upgrade.Way, writer, root: str, name: str, geometry: 
             src = next((n for n in s.main[g] if n in skin and _HEAD.search(g) and _HEAD.search(n)), None) or next((n for n in s.main[g] if n in skin), None)
             if not src:
                 continue
-            if s.main[g][0] not in skin:
-                share = [n for n in s.main[g] if n in skin]
-                if s.main[g].index(share[0]) > 1:       # a preset for the face leaves the arms alone
-                    continue
+            if s.main[g][0] not in skin:        # make-up for the head leaves the body alone, although the neck is on its picture
+                continue
             m = copy.deepcopy(by[src])
             m["id"] = "%s-1" % g
             m["groups"], m["geometry"], m["uv_set"] = [g], geometry, uv_b

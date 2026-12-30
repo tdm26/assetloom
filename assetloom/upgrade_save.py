@@ -19,7 +19,7 @@ from .tailor_save import _info, _plain, _rename, _url
 FOLDER = "Upgraded"
 DATA = "data/AssetLoom/Upgrades"
 RECIPE = "upgrade.json"
-VERSION = 2                     # goes up when older ones should be made again
+VERSION = 3                     # goes up when older ones should be made again
 # DAZ Studio makes these itself from the shapes of the figure it is put on; the maker's are for another body
 OTHERS = re.compile(r"^(p?[JM]CM|e?JCM|FBM|PBM|FHM|PHM|FID_|CTRL|SCL|body_|head_|facs_|base_|BaseJoint|.*_(cbs|bs|ctrl)_|.*_(cbs|bs)$)", re.I)
 A_DIAL = re.compile(r"expand|loos|tight|adj|open|close|length|long|short|fix|wind|hide|smooth|style|flare|drap", re.I)
