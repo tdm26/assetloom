@@ -10,6 +10,7 @@ scene (new shape keys, moved vertices, rotated bones, image textures) before it 
 success.
 """
 import contextlib
+import functools
 import json
 import os
 import re
@@ -681,7 +682,10 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
         return _import_complete(path, context, dirs, joints, thing)
-    mod = {"kind": kind, "path": path, "dirs": list(dirs)}
+    said = _put_shells(path, rig) if kind == "wearable" else ""
+    if said:
+        return said
+    mod = {"kind": kind, "path": path, "dirs": list(dirs), "thing": thing}
     if kind == "shape" and not person:          # often for clothing or hair: a longer skirt, a shorter fringe
         mod["meshes"] = _in_scene([*bases, *others], context, rig) or \
             [o for o in [context.object] if o and o.type == "MESH" and o.parent == rig]
@@ -689,6 +693,70 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
         raise TransferError(first + r["message"])
     return first + r["message"]               # imported but not put on: the message says why
+
+
+SHELLS = "AssetLoomShells"         # on a mesh: the files of the tattoos and other shells on its skin
+
+
+def _put_shells(path, rig):
+    """A tattoo, cut or other shell goes on the character's own skin, see dazshell.py. "" when the file is none."""
+    dazshell = _beside("dazshell")
+    try:
+        shells = dazshell.read(_read_duf(path), _read_url)
+    except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError):
+        return ""
+    if not shells:
+        return ""
+    if any(dazshell.BARE.search("%s %s" % (path, s["name"])) for s in shells):
+        raise TransferError("This is a layer for private parts. AssetLoom leaves those out in Blender.")
+    body = main_mesh(rig)
+    meshes = [body, *(o for o in rig.children if o.type == "MESH" and o != body)] if body else []
+    lost, on, turned = [], [], False
+    for s in shells:
+        wanted = {_surface(k) for k in s["looks"]}
+        for ob in meshes:                       # the skin first; a shell for clothing has the clothing's surfaces
+            has = _surfaces(ob)
+            if not wanted & set(has):
+                continue
+            n, missing = dazshell.put_on(s, ob, has, _library_file, _surface)
+            lost += missing
+            if n:
+                on.append(ob)
+                uvs = {u.name.lower() for u in ob.data.uv_layers}
+                turned = turned or any(v and v.lower() not in uvs for k, v in s["uvs"].items() if k in s["looks"])
+                break
+    name = " and ".join(s["name"] for s in shells[:3])
+    if lost and not on:
+        raise TransferError("%s has pictures that aren't in your library: %s." % (name, ", ".join(sorted(set(lost))[:3])))
+    if not on:
+        raise TransferError("%s is for a surface that %s doesn't have (%s). It may be made for another figure." % (
+            name, rig.name, ", ".join(sorted({k for s in shells for k in s["looks"]})[:3])))
+    for ob in on:
+        ob[SHELLS] = json.dumps([p for p in _shells_on(ob) if p != path] + [path])
+    msg = "%s is on the skin of %s" % (name, rig.name) if on[0] == body else "%s is on %s" % (name, on[0].name)
+    msg += ". It is part of the material, so it follows every pose."
+    if lost:
+        msg += " Missing: %s." % ", ".join(sorted(set(lost))[:3])
+    if turned:
+        msg += " Its pictures are laid out for another UV set than this character has, so it may sit in the wrong place."
+    return msg
+
+
+def _shells_on(ob):
+    try:
+        return [p for p in json.loads(ob.get(SHELLS, "[]")) if isinstance(p, str)]
+    except ValueError:
+        return []
+
+
+def _shells_again(ob):
+    """A new skin has new materials: the tattoos go on it once more."""
+    for path in _shells_on(ob):
+        try:
+            for s in _beside("dazshell").read(_read_duf(path), _read_url):
+                _beside("dazshell").put_on(s, ob, _surfaces(ob), _library_file, _surface)
+        except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError):
+            traceback.print_exc()
 
 
 # ------------------------------------------------------------------ apply one modification
@@ -717,7 +785,8 @@ def apply_mod(mod, context, rig=None, value=None):
             return {"ok": True, "message": r["message"] + " There is no DAZ character in the scene to wear it.",
                     "detail": detail}
         try:
-            worn = wear(context, rig, new)
+            worn = _hang(path, context, rig, new) if not mod.get("thing") else None
+            worn = worn or wear(context, rig, new)
         except (TransferError, RuntimeError, ReferenceError) as e:
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
                     "detail": detail}
@@ -880,6 +949,12 @@ def _keep_skin_in(rig, body, meshes, shape):
             ob.modifiers.move(len(ob.modifiers) - 1, first)
 
 
+@functools.lru_cache(maxsize=64)
+def _about(file, _changed):
+    """What the first item in a library file says of itself. Kept: the file of a dense hair takes seconds to read."""
+    return next(iter(_read_duf(file).get("node_library") or ()), {}).get("presentation") or {}
+
+
 def _made_for(items):
     """(the figure the clothing was made for, as its own file says it: "Genesis8Female" and the like, or "";
     the names of the items that are hair). ``items``: its meshes and rigs"""
@@ -887,8 +962,7 @@ def _made_for(items):
     for ob in items:
         try:
             file = _library_file(_daz_file(ob))
-            for node in (_read_duf(file).get("node_library") or ())[:1] if file else ():
-                about = node.get("presentation") or {}
+            for about in [_about(file, os.path.getmtime(file))] if file else ():
                 base = about.get("preferred_base") or ""                     # /Genesis 8/Female
                 found = found or base.replace("/", "").replace(" ", "")
                 if "/hair" in (about.get("type") or "").lower():
@@ -1222,6 +1296,147 @@ def hide_under(rig, meshes):
     return done
 
 
+def _keys_near(body, meshes):
+    """The body's shape keys that move the skin next to these items. The others would change nothing there, and handing each
+    of them over takes seconds for hair with very many strands."""
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+    names = _body_keys(body)
+    if not names or not meshes:
+        return names
+    if sum(len(o.data.vertices) for o in meshes if HAIRY.search(o.name)) > 500000:
+        return []                                               # minutes and gigabytes, for folds no strand shows
+    keys = body.data.shape_keys
+    base = np.empty(len(body.data.vertices) * 3, dtype=np.float32)
+    keys.reference_key.data.foreach_get("co", base)
+    faces = [p.vertices[:] for p in body.data.polygons]
+    tree = BVHTree.FromPolygons([v.co for v in keys.reference_key.data], faces)
+    touched = np.zeros(len(body.data.vertices), dtype=bool)
+    way = body.matrix_world.inverted()
+    dense = False
+    for o in meshes:
+        turn = way @ o.matrix_world
+        verts = list(o.data.vertices)
+        for v in verts[::max(1, len(verts) // 20000)]:
+            face = tree.find_nearest(turn @ v.co)[2]
+            if face is not None:
+                touched[list(faces[face])] = True
+        dense = dense or len(verts) > 100000 and bool(HAIRY.search(o.name))
+    edges = np.array([e.vertices[:] for e in body.data.edges], dtype=int).reshape(-1, 2)
+    for _ in range(3):                                          # and a little around it
+        side = touched[edges].any(1)
+        touched[edges[side].ravel()] = True
+    if dense:                                                   # strands on the shoulders needn't follow a bent elbow
+        head = {g.index for g in body.vertex_groups if g.name.lower().startswith(("head", "neck"))}
+        touched &= np.array([any(g.group in head and g.weight > .2 for g in v.groups) for v in body.data.vertices], dtype=bool)
+    small = 1e-5 * float(np.ptp(base.reshape(-1, 3)[:, 2]))
+    found, co = [], np.empty_like(base)
+    for n in names:
+        keys.key_blocks[n].data.foreach_get("co", co)
+        if (np.abs(co - base).reshape(-1, 3)[touched] > small).any():
+            found.append(n)
+    return found
+
+
+def _figure_name(rig):
+    """The figure a character is, the way _made_for writes it: "genesis9", "genesis8female"."""
+    return re.sub(r"[ _]|\.dsf$|(?<=genesis8)[_.]1", "", os.path.basename(_figure_file(rig)))
+
+
+def _bone(rig, name):
+    """The character's bone of this name; Genesis 8 writes lHand for what is l_hand in Genesis 9."""
+    plain = {re.sub(r"[_ ]", "", b.name).lower(): b.name for b in rig.data.bones}
+    return plain.get(re.sub(r"[_ ]", "", name).lower(), "")
+
+
+def _hang(path, context, rig, new):
+    """A flower, clip or earring that doesn't bend: it goes on the bone its file names, or on the one the skin next to it
+    has. Returns what wear() returns, None when this is something to wear, or nothing for a person at all."""
+    from urllib.parse import unquote
+    import numpy as np
+    from mathutils import Matrix, Vector
+    try:
+        nodes = (_read_duf(path).get("scene") or {}).get("nodes") or ()
+    except (OSError, EOFError, ValueError, AttributeError):
+        return None
+    tops = [n for n in nodes if not str(n.get("parent") or "").startswith("#")]
+    if not tops or any(n.get("conform_target") for n in nodes):
+        return None
+    body, meshes = main_mesh(rig), [o for o in new if o.type == "MESH" and o.data.vertices]
+    have = {b.name for b in rig.data.bones}
+    if body is None or not meshes or any(o.type == "ARMATURE" and len(have & {b.name for b in o.data.bones}) > 2 for o in new):
+        return None
+    named = {_bone(rig, m.group(1)) for n in tops for m in [re.search(r"@selection/([^/:]+):", unquote(str(n.get("parent"))))] if m}
+    bone = named.pop() if len(named) == 1 else ""
+    keys = body.data.shape_keys
+    now = np.array([v.co[:] for v in (keys.reference_key.data if keys else body.data.vertices)])
+    figure = _made_for([o for o in new if o.type in ("MESH", "ARMATURE")])[0].lower()
+    own = _figure_name(rig)
+    was = _original_shape(body, len(now)) if not figure or own.startswith(figure) or figure.startswith(own) else \
+        _clone_shape(rig, len(now), re.sub(r"Base$", "", _made_for(new)[0]))
+    was = now if was is None else np.array([v[:] for v in was])
+    context.view_layer.update()
+    back = rig.matrix_world.inverted()
+    places = []
+    for o in meshes:
+        step = max(1, len(o.data.vertices) // 300)
+        places += [(back @ o.matrix_world @ v.co)[:] for v in list(o.data.vertices)[::step]]
+    far = np.full(len(was), np.inf)
+    for p in places:
+        far = np.minimum(far, ((was - np.array(p)) ** 2).sum(1))
+    near = np.argsort(far)[:40]
+    tall = was[:, 2].max() - was[:, 2].min()
+    if not bone:
+        if far[near[0]] ** .5 > .03 * tall or was[near, 2].min() < .04 * tall:
+            return None                                         # it stands on the floor, or somewhere in the room
+        weight = {}
+        for i in near:
+            for g in body.data.vertices[int(i)].groups:
+                n = body.vertex_groups[g.group].name
+                if n in have:
+                    weight[n] = weight.get(n, 0) + g.weight
+        bone = max(weight, key=weight.get) if weight else ""
+        up = rig.data.bones.get(bone)
+        bone = next((b.name for b in up.parent_recursive if b.name.lower() == "head"), bone) if up else ""       # not on an ear
+    if not bone:
+        return None
+    move = Matrix.Translation(Vector((now[near] - was[near]).mean(0)))
+    b, pb = rig.data.bones[bone], rig.pose.bones[bone]
+    turn = rig.matrix_world @ pb.matrix @ b.matrix_local.inverted() @ move @ back
+    for o in [o for o in new if o.parent not in new]:
+        place = turn @ o.matrix_world
+        o.parent, o.parent_type, o.parent_bone = rig, "BONE", bone
+        context.view_layer.update()
+        o.matrix_world = place
+    context.view_layer.update()
+    names = [o.name for o in meshes]
+    return {"worn": True, "meshes": names, "keys": 0, "message": "%s is on the %s of %s and follows its poses." % (
+        re.sub(r" Mesh$", "", names[0]) if len(names) == 1 else os.path.splitext(os.path.basename(path))[0],
+        re.sub(r"^(l|r)_?(?=[A-Z]|(?<=_))", lambda m: "left " if m.group(1) == "l" else "right ", bone).replace("_", " ").lower(),
+        rig.name)}
+
+
+def _lighten(meshes):
+    """Hair and lace with very many faces: Blender shows them without smoothing while you work. The render keeps it."""
+    for o in meshes:
+        for m in o.modifiers:
+            if m.type == "SUBSURF" and m.show_viewport and len(o.data.polygons) * 4 ** m.levels > 1500000:
+                m.show_viewport = False
+
+
+def _clear_ghosts(rig, new):
+    """Hair can sit on an invisible cap, which Diffeomorphic leaves behind without its bones."""
+    for o in [o for o in bpy.data.objects if o in new and o.type == "MESH" and o.parent is None]:
+        arms = [m for m in o.modifiers if m.type == "ARMATURE"]
+        if o.hide_get() or o.hide_viewport or o.hide_render:
+            bpy.data.objects.remove(o)
+        elif arms and not any(m.object for m in arms):
+            for m in arms:
+                m.object = rig
+            o.parent = rig
+            o.matrix_parent_inverse.identity()
+
+
 def wear(context, rig, new, fit=True):
     """Put newly imported clothing or hair on a character that is in the scene: its shape follows
     the character's morphs, and its bones become the character's, so it follows every pose.
@@ -1231,6 +1446,7 @@ def wear(context, rig, new, fit=True):
     body = main_mesh(rig)
     rigs = [o for o in new if o.type == "ARMATURE"]
     meshes = [o for o in new if o.type == "MESH"]
+    _lighten(meshes)
     names = [o.name for o in meshes]
     have, refitted = set(rig.data.bones.keys()), False
     straightened = fit and bool(rigs) and _flat_feet(rig, rigs, meshes)
@@ -1238,7 +1454,8 @@ def wear(context, rig, new, fit=True):
         own = set(r.data.bones.keys())
         same = len(own & have)
         # made for another figure (Genesis 8 clothing, Genesis 9 character): only a few names agree
-        if own and same < 20 and same * 2 < len(own):
+        if own and same < 20 and same * 2 < len(own) and not (
+                same > 2 and _figure_name(rig) and _made_for([*meshes, *rigs])[0].lower().startswith(_figure_name(rig))):
             refitted = body is not None and _refit(context, rig, body, rigs, meshes)
             if refitted:
                 break
@@ -1247,7 +1464,8 @@ def wear(context, rig, new, fit=True):
                     "to this figure in DAZ Studio and send the scene." % (rig.name, same, len(own))}
     if not rigs:
         return {"worn": False, "meshes": names, "keys": 0,
-                "message": "Imported, but it has no bones, so it can't follow %s. Parent it to a bone by hand." % rig.name}
+                "message": "Imported, but it has no bones, so it can't follow %s. If it belongs on the "
+                "body, parent it to a bone by hand." % rig.name}
     # Merging works on every visible rig below the character: keep ones that were there out of it
     others = [o for o in rig.children_recursive if o.type == "ARMATURE" and o not in new and not o.hide_get()]
     rig_names, keys, note = [] if refitted else [o.name for o in rigs], 0, ""
@@ -1261,11 +1479,12 @@ def wear(context, rig, new, fit=True):
                 r.matrix_parent_inverse.identity()
                 r.matrix_basis.identity()
         context.view_layer.update()
-        shapes, fitted = _body_keys(body), None
+        fitted = None
         if body is not None:
             fitted = _fit_to_shape(rig, body, meshes) if fit and not refitted else False
             if fit:
                 _keep_skin_in(rig, body, meshes, bool(fitted))
+        shapes = _keys_near(body, meshes)
         if shapes:
             _activate(context, body)
             for o in meshes:
@@ -1286,9 +1505,14 @@ def wear(context, rig, new, fit=True):
     if left:
         raise TransferError("Diffeomorphic kept its bones apart from the character's.")
     _refresh_drivers(rig, *[o.data.shape_keys for o in meshes if o.data.shape_keys])
+    _clear_ghosts(rig, new)
+    here = {o.name for o in bpy.data.objects}
+    names = [n for n in names if n in here]
+    meshes = [bpy.data.objects[n] for n in names]
     context.view_layer.update()
     own = [n for n, o in zip(names, meshes) if o.parent not in meshes]       # without the buttons that hang on it
-    msg = "%s is on %s and follows its poses" % (re.sub(r" Mesh$", "", own[0]) if len(own) == 1 else "The clothing", rig.name)
+    msg = "%s is on %s and follows its poses" % (re.sub(r" Mesh$", "", own[0]) if len(own) == 1 else
+                                                         "The hair" if any(HAIRY.search(n) for n in names) else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
     if refitted:
         note = " It is made for another figure and was fitted to this one." + note
@@ -1836,6 +2060,7 @@ def _apply_material(mod, context, rig, mesh, only=()):
             errors.append(str(e))
         if old:
             _keep_other_surfaces(ob, old, [m for m in bpy.data.materials if m not in had])
+        _shells_again(ob)
     changed = [o.name for o in meshes if sig(o) != names_before[o.name]]
     total, missing = _images_ok(meshes)
     if not changed and left:

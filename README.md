@@ -1,8 +1,14 @@
-# AssetLoom 0.12.50
+# AssetLoom 0.12.51
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.51
+
+- **Tattoos, cuts and bruises can be sent to Blender on their own.** They go onto the skin of the character in the scene, as part of its material, and stay when you give the character another skin.
+- **Flowers, hair clips and other small things are attached to the head by themselves** when you send them to a character in Blender, also those made for Genesis 8 on a Genesis 9 character.
+- Hair for Genesis 9 with many bones of its own is no longer refused in Blender, and no invisible cap stays behind. Very dense hair is shown without smoothing while you work; the render keeps it.
 
 ## New in 0.12.50
 
@@ -1658,6 +1664,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.51: **Send a tattoo or a cut to Blender on its own**, onto the skin of the character in the scene. *Send to Blender*.
 - 0.12.48: **Tattoos, cuts and bruises on the skin of your character**, also when you open one by itself. *Design* tab.
 - 0.12.43: **Install your own changes from a zip**, and go back. *Update* in the toolbar.
 - 0.12.37: **Put clothes on a model of another Genesis figure.** In the *Tailor* or *Design* tab, choose the character with *Model*: the clothes are converted.
