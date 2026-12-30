@@ -77,7 +77,7 @@ def _serve(source, take_module, shared):
                     preview.configure_preview(False)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
-                rocks = RockPreview()
+                rocks = RockPreview(preview.height)
                 publish("selection", {**preview.metadata(), "missing": missing(preview)}, serial=serial)
             elif command == "frame":
                 extra = {}
@@ -90,7 +90,8 @@ def _serve(source, take_module, shared):
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 payload.update(extra)
-                data += rocks.add(payload, preview.performance.take if extra else None)
+                data += rocks.add(payload, preview.performance.take if extra else None,
+                                  preview.performance.doll.ground if extra else None)
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:
@@ -101,7 +102,7 @@ def _serve(source, take_module, shared):
             elif command == "spot":
                 live = _performance(preview, request, _take_loader(take_module),
                                     lambda text: publish("progress", {"message": text}, serial=serial))
-                publish("spot", live.spot(float(request["time"]), float(request["size"])), serial=serial)
+                publish("spot", live.spot(float(request["time"]), float(request["size"]), bool(request.get("slick"))), serial=serial)
             elif command == "export":
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])

@@ -30,7 +30,13 @@ When the source motion only stands, `go` lets the character walk with steps of i
 
 *Use the ground* is a cue (`ground`) that reads the top of the scene's props once into a search tree. Each foot of the source motion then rises or sinks on its way to where it comes down next, clears what is in between, and the hips follow. The highest step is 36 % of the character's height. Without the cue the ground is one flat height, taken from where the feet of the source motion come down.
 
-Limits: walls do not stop the character, and the feet stay level on a ramp. A character needs known hips, chest, head and legs.
+With that cue the character also looks where it is going (`_clear`, `_around`): it turns away from walls, furniture and edges that are too deep to step down, slower when it gets tight. When there is no way past, it runs into the thing, staggers back, walks a few steps to where the way is free and goes on. After four times it stays there. The way around is found step by step and is not a planned route. The soles lie on slopes.
+
+A `mood` cue changes the way the character moves from that moment on: `MOODS` holds for each mood how the trunk bends, how far the head hangs, how fast the source motion runs, how much the arms swing or where they go, and what comes and goes by itself (swaying, shivering, glancing around, wandering off the straight line). A limp follows the feet: the clock hurries while the bad leg carries the body, and the trunk leans over it. The feet of the source motion stay where they are. *Strength* sets how much of the mood is seen.
+
+*Act it out* takes plain English. `assetloom/animation_words.py` turns "trips on a rock, looks around, then limps on" into the cues above. It is a list of words and works offline, without AI; the page says which parts it did not understand. One step follows the other: the worker reports for each cue when it is over (`Doll.over`), and only then the page places the next one. Turns, looks and pushes from such a sentence are seen from the character (`own` in `live`) and are turned into places when their time has come.
+
+Limits: the hands and head can still go through things. A character needs known hips, chest, head and legs.
 
 ## Assisted recovery
 

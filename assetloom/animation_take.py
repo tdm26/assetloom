@@ -17,7 +17,9 @@ REACTION_VERSION = 3
 LIVE_VERSION = 4
 GESTURES = {"rotate", "reach", "translate"}
 PULLS = GESTURES | {"grab"}                 # recorded with the mouse
-DIRECTIONS = ("go", "look", "wait", "jump", "pace")     # what the character is told to do
+DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood")     # what the character is told to do
+MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", "dizzy", "sneaking", "old", "limping left",
+         "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
 LIVE = ("grab", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
@@ -94,7 +96,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
-    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall
+    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall; mood: mood; own: seen from the character
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -286,8 +288,14 @@ def _live(kind, raw, version):
     if version < LIVE_VERSION:
         raise ValueError("Live reactions require a newer take format.")
     vector = {"rock": "place", "push": "push", "go": "place", "look": "place"}.get(kind)
+    if kind == "mood":
+        if raw["mood"] not in MOODS:
+            raise ValueError("Unknown mood.")
+        return {"mood": raw["mood"]}
     if vector is None:
         return {}
+    if vector == "place" and kind != "rock" and "own" in raw:   # seen from the character: metres ahead, left and up
+        vector = "own"
     if len(raw[vector]) != 3:
         raise ValueError("Invalid live reaction.")
     result = {vector: [_number(axis, -1e9, 1e9) for axis in raw[vector]]}
@@ -295,6 +303,8 @@ def _live(kind, raw, version):
         result["size"] = _number(raw["size"], 1e-6, 1e6)
         if raw.get("slick"):
             result["slick"] = True
+    if kind == "push" and raw.get("own") is True:
+        result["own"] = True
     if raw.get("fall") and kind in ("rock", "push"):
         result["fall"] = True
     return result

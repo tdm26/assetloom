@@ -135,3 +135,14 @@ class AnimationTakeTests(unittest.TestCase):
         edited["cues"][0]["start"] = math.nan
         with self.assertRaises(ValueError):
             from_dict(edited)
+
+
+def test_the_moods_of_the_take_are_the_ones_blender_knows():
+    import sys
+    from pathlib import Path
+    import pytest
+    pytest.importorskip("numpy")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hosts/blender"))
+    import animation_doll
+    from assetloom import animation_take
+    assert set(animation_take.MOODS) == set(animation_doll.MOODS)
