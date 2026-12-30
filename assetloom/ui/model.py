@@ -7,6 +7,7 @@ import os
 from PySide6.QtCore import QObject, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from shiboken6 import isValid
 
 from .. import applog, config, design, meshview, refit, wearer
 from ..upgrade_item import _same
@@ -238,7 +239,7 @@ class ModelButton(QToolButton):
         t = self._task = _Task(work)
 
         def done(res):
-            if t is not self._task:                             # another one was chosen meanwhile
+            if not isValid(self) or t is not self._task:        # the item was closed, or another one was chosen meanwhile
                 return
             self._task = None
             if isinstance(res, _Another):

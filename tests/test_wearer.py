@@ -523,6 +523,37 @@ def test_a_shell_is_known_wherever_its_file_says_so(inked):
     assert read(_shell("Off", own=True, vis=["material_group_Body_vis"]))[0] is None
 
 
+def test_bones_are_not_asked_whether_they_are_shells(inked, monkeypatch):
+    """Each would read the figure's file again: April took minutes."""
+    root, read = inked
+    from assetloom import shells
+    asked, of = [], shells.of
+    monkeypatch.setattr(shells, "of", lambda n, *a: asked.append(n["id"]) or of(n, *a))
+    monkeypatch.setattr(shells.dazfile, "load_json", lambda p, load=dazfile.load_json: load(p))
+    assert read(_shell("Ink"))[0] is not None and len(asked) == len(set(asked))     # each node once
+    monkeypatch.setattr(shells.dazfile, "load_json", lambda p: 1 / 0)
+    assert of({"id": "l_hand", "url": "/data/DAZ 3D/%s#l_hand" % tailor.FIGURES["Genesis 9"]}, {}, [root]) is None
+
+
+def test_the_item_can_be_closed_while_its_model_loads(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from PySide6.QtWidgets import QApplication
+    import shiboken6
+    from assetloom.ui import model
+    _app = QApplication.instance() or QApplication([])
+    f = tmp_path / "Ann.duf"
+    f.write_text("{}")
+    b, tasks = model.ModelButton({}), []
+    b.figure = "Genesis 9"
+    monkeypatch.setattr(model.QThreadPool, "globalInstance", lambda: type("Pool", (), {"start": lambda _s, t: tasks.append(t)})())
+    b._load(str(f))
+    shiboken6.delete(b)
+    wrong = []
+    monkeypatch.setattr("sys.excepthook", lambda *a: wrong.append(a))
+    tasks[0].sig.done.emit(design.CantDo("late"))
+    assert not wrong
+
+
 def _uv_sets(root):
     """Gives the figure its UV set, and one more where left and right have changed places."""
     doc = dazfile.load_json(tailor.figure_for("Genesis 9", [root]).path)

@@ -51,6 +51,8 @@ class Shell:
 
 def of(node: dict, doc: dict, roots) -> Shell | None:
     """The shell that a node is, None for everything else. Some files say it in the scene, some only where the node comes from."""
+    if not node.get("geometries"):                              # a bone: a figure has hundreds, and each would read a file
+        return None
     f, _h, i = _name(node.get("url")).partition("#")
     p = meshview.find(f, roots) if f else None
     lib = (dazfile.load_json(p) if p else None) if f else doc
