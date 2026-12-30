@@ -1202,7 +1202,7 @@ class TailorDialog(QDialog):
         body = []
         if g.figure is not None:
             who = model or wearer.plain(g.figure)
-            key = id(who), pose, id(g)
+            key = id(who), pose, id(g), who.hidden
             m = worn.turned
             things, low = who.beside(g.cloth.pos), who.below(g.figure, g.cloth.pos)
             skin, rest = [t for t in things if t.name == "body"], [t for t in things if t.name != "body" and t.name not in low]
