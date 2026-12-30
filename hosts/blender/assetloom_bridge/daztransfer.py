@@ -1336,17 +1336,10 @@ def _flat_feet(rig, rigs, meshes):
 
 def _into_heels(path, context, rig, dirs):
     """Shoes with heels come with a pose for the feet: it is applied, unless the feet are posed already."""
-    dazpose, folder = _beside("dazpose"), os.path.dirname(path)
     feet = [b for b in rig.pose.bones if re.match(r"[lr]_?foot$", b.name, re.I)]
     if any(b.matrix_basis.to_3x3().to_quaternion().angle > 0.05 for b in feet):
         return ""
-    names = []
-    try:
-        for here in [folder] + [d.path for d in os.scandir(folder) if d.is_dir()]:
-            names += [f.path for f in os.scandir(here) if f.name.lower().endswith(".duf") and dazpose.FEET.search(f.name)]
-    except OSError:
-        pass
-    pose = dazpose.foot_pose(path, [n for n in names if duf_kind(n) in ("pose", "shape")])
+    pose = _beside("footpose").beside(path, lambda f: duf_kind(f) in ("pose", "shape"))
     if pose:
         try:
             r = _apply_pose({"kind": "pose", "path": pose, "dirs": dirs}, context, rig, main_mesh(rig))
@@ -1867,7 +1860,7 @@ def pose_conversion(path, rig):
         return {}
     if not dazpose.generation(mesh) or not kind.startswith("genesis"):
         return {}                                 # Rigify and MHX: Diffeomorphic has its own way
-    bones = dazpose.turned_bones(a.get("url") for a in animations)
+    bones = _beside("footpose").turned_bones(a.get("url") for a in animations)
     source = dazpose.pose_source(bones, path)
     if not source or dazpose.generation(source) == dazpose.generation(mesh):
         return {}

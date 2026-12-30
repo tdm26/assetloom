@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from assetloom import footpose
+
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hosts", "blender",
                     "assetloom_bridge", "dazpose.py")
 spec = importlib.util.spec_from_file_location("dazpose", FILE)
@@ -41,7 +43,7 @@ def test_sliders_of_another_figure():
 
 
 def test_turned_bones():
-    assert dp.turned_bones(["name://@selection/lShin:?rotation/x/value", "name://@selection/lHand:?translation/x/value",
+    assert footpose.turned_bones(["name://@selection/lShin:?rotation/x/value", "name://@selection/lHand:?translation/x/value",
                             "lFoot:/data/DAZ%203D/Genesis%208/Female/Genesis8Female.dsf#lFoot?rotation/x/value",
                             "Smile:/data/x/Smile.dsf#Smile?value/value", None]) == {"lShin", "lFoot"}
 
@@ -52,6 +54,31 @@ def test_turned_bones():
     ("KuJ Shoes 01.duf", ["KuJ Shoes 01 Feet Pose! (2).duf", "KuJ Shoes 01 Feet Pose!.duf"], "KuJ Shoes 01 Feet Pose!.duf"),
     ("Boots.duf", ["Red Foot Pose.duf", "Blue Foot Pose.duf"], ""),           # not clear which
     ("Boots.duf", ["Sitting.duf", "Boots Flat Feet.duf"], ""),
+    ("Neon Heels.duf", ["Neon Heels Pose.duf", "Neon Heels Toes Pose.duf"], "Neon Heels Pose.duf"),
+    ("Booties.duf", ["PTAB Foot Pose.duf", "Heel Type 1.duf", "Heel Type 2.duf"], "PTAB Foot Pose.duf"),
+    ("Couture 07E Ballet Heels.duf", ["Couture BalletHeels Pose.duf", "Couture Strappy HeelPose.duf"], "Couture BalletHeels Pose.duf"),
 ])
 def test_foot_pose(item, names, pose):
-    assert dp.foot_pose(item, names) == pose
+    assert footpose.foot_pose(item, names) == pose
+
+
+def test_foot_pose_in_the_folder_above(tmp_path):
+    for rel in ("Rush/Outfit/Heels.duf", "Rush/Poses/Foot to Shoes.duf", "Rush/Colors/Foot Red.duf"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("{}")
+    found = footpose.beside(str(tmp_path / "Rush/Outfit/Heels.duf"))
+    assert os.path.basename(found) == "Foot to Shoes.duf"
+    assert footpose.beside(str(tmp_path / "Rush/Outfit/Heels.duf"), lambda p: False) == ""
+    assert footpose.beside(str(tmp_path / "gone/Heels.duf")) == ""
+
+
+def test_only_feet():
+    foot, dial = "name://@selection/lFoot:?rotation/x/value", "name://@selection#body_ctrl_lFootHeeledShoe:?value/value"
+    assert footpose.only_feet([foot, "Boots_12:?rotation/y/value", None]) and footpose.only_feet([dial])
+    assert not footpose.only_feet([foot, "name://@selection/lShin:?rotation/x/value"])
+    assert not footpose.only_feet(["name://@selection#Smile:?value/value"]) and not footpose.only_feet([])
+
+
+def test_the_add_on_has_the_same_file():
+    with open(footpose.__file__, encoding="utf-8") as a, open(os.path.join(os.path.dirname(FILE), "footpose.py"), encoding="utf-8") as b:
+        assert a.read() == b.read()

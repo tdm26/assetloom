@@ -134,6 +134,29 @@ menu.actions()[1].trigger()
 assert [w.model.rows[i].name for i in range(w.model.rowCount())] == ["Bob"] and w.fit_combo.currentIndex() == 0, w.search.text()
 menu.actions()[2].trigger()
 assert [w.model.rows[i].name for i in range(w.model.rowCount())] == ["Coat"], w.search.text()
+# shoes bring their foot pose along, for one person, last of all; and it can be left out
+def pose(rel, *urls):
+    item(rel, "preset_pose"); p = os.path.join(root, rel); d = json.load(open(p))
+    d["scene"]["animations"] = [{"url": u, "keys": [[0, 20]]} for u in urls]; json.dump(d, open(p, "w"))
+item("People/Genesis 9/Clothing/V/Pumps/Outfit/Red Heels.duf", "wearable")
+pose("People/Genesis 9/Clothing/V/Pumps/Poses/Red Heels Foot Pose.duf", "name://@selection/l_foot:?rotation/x/value")
+w.index.replace_library_assets(w.index.libraries()[0]["id"], scan_root(root))
+rows = {r.name: r for r in w.index.search()}
+heels = rows["Pumps Red Heels"]
+n = len(sent); bar.put([ann.id, heels.id]); w.settings["outfit_sent"] = {}
+assert "foot pose is sent along" in bar.note.text(), bar.note.text()
+bar.b_daz.click()
+bar.note.linkActivated.emit("feet:"); w.settings["outfit_sent"] = {}
+assert "not sent along" in bar.note.text()
+bar.b_daz.click()
+bar.note.linkActivated.emit("feet:"); w.settings["outfit_sent"] = {}
+assert sent[n:] == [(["Ann", "Pumps Red Heels", "Pumps Red Heels Foot Pose"], "daz"), (["Ann", "Pumps Red Heels"], "daz")], sent[n:]
+from assetloom.ui import outfit as O
+assert O.feet_for(w.index, [heels]) is None and O.feet_for(w.index, [ann, M_two, heels]) is None
+pose("People/Genesis 9/Clothing/V/Pumps/Poses/Red Heels Foot Pose.duf", "name://@selection/l_foot:?rotation/x/value",
+     "name://@selection/l_shin:?rotation/x/value")
+O._only_feet.cache_clear()
+assert O.feet_for(w.index, [ann, heels]) is None                   # it would undo a pose of the whole body
 # it is there again after a restart, without what is gone
 w.close()
 config.save({**config.load(), "outfit": [coat.id, "gone", ann.id]})

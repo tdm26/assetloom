@@ -2,6 +2,7 @@
 DAZ Studio or Blender together. A saved outfit is a collection, so it is in the sidebar, the backups and the sync."""
 from __future__ import annotations
 
+import functools
 import html
 from collections import Counter
 
@@ -9,8 +10,9 @@ from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, applog, bases, config, lighter, suggest, texmem, upgrade
+from .. import APP_NAME, applog, bases, config, dazfile, footpose, lighter, suggest, texmem, upgrade
 from ..db import Index
+from ..scanner import item_id
 from . import itempage
 from .workflow import plural
 
@@ -51,6 +53,30 @@ def for_another_model(rows) -> tuple[str, list]:
     def fits(a, b):
         return upgrade.generation(a) == upgrade.generation(b) and (not _sex(a) or not _sex(b) or _sex(a) == _sex(b))
     return " and ".join(want), [r for r in worn if not any(fits(model(r), w) for w in want)]
+
+
+def feet_for(index, rows):
+    """The pose that puts the feet of the outfit's person in its shoes, as the maker of the shoes has it, or None. Only
+    for one person, and only a pose that leaves the rest of the body alone."""
+    people = [r for r in rows if r.subtype in ("Character", "Figure")]
+    if len(people) != 1 or any(r.subtype == "Pose" and footpose.FEET.search(r.name) for r in rows):
+        return None
+    made = {upgrade.generation(m) for m in models(people)}
+    kinds, found = ("Pose", "Shape Preset", "Properties Preset"), {}
+    for r in (r for r in rows if r.subtype in WORN and suggest.is_shoe(r)):
+        if upgrade.generation((r.meta or {}).get("figure") or "") not in made:
+            continue
+        pose = index.get(item_id(footpose.beside(
+            r.primary_path, lambda f: getattr(index.get(item_id(f)), "subtype", "") in kinds) or "-"))
+        if pose is not None and _only_feet(pose.primary_path, pose.mtime):
+            found[pose.id] = pose
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+@functools.lru_cache(512)
+def _only_feet(path: str, _when) -> bool:
+    scene = (dazfile.load_json(path) or {}).get("scene") or {}
+    return footpose.only_feet([a.get("url") for a in scene.get("animations") or () if isinstance(a, dict)])
 
 
 class _Things(QListWidget):
@@ -226,6 +252,10 @@ class OutfitBar(QWidget):
                 html.escape(want), names(other)))
             if any(self.win.upgrade.openable(r) for r in other):
                 lines[-1] += link % ("upgrade", "Make a version for it instead")
+        if feet_for(self.win.index, rows):
+            on = self.win.settings.get("outfit_feet", True)
+            lines.append(("The feet go into the shoes: their foot pose is sent along." if on else
+                          "The foot pose of the shoes is not sent along.") + link % ("feet", "Leave it out" if on else "Send it"))
         self.note.setText("<br>".join(lines))
         self.note.setVisible(bool(lines))
 
@@ -398,6 +428,10 @@ class OutfitBar(QWidget):
             self.put(new.get(i, i) for i in self.ids)
             self.win.statusBar().showMessage("%s in the outfit replaced by %s" % (
                 plural(len(new), "piece"), "its lighter copy" if len(new) == 1 else "their lighter copies"), 8000)
+        elif what == "feet":
+            self.win.settings["outfit_feet"] = not self.win.settings.get("outfit_feet", True)
+            config.save(self.win.settings)
+            self.look()
         elif what == "make":
             self.win.make_lighter(paths=self._heavy())
         else:
@@ -437,7 +471,8 @@ class OutfitBar(QWidget):
         there = [r for r in rows if r.id in before.get(host, ())]
         if there and len(there) < len(rows):
             rows = self._which(rows, there, host)
-        if rows and self.win.send_rows(rows, host):
+        feet = feet_for(self.win.index, rows) if self.win.settings.get("outfit_feet", True) else None
+        if rows and self.win.send_rows(rows + [feet] if feet else rows, host):          # after a pose of the whole body
             self.win.settings["outfit_sent"] = {**before, host: list(self.ids)}
             config.save(self.win.settings)
 

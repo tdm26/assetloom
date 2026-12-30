@@ -1,8 +1,13 @@
-# AssetLoom 0.12.53
+# AssetLoom 0.12.54
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.54
+
+- **An outfit puts the feet in its high heels.** With one person in the outfit bar, the foot pose that comes with the shoes is sent along, to DAZ Studio and Blender. A line in the bar says so, and lets you leave it out.
+- Blender finds the foot pose of more shoes, also when the maker keeps it in another folder of the product.
 
 ## New in 0.12.53
 
@@ -1674,6 +1679,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.54: **Feet that fit the high heels**: an outfit brings the foot pose of its shoes along. *The outfit bar*.
 - 0.12.53: **Genesis 9 clothing and hair on Genesis 8 characters in Blender**, fitted by themselves. *Send to Blender*.
 - 0.12.51: **Send a tattoo or a cut to Blender on its own**, onto the skin of the character in the scene. *Send to Blender*.
 - 0.12.48: **Tattoos, cuts and bruises on the skin of your character**, also when you open one by itself. *Design* tab.
