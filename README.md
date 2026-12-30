@@ -1,8 +1,13 @@
-# AssetLoom 0.12.76
+# AssetLoom 0.12.77
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.77
+
+- **More props can be changed for another Genesis figure.** The *Upgrade* tab now also takes swords, rings and other hand props that do not say which figure they were made for. It reads the name ("G8F", "G8M"), or looks whose hand the prop lies in.
+- **The Animation tab listens to more.** Click on the ground to send the character there, let it look at something, jump, stop and wait, slip, or go faster and slower. Playback with hair and clothes is faster.
 
 ## New in 0.12.76
 
