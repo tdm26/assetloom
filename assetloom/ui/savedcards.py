@@ -1,20 +1,41 @@
 """The cards saved with the Brave extension, in the Online tab: each card in full, with its buttons."""
 from __future__ import annotations
 
+import sqlite3
+import time
+
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import bravecards, missing
+from .. import bravecards, cardsowned, config, missing
 from .media import fitted
 
 WIDE, PICTURE = 300, 220        # smallest width of a card, height of its picture
+MINE = (("Already in my library", "mine"), ("Not in my library", "not-mine"))
 AT_ONCE = 36                    # cards are built as they are scrolled to
 
 
 class _Sig(QObject):
     picture = Signal(str, str)          # picture id, file or ""
+    owned = Signal(object, object)      # the cards that were looked up, {card id: its name in the library} or None
+
+
+class _Owned(QRunnable):
+    def __init__(self, cards: list[dict], sig: _Sig):
+        super().__init__()
+        self.cards, self.sig = cards, sig
+
+    def run(self):
+        try:
+            have = cardsowned.in_library(config.DB_PATH, self.cards)
+        except (sqlite3.Error, OSError):            # no library yet, or it is being rebuilt
+            have = None
+        try:
+            self.sig.owned.emit({c["id"] for c in self.cards}, have)
+        except RuntimeError:                        # the window was closed meanwhile
+            pass
 
 
 class _Load(QRunnable):
@@ -39,6 +60,15 @@ def _label(style: str = "", wrap: bool = True) -> QLabel:
     return lb
 
 
+def _fitting(site: str, after: str = "") -> QPushButton:
+    """A button for half a card. A long name is shortened: wide buttons pushed the last column out of the window."""
+    b = QPushButton()
+    m = b.fontMetrics()
+    b.setText((m.elidedText(site, Qt.ElideRight, WIDE // 2 - 34 - m.horizontalAdvance(after)) + after).replace("&", "&&"))
+    b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    return b
+
+
 class Card(QFrame):
     def __init__(self, page: "SavedCards"):
         super().__init__()
@@ -57,6 +87,7 @@ class Card(QFrame):
         top.addWidget(self.site, 1)
         top.addWidget(self.remove)
         self.name = _label("font-size:15px; font-weight:600")
+        self.owned = _label("color:#6fbf73; font-weight:600")
         self.facts = _label()
         self.where = _label("color:#8a8a8a")
         self.shops = QWidget()
@@ -88,7 +119,8 @@ class Card(QFrame):
         self.look.setToolTip("Search the shops for this name")
         self.look.clicked.connect(lambda: page.look(self.card))
         self.mine = QPushButton("Find in my library")
-        self.mine.clicked.connect(lambda: page.find.emit(bravecards.library_words(self.card["name"])))
+        self.mine.clicked.connect(lambda: page.find.emit(bravecards.library_words(
+            page.have.get(self.card["id"]) or self.card["name"])))
         buttons = QGridLayout()
         for i, b in enumerate((self.open, self.show_there, self.look, self.mine)):
             buttons.addWidget(b, i // 2, i % 2)
@@ -96,7 +128,7 @@ class Card(QFrame):
         lay = QVBoxLayout(self)
         lay.addWidget(self.picture)
         lay.addLayout(top)
-        for w in (self.name, self.facts, self.where, self.match_heading, self.matches,
+        for w in (self.name, self.owned, self.facts, self.where, self.match_heading, self.matches,
                   self.similar_heading, self.similar, self.shops, self.others, self.scan_note):
             lay.addWidget(w)
         lay.addStretch(1)
@@ -105,6 +137,10 @@ class Card(QFrame):
 
     def show_card(self, c: dict):
         old, self.card = self.card, c
+        mine = self.page.have.get(c["id"], "")
+        self.owned.setText("Already in your library")
+        self.owned.setToolTip(mine and "You have: " + mine)
+        self.owned.setVisible(bool(mine))
         if old == c:
             return
         shop = bravecards.is_shop(c["page"])
@@ -130,7 +166,7 @@ class Card(QFrame):
                 site = result.get("site") or bravecards.site_of(result.get("url", ""))
                 title = result.get("title") or site
                 confidence = result.get("confidence", 0)
-                b = QPushButton("%s · %s%%" % (site, confidence) if confidence else site)
+                b = _fitting(site, " · %s%%" % confidence if confidence else "")
                 b.setToolTip((title + "\n" if title != site else "") + result.get("url", ""))
                 b.clicked.connect(lambda _=False, url=result["url"]: self.page.open(url))
                 grid.addWidget(b, i // 2, i % 2)
@@ -149,7 +185,7 @@ class Card(QFrame):
             if item.widget():
                 item.widget().deleteLater()
         for i, shop in enumerate(c["shops"][:6]):
-            b = QPushButton(shop["site"])
+            b = _fitting(shop["site"])
             b.setToolTip(shop["url"])
             b.clicked.connect(lambda _=False, url=shop["url"]: self.page.open(url))
             self.shop_row.addWidget(b, i // 2, i % 2)
@@ -185,14 +221,18 @@ class SavedCards(QWidget):
         self.view: list[dict] = []      # all that match, the first len(self.built) of them are on the page
         self.built: list[Card] = []
         self.removed: list[dict] = []
+        self.have: dict[str, str] = {}  # card id: the name it has in the library
+        self.looked: set[str] = set()   # the cards that were looked up
+        self.looking, self.looked_at = False, 0.0
         self.sig = _Sig()
         self.sig.picture.connect(self._picture)
+        self.sig.owned.connect(self._owned)
         bravecards.on_picture(lambda uid: self.sig.picture.emit(uid, bravecards.picture_path(uid)))
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(6)
 
         self.only, self.sort = QComboBox(), QComboBox()
-        for box, entries in ((self.only, bravecards.FILTERS), (self.sort, bravecards.SORTS)):
+        for box, entries in ((self.only, bravecards.FILTERS + MINE), (self.sort, bravecards.SORTS)):
             for text, key in entries:
                 box.addItem(text, key)
             box.currentIndexChanged.connect(lambda _i: self.fill(top=True))
@@ -235,6 +275,7 @@ class SavedCards(QWidget):
         super().showEvent(e)
         self._connection()
         self.tick.start()
+        self._look_up(again=True)
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -252,7 +293,11 @@ class SavedCards(QWidget):
     def fill(self, top: bool = False):
         """Shows the list as it is now. What stays the same is not built again."""
         bar = self.area.verticalScrollBar()
-        self.view = bravecards.find(self.words, self.only.currentData(), self.sort.currentData())
+        only = self.only.currentData()
+        mine = only in ("mine", "not-mine")
+        self.view = [c for c in bravecards.find(self.words, "" if mine else only, self.sort.currentData())
+                     if not mine or (c["id"] in self.have) == (only == "mine")]
+        self._look_up()
         if top:
             bar.setValue(0)
         want = min(len(self.view), max(AT_ONCE, 0 if top else len(self.built)))
@@ -264,6 +309,7 @@ class SavedCards(QWidget):
         n = len(self.view)
         self.count.setText("%d saved card%s" % (n, "" if n == 1 else "s"))
         self.note.setText("" if n else
+                          "Looking in your library..." if mine and self.looking else
                           "Nothing found. Try a shorter word, or another filter." if bravecards.cards() else
                           "You have no saved cards in Brave." if bravecards.known() else
                           "No cards have arrived from Brave yet.\n\nUpdate Cross Reference Finder to 0.19.24 or newer "
@@ -271,6 +317,21 @@ class SavedCards(QWidget):
         self.note.setVisible(not n)
         self.area.setVisible(bool(n))
         self.undo.setVisible(bool(self.removed))
+
+    def _look_up(self, again: bool = False):
+        """Which cards are in the library already: in the background, for new cards and when the page is opened again."""
+        cards = bravecards.cards()
+        if self.looking or not cards or not self.isVisible():
+            return
+        if any(c["id"] not in self.looked for c in cards) or (again and time.monotonic() - self.looked_at > 60):
+            self.looking = True
+            self.pool.start(_Owned(cards, self.sig), 1)
+
+    def _owned(self, looked: set, have: dict | None):
+        self.looking, self.looked, self.looked_at = False, looked, time.monotonic()
+        if have is not None and have != self.have:
+            self.have = have
+        self.fill()
 
     def _drop(self, w: Card):
         self.grid.removeWidget(w)

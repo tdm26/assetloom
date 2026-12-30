@@ -5,7 +5,11 @@ import os
 import re
 import threading
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFile, ImageFont, ImageOps
+
+# Some textures miss their last bytes. DAZ Studio and Blender read them all the same, and so does AssetLoom: in the 3D views,
+# for lighter copies and for designs.
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 Image.MAX_IMAGE_PIXELS = 600_000_000       # these are the user's own files: a 16K texture has 268 million
 
