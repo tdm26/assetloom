@@ -4,13 +4,16 @@ from __future__ import annotations
 import copy
 import os
 
-from PySide6.QtCore import QObject, QThreadPool, Signal
-from PySide6.QtWidgets import QFileDialog, QMenu, QToolButton
+from PySide6.QtCore import QObject, Qt, QThreadPool, Signal
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .. import applog, config, design, meshview, refit, wearer
 from ..upgrade_item import _same
 from .tools import _Task
 
+TO_BLENDER = ("Puts it on the character in the Blender scene. When there is none, the character chosen here is sent along, with "
+              "its bones, skin and body shapes. Needs the AssetLoom add-on and Diffeomorphic in Blender")
 PLAIN = "plain"
 # characters that come with the figures, for a figure the user chose none for
 USUAL = {"Genesis 9": ("/People/Genesis 9/Genesis 9.duf",),
@@ -121,6 +124,66 @@ def put_in_list(win, path: str, then=lambda row: None) -> None:
     win.rescan(only=lib["id"], then=listed, quick=_folders(lib["path"], os.path.dirname(path)))
 
 
+GROUPS = {"cloth": "Clothes and shoes", "thing": "Accessories", "part": "Accessories"}
+ITS_OWN = {"hair": "Hair", "lashes": "Eyelashes and brows", "eyes": "Eyes", "mouth": "Mouth and teeth"}
+
+
+def hidden_parts(settings: dict, path: str) -> set:
+    """The parts of a character that the user switched off."""
+    key = os.path.normcase(os.path.abspath(path))
+    return set((settings.get("model_parts_hidden") or {}).get(key) or ())
+
+
+class PartsDialog(QDialog):
+    """Switches off single things the model wears, or its hair. The body always stays."""
+
+    def __init__(self, w: wearer.Wearer, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Character parts")
+        self.setMinimumSize(420, 460)
+        lay = QVBoxLayout(self)
+        t = QLabel("Choose what is shown on %s in the Tailor and Design tabs. It is remembered for this character, and its file "
+                   "is not changed." % (w.name or "the model"))
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        lay.addWidget(self.tree, 1)
+        self.items, tops = {}, {}
+
+        def under(title):
+            if title not in tops:
+                tops[title] = top = QTreeWidgetItem(self.tree, [title])
+                top.setFlags(top.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
+            return tops[title]
+        for t in w.things:
+            if t.name == "body":
+                continue
+            if t.name.startswith(wearer.WORN):
+                kind, _, name = t.name[len(wearer.WORN):].partition(" ")
+                top = under(GROUPS.get(kind, "Accessories"))
+            else:
+                name, top = ITS_OWN.get(t.name, t.name.capitalize()), under("Character")
+            it = self.items[t.name] = QTreeWidgetItem(top, [name])
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(0, Qt.Unchecked if t.name in w.hidden else Qt.Checked)
+        self.tree.expandAll()
+        row = QHBoxLayout()
+        for text, state in (("Show all", Qt.Checked), ("Hide all", Qt.Unchecked)):
+            b = QPushButton(text, autoDefault=False)
+            b.clicked.connect(lambda _c=False, s=state: [i.setCheckState(0, s) for i in self.items.values()])
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        ok = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok.accepted.connect(self.accept)
+        ok.rejected.connect(self.reject)
+        lay.addWidget(ok)
+
+    def hidden(self) -> set:
+        return {n for n, i in self.items.items() if i.checkState(0) == Qt.Unchecked}
+
+
 class ModelButton(QToolButton):
     """Shows who wears the clothes, and lets one choose."""
     another = Signal(str, str)      # a character of another figure was chosen: its file, its figure
@@ -197,6 +260,7 @@ class ModelButton(QToolButton):
                 self.says.emit(str(res) if isinstance(res, design.CantDo) else "%s can't be shown: %s" % (name_of(path), res))
             else:
                 self.w = res
+                res.hide(hidden_parts(self.settings, path))
                 self._name(name_of(path))
                 self.says.emit("")
                 if by_hand:
@@ -222,7 +286,22 @@ class ModelButton(QToolButton):
         a.setCheckable(True)
         a.setChecked(not self.path)
         m.addSeparator()
+        m.addAction("Character parts\u2026", self.parts).setEnabled(self.w is not None and len(self.w.things) > 1)
         m.addAction("Choose a character\u2026", self.choose).setEnabled(bool(self.figure))
+
+    def parts(self) -> None:
+        """Which of its things the model shows."""
+        w, path = self.w, self.path
+        if w is None:
+            return
+        d = PartsDialog(w, self)
+        if d.exec() == QDialog.Accepted and self.w is w:
+            w.hide(d.hidden())
+            have = dict(self.settings.get("model_parts_hidden") or {})
+            have[os.path.normcase(os.path.abspath(path))] = sorted(w.hidden)
+            self.settings["model_parts_hidden"] = have
+            config.save(self.settings)
+            self.changed.emit(w)
 
     def plain(self) -> None:
         self._task = None

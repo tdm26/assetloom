@@ -208,7 +208,7 @@ class Worn:
 
     def __init__(self, g, cloth, joints, model=None, pose="As it is", guard=True, room=ROOM):
         """``model``: a wearer.Wearer for the garment's figure, None: the figure itself"""
-        from . import tailor, upgrade
+        from . import bending, tailor, upgrade
         fig = g.figure
         self.pos, self.body, self.turned, self.model, self.fig = cloth.pos, None, None, model, fig
         self.tri, self.cloth = cloth.tris()[0], g.cloth.pos
@@ -230,12 +230,14 @@ class Worn:
             p = cloth.pos + (go if small is None else np.where((small >= 0)[:, None], p - cloth.pos, go))
             if bound:
                 if model.skin is None:
-                    model.skin = Skin(model.pos, fig.tri)
+                    model.skin = Skin(model.pos, fig.tri, fig.pos)      # thighs that touch have no room for cloth between them
                 p = lift(p, bound, model.skin, room, small=small)[0]
         if moves:
             m, before = tailor.turns(bones, pose), p
+            self.turned, d = bending.bent(fig, m, bones)
+            if d.any():                         # the cloth goes along with what the joints do to the skin
+                p = carry(p, rest if model is None else model.skin or Skin(model.pos, fig.tri, fig.pos), d)
             p = tailor.posed(g, p, cloth.skin, joints, pose, bones)
-            self.turned = upgrade.blend(m, fig.joints, fig.skin)
             body = upgrade.move(body, self.turned)
             if bound:
                 now = Skin(body, fig.tri, fig.pos)

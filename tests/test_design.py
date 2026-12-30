@@ -470,8 +470,8 @@ def test_the_window_from_print_to_daz(win, lib, monkeypatch):
     d.add_art(designer.text_picture(text), text)
     d.name.setText("Flame shirt")
     sent = []
-    monkeypatch.setattr(w, "send_rows", lambda rows, host: sent.append((rows[0].name, host)))
-    d.save(True)
+    monkeypatch.setattr(w, "send_rows", lambda rows, host, wearer="": sent.append((rows[0].name, host)))
+    d.save("daz")
     _until(app, lambda: sent)
     assert [(n.lower(), h) for n, h in sent] == [("flame shirt", "daz")]
     new = next(r for r in w.index.search() if r.name.lower() == "flame shirt")

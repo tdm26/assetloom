@@ -1,8 +1,16 @@
-# AssetLoom 0.12.46
+# AssetLoom 0.12.47
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.47
+
+- **The model's underwear is real cloth now.** In the Tailor and Design tabs it follows the hips, waist, seat and legs of your character, standing and in poses, with smooth edges. It also follows your character's own body shapes. The front stays plain and smooth.
+- **Save and send to Blender** from the Tailor and Design tabs. The new fit, with your design on it, goes on the character in your Blender scene. When there is none, the character you chose comes along, with its bones, skin and body shapes.
+- **Hips, knees and elbows bend without a pinch.** The figure in the Tailor tab now bends the way DAZ Studio does it, with DAZ's own joint corrections from your library, and the clothes go along.
+- **Character parts.** Press *Model* in the Tailor or Design tab to switch single clothes, shoes, accessories or the hair of your character on and off. It is remembered for each character.
+- **Skin no longer comes through clothes in Blender.** Clothing you send is moved off the skin, and stays off it in every pose and in animations. The add-on in Blender updates itself (version 0.10.42).
 
 ## New in 0.12.46
 
@@ -1712,12 +1720,13 @@ What's new shows these first after many updates at once. One line for each: the 
 - **Length.** Drag a sleeve, a leg or the hem, or pick a mark such as *Elbow*, *Knee*, *Ankle* or *Belly button*. Long becomes short and short becomes long; cuffs, ribbing and lace move along. Left and right can be different.
 - **Fit.** Tighter or looser, for the whole piece or for the chest, waist, hips, sleeves and legs. Sleeves and legs can also flare.
 - **Add parts.** A zipper (closed or partly open), buttons, pockets or a cord. A real opening is cut for an open zipper.
-- **Your own model.** The clothes are worn by a real character with skin, hair and eyes. *Model* chooses which: any character of your library, for each Genesis figure. The first time a model takes up to a minute, then it opens at once. What the character wears in its file comes along, except where the item goes that you work on. High heels turn with the feet, and tattoos and body paint made as a shell are on the skin. It wears plain underwear, which the box *Underwear* takes away; the body is then smooth, like a figure in a shop window. *Try a pose* shows how the clothes move with it: a few simple poses, *Another pose from my library* (one that stands or walks), or any pose file with *Choose a pose...*. The last five stay in the list. The 3D view of the Design tab has the same list, to see how a design sits when the body moves; designs can be placed there, too. The Design tab shows the same model in its 3D view (*Worn*).
+- **Your own model.** The clothes are worn by a real character with skin, hair and eyes. *Model* chooses which: any character of your library, for each Genesis figure. The first time a model takes up to a minute, then it opens at once. What the character wears in its file comes along, except where the item goes that you work on. *Model > Character parts* switches single things off. High heels turn with the feet, and tattoos and body paint made as a shell are on the skin. It wears plain underwear, which the box *Underwear* takes away; the body is then smooth, like a figure in a shop window. *Try a pose* shows how the clothes move with it: a few simple poses, *Another pose from my library* (one that stands or walks), or any pose file with *Choose a pose...*. The last five stay in the list. The 3D view of the Design tab has the same list, to see how a design sits when the body moves; designs can be placed there, too. The Design tab shows the same model in its 3D view (*Worn*).
 - **A model of another figure.** Choose a Genesis 9 character for a Genesis 8 shirt, and the shirt is converted with the Upgrade tool. What you changed comes along. The new item is in an *Upgraded* folder on the shelf of the other figure.
 - **Auto fix.** *Keep the body inside* moves the cloth wherever skin would come through, on every model and in every pose. *Gap* is how far it stays away from the skin. What you save goes on with that in DAZ Studio, with DAZ Studio's own mesh smoothing.
 - **By hand.** *Pull* takes the cloth anywhere, *Smooth* evens out dents and folds, *Looser* and *Tighter* move it away from the skin or closer, *Put back* takes back what you did there. The circle shows how much cloth goes along; [ and ] change it. *Both sides at once* does the same on the other side. Escape puts the tool away.
 - **It stays with the person.** The new piece keeps its pictures, bones and body shapes, so it fits and moves in DAZ Studio like the original.
 - It is saved as a new item in a *Custom Fits* folder beside the original, which is never changed. Open the new item with *Change this item > Change shape and fit...* to go on with it.
+- **To Blender.** *Save and send to Blender* puts it on the character in the Blender scene, or brings the character you chose along when there is none. The *Design* tab has the same button. Clothes get a modifier called *AssetLoom keeps skin out*: it holds them off the skin while the character moves. Very detailed clothes (more than 60,000 points) are only fitted once, to keep Blender quick.
 
 ### Items for another Genesis model (the Upgrade tab)
 

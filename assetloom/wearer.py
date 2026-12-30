@@ -19,7 +19,7 @@ from urllib.parse import unquote
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
-from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
+from . import applog, bending, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
 from .design import CantDo
 
 VERSION = 6
@@ -155,6 +155,7 @@ class Wearer:
     def __init__(self, name: str, figure: str, pos: np.ndarray, centres: dict, things: list):
         self.name, self.figure, self.pos, self.centres, self.things = name, figure, pos, centres, things
         self.skin = None                        # for tailor_fix
+        self.hidden = frozenset()               # the names of the parts that are switched off
         self._beside = self._below = None
 
     def bones(self, fig: tailor.Figure) -> dict:
@@ -163,13 +164,21 @@ class Wearer:
 
     def turned(self, fig: tailor.Figure, pose: str):
         """How every point of the figure's own mesh is moved by a pose, None when it is not."""
-        m = tailor.turns(self.bones(fig), pose)
-        return upgrade.blend(m, fig.joints, fig.skin) if m else None
+        bones = self.bones(fig)
+        m = tailor.turns(bones, pose)
+        return bending.bent(fig, m, bones)[0] if m else None
+
+    def hide(self, names) -> None:
+        """Switches parts off, never the body."""
+        self.hidden = frozenset(names) - {"body"}
+        self._beside = self._below = None
 
     def beside(self, cloth, hair=True) -> list:
         """The parts to show with a garment (the places of its points, None: no garment): of what the model wears, not what
         is worn at the same place."""
-        out = [t for t in self.things if (hair or t.name != "hair")]
+        out = [t for t in self.things if (hair or t.name != "hair") and t.name not in self.hidden]
+        if any(SHOE.search(n) for n in self.hidden if n.startswith(WORN)):      # without its shoes the feet are as they were
+            out = [replace(t, give=None) if t.give is not None else t for t in out]
         if cloth is None or not len(cloth) or not any(t.name.startswith(WORN) for t in out):
             return out
         if self._beside is None or self._beside[0] is not cloth:
@@ -258,12 +267,24 @@ def dress_line(fig: tailor.Figure) -> np.ndarray:
     chest = (x < 14 * size) & (y > crotch + 26 * size) & (y < crotch + 60 * size) & (arms < .3)
     k = np.flatnonzero(chest)
     bust = y[k[np.argmax(z[k])]] if len(k) else crotch + 43 * size
-    pants = np.minimum(crotch + 14 * size - y, y - crotch + 1.2 * size - np.maximum(0, x - 3 * size) * .72)
+    # the legs of it: in front up along the groin, behind over the seat, and one line where the two meet at the hip
+    out = np.logaddexp(0, (x / size - 3) / .8) * .8
+    hip = np.abs(y - crotch - 8 * size) < 3 * size
+    wide = hip & (x > .8 * x[hip & (arms < .3)].max(initial=1))
+    front = z - (np.median(z[wide]) if wide.any() else 0)
+    front = np.clip(front / (6 * size) + .5, 0, 1)
+    leg = size * (front * 10.5 * (1 - np.exp(-out / 7)) + (1 - front) * .68 * out)
+    pants = _less(crotch + 14 * size - y, y - crotch + 1.2 * size - leg, size)
     pants = np.minimum(pants, (.5 - arms) * 40)
     if fig.name.endswith("Male") and "Female" not in fig.name:
         return pants
     top = np.minimum(np.minimum(bust + 6.5 * size + .12 * x - y, y - bust + 8.5 * size), (.22 - arms) * 30)
     return np.maximum(pants, top)
+
+
+def _less(a, b, soft):
+    """The smaller of two, with a round corner where they are the same"""
+    return np.minimum(a, b) - np.maximum(soft - np.abs(a - b), 0) ** 2 / (4 * soft)
 
 
 def _even(p, face, much, times):

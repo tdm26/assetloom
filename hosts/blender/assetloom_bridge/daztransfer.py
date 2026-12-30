@@ -636,11 +636,16 @@ def _light_scene(path, context, dirs=()):
                                            " As in DAZ Studio, the picture itself doesn't show in the render.")
 
 
-def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=(), thing=False):
-    """See _send. Remembers who it was for."""
+def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, slot=None, others=(), thing=False, wearer=""):
+    """See _send. Remembers who it was for. ``wearer``: the character that clothing, or a style of it, was made on in
+    AssetLoom: it comes first when nobody is in the scene."""
     _note_person(context)
     try:
-        return _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
+        first = ""
+        if wearer and os.path.isfile(wearer) and duf_kind(path) in ("wearable", "material") and find_rig(context) is None:
+            first = _import_complete(wearer, context, dirs, joints) + " "
+            _note_person(context)
+        return first + _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
     finally:
         _note_person(context)
 
@@ -823,6 +828,56 @@ def _fit_to_shape(rig, body, meshes, solid=""):
             v.co = co + m
         ob.data.update()
     return True
+
+
+OUT = "AssetLoom keeps skin out"
+CLEAR = 0.0006                          # of the body's height, about 1 mm: between skin and cloth
+HAIRY = re.compile(r"hair|lash|brow|beard|fur|scalp|eye|tear|mouth|ponytail|braid", re.I)
+
+
+def _keep_skin_in(rig, body, meshes, shape):
+    """Clothing that was just fitted: where the skin comes through it is moved out, and a modifier does the same in every
+    pose and frame. ``shape``: the character has a body shape of its own."""
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+    keys = body.data.shape_keys
+    now = [v.co.copy() for v in (keys.reference_key.data if keys else body.data.vertices)]
+    tall = max(v.z for v in now) - min(v.z for v in now)
+    faces = [p.vertices[:] for p in body.data.polygons]
+    if sum(now[f[0]].dot((now[f[1]] - now[f[0]]).cross(now[f[2]] - now[f[0]])) for f in faces) <= 0:
+        return                              # its faces look inward: what is outside can't be told
+    tree = BVHTree.FromPolygons(now, faces)
+    for ob in meshes:
+        if HAIRY.search(ob.name) or not ob.data.polygons or any(m.type == "CLOTH" for m in ob.modifiers):
+            continue
+        okeys = ob.data.shape_keys
+        base = np.array([v.co[:] for v in (okeys.reference_key.data if okeys else ob.data.vertices)], dtype=np.float32)
+        high = np.zeros(len(base))
+        for i, co in enumerate(base):
+            at, normal, _tri, _far = tree.find_nearest(co)
+            high[i] = (type(at)(co) - at).dot(normal)
+        near = (high > -0.012 * tall) & (high < 0.02 * tall)     # deeper in: a hook, the inside of a collar
+        if shape and (near & (high < CLEAR * tall)).any():
+            edges = np.array([e.vertices[:] for e in ob.data.edges], dtype=int).reshape(-1, 2)
+            gap = np.where(near, CLEAR * tall, 0)
+            move = _keep_outside(tree, base, gap, edges, tall) - base
+            for block in (okeys.key_blocks if okeys else ()):
+                for v, m in zip(block.data, move):
+                    v.co = v.co + type(v.co)(m)
+            for v, co, m in zip(ob.data.vertices, base, move):
+                v.co = co + m
+            ob.data.update()
+        if len(base) > 60000 or not near.any():                 # it would make every step slow
+            continue
+        group = ob.vertex_groups.get(OUT) or ob.vertex_groups.new(name=OUT)
+        group.add([int(i) for i in np.flatnonzero(near)], 1.0, "REPLACE")
+        mod = ob.modifiers.get(OUT) or ob.modifiers.new(OUT, "SHRINKWRAP")
+        mod.target, mod.vertex_group = body, group.name
+        mod.wrap_method, mod.wrap_mode, mod.offset = "NEAREST_SURFACEPOINT", "OUTSIDE", CLEAR * tall * rig.scale.z
+        mod.show_expanded = False
+        first = next((i for i, m in enumerate(ob.modifiers) if m.type in ("SUBSURF", "MULTIRES")), None)
+        if first is not None and first < len(ob.modifiers) - 1:
+            ob.modifiers.move(len(ob.modifiers) - 1, first)
 
 
 def _made_for(items):
@@ -1209,6 +1264,8 @@ def wear(context, rig, new, fit=True):
         shapes, fitted = _body_keys(body), None
         if body is not None:
             fitted = _fit_to_shape(rig, body, meshes) if fit and not refitted else False
+            if fit:
+                _keep_skin_in(rig, body, meshes, bool(fitted))
         if shapes:
             _activate(context, body)
             for o in meshes:

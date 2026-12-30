@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import tailor_fixture as fx
-from assetloom import config, dazfile, design, meshview, stance, tailor, tailor_fix, tailor_save, upgrade, wearer
+from assetloom import config, cover, dazfile, design, meshview, stance, tailor, tailor_fix, tailor_save, upgrade, wearer
 from assetloom.tailor import Shape
 
 
@@ -580,3 +580,62 @@ def test_a_change_to_the_code_reads_the_models_again(tmp_path, monkeypatch):
         keys.append(wearer._key(str(model)))
     wearer._made_by.cache_clear()
     assert keys[0] == keys[1] != keys[2]
+
+
+def test_the_underwear_is_cloth_on_the_body(made, shirt):
+    fig = shirt.figure
+    w = wearer.plain(fig)
+    body = w.things[0]
+    for pose in ("As it is", "Walking"):
+        at = w.moved(body, w.turned(fig, pose))
+        c = cover.layer(body, at)
+        used = cover.cut(body).used
+        assert len(c.tri) and np.isfinite(c.pos).all() and np.isfinite(c.normal).all()
+        far = np.linalg.norm(c.pos - at[used], axis=1)
+        assert far.min() > .03 and far.max() < 4                # over the skin, and never far from it
+        out = tailor_fix.normals(at, body.tri)[used]
+        assert ((c.pos - at[used]) * out).sum(1)[c.dress > 1].min() > 0
+    at = w.moved(body, None)
+    # none where a garment lies right on it, and its outline is that of the paint on the skin below
+    full, under = cover.layer(body, at), cover.layer(body, at, [at + .1])
+    assert len(full.tri) and not len(under.tri)
+    assert np.array_equal(cover.line(body)[cover.cut(body).used], full.dress)
+
+
+def test_the_underwear_goes_with_the_box(made, shirt, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from assetloom.ui import stage
+    w = wearer.plain(shirt.figure)
+    got = stage.underwear(w, lambda t: w.moved(t, None))
+    assert len(got) == 1 and got[0].cover and got[0].count % 3 == 0 and got[0].count > 30
+    assert not any(p.cover for p in stage.pieces(w, lambda t: w.moved(t, None)))
+
+
+def test_parts_of_the_character_can_be_switched_off(made, shirt, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    from dataclasses import replace
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from assetloom.ui import model
+    b = wearer.plain(shirt.figure).things[0]
+    shoes, hat = wearer.WORN + "cloth High Heels", wearer.WORN + "thing Hat"
+    w = wearer.Wearer("Loom", shirt.figure.name, shirt.figure.pos, {}, [
+        replace(b, give=np.ones_like(b.pos)), *(replace(b, name=n) for n in ("hair", shoes, hat))])
+    names = lambda: [t.name for t in w.beside(None)]
+    assert names() == ["body", "hair", shoes, hat] and w.beside(None)[0].give is not None
+    d = model.PartsDialog(w)
+    assert set(d.items) == {"hair", shoes, hat} and not d.hidden()             # the body always stays
+    d.items[shoes].setCheckState(0, model.Qt.Unchecked)
+    d.tree.topLevelItem(0).setCheckState(0, model.Qt.Unchecked)                 # a group with all that is in it
+    assert d.hidden() == {"hair", shoes}
+    settings = {}
+    monkeypatch.setattr(config, "save", lambda s: None)
+    monkeypatch.setattr(model.PartsDialog, "exec", lambda self: self.items[shoes].setCheckState(0, model.Qt.Unchecked) or model.QDialog.Accepted)
+    btn = model.ModelButton(settings)
+    btn.w, btn.path = w, "/x/Loom.duf"
+    btn.parts()
+    assert names() == ["body", "hair", hat] and w.beside(None)[0].give is None  # and the feet are flat again
+    assert model.hidden_parts(settings, "/x/Loom.duf") == {shoes} and not model.hidden_parts(settings, "/x/Other.duf")
+    w.hide({"body"})
+    assert names()[0] == "body"
+    app.processEvents()

@@ -17,7 +17,7 @@ from .. import applog, bases, config, design, refit, tailor, tailor_fix, tailor_
 from . import stage, viewer
 from .designer import ItemView, _folders, _redo
 from .dialogs import ColorButton
-from .model import Fitting, ModelButton, keep, name_of, put_in_list
+from .model import TO_BLENDER, Fitting, ModelButton, keep, name_of, put_in_list
 from .poses import PoseBox, standing_in
 from .studio import StudioPage
 from .tools import _Task
@@ -388,7 +388,7 @@ GROUPS = (("sleeve", "Sleeves"), ("leg", "Legs"), ("top", "Top edge"), ("hem", "
 
 # ------------------------------------------------------------------ the window
 class TailorDialog(QDialog):
-    saved = Signal(str, bool)
+    saved = Signal(str, str)        # the new item, and where to send it: "", "daz" or "blender"
     fitted = Signal(str)            # the item was converted for another figure: the new file
 
     def __init__(self, title: str, open_it, settings: dict, parent=None):
@@ -593,11 +593,15 @@ class TailorDialog(QDialog):
         row = QHBoxLayout()
         self.save_btn = QPushButton("Save", autoDefault=False)
         self.send_btn = QPushButton("Save and send to DAZ Studio", autoDefault=False)
-        self.save_btn.clicked.connect(lambda: self.save(False))
-        self.send_btn.clicked.connect(lambda: self.save(True))
+        self.blend_btn = QPushButton("Save and send to Blender", autoDefault=False)
+        self.blend_btn.setToolTip(TO_BLENDER)
+        self.save_btn.clicked.connect(lambda: self.save())
+        self.send_btn.clicked.connect(lambda: self.save("daz"))
+        self.blend_btn.clicked.connect(lambda: self.save("blender"))
         row.addWidget(self.save_btn)
         row.addWidget(self.send_btn, 1)
         v.addLayout(row)
+        v.addWidget(self.blend_btn)
         self.where = QLabel("It is saved as a new item. The maker's files are not changed.")
         self.where.setWordWrap(True)
         self.where.setStyleSheet(GREY)
@@ -618,7 +622,7 @@ class TailorDialog(QDialog):
 
     def _lock(self, text: str) -> None:
         self.busy = True
-        for w in (self.scroll, self.view, self.save_btn, self.send_btn, self.reset, self.undo_btn, self.redo_btn, self.piece, self.model):
+        for w in (self.scroll, self.view, self.save_btn, self.send_btn, self.blend_btn, self.reset, self.undo_btn, self.redo_btn, self.piece, self.model):
             w.setEnabled(False)
         self.status.setText(text)
 
@@ -973,7 +977,7 @@ class TailorDialog(QDialog):
         some = ok and self.shape.changed()
         # with nothing changed by hand, the auto fix alone is worth a new item
         fixes = ok and self.shape.guard and self.g.figure is not None
-        for w in (self.save_btn, self.send_btn, self.before):
+        for w in (self.save_btn, self.send_btn, self.blend_btn, self.before):
             w.setEnabled(bool(some or fixes))
         self.reset.setEnabled(bool(some))
 
@@ -1198,7 +1202,7 @@ class TailorDialog(QDialog):
         body = []
         if g.figure is not None:
             who = model or wearer.plain(g.figure)
-            key = id(who), pose, id(g)
+            key = id(who), pose, id(g), who.hidden
             m = worn.turned
             things, low = who.beside(g.cloth.pos), who.below(g.figure, g.cloth.pos)
             skin, rest = [t for t in things if t.name == "body"], [t for t in things if t.name != "body" and t.name not in low]
@@ -1212,6 +1216,7 @@ class TailorDialog(QDialog):
             else:
                 own = have[0] = have[0] or stage.pieces(who, lambda t: who.moved(t, m), skin)
             body = own + have[1] + stage.pieces(who, lambda t: stage.place(who, t, worn), [t for t in things if t.name in low])
+            body += stage.underwear(who, lambda t: stage.place(who, t, worn), things, worn.pos)
         return k.mesh(g.surfaces if old else b.surfaces), worn, k, body, old
 
     def _say_fixed(self) -> None:
@@ -1281,7 +1286,7 @@ class TailorDialog(QDialog):
             self.view.look_whole()
 
     # -------------------------------------------------------------- saving, closing, keys
-    def save(self, send: bool) -> None:
+    def save(self, send: str = "") -> None:
         if self.busy or not self.save_btn.isEnabled():
             return
         self._settle()
@@ -1453,7 +1458,7 @@ def open_tailor(win, row) -> TailorDialog:
                 return
             dlg.found = new, None
             if send:
-                win.send_rows([new], "daz")
+                win.send_rows([new], send, dlg.model.path)
         win.rescan(only=lib["id"], then=then, quick=_folders(lib["path"], os.path.dirname(path)))
     dlg.saved.connect(saved)
     dlg.fitted.connect(lambda path: put_in_list(win, path))
