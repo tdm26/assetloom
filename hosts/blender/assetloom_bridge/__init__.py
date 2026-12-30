@@ -14,7 +14,7 @@
 bl_info = {
     "name": "AssetLoom Bridge",
     "author": "AssetLoom",
-    "version": (0, 10, 56),
+    "version": (0, 10, 57),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > AssetLoom, drag and drop from the AssetLoom app",
     "description": "Browse, drag and drop and import materials, models and HDRIs from AssetLoom",
@@ -111,7 +111,8 @@ def apply_asset(asset, context, *, target=None, slot=None, location=None, resolu
         try:
             return daztransfer.send(path, context, LIB.daz_roots(), p is None or p.joints,
                                     asset.get("bases") or (), bool(asset.get("base_person")),
-                                    on=target, slot=slot, others=asset.get("others") or (), thing=_for_a_thing(asset),
+                                    on=target, slot=slot, others=asset.get("others") or (),
+                                    thing=_for_a_thing(asset) and asset.get("subtype"),
                                     wearer=asset.get("wearer") or "")
         except daztransfer.TransferError as e:
             raise RuntimeError(str(e))

@@ -1,8 +1,14 @@
-# AssetLoom 0.12.67
+# AssetLoom 0.12.74
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.74
+
+- **Folders open faster.** A small folder of a big library shows at once, and right-clicking many items no longer stops the window for a moment. The details of an item load in the background.
+- **Rings, swords and other hand props go onto the right finger or hand in Blender**, when their file says where they belong, also while a chair or another prop is selected.
+- **Clearer answers from Blender** when a pose is for a chair, when an expression needs dials the character does not have, and when a file is only a heading in the library. Layers of makeup are counted too.
 
 ## New in 0.12.67
 
@@ -1740,6 +1746,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.74: **Rings, swords and other hand props go onto the finger or hand** they are made for in Blender. *Send to Blender*.
 - 0.12.66: **Hair made of single strands shows up in Blender**: dForce hair, beards, eyebrows. *Send to Blender*.
 - 0.12.65: **Go back to earlier program files**: *Update*, then *Earlier files...*. Your own coding in AssetLoom's folder is kept too.
 - 0.12.61: **Clothing follows the pose it was shaped for**: send the pose, and a dress that has a shape for it takes it.
