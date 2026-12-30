@@ -16,11 +16,13 @@ Export evaluates the take at source frame rate and writes a new slotted Action i
 
 `hosts/blender/animation_doll.py` (numpy only) plays the source motion, with the older cues in it, forward in steps of 1/60 s. After a push or a foot that meets a rock the body is an inverted pendulum. The point it is falling to decides which foot steps, where to, and how often. Then the character gathers its feet, looks at what happened for *Pause after* seconds, and joins the source motion again from the place where it stands. A pull is solved for the whole trunk and arm, and both legs follow. The result depends on the take alone, so scrubbing, preview and export agree, and moving a rock changes everything after it.
 
+A pull that goes further than a part can give takes the whole body along: the character loses its balance and steps that way, and stays there until it is let go. While the hand still pulls, Blender continues a branch of the performance from where the pull began. The pull is stored the way the character felt it, so the replay is the same as what was on the screen.
+
 With *Falls down* on a rock or a push, the character takes a short last step and goes to the ground. `animation_fall.py` holds that as a line of moments (hips, trunk, feet, hands) with a smooth curve through them that never overshoots, starting from the pose at that instant: forward onto hands and knees and flat, or backward onto the seat when it moves backward. It lies for a moment that grows with *Pause after*, and gets up the way people do, over one knee or a squat.
 
 `animation_doll_rig.py` reads the source motion once with the character's modifiers switched off, and puts the pose on the rig: FK bones, active hand and foot IK controls with their poles, and the bone that carries the hips. The page sends only the time, the take after it changed, and the pull under the mouse. Export bakes the same frames and adds the rocks as meshes.
 
-Limits: the ground is one flat height, taken from where the feet of the source motion come down. The character cannot climb or take steps while it is being pulled. A character needs known hips, chest, head and legs.
+Limits: the ground is one flat height, taken from where the feet of the source motion come down. The character cannot climb. A character needs known hips, chest, head and legs.
 
 ## Assisted recovery
 

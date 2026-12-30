@@ -146,3 +146,23 @@ def test_a_fall_goes_to_the_ground_and_up_again(speed, push, lowest_head):
         lowest = min(lowest, pose.joints[doll.INDEX["head"], 2])
     assert lowest < lowest_head
     assert hips(actor, end)[2] > 0.85
+
+
+def test_a_strong_pull_makes_the_character_stagger_that_way():
+    track = runner(speed=1.0)
+
+    def pull(far):
+        return {"id": "g", "kind": "grab", "start": 1.0, "role": "chest", "amount": 1.0, "latch": False,
+                "points": [(0.0, (0, 0, 0)), (0.3, (far, 0, 0)), (1.0, (far, 0, 0))]}
+    soft, hard = doll.Doll(track, [pull(0.10)]), doll.Doll(track, [pull(0.45)])
+    assert soft.duration == pytest.approx(track.length, abs=0.04)
+    assert {state.mode for state in soft.states} == {doll.FREE}
+    assert hard.duration > track.length + 1.0
+    assert hips(hard, 2.0)[0] > hips(soft, 2.0)[0] + 0.25
+    assert hard.states[-1].mode == doll.FREE and np.abs(hard.states[-1].went).max() < 0.01
+    # the same while the hand is still pulling, continued from the performance without it
+    live = doll.Doll(track)
+    assert live.duration
+    live = live.branch(pull(0.45))
+    for time in (1.2, 1.6, 2.4):
+        np.testing.assert_allclose(live.pose(time)[1].joints, hard.pose(time)[1].joints, atol=1e-9)

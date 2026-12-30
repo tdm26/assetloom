@@ -513,6 +513,8 @@ class AnimationPage(QWidget):
         self._take_sent = False
         self._inside = result["clock"]
         self.viewport.floor = result["floor"]
+        if self._draft is not None and "pulled" in result:
+            self._draft["pulled"] = result["pulled"]        # the pull as the character felt it: this is what is kept
         if self._reading:
             self._reading = False
             self._scene_status(result.get("skipped", []))
@@ -658,7 +660,7 @@ class AnimationPage(QWidget):
                 self._request = self.session.send("spot", time=self.position, size=_ROCK, **news)
                 return
             if self._draft is not None and self._draft["kind"] not in ("rock", "push"):
-                news["draft"] = {key: self._draft[key] for key in ("role", "kind", "value")}
+                news["draft"] = {**{key: self._draft[key] for key in ("role", "kind", "value")}, "start": self._draft["began"]}
             self._request = self.session.send("frame", time=self.position, focus_bone=focus, **news)
             self._sent_time = self.position
             self._need_frame = False
@@ -771,7 +773,10 @@ class AnimationPage(QWidget):
             return
         if self.keep.isChecked() and (value != motion.ZERO or len(draft["points"]) > 1):
             points = draft["points"]
-            if draft["playing"]:
+            if draft["playing"] and len(draft.get("pulled", ())) > 1:
+                points = [(when, tuple(place)) for when, place in draft["pulled"]]
+                elapsed = points[-1][0]
+            elif draft["playing"]:
                 elapsed = max(0.07, self.position - draft["began"], points[-1][0] + 0.001)
                 points.append((elapsed, value))
             else:

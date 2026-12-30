@@ -221,7 +221,7 @@ class State:
     """All that changes from step to step, as numbers that can be mixed for a time between two steps."""
     KEYS = ("tau", "rate", "move", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "swing", "gaze",
             "foot_l", "foot_r", "hold_l", "hold_r", "level_l", "level_r", "twist", "spin", "look", "away", "lie", "nod", "point_l", "point_r", "hand_l", "hand_r", "grip_l",
-            "grip_r")
+            "grip_r", "went")
 
     def __init__(self):
         self.tau, self.rate = 0.0, 1.0
@@ -242,6 +242,7 @@ class State:
         self.point_l = self.point_r = 0.0       # the toes point down (a quarter turn) or back (half a turn)
         self.hand_l, self.hand_r = np.zeros(3), np.zeros(3)     # where the hands press on the ground
         self.grip_l = self.grip_r = 0.0
+        self.went = np.zeros(3)                 # how far the body has followed a pull
         self.mode = FREE
         self.heading = 0.0
 
@@ -278,6 +279,7 @@ class Doll:
         self.rocks = [dict(e, place=np.asarray(e["place"], float)) for e in events if e["kind"] == "rock"]
         self.pushes = sorted((dict(e, push=np.asarray(e["push"], float)) for e in events if e["kind"] == "push"),
                              key=lambda e: e["start"])
+        self.pulls = [e for e in events if e["kind"] == "grab"]
         self.omega = math.sqrt(track.gravity / (track.leg * 1.02))
         self.states = [State()]
         self.states[0].heading = track._heading(0)
@@ -331,6 +333,37 @@ class Doll:
             s.away = 1.0
         return s
 
+    def branch(self, pull):
+        """The same performance up to where `pull` begins. What the pull does after that is worked out as it goes on."""
+        begin = max(1, min(len(self.states), int(pull["start"] / STEP) + 1))
+        if self.states[begin - 1].mode != FREE:         # it would need the plan of that moment
+            return None
+        self.state(pull["start"])
+        other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, pull])
+        other.states = self.states[:begin]
+        other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
+        return other
+
+    # how far a part can be pulled, in character heights, before the character has to go along
+    SLACK = {"pelvis": 0.10, "spine_low": 0.12, "spine_mid": 0.14, "chest": 0.16, "neck": 0.17, "head": 0.18, "clavicle": 0.17,
+             "upper_arm": 0.18, "forearm": 0.26, "hand": 0.32}
+
+    def _pulled(self, time):
+        """How far the pulls of this moment want the whole body to go."""
+        total = np.zeros(3)
+        for pull in self.pulls:
+            role = pull["role"][:-2] if pull["role"][-2:] in ("_l", "_r") else pull["role"]
+            if role not in self.SLACK:
+                continue
+            value = pull_at(pull["points"], pull["start"], 0.0, pull.get("latch", False), pull.get("amount", 1.0), time)
+            if value is None:
+                continue
+            value = flat(value)
+            far = float(np.linalg.norm(value))
+            if far > self.SLACK[role]:
+                total += value * ((far - self.SLACK[role]) / far) * self.H
+        return total
+
     def _advance(self):
         s = self.states[-1].copy()
         time = len(self.states) * STEP
@@ -340,9 +373,13 @@ class Doll:
         for push in self.pushes:
             if time - STEP <= push["start"] < time:
                 self._push(s, push, time)
+        # a little late, so that a pull that is still going on is never guessed ahead: what was seen is what is kept
+        self.drag = self._pulled(time - 2 * STEP) if self.pulls else np.zeros(3)
         getattr(self, ("_free", "_catch", "_gather", "_think", "_resume", "_fall")[s.mode])(s, time)
         if s.mode != FALL:
             self._springs(s)
+        if s.mode != FREE or not self.drag.any():
+            s.went = s.went + (self.drag - s.went) * STEP / 0.22
         s.tau = min(self.track.duration, s.tau + s.rate * STEP)
         self.states.append(s)
 
@@ -371,8 +408,10 @@ class Doll:
         return joints + s.move, tips + s.move, turns
 
     def _free(self, s, time):
-        s.speed += (-42.0 * s.body - 10.0 * s.speed) * STEP
+        s.speed += (-42.0 * (s.body - self.drag) - 10.0 * s.speed) * STEP
         s.body += s.speed * STEP
+        if self.drag.any():
+            s.went = s.body.copy()
         s.sink += (-60.0 * s.drop - 12.0 * s.sink) * STEP
         s.drop += s.sink * STEP
         self._relax(s, 0.30)
@@ -381,7 +420,7 @@ class Doll:
         reach = s.body + s.speed / self.omega
         if np.linalg.norm(reach) > 0.115 * self.H:
             self._lose_balance(s, time, joints, flat(self.track.velocity(s.tau)) * s.rate + s.speed, None,
-                               self._cause(time))
+                               {"amount": 1.0, "pause": 0.35} if self.drag.any() else self._cause(time))
             return
         self._watch_feet(s, time, joints, tips)
 
@@ -731,7 +770,7 @@ class Doll:
             s.look = np.array(plan["rock"], float)
             wanted = ease(t / 0.4) * ease((pause - t) / 0.4) if pause > 0.5 else 0.0
             s.gaze += (wanted - s.gaze) * min(1.0, STEP / 0.12)
-        if t >= pause:
+        if t >= pause and not self.drag.any():      # as long as someone pulls, it stays where it is
             self._go_on(s)
 
     def _go_on(self, s):
@@ -803,6 +842,8 @@ class Doll:
         joints, tips, turns = self._source(s)
         pose = Pose(joints.copy(), tips.copy())
         quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.hold_l + s.hold_r == 0
+        if s.went.any():
+            pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
         if not quiet or pulls:
             self._shape(pose, s, joints, tips, turns, pulls)
         return inside, pose, angle, s

@@ -117,3 +117,17 @@ def test_unsaved_animation_work_keeps_a_restart_waiting(page):
     page.dirty, page._job = False, "export"
     assert page.unsaved()
     page._job = ""
+
+
+def test_a_pull_while_playing_is_kept_as_the_character_felt_it(page):
+    select(page)
+    answer(page)
+    page.toggle_play()
+    page._begin_gesture("chest", "grab")
+    page._move_gesture((0.3, 0.0, 0.0))
+    page._performed({"duration": 2.0, "clock": 0.1, "times": {}, "floor": 0.0, "doing": "",
+                     "pulled": [[0.0, [0, 0, 0]], [0.1, [0.2, 0, 0]], [0.4, [0.3, 0, 0]]]})
+    page._end_gesture()
+    page.pause()
+    cue, = page.take.cues
+    assert cue.points == [(0.0, (0, 0, 0)), (0.1, (0.2, 0, 0)), (0.4, (0.3, 0, 0))] and cue.duration == 0.4
