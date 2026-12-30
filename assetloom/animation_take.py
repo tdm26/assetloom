@@ -17,7 +17,8 @@ REACTION_VERSION = 3
 LIVE_VERSION = 4
 GESTURES = {"rotate", "reach", "translate"}
 PULLS = GESTURES | {"grab"}                 # recorded with the mouse
-LIVE = ("grab", "push", "rock", "extend")   # worked out by hosts/blender/animation_doll.py, in performed time
+DIRECTIONS = ("go", "look", "wait", "jump", "pace")     # what the character is told to do
+LIVE = ("grab", "push", "rock", "extend", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
 MIN_RECOVERY_DURATION = 0.55
@@ -33,11 +34,14 @@ Vec = tuple[float, float, float]
 ZERO: Vec = (0.0, 0.0, 0.0)
 BONE_PREFIX = "bone:"
 ROCK_PREFIX = "rock:"
+PLACE_PREFIX = "place:"
 
 
 def role_label(role: str) -> str:
     if role.startswith(ROCK_PREFIX):
         return "Rock"
+    if role.startswith(PLACE_PREFIX):
+        return "Place"
     return ROLE_LABELS.get(role, role.removeprefix(BONE_PREFIX))
 
 
@@ -90,7 +94,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
-    live: dict = field(default_factory=dict)    # rock: place, size; push: push (metres a second); both: fall
+    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -281,7 +285,7 @@ def _number(value, lower, upper):
 def _live(kind, raw, version):
     if version < LIVE_VERSION:
         raise ValueError("Live reactions require a newer take format.")
-    vector = {"rock": "place", "push": "push"}.get(kind)
+    vector = {"rock": "place", "push": "push", "go": "place", "look": "place"}.get(kind)
     if vector is None:
         return {}
     if len(raw[vector]) != 3:
@@ -289,7 +293,9 @@ def _live(kind, raw, version):
     result = {vector: [_number(axis, -1e9, 1e9) for axis in raw[vector]]}
     if kind == "rock":
         result["size"] = _number(raw["size"], 1e-6, 1e6)
-    if raw.get("fall"):
+        if raw.get("slick"):
+            result["slick"] = True
+    if raw.get("fall") and kind in ("rock", "push"):
         result["fall"] = True
     return result
 

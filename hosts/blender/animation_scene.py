@@ -17,6 +17,7 @@ from animation_recovery import apply_recovery
 
 
 _STAGE = np.array(((1, 0, 0), (0, 0, -1), (0, 1, 0)), dtype=np.float32)
+_LARGE = 60_000         # vertices of a mesh whose shading is not renewed in every frame
 _PREVIEW_VERTEX_LIMIT = 450_000
 _PREVIEW_LOOP_LIMIT = 2_700_000
 _CHANGING_TOPOLOGY = {"ARRAY", "BOOLEAN", "BUILD", "DECIMATE", "FLUID", "MASK", "MIRROR", "NODES",
@@ -120,6 +121,7 @@ class PreviewMesh:
         self.layout = None
         self.indices = None
         self.present = False
+        self.shading, self.age = None, 0        # the normals sent last, and for how many frames
         self.verify_topology = any(modifier.type in _CHANGING_TOPOLOGY for modifier in obj.modifiers)
 
     def read(self, evaluated, topology):
@@ -129,13 +131,18 @@ class PreviewMesh:
         topology = topology or layout != self.layout
         self.layout = layout
         position = np.empty(count * 3, np.float32)
-        normal = np.empty_like(position)
-        mesh.vertices.foreach_get("co", position)
-        mesh.vertices.foreach_get("normal", normal)
+        place = mesh.attributes.get("position")     # these two are copied in one piece, unlike what `vertices` gives
+        (place.data if place else mesh.vertices).foreach_get("vector" if place else "co", position)
         matrix = np.asarray(evaluated.matrix_world, dtype=np.float32)
         basis = matrix[:3, :3]
         position = np.einsum("ij,jk->ik", position.reshape(-1, 3), basis.T @ _STAGE) + matrix[:3, 3] @ _STAGE
-        normal = np.einsum("ij,jk->ik", normal.reshape(-1, 3), np.linalg.pinv(basis) @ _STAGE)
+        self.age += 1
+        if topology or self.shading is None or count < _LARGE or self.age > 3:      # hair: working these out takes the longest
+            normal = np.empty(count * 3, np.float32)
+            mesh.vertex_normals.foreach_get("vector", normal)
+            self.shading = np.einsum("ij,jk->ik", normal.reshape(-1, 3), np.linalg.pinv(basis) @ _STAGE)
+            self.age = 0
+        normal = self.shading
         descriptor = None
         if topology or self.verify_topology:
             indices = np.empty(len(mesh.loop_triangles) * 3, np.uint32)

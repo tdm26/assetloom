@@ -166,3 +166,66 @@ def test_a_strong_pull_makes_the_character_stagger_that_way():
     live = live.branch(pull(0.45))
     for time in (1.2, 1.6, 2.4):
         np.testing.assert_allclose(live.pose(time)[1].joints, hard.pose(time)[1].joints, atol=1e-9)
+
+
+def told(kind, start=1.0, **more):
+    return {"id": kind, "kind": kind, "start": start, "amount": 1.0, "pause": 0.0, **more}
+
+
+@pytest.mark.parametrize("aside, ahead", [(4, -9), (-5, -4), (2, 1)])
+def test_it_goes_where_it_is_sent(aside, ahead):
+    track = runner(extra=4.0)
+    place = np.array((aside, ahead, 0.0))
+    actor = doll.Doll(track, [told("go", place=place)])
+    way = np.array([hips(actor, t / 30) for t in range(int(actor.duration * 30))])
+    assert np.linalg.norm(way[:, :2] - place[:2], axis=1).min() < 0.5
+    assert np.linalg.norm(np.diff(way, axis=0), axis=1).max() * 30 < 4.5     # it runs there and is never moved there
+    assert actor.states[-1].done and all(state.mode == doll.FREE for state in actor.states)
+
+
+def test_it_stops_at_the_place_when_told_to_wait_there():
+    track = runner(extra=4.0)
+    actor = doll.Doll(track, [told("go", place=(2, -8, 0), pause=1.0)])
+    still = next(i for i, state in enumerate(actor.states) if state.mode == doll.THINK) * doll.STEP if actor.duration else 0
+    assert np.linalg.norm(hips(actor, still)[:2] - (2, -8)) < 0.8
+    assert actor.state(actor.duration).mode == doll.FREE
+
+
+def test_waiting_adds_the_pause_and_a_slower_pace_the_time():
+    track = runner()
+    waits = doll.Doll(track, [told("wait", pause=2.0)])
+    assert waits.duration > track.length + 2.0
+    assert max(np.linalg.norm(state.lean) for state in waits.states) < 0.35
+    slow = doll.Doll(track, [told("pace", amount=0.5)])
+    assert slow.duration == pytest.approx(1.0 + (track.length - 1.0) * 2, abs=0.25)
+
+
+def test_a_jump_clears_the_rock_that_trips_the_runner_otherwise():
+    track = runner()
+    event = rock(track)
+    hit = doll.Doll(track, [event])
+    assert hit.duration and "r" in hit.met
+    over = doll.Doll(track, [event, told("jump", hit.met["r"] - doll.Doll.CROUCH - 0.2, amount=1.5)])
+    assert over.duration == pytest.approx(track.length, abs=0.8) and "r" not in over.met
+    high = [hips(over, t / 30)[2] for t in range(int(over.duration * 30))]
+    assert 1.15 < max(high) < 1.5
+    assert over.pose(over.duration)[1].joints[:, 2].min() > track.floor - 0.03
+
+
+@pytest.mark.parametrize("fall", [False, True])
+def test_a_slippery_spot_takes_the_foot_away(fall):
+    track = runner()
+    event = rock(track, slick=True, size=0.5, fall=fall)
+    actor = doll.Doll(track, [event])
+    assert actor.duration > track.length + 1.0 and "r" in actor.met
+    assert min(state.lean[0] for state in actor.states) < -0.3       # it runs towards -Y: this is leaning back
+    assert any(state.mode == doll.FALL for state in actor.states) == fall
+
+
+def test_it_looks_at_a_place_and_goes_on():
+    track = runner()
+    actor = doll.Doll(track, [told("look", place=(6, -6, 1.5), pause=1.0)])
+    assert actor.duration == pytest.approx(track.length, abs=0.05)
+    seen = actor.pose(1.8)[1].turns["head"] @ (0, -1, 0)
+    assert seen[0] > 0.4
+    assert not actor.pose(3.5)[1].changed or abs((actor.pose(3.5)[1].turns["head"] @ (0, -1, 0))[0]) < 0.05

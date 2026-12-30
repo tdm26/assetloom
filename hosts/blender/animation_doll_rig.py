@@ -29,8 +29,24 @@ def rocks(take):
     return [cue for cue in take.cues if cue.enabled and cue.kind == "rock"]
 
 
-def rock_mesh(size, name):
+def spot_mesh(size):
+    """A thin puddle."""
+    form = bmesh.new()
+    rim = [form.verts.new((math.cos(a) * r, math.sin(a) * r, size * 0.006)) for a, r in
+           ((k * math.tau / 28, size * (0.5 + 0.035 * math.sin(3 * k * math.tau / 28 + 1) - 0.035)) for k in range(28))]
+    middle = form.verts.new((0.0, 0.0, size * 0.012))
+    for k, vertex in enumerate(rim):
+        form.faces.new((middle, vertex, rim[(k + 1) % len(rim)]))
+    mesh = bpy.data.meshes.new("AssetLoom slippery spot")
+    form.to_mesh(mesh)
+    form.free()
+    return mesh
+
+
+def rock_mesh(size, name, slick=False):
     """A small stone lying on the ground: a ball that is squeezed and has flat spots. The same name gives the same stone."""
+    if slick:
+        return spot_mesh(size)
     form = bmesh.new()
     bmesh.ops.create_icosphere(form, subdivisions=2, radius=size / 2.0)
     random = np.random.default_rng(zlib.crc32(name.encode()))
@@ -61,15 +77,20 @@ class RockPreview:
     def add(self, payload, take):
         data = []
         wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
+        for cue in take.cues if take else ():
+            if cue.enabled and cue.kind in ("go", "look"):
+                x, y, z = cue.live["place"]
+                payload["handles"][f"place:{cue.id}"] = (x, z, -y)
         for name in [name for name in self.shown if name not in wanted]:
             payload["removed"].append(name)
             del self.shown[name]
         for name, cue in wanted.items():
             place, size = cue.live["place"], cue.live["size"]
-            payload["handles"][name] = (place[0], place[2] + size * 0.4, -place[1])
+            slick = bool(cue.live.get("slick"))
+            payload["handles"][name] = (place[0], place[2] + size * (0.02 if slick else 0.4), -place[1])
             old = self.shown.get(name)
             if old is None or old[0] != size:
-                points, normals = self._shape(size, cue.id)
+                points, normals = self._shape(size, cue.id, slick)
             elif old[1] != place:
                 points, normals = old[2:]
             else:
@@ -80,13 +101,13 @@ class RockPreview:
             data += [moved.tobytes(), normals.tobytes()]
             if old is None or old[0] != size:
                 data.append(np.arange(len(points), dtype="<u4").tobytes())
-                topology = {"index_count": len(points), "color": (0.42, 0.39, 0.36), "character": False}
+                topology = {"index_count": len(points), "color": (0.30, 0.46, 0.58) if slick else (0.42, 0.39, 0.36), "character": False}
             payload["parts"].append({"id": name, "count": len(points), "topology": topology})
         return b"".join(data)
 
     @staticmethod
-    def _shape(size, name):
-        mesh = rock_mesh(size, name)
+    def _shape(size, name, slick):
+        mesh = rock_mesh(size, name, slick)
         try:
             corners = np.array([[mesh.vertices[v].co for v in face.vertices] for face in mesh.polygons])
         finally:
@@ -95,6 +116,11 @@ class RockPreview:
         normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
         return corners.reshape(-1, 3), np.repeat(normals, 3, axis=0).astype("<f4")
+
+
+# what the character is doing, by the mode of the doll
+_HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling")
+_TOLD = ("", "stopping", "stopping", "waiting", "going on", "")
 
 
 class Performance:
@@ -126,9 +152,9 @@ class Performance:
             joints, tips, turns, rest, rest_tips, forward = self._samples
             self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra)
             self._happened = None
-        events = [{"id": cue.id, "kind": cue.kind, "start": cue.start if cue.kind == "push" else 0.0,
+        events = [{"id": cue.id, "kind": cue.kind, "start": 0.0 if cue.kind == "rock" else cue.start,
                    "amount": cue.amount, "pause": cue.duration if cue.duration > 0.02 else 0.0,
-                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push")]
+                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)]
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         if events != self._happened or self.doll is None:
@@ -266,7 +292,7 @@ class Performance:
         inside, state = self.evaluate(time, draft)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
         return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
-                "doing": ("", "catching", "gathering", "looking", "going on", "falling")[state.mode]}
+                "doing": "jumping" if state.leap else (_TOLD if state.calm else _HAPPENED)[state.mode]}
 
     def spot(self, time, size):
         """Where a rock has to lie to be hit soon after this moment."""
@@ -317,7 +343,7 @@ class Performance:
             channels[draft["kind"]] = tuple(a + b for a, b in zip(channels.get(draft["kind"], (0, 0, 0)), draft["value"]))
         preview.evaluate(frame, controls, take.clip_plan(inside), take.playback_time(inside))
         _, _, move = self.track.clock(state.tau)
-        self._put(pose, angle, move + state.move, self.track.at(state.tau)[0] + state.move)
+        self._put(pose, angle, doll.yaw(state.turn) @ move + state.move, (actor or self.doll).source(state))
         return inside, state
 
     def _put(self, pose, angle, move, source):

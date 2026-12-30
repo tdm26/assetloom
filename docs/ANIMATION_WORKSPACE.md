@@ -20,6 +20,10 @@ A pull that goes further than a part can give takes the whole body along: the ch
 
 With *Falls down* on a rock or a push, the character takes a short last step and goes to the ground. `animation_fall.py` holds that as a line of moments (hips, trunk, feet, hands) with a smooth curve through them that never overshoots, starting from the pose at that instant: forward onto hands and knees and flat, or backward onto the seat when it moves backward. It lies for a moment that grows with *Pause after*, and gets up the way people do, over one knee or a squat.
 
+*Slippery spot* is a rock with `slick`: the foot that steps on it shoots ahead, and the trunk stays behind.
+
+The character can also be told what to do (cue kinds `go`, `look`, `wait`, `jump`, `pace`). `go` turns the ground under the source motion around the foot that stands, no faster than the grip of the feet allows, and slows down for a curve that is too tight. With *Waits there* it stops at the place. `wait` uses the same catching steps without the stagger. `jump` crouches, flies a parabola with the speed it had while the source motion runs slowly, and lands; a jump clears a rock that lies there. `pace` sets the speed of the source motion from then on. When less than 3 seconds are left, the page adds *Keep going* first.
+
 `animation_doll_rig.py` reads the source motion once with the character's modifiers switched off, and puts the pose on the rig: FK bones, active hand and foot IK controls with their poles, and the bone that carries the hips. The page sends only the time, the take after it changed, and the pull under the mouse. Export bakes the same frames and adds the rocks as meshes.
 
 Limits: the ground is one flat height, taken from where the feet of the source motion come down. The character cannot climb. A character needs known hips, chest, head and legs.
