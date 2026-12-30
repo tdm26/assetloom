@@ -7,6 +7,7 @@ import zlib
 
 import bmesh
 import bpy
+from mathutils.bvhtree import BVHTree
 from mathutils import Matrix, Vector
 import numpy as np
 
@@ -118,9 +119,40 @@ class RockPreview:
         return corners.reshape(-1, 3), np.repeat(normals, 3, axis=0).astype("<f4")
 
 
+class Ground:
+    """The top of everything in the scene that is not a character, asked for once for each small tile."""
+
+    def __init__(self, preview):
+        points, faces = [], []
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        for obj in preview.layer.objects:
+            if not preview.is_prop(obj):
+                continue
+            evaluated = obj.evaluated_get(depsgraph)
+            mesh, world = evaluated.data, evaluated.matrix_world
+            if len(mesh.polygons) > 400_000:
+                continue
+            start = len(points)
+            points.extend(world @ vertex.co for vertex in mesh.vertices)
+            faces.extend(tuple(start + v for v in face.vertices) for face in mesh.polygons)
+        self.tree = BVHTree.FromPolygons(points, faces) if faces else None
+        self.tile = preview.height * 0.008
+        self.known = {}
+
+    def __call__(self, x, y, z):
+        """Height of the ground at x, y that is not higher than z. None where there is nothing."""
+        if self.tree is None:
+            return None
+        key = round(x / self.tile), round(y / self.tile), round(z / (self.tile * 4))
+        if key not in self.known:
+            place, _, _, _ = self.tree.ray_cast(Vector((key[0] * self.tile, key[1] * self.tile, key[2] * self.tile * 4)), Vector((0, 0, -1)))
+            self.known[key] = place.z if place else None
+        return self.known[key]
+
+
 # what the character is doing, by the mode of the doll
-_HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling")
-_TOLD = ("", "stopping", "stopping", "waiting", "going on", "")
+_HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling", "")
+_TOLD = ("", "stopping", "stopping", "waiting", "going on", "", "walking")
 
 
 class Performance:
@@ -129,7 +161,7 @@ class Performance:
     def __init__(self, preview):
         self.preview = preview
         self.track = self.doll = self.take = None
-        self._read = self._happened = self._hand = None
+        self._read = self._happened = self._hand = self._ground = None
         self.missing = missing(preview)
 
     # ------------------------------------------------------------ reading
@@ -157,9 +189,13 @@ class Performance:
                    "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)]
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
-        if events != self._happened or self.doll is None:
-            self.doll = doll.Doll(self.track, events)
-            self._happened, self._hand = events, None
+        real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
+        if real and self._ground is None:
+            progress("Reading the ground")
+            self._ground = Ground(self.preview)
+        if (events, real) != self._happened or self.doll is None:
+            self.doll = doll.Doll(self.track, events, self._ground if real else None)
+            self._happened, self._hand = (events, real), None
         self.times = self._when(take)
 
     def _when(self, take):
@@ -292,6 +328,7 @@ class Performance:
         inside, state = self.evaluate(time, draft)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
         return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
+                "level": state.level,
                 "doing": "jumping" if state.leap else (_TOLD if state.calm else _HAPPENED)[state.mode]}
 
     def spot(self, time, size):
@@ -302,7 +339,7 @@ class Performance:
             _, pose, _, state = self.doll.pose(min(time, self.duration))
             ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
             place = doll.flat(pose.joints[doll.INDEX["pelvis"]]) + ahead * 0.35 * self.preview.height
-            place[2] = self.track.floor
+            place[2] = self.doll.under(place, state)
         return {"place": [float(v) for v in place], "size": size * self.preview.height, "hit": hit}
 
     def controls(self):
