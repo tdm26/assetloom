@@ -7875,6 +7875,8 @@ class MainWindow(QMainWindow):
             return "clothing with a new shape that is not saved yet"
         if self.upgrade.unsaved():
             return "an item that is being upgraded"
+        if self.animation.unsaved():
+            return "an animation that is not saved yet"
         for x in QApplication.topLevelWidgets():
             if isinstance(x, QDialog) and x.isVisible() and (not left_open or x.isModal() or _working(x) or any(
                     t.document().isModified() for t in x.findChildren(QPlainTextEdit))):      # something is typed in

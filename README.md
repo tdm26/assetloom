@@ -1,8 +1,12 @@
-# AssetLoom 0.12.74
+# AssetLoom 0.12.75
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.75
+
+- **Animation tab: act it out like with a doll.** Open a Blender scene with an animated character, press *Play*, and pull any part of it: the whole body follows. Push the character, or drop a rock in its way: it trips, catches itself, looks what happened and goes on from there. Drag the rock and everything after it changes. *Keep going +5 s* lets the motion run on after its end. *Export* writes it all into a copy of your Blender file.
 
 ## New in 0.12.74
 
@@ -1746,6 +1750,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.75: **Change an animation live, like with a doll**: pull, push, or drop a rock in the way. The *Animation* tab.
 - 0.12.74: **Rings, swords and other hand props go onto the finger or hand** they are made for in Blender. *Send to Blender*.
 - 0.12.66: **Hair made of single strands shows up in Blender**: dForce hair, beards, eyebrows. *Send to Blender*.
 - 0.12.65: **Go back to earlier program files**: *Update*, then *Earlier files...*. Your own coding in AssetLoom's folder is kept too.
