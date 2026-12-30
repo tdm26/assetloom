@@ -53,3 +53,17 @@ def test_sun_and_sky():
                                    SS_UTC_Offset=-6, SS_Haze=2, Dome_Rotation=90, Environment_Intensity=2))
     assert got["picture"] == "" and got["strength"] == 2 and got["sun"]["haze"] == 2
     assert 13 < got["sun"]["height"] < 18 and got["sun"]["turn"] == pytest.approx(340.5, abs=2)
+
+
+def test_a_scene_keeps_its_sun_with_its_nodes():
+    kept = settings(Environment_Mode=2, SS_Time=43200, Dome_Rotation=90)["scene"]["extra"][0]["render_elements"][0]["channels"]
+    doc = settings(picture="/a.hdr")
+    doc["node_library"] = [{"id": "Environment Options", "extra": [{"channels": kept}]}, {"id": "Chair", "extra": []}]
+    got = lt.surroundings(doc)
+    assert got["picture"] == "" and got["sun"]["height"] > 20
+    kept[0]["channel"]["current_value"] = 0
+    got = lt.surroundings(doc)
+    assert got["picture"] == "/a.hdr" and got["sun"] is None and got["strength"] == 2 and got["turn"] != lt.surroundings(settings(picture="/a.hdr"))["turn"]
+    del doc["scene"]["extra"]
+    doc["node_library"] = doc["node_library"][1:]
+    assert lt.surroundings(doc) is None
