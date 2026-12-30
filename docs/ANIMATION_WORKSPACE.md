@@ -26,7 +26,11 @@ The character can also be told what to do (cue kinds `go`, `look`, `wait`, `jump
 
 `animation_doll_rig.py` reads the source motion once with the character's modifiers switched off, and puts the pose on the rig: FK bones, active hand and foot IK controls with their poles, and the bone that carries the hips. The page sends only the time, the take after it changed, and the pull under the mouse. Export bakes the same frames and adds the rocks as meshes.
 
-Limits: the ground is one flat height, taken from where the feet of the source motion come down. The character cannot climb. A character needs known hips, chest, head and legs.
+When the source motion only stands, `go` lets the character walk with steps of its own (mode WALK). The clock of the source motion waits meanwhile, and goes on at the new place.
+
+*Use the ground* is a cue (`ground`) that reads the top of the scene's props once into a search tree. Each foot of the source motion then rises or sinks on its way to where it comes down next, clears what is in between, and the hips follow. The highest step is 36 % of the character's height. Without the cue the ground is one flat height, taken from where the feet of the source motion come down.
+
+Limits: walls do not stop the character, and the feet stay level on a ramp. A character needs known hips, chest, head and legs.
 
 ## Assisted recovery
 

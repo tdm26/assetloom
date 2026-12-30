@@ -81,7 +81,7 @@ class Fall:
         rest = doll.track.rest
         self.sole = float(np.mean([np.linalg.norm((rest[doll.index[toe]] - rest[doll.index[foot]])[:2])
                                    for foot, toe in (("foot_l", "toe_l"), ("foot_r", "toe_r"))]))
-        self.floor, self.ankle = doll.track.floor, doll.track.ankle
+        self.floor, self.ankle = doll.track.floor + s.level, doll.track.ankle
         speed = s.speed if np.linalg.norm(s.speed) > 0.3 * doll.metre and "slip" not in plan else plan.get("shove", s.speed)
         way = math.atan2(speed[1], speed[0]) if np.linalg.norm(speed) > 1e-6 else s.heading
         aside = math.remainder(way - s.heading, math.tau)
@@ -152,7 +152,7 @@ class Fall:
         s.away = 1.0
         s.body = self.base + ahead * value["hip_x"] * self.H
         track = self.doll.track
-        high = track.at(s.tau)[0][0][2] * (1 - s.stand) + (self.floor + self.doll.hips) * s.stand
+        high = track.at(s.tau)[0][0][2] * (1 - s.stand) + (track.floor + self.doll.hips) * s.stand + s.level
         s.drop = high - self.floor - value["hip_z"] * self.H
         s.lean, s.tilt = left * value["pitch"] + self.sideways, np.zeros(3)
         s.lie, s.nod = value["lie"], value["nod"]

@@ -168,3 +168,14 @@ def test_a_clip_that_is_nearly_over_goes_on(page):
     page.wait.click()
     page.pause()
     assert sorted(cue.kind for cue in page.take.cues) == ["extend", "jump", "wait"]
+
+
+def test_the_scene_ground_is_offered_once_and_only_when_there_is_one(page):
+    select(page)
+    answer(page)
+    assert not page.ground.isEnabled()
+    page.metadata["props"] = ["Stairs"]
+    page._update_controls()
+    page.ground.click()
+    assert [cue.kind for cue in page.take.cues] == ["ground"] and not page.ground.isEnabled()
+    assert motion.from_dict(motion.to_dict(page.take)).is_live
