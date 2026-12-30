@@ -767,4 +767,30 @@ heels(True, False)
 one = faces(body)
 heels(False, False)
 assert both < one < full == faces(body), (both, one, full)
+# a preset with nothing but dForce settings says so; one with a color too is a material
+u = "name://@selection#%s:?%s/value"
+force = {"url": u % ("Skirt", "extra/studio_modifier_channels/channels/Friction"), "keys": [[0, 1]]}
+color = {"url": u % ("materials/Skirt", "diffuse"), "keys": [[0, [1, 0, 0]]]}
+sim = os.path.join(home, "Stiff.duf")
+json.dump({"asset_info": {"type": "preset_material"}, "scene": {"animations": [force]}}, open(sim, "w"))
+said = dt._apply_material({"path": sim}, C, None, body, [body])
+assert not said["ok"] and said["message"].startswith("Stiff only holds settings for DAZ Studio's simulation"), said
+assert not dt._simulation_only({"scene": {"animations": [force, color]}}) and not dt._simulation_only({})
+
+# a big file that an operation asks for several times is read once, and again for the next operation
+JL = sys.modules[dt.diffeo().__name__ + ".load_json"].JL
+loads, was = [], type(JL).load
+type(JL).load = lambda self, f, *a, **k: loads.append(f) or was(self, f, *a, **k)
+big, small = os.path.join(home, "big.duf"), os.path.join(home, "small.duf")
+for f, n in (big, 1100000), (small, 10):
+    json.dump({"asset_info": {"id": "x" * n}}, open(f, "w"))
+with dt._read_once(dt.diffeo()):
+    with dt._read_once(dt.diffeo()):                 # an operation inside another
+        assert JL.load(big) is JL.load(big) and JL.load(small) == JL.load(small)
+    assert JL.load(big) and loads.count(big) == 1 and loads.count(small) == 2, loads
+    json.dump({"asset_info": {"id": "y" * 1200000}}, open(big, "w"))
+    assert JL.load(big)["asset_info"]["id"][0] == "y"       # changed in the meantime
+JL.load(big), JL.load(big)
+assert loads.count(big) == 4 and "load" not in vars(JL), loads
+type(JL).load = was
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
