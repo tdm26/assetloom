@@ -219,7 +219,7 @@ class Track:
 
 class State:
     """All that changes from step to step, as numbers that can be mixed for a time between two steps."""
-    KEYS = ("tau", "rate", "move", "turn", "veer", "tuck", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "fling", "stride", "swing", "gaze",
+    KEYS = ("tau", "rate", "move", "turn", "veer", "tuck", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "fling", "stride", "level", "up_l", "up_r", "swing", "gaze",
             "foot_l", "foot_r", "hold_l", "hold_r", "level_l", "level_r", "twist", "spin", "look", "away", "lie", "nod", "point_l", "point_r", "hand_l", "hand_r", "grip_l",
             "grip_r", "went")
 
@@ -233,6 +233,7 @@ class State:
         self.turned = 0.0                       # how far it has turned for the place it is heading for
         self.body, self.speed = np.zeros(3), np.zeros(3)    # planar offset of the hips from the source, or (away) their place
         self.away = 0.0
+        self.level = self.up_l = self.up_r = 0.0        # how much higher the ground is under the hips and under each foot
         self.drop = self.sink = 0.0             # how much lower the hips are, and how fast that changes
         self.lean, self.tilt = np.zeros(3), np.zeros(3)     # turn of the trunk, and how fast it turns
         self.twist = self.spin = 0.0
@@ -277,11 +278,13 @@ class Pose:
 
 
 class Doll:
-    def __init__(self, track, events=()):
+    def __init__(self, track, events=(), ground=None):
         """events: dicts with "kind" ("rock" or "push"), "start", "amount" (0 to 2), "pause", "fall", and for a rock "place" and
         "size", for a push "push" (metres a second for someone 1.7 m tall) and "role". A rock that is "slick" is a slippery
         spot. Directions: "go" to a "place" (and "pause" there), "look" at a "place" for "pause" seconds, "wait" for
-        "pause" seconds, "jump", and "pace" ("amount" times as fast from then on)."""
+        "pause" seconds, "jump", and "pace" ("amount" times as fast from then on).
+        `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat."""
+        self.ground = ground
         self.track = track
         self.H = track.height
         self.metre = self.H / 1.7
@@ -307,6 +310,7 @@ class Doll:
         self.end = None
         self._last_feet = None
         self._stand = self._standing()
+        self._plants = self._find_plants() if ground else None
 
     # ------------------------------------------------------------ running it forward
     @property
@@ -337,6 +341,10 @@ class Doll:
             a, b = self._anchored(a), self._anchored(b)
         return a.mix(b, w)
 
+    @staticmethod
+    def _foot(s, joints, foot):
+        return joints[INDEX[f"foot_{foot}"]] + UP * getattr(s, f"up_{foot}")
+
     def _anchored(self, s):
         """The same pose, with hips and feet given as places."""
         s = s.copy()
@@ -344,7 +352,7 @@ class Doll:
         for foot in SIDES:
             hold = getattr(s, f"hold_{foot}")
             if hold < 1.0:
-                setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + joints[INDEX[f"foot_{foot}"]] * (1 - hold))
+                setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + self._foot(s, joints, foot) * (1 - hold))
                 setattr(s, f"level_{foot}", getattr(s, f"level_{foot}") * (hold if s.away < 1.0 else 1.0))
                 setattr(s, f"hold_{foot}", 1.0)
         if s.away < 1.0:
@@ -359,7 +367,7 @@ class Doll:
         if self.states[begin - 1].mode != FREE:         # it would need the plan of that moment
             return None
         self.state(pull["start"])
-        other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *self.directions, pull])
+        other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *self.directions, pull], self.ground)
         other.states = self.states[:begin]
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
         return other
@@ -402,6 +410,10 @@ class Doll:
         if s.mode in (CATCH, GATHER, THINK, RESUME):
             for foot in SIDES:                  # the soles come back from the roll of a walk
                 setattr(s, f"point_{foot}", getattr(s, f"point_{foot}") * (1.0 - STEP / 0.07))
+        if s.mode in (CATCH, GATHER, THINK, WALK):
+            self._settle(s)
+        elif s.mode == RESUME:
+            self._feel(s, self._source(s)[0])
         if s.mode != FREE:
             s.veer = s.veer if s.mode == WALK else 0.0
             self._come_down(s)
@@ -433,6 +445,76 @@ class Doll:
             s.tilt *= 0.5
         s.spin += (-30.0 * s.twist - 8.0 * s.spin) * STEP
         s.twist += s.spin * STEP
+
+    # ............................................................ the ground
+    REACH = 0.36        # of the height: the highest step it can take
+
+    def under(self, place, s):
+        """Height of the ground below a place, as far as this character can step up or down there."""
+        floor = self.track.floor
+        if self.ground is None:
+            return floor
+        here = floor + s.level
+        high = self.ground(float(place[0]), float(place[1]), here + self.REACH * self.H)
+        if high is None or abs(high - floor) < 0.012 * self.H:
+            high = floor
+        return max(high, here - self.REACH * self.H)
+
+    def _find_plants(self):
+        """For each foot the times in which the source motion has it on the ground: (first, last, place)."""
+        track, found = self.track, {}
+        count = int(track.duration * 60) + 1
+        spots = {side: np.empty((count, 2, 3)) for side in SIDES}
+        for i in range(count):
+            joints, _, _ = track.at(i / 60)
+            for side in SIDES:
+                spots[side][i] = joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]]
+        for side, way in spots.items():
+            speed = np.linalg.norm(np.gradient(way[:, 1, :2], axis=0), axis=1) * 60 if count > 2 else np.zeros(count)
+            low = (way[:, 1, 2] < track.floor + self.ball + 0.022 * self.H) & (speed < 1.2 * self.metre)
+            edges = np.flatnonzero(np.diff(np.concatenate(([0], low.astype(int), [0]))))
+            found[side] = [(a / 60, (b - 1) / 60, way[(a + b - 1) // 2].mean(0)) for a, b in zip(edges[::2], edges[1::2]) if b - a > 2]
+        return found
+
+    def _feel(self, s, joints, at_once=False):
+        """The feet of the source motion find the real ground: a foot rises or sinks on its way to where it comes down."""
+        if self.ground is None:
+            return
+        planted = []
+        for side in SIDES:
+            foot, toe = joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]]
+            now = getattr(s, f"up_{side}")
+            coming = next(((a, b, spot) for a, b, spot in self._plants[side] if b >= s.tau), None)
+            if coming is None:
+                wanted, soon = self.under((foot + toe) / 2, s) - self.track.floor, 0.1
+            else:
+                begin, _, spot = coming
+                wanted = self.under(yaw(s.turn) @ spot + s.move, s) - self.track.floor
+                soon = max(0.0, begin - s.tau) / max(0.2, s.rate)
+                if soon <= 0.0:
+                    planted.append(side)
+                elif soon < 0.45:               # over what is in between
+                    ahead = (yaw(s.turn) @ spot + s.move - toe) * min(1.0, 0.13 / soon)
+                    free = min(foot[2] - self.track.ankle, toe[2] - self.ball) - self.track.floor
+                    clear = max(self.under(toe, s), self.under(toe + ahead, s)) - self.track.floor
+                    wanted = max(wanted, clear + 0.025 * self.H - free if clear > 0.0 else wanted)
+            speed = 1.0 if at_once else min(1.0, STEP / max(0.035, min(0.20, soon * 0.5)))
+            setattr(s, f"up_{side}", now + (wanted - now) * speed)
+        both = (s.up_l + s.up_r) / 2
+        if len(planted) == 1:
+            both = 0.6 * getattr(s, f"up_{planted[0]}") + 0.4 * both
+        both = min(both, min(s.up_l, s.up_r) + 0.13 * self.H)
+        s.level += (both - s.level) * (1.0 if at_once else STEP / 0.13)
+        for key in ("level", "up_l", "up_r"):
+            if abs(getattr(s, key)) < 1e-5 * self.H:
+                setattr(s, key, 0.0)
+
+    def _settle(self, s):
+        """The hips over feet that the balance has put somewhere."""
+        if self.ground is None:
+            return
+        high = [self.under(getattr(s, f"foot_{foot}"), s) - self.track.floor for foot in SIDES]
+        s.level += (min(sum(high) / 2, min(high) + 0.13 * self.H) - s.level) * STEP / 0.13
 
     # ............................................................ walking along
     def _source(self, s, tau=None):
@@ -472,6 +554,7 @@ class Doll:
             self._lose_balance(s, time, joints, self._velocity(s) + s.speed, None,
                                {"amount": 1.0, "pause": 0.35} if self.drag.any() else self._cause(time))
             return
+        self._feel(s, joints)
         self._watch_feet(s, time, joints, tips)
 
     # ............................................................ following directions
@@ -586,7 +669,7 @@ class Doll:
             s.away = 1.0
         for foot in SIDES:
             hold = getattr(s, f"hold_{foot}")
-            setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + joints[INDEX[f"foot_{foot}"]] * (1 - hold))
+            setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + self._foot(s, joints, foot) * (1 - hold))
             setattr(s, f"hold_{foot}", 1.0)
         self.plan = {"time": 1.0, "side": None, "amount": 0.5, "pause": 0.3, "rock": None, "size": 0.0, "pace": 0.0,
                      "feet": {foot: {"down": True, "step": None} for foot in SIDES}, "ahead": None, "steps": 0, "still": 0.0,
@@ -639,14 +722,16 @@ class Doll:
         whole = 0.60 - 0.10 * min(1.4, pace / (1.3 * self.metre))
         step["time"] += STEP / whole
         x, foot, other = min(1.0, step["time"]), step["foot"], step["other"]
-        ground = self.track.floor + self.track.ankle
+        ground = self.under(step["at"], s) + self.track.ankle
         sole = 0.085 * self.H
         # the foot in the air: from the toes over the ground to the heel
         land = flat(s.body) + s.speed * whole * (1.0 - x) + ahead * (pace * whole * 0.5) + self._side_of(s, foot) * 0.048 * self.H
         brisk = min(1.0, pace / (1.1 * self.metre))
         w = ease(x / 0.94)
         place = flat(step["from"]) * (1 - w) + land * w
-        tall = step["from"][2] * (1 - ease(x / 0.8)) + ground * ease(x / 0.8)
+        there = self.under(land, s) + self.track.ankle
+        early = 0.45 if there > step["from"][2] + 0.03 * self.H else 0.8     # up onto a step first, and then ahead
+        tall = step["from"][2] * (1 - ease(x / early)) + there * ease(x / early)
         place[2] = tall + (0.022 + 0.012 * brisk) * self.H * math.sin(math.pi * min(1.0, x / 0.94)) + sole * 0.22 * brisk * ease((x - 0.6) / 0.3)
         setattr(s, f"foot_{foot}", place)
         toes_up = -0.30 * brisk * ease((x - 0.45) / 0.4)
@@ -679,7 +764,7 @@ class Doll:
         deep = least
         for foot in SIDES:
             place = getattr(s, f"foot_{foot}")
-            away, up = float(np.linalg.norm(flat(place) - flat(s.body))), place[2] - self.track.floor
+            away, up = float(np.linalg.norm(flat(place) - flat(s.body))), place[2] - self.track.floor - s.level
             leg = self.track.leg * 0.99
             deep = max(deep, self.hips - up - self.hip_joint - math.sqrt(max(0.0, leg * leg - away * away)))
         self._sink_to(s, min(deep, 0.12 * self.H), 160.0)
@@ -744,7 +829,9 @@ class Doll:
 
     def _watch_feet(self, s, time, joints, tips):
         feet = {side: (joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]], tips[TIPS.index(f"toe_{side}")])
-                for side in SIDES}
+                 for side in SIDES}
+        if s.up_l or s.up_r:
+            feet = {side: tuple(spot + UP * getattr(s, f"up_{side}") for spot in spots) for side, spots in feet.items()}
         before, self._last_feet = self._last_feet, (len(self.states), feet)
         if before is None or before[0] != len(self.states) - 1:
             return
@@ -759,7 +846,7 @@ class Doll:
                     if rock.get("slick"):
                         on = float(np.linalg.norm(flat(new - rock["place"]))) < size * 0.5
                         moving = np.linalg.norm(self._velocity(s)) > 0.3 * self.metre
-                        if on and moving and new is feet[side][1] and new[2] < self.track.floor + self.ball + 0.012 * self.H:
+                        if on and moving and new is feet[side][1] and new[2] < self.under(new, s) + self.ball + 0.012 * self.H:
                             self.met[key] = time
                             self._lose_balance(s, time, joints, self._velocity(s) + s.speed, side, rock)
                             return
@@ -791,7 +878,7 @@ class Doll:
                 fast = float(np.linalg.norm(flat(ahead[ball] - now[ball]))) / (2 * STEP)
                 if fast > 0.9 * self.metre and high < size * 0.45 + 0.02 * self.H:
                     spot = flat(now[ball])
-                    return np.array((spot[0], spot[1], self.track.floor))
+                    return np.array((spot[0], spot[1], self.under(spot, s)))
         return None
 
     def _push(self, s, push, time):
@@ -825,14 +912,13 @@ class Doll:
         ahead = unit(speed, (math.cos(s.heading), math.sin(s.heading), 0.0))
         for foot in SIDES:
             if getattr(s, f"hold_{foot}") < 1.0:
-                source = joints[INDEX[f"foot_{foot}"]]
+                source = self._foot(s, joints, foot)
                 hold = getattr(s, f"hold_{foot}")
                 setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + source * (1 - hold))
                 setattr(s, f"hold_{foot}", 1.0)
-        ground = self.track.floor
         feet = {}
         for foot in SIDES:
-            low = getattr(s, f"foot_{foot}")[2] - ground < self.track.ankle + 0.055 * self.H
+            low = getattr(s, f"foot_{foot}")[2] - self.under(getattr(s, f"foot_{foot}"), s) < self.track.ankle + 0.055 * self.H
             feet[foot] = {"down": bool(low and foot != side), "step": None}
         self.plan = {"time": 0.0, "side": side, "amount": amount, "pause": float(cause.get("pause", 1.5)),
                      "rock": cause.get("place"), "size": float(cause.get("size", 0.0)), "feet": feet, "pace": pace,
@@ -925,7 +1011,8 @@ class Doll:
             if plan["feet"][foot]["down"]:
                 away = float(np.linalg.norm(flat(getattr(s, f"foot_{foot}")) - flat(s.body)))
                 leg = self.track.leg * 0.985
-                deep = max(deep, self.hips - self.track.ankle - self.hip_joint - math.sqrt(max(0.0, leg * leg - away * away)))
+                up = getattr(s, f"foot_{foot}")[2] - self.track.floor - s.level
+                deep = max(deep, self.hips - up - self.hip_joint - math.sqrt(max(0.0, leg * leg - away * away)))
         return min(deep, 0.24 * self.H)
 
     def _sink_to(self, s, target, strong):
@@ -970,7 +1057,7 @@ class Doll:
         beside = float((spot - there) @ out)
         if beside < width:                      # never across the other leg
             spot = spot + out * (width - beside)
-        spot[2] = self.track.floor + self.track.ankle
+        spot[2] = self.under(spot, s) + self.track.ankle
         return spot
 
     def _move_foot(self, plan, s, foot, stuck):
@@ -984,13 +1071,13 @@ class Doll:
             if entry["down"] and np.linalg.norm(flat(place) - flat(s.body)) > 0.80 * self.track.leg:
                 entry["down"] = False           # the leg is too short to stay there
             if entry["down"]:                   # the heel comes down
-                rest = self.track.floor + self.track.ankle
+                rest = self.under(place, s) + self.track.ankle
                 place[2] += (rest - place[2]) * min(1.0, STEP / 0.05)
                 setattr(s, f"level_{foot}", min(1.0, level + STEP / 0.10))
             else:                               # in the air: it comes along with the body, trailing a little
                 place += s.speed * STEP
                 trail = flat(s.body) - unit(s.speed, plan["ahead"]) * 0.34 * self.track.leg + self._side_of(s, foot) * 0.06 * self.H
-                trail[2] = self.track.floor + self.track.ankle + 0.30 * self.track.leg
+                trail[2] = self.under(trail, s) + self.track.ankle + 0.30 * self.track.leg
                 place += (trail - place) * min(1.0, STEP / 0.14)
             return
         step["time"] += STEP
@@ -1049,7 +1136,8 @@ class Doll:
                 foot = worst[1]
                 self._start_step(plan, s, foot, 0.4)
                 step = feet[foot]["step"]
-                step.update(to=self._home(plan, s, foot) + UP * (self.track.floor + self.track.ankle), fixed=True,
+                home = self._home(plan, s, foot)
+                step.update(to=home + UP * (self.under(home, s) + self.track.ankle), fixed=True,
                             length=0.36, lift=0.045 * self.H)
                 plan["gathered"] += 1
             elif not worst or plan["gathered"] >= 3:
@@ -1117,6 +1205,9 @@ class Doll:
         s.tau, s.rate, s.mode = tau, 0.0, RESUME
         s.move = flat(getattr(s, f"foot_{foot}") - joints[INDEX[f"foot_{foot}"]])
         self.plan.update(phase=0.0, stance=foot)
+        level = s.level
+        self._feel(s, self._source(s)[0], at_once=True)
+        s.level = level
 
     def _resume(self, s, time):
         plan = self.plan
@@ -1167,7 +1258,7 @@ class Doll:
         inside, angle, _ = self.track.clock(s.tau)
         joints, tips, turns = self._source(s)
         pose = Pose(joints.copy(), tips.copy())
-        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.hold_l + s.hold_r == 0
+        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0
         if s.went.any():
             pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
         if not quiet or pulls:
@@ -1221,14 +1312,14 @@ class Doll:
             high = joints[body, 2] * (1 - stand) + (self.track.floor + self.hips) * stand
             away = np.array((s.body[0], s.body[1], high))
             place = away if s.away >= 1.0 else joints[body] * (1 - s.away) + away * s.away
-        place = place - UP * s.drop
+        place = place + UP * (s.level - s.drop)
         pose.joints[body] = place
 
         feet = {}
         for side in SIDES:
             hold = getattr(s, f"hold_{side}")
             foot = INDEX[f"foot_{side}"]
-            feet[side] = joints[foot] * (1 - hold) + getattr(s, f"foot_{side}") * hold
+            feet[side] = self._foot(s, joints, side) * (1 - hold) + getattr(s, f"foot_{side}") * hold
             if s.tuck:
                 feet[side] = feet[side] + UP * (0.10 * self.H * s.tuck * (1 - hold))
             level = getattr(s, f"level_{side}") * (hold if s.away < 1.0 else 1.0)
@@ -1244,7 +1335,7 @@ class Doll:
                 self._lean_on(pose, joints, tips, turns, s, side, ahead, left * sign)
         if pulls:
             self._pull(pose, joints, tips, feet, pulls)
-        self._legs(pose, joints, tips, feet, ahead, s.stand, self.track.floor + 0.030 * self.H if s.lie > 0.02 else None)
+        self._legs(pose, joints, tips, feet, ahead, s.stand, self.track.floor + s.level + 0.030 * self.H if s.lie > 0.02 else None)
 
     def _lean_on(self, pose, joints, tips, turns, s, side, ahead, out):
         """An arm that presses on the ground, with the palm down."""
@@ -1271,7 +1362,7 @@ class Doll:
         k = TIPS.index(f"hand_{side}")
         rest = self.track.rest_tips[k] - self.track.rest[wrist]
         flat_hand = frame(ahead + out * 0.35, UP) @ frame(rest, UP).T @ turns[wrist].T     # the palm looks down at rest
-        near = 1.0 - ease((end[2] - self.track.floor) / (0.09 * self.H) - 0.4)
+        near = 1.0 - ease((end[2] - self.track.floor - s.level) / (0.09 * self.H) - 0.4)
         carried = second @ pose.turns[f"hand_{side}"]
         pose.turns[f"hand_{side}"] = part_way(flat_hand @ carried.T, amount * near) @ carried
         pose.joints[elbow], pose.joints[wrist] = middle, end
@@ -1285,7 +1376,7 @@ class Doll:
     def _gaze(self, s, joints, face):
         head = joints[INDEX["head"]] * 0 + (
             flat(joints[INDEX["pelvis"]]) * (1 - s.away) + flat(s.body) * (s.away if s.away > 0 else 1.0)
-            + UP * (self.track.floor + 0.92 * self.H))
+            + UP * (self.track.floor + s.level + 0.92 * self.H))
         way = s.look - head
         ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
         side = math.atan2(float(np.cross(ahead, flat(way))[2]), float(ahead @ flat(way)))

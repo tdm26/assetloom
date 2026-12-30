@@ -250,3 +250,24 @@ def test_a_push_on_the_way_does_not_make_it_forget_the_place():
     end = hips(actor, actor.duration)
     modes = [state.mode for state in actor.states]
     assert doll.CATCH in modes and np.linalg.norm(end[:2] - (3.0, 0.0)) < 0.3
+
+
+def test_the_feet_follow_stairs_up_and_down_again():
+    def stairs(x, y, z):
+        step = min(4, max(0, math.floor((-y - 4.0) / 0.35) + 1)) * 0.16
+        return step if y > -8.0 else 0.0
+    track = runner(speed=2.5)
+    actor = doll.Doll(track, [], stairs)
+    way = np.array([actor.pose(t / 60)[1].joints for t in range(int(actor.duration * 60))])
+    assert max(state.level for state in actor.states) == pytest.approx(0.64, abs=0.05)
+    assert abs(actor.states[-1].level) < 0.05
+    for side in "lr":
+        for place in way[:, doll.INDEX[f"foot_{side}"]]:
+            assert place[2] > stairs(*place) + track.ankle - 0.06
+    assert np.abs(np.diff(way[:, 0, 2])).max() * 60 < 3.0        # the hips glide up
+
+
+def test_flat_ground_changes_nothing():
+    track = runner()
+    actor = doll.Doll(track, [], lambda x, y, z: track.floor + 0.004)
+    assert not actor.pose(1.7)[1].changed

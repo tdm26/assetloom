@@ -213,7 +213,9 @@ class AnimationPage(QWidget):
         happen = QGridLayout()
         for place, button in enumerate((self.rock, self.slick, self.jump, self.wait, self.slower, self.faster)):
             happen.addWidget(button, place // 2, place % 2)
-        happen.addWidget(self.further, 3, 0, 1, 2)
+        self.ground = QPushButton("Use the ground", clicked=self._use_ground)
+        happen.addWidget(self.further, 3, 0)
+        happen.addWidget(self.ground, 3, 1)
         side.addLayout(happen)
         buttons = QHBoxLayout()
         self.stumble = QPushButton("Stumble && catch", clicked=self._stumble)
@@ -285,6 +287,7 @@ class AnimationPage(QWidget):
                              (self.further, "The motion goes on after its end.")):
             widget.setEnabled(editable and not missing)
             widget.setToolTip(text if not missing else self._not_a_doll())
+        self._show_ground(editable and not missing)
         self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
         self.cue_editor.set_editable(editable)
         self.contact.setEnabled(editable and bool(self.metadata.get("props")))
@@ -869,6 +872,16 @@ class AnimationPage(QWidget):
 
     def _go_further(self):
         self.cue_editor.add(motion.Cue("extend", 0.0, 5.0, "Keep going"))
+
+    def _use_ground(self):
+        self.cue_editor.add(motion.Cue("ground", 0.0, 1.0, "Uses the scene's ground"))
+
+    def _show_ground(self, editable):
+        props = bool(self.metadata.get("props"))
+        used = self.take is not None and any(cue.kind == "ground" for cue in self.take.cues)
+        self.ground.setEnabled(editable and props and not used)
+        self.ground.setToolTip("The feet step up and down on the stairs, ramps and other things in the scene." if props else
+                               "This scene has nothing to walk on. Add it in Blender, save the scene, then reload the source.")
 
     def _source_time(self):
         """The moment for cues that belong to the source motion, not to the performance."""
