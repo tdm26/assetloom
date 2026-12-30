@@ -1,8 +1,14 @@
-# AssetLoom 0.12.58
+# AssetLoom 0.12.59
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.59
+
+- **Your saved Brave cards say when you already have the item.** In the Online tab a card is marked *Already in your library* when the same product is there, also when you added it by hand and only the folder has its name. A new filter shows only those cards, or only the ones you still miss.
+- Saved cards no longer run out of the window on the right when a website has a long name.
+- Pictures that miss their last bytes are now read, as DAZ Studio and Blender do. Before, a tattoo or texture like that could be left out of the 3D view.
 
 ## New in 0.12.58
 
@@ -1697,6 +1703,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.59: **Saved Brave cards you already have** are marked, with a filter for the ones you still miss.
 - 0.12.58: **Show or hide parts in Blender**: heel types, car windows, helicopter blades, feet inside a shoe.
 - 0.12.57: **Scenes keep their daylight in Blender**: scenes lit by DAZ Studio's sun and sky no longer arrive in the dark.
 - 0.12.55: **Layers of clothing in Blender** stay apart: underwear no longer comes through the clothes on top of it.

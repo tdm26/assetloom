@@ -205,3 +205,76 @@ def test_in_the_window(tmp_path, monkeypatch):
     page.pool.waitForDone()
     app.processEvents()
     w.close()
+
+
+def _library(tmp_path, monkeypatch):
+    from assetloom import config
+    from assetloom.db import Index
+    path = str(tmp_path / "library.sqlite")
+    monkeypatch.setattr(config, "DB_PATH", path)
+    index = Index(path)
+    root = "E:\\DAZ\\People\\"
+    rows = [("1", root + "Genesis 9\\Clothing\\Nirvy\\Velvet Dress", "Wardrobe", {"product": "Velvet Dress for Genesis 9", "store": "DAZ 3D"}),
+            ("2", root + "Genesis 9\\Poses\\Laia\\LA Catwalk Poses G9", "Pose Preset", {}),
+            ("3", root + "Genesis 9\\Clothing\\Sue\\SU Evening Dress\\Materials", "Material Preset", {}),
+            ("4", root + "Genesis 3 Female\\Hair\\Red Curls", "Hair", {}),
+            ("5", root + "Genesis 8 Female\\Clothing\\Ripped Jeans", "Wardrobe", {"product": "Ripped Jeans"}),
+            ("6", root + "Genesis 9\\Clothing\\Taken Away", "Wardrobe", {})]
+    with index.conn:
+        for i, folder, kind, meta in rows:
+            index.conn.execute("INSERT INTO assets (id, name, type, subtype, dir, primary_path, meta) VALUES (?,?,?,?,?,?,?)",
+                               (i, "Item " + i, "daz", kind, folder, folder + "\\Item %s.duf" % i, json.dumps(meta)))
+        index.conn.execute("INSERT INTO user_data (asset_id, hidden) VALUES ('6', 1)")
+    index.conn.close()
+    return path
+
+
+def test_what_is_in_the_library_already(tmp_path, monkeypatch):
+    from assetloom import cardsowned
+    names = ["Velvet Dress for Genesis 9", "LA Catwalk Poses for Genesis 9 Masculine", "dForce SU Evening Dress for Genesis 9",
+             "Red Curls Hair for Genesis 9", "Red Curls for Genesis 9", "Ripped Jeans for Genesis 9", "Ripped Jeans for Genesis 8.1 Female",
+             "Taken Away for Genesis 9", "Velvet Coat for Genesis 9"]
+    have = cardsowned.in_library(_library(tmp_path, monkeypatch), [{"id": n, "name": n} for n in names])
+    assert have == {names[0]: "Velvet Dress for Genesis 9",
+                    names[1]: "LA Catwalk Poses G9",           # added by hand: only its folder has the name
+                    names[6]: "Ripped Jeans"}                  # not the colors, another figure, what was hidden, or a similar name
+
+
+def test_cards_say_that_you_have_it(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from assetloom import config
+    from assetloom.ui import savedcards
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(online, "download_file", lambda *a, **k: (_ for _ in ()).throw(online.OnlineError("off")))
+    _library(tmp_path, monkeypatch)
+    bravecards.save(bravecards.clean(CARDS))
+    page = savedcards.SavedCards(dict(config.DEFAULTS))
+
+    def wait():
+        page.pool.waitForDone()
+        app.processEvents()
+    page.show()
+    wait()
+    dress, castle = page.built
+    assert not dress.owned.isHidden() and castle.owned.isHidden()
+    page.only.setCurrentIndex(page.only.findData("mine"))
+    assert [c["id"] for c in page.view] == ["a"]
+    page.only.setCurrentIndex(page.only.findData("not-mine"))
+    assert [c["id"] for c in page.view] == ["b"]
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "none.sqlite"))      # no library: nothing is claimed, nothing breaks
+    page.looked, page.have = set(), {}
+    page.fill()
+    wait()
+    assert not page.have and len(page.view) == 2 and not page.looking
+    page.close()
+
+
+def test_a_picture_without_its_last_bytes_is_read(tmp_path):
+    from PIL import Image
+    from assetloom import thumbs  # noqa: F401  (it sets this for the whole app)
+    whole, short = tmp_path / "a.png", tmp_path / "b.png"
+    Image.effect_noise((256, 256), 60).save(whole)
+    short.write_bytes(whole.read_bytes()[:-40])
+    with Image.open(short) as im:
+        im.load()
+        assert im.size == (256, 256)
