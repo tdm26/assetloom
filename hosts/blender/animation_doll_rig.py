@@ -72,15 +72,18 @@ def rock_mesh(size, name, slick=False):
 class RockPreview:
     """Adds the take's rocks to the picture for the window. Only what changed is sent."""
 
-    def __init__(self):
+    def __init__(self, height=1.0):
+        self.height = height                    # of the character
         self.shown = {}
 
-    def add(self, payload, take):
+    def add(self, payload, take, ground=None):
         data = []
         wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
         for cue in take.cues if take else ():
             if cue.enabled and cue.kind in ("go", "look"):
                 x, y, z = cue.live["place"]
+                if ground is not None and cue.kind == "go":     # on the step that is there
+                    z = max(z, ground(x, y, z + self.height) or z)
                 payload["handles"][f"place:{cue.id}"] = (x, z, -y)
         for name in [name for name in self.shown if name not in wanted]:
             payload["removed"].append(name)
@@ -148,6 +151,13 @@ class Ground:
             place, _, _, _ = self.tree.ray_cast(Vector((key[0] * self.tile, key[1] * self.tile, key[2] * self.tile * 4)), Vector((0, 0, -1)))
             self.known[key] = place.z if place else None
         return self.known[key]
+
+    def wall(self, start, way, far):
+        """How far it is to the next thing in this direction, at most `far`."""
+        if self.tree is None:
+            return far
+        _, _, _, distance = self.tree.ray_cast(Vector(start), Vector(way), far)
+        return far if distance is None else distance
 
 
 # what the character is doing, by the mode of the doll
