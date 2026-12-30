@@ -1420,7 +1420,7 @@ def _layers(rig, meshes):
     skin, _tris = tree_of(body, places(body))
     at = {o.name: places(o) for o in worn}
     trees = {o.name: tree_of(o, at[o.name]) for o in worn}
-    moved = {}
+    moved, pairs = {}, []
 
     def over(points, name):
         """[(how far a point is outside of that cloth, its outward side, the triangle)], only where they lie on each other."""
@@ -1459,6 +1459,7 @@ def _layers(rig, meshes):
             if 0.3 < above < 0.7:                                   # as close to the skin: what they are says it, or the last one
                 ranks = [_outer(o.name) + (0.5 if o in new else 0) for o in (a, b)]
                 top, low = (a, b) if ranks[0] > ranks[1] else (b, a) if ranks[1] > ranks[0] else (top, low)
+            pairs.append((top, low))
             back = over(at[b.name], a.name)
             if all((s > 0) == (top == a) for s, _n, _t in seen.values()) and all((s > 0) == (top == b) for s, _n, _t in back.values()):
                 continue                                            # nothing comes through
@@ -1513,7 +1514,82 @@ def _layers(rig, meshes):
                     data[i].co += d
             o.data.update()
             done.append(o.name)
+    pairs.sort(key=lambda p: sum(p[0] == low for _top, low in pairs))           # from the outside in
+    for top, low in pairs:
+        tree, tris = trees[top.name]
+        under = {i: (tri, tree.find_nearest(at[low.name][i])[0]) for i, (s, _n, tri) in over(at[low.name], top.name).items()
+                 if -8 * mm < s < 0}
+        _bend_along(top, low, {i: (tris[t], _shares([at[top.name][v] for v in tris[t]], on)) for i, (t, on) in under.items()})
     return done
+
+
+def _shares(corners, on):
+    """How much each corner of a triangle counts at a point on it."""
+    a, b, c = corners
+    whole = (b - a).cross(c - a)
+    size = whole.length_squared
+    if size < 1e-20:
+        return 1.0, 0.0, 0.0
+    v = min(max((on - a).cross(c - a).dot(whole) / size, 0), 1)
+    w = min(max((b - a).cross(on - a).dot(whole) / size, 0), 1 - v)
+    return 1 - v - w, v, w
+
+
+def _bend_along(top, low, under):
+    """Where one piece of clothing lies right under another, it takes over how that one bends and changes shape, so it
+    stays under it in a pose. ``under``: {point of ``low``: (three points of ``top``, their shares)}. Around it goes over
+    into its own way bit by bit."""
+    import numpy as np
+    n = len(low.data.vertices)
+    if len(under) < 30:
+        return
+    names = sorted({g.name for ob in (top, low) for g in ob.vertex_groups} & {b.name for b in low.find_armature().data.bones})
+    col = {x: k for k, x in enumerate(names)}
+
+    def weights(ob):
+        out, of = np.zeros((len(ob.data.vertices), len(names)), dtype=np.float32), [col.get(g.name) for g in ob.vertex_groups]
+        for v in ob.data.vertices:
+            for g in v.groups:
+                if of[g.group] is not None:
+                    out[v.index, of[g.group]] = g.weight
+        return out
+    points = np.array(sorted(under))
+    corners, shares = np.array([under[i][0] for i in points]), np.array([under[i][1] for i in points])[:, :, None]
+    edges = np.array([e.vertices[:] for e in low.data.edges])
+    much = np.zeros((n, 1))
+    much[points] = 1
+    much = np.minimum(much, _smooth(much, edges, np.ones(n), 6))
+    own, new = weights(low), np.zeros((n, len(names)))
+    new[points] = (weights(top)[corners] * shares).sum(1)
+    new = own + much * (new - own)
+    changed = np.flatnonzero(np.abs(new - own).max(1) > 0.004)
+    groups = {}
+    for i in changed:
+        for k in np.flatnonzero((new[i] > 0.002) | (own[i] > 0)):
+            name = names[k]
+            group = groups.get(name) or groups.setdefault(name, low.vertex_groups.get(name) or low.vertex_groups.new(name=name))
+            if new[i, k] > 0.002:
+                group.add([int(i)], float(new[i, k]), "REPLACE")
+            else:
+                group.remove([int(i)])
+    mine, others = low.data.shape_keys, top.data.shape_keys
+    if not mine or not others:
+        return
+
+    def offsets(keys, key, size):
+        a, b = np.zeros(size * 3, dtype=np.float32), np.zeros(size * 3, dtype=np.float32)
+        key.data.foreach_get("co", a)
+        keys.reference_key.data.foreach_get("co", b)
+        return (a - b).reshape(-1, 3)
+    for key in mine.key_blocks:
+        its = others.key_blocks.get(key.name)
+        if key == mine.reference_key or its is None:
+            continue
+        d, t = offsets(mine, key, n), np.zeros((n, 3))
+        t[points] = (offsets(others, its, len(top.data.vertices))[corners] * shares).sum(1)
+        base = np.zeros(n * 3, dtype=np.float32)
+        mine.reference_key.data.foreach_get("co", base)
+        key.data.foreach_set("co", (base.reshape(-1, 3) + d + much * (t - d)).astype(np.float32).ravel())
 
 
 def hide_under(rig, meshes):

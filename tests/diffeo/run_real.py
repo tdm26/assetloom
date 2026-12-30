@@ -690,6 +690,9 @@ def tube(name, out):
     ob.modifiers.new("Armature", "ARMATURE").object = rig
     return ob
 swim, shorts = tube("Test Swimsuit", lambda k, r: 6 + 3 * math.sin(k / 4)), tube("Test Shorts", lambda k, r: 6)
+one, two = [b.name for b in rig.data.bones][:2]
+for ob, name in (swim, one), (shorts, two):
+    ob.vertex_groups.new(name=name).add(range(len(ob.data.vertices)), 1.0, "REPLACE")
 C.view_layer.update()
 changed = dt._layers(rig, [swim])
 assert changed == ["Test Swimsuit"], changed           # room enough for it to go in, so the shorts stay as they are
@@ -697,4 +700,6 @@ far = [[math.hypot(v.co.x, v.co.y) for v in o.data.vertices] for o in (swim, sho
 assert all(b - a > 0.3 * unit for a, b in zip(*far)), min((b - a) / unit for a, b in zip(*far))
 assert min(far[0]) > wide - unit
 assert dt._layers(rig, [swim]) == []                     # and once is enough
+held = {swim.vertex_groups[g.group].name for v in swim.data.vertices for g in v.groups if g.weight > 0.01}
+assert held == {two}, held                                  # under the shorts it bends as they do
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
