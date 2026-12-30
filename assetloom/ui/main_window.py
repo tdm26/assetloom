@@ -2391,7 +2391,7 @@ class MainWindow(QMainWindow):
         for i, (label, icon) in enumerate((("Local", "library"),
                                            ("Online", "online"),
                                            ("Create", "create"), ("Design", "design"), ("Tailor", "tailor"),
-                                           ("Upgrade", "upgrade"))):
+                                           ("Upgrade", "upgrade"), ("Animation", "animation"))):
             act = QAction(look.line_icon(icon), label, self, checkable=True)
             act.setChecked(i == 0)
             act.triggered.connect(lambda _c=False, i=i: self.show_page(i))
@@ -2860,6 +2860,9 @@ class MainWindow(QMainWindow):
         from .upgrade import UpgradePage
         self.upgrade = UpgradePage(self)                  # 5 Upgrade
         self.stack.addWidget(self.upgrade)
+        from .animation_page import AnimationPage
+        self.animation = AnimationPage(self, resource_dir())
+        self.stack.addWidget(self.animation)               # 6 Animation
         self.setCentralWidget(self._with_restart_bar(self.stack))
         dl = QAction(self)
         dl.setShortcut(QKeySequence.Delete)
@@ -5159,6 +5162,8 @@ class MainWindow(QMainWindow):
         ym.addAction("The files (Ctrl+C)", lambda: self.clip_rows(False))
         em = menu.addMenu("File")
         em.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
+        if len(rows) == 1 and r.primary_path.casefold().endswith(".blend"):
+            em.addAction("Open in Animation", lambda: self.open_animation(r.primary_path))
         em.addAction("Rename... (F2)", self.rename_selected)
         em.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
         em.addAction("Move to folder...", lambda: self.move_rows(every(), None))
@@ -5179,6 +5184,11 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
         return menu
+
+    def open_animation(self, path):
+        if self.animation.may_leave():
+            self.show_page(self.stack.indexOf(self.animation))
+            self.animation.open_source(path)
 
     # ------------------------------------------------------------ look-alikes
     def find_look_alikes(self, row):
@@ -7872,6 +7882,8 @@ class MainWindow(QMainWindow):
         return ""
 
     def restart_for_update(self):
+        if not self.animation.may_leave():
+            return
         what = self.busy_with()
         if what and QMessageBox.question(
                 self, APP_NAME, "AssetLoom is still busy with %s. Restart anyway?" % what) != QMessageBox.Yes:
@@ -7951,12 +7963,13 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         if not self.restart_wanted and not (self.studio.may_leave() and self.tailor.may_leave() and
-                                               self.upgrade.may_leave()):     # a restart has asked already
+                                               self.upgrade.may_leave() and self.animation.may_leave()):
             e.ignore()
             return
         self.studio.close_design()
         self.tailor.close_design()
         self.upgrade.close_design()
+        self.animation.close_session()
         self._cancel_detail_reads()
         self._settings_saved = None
         self._keep_view()
