@@ -5164,6 +5164,8 @@ class MainWindow(QMainWindow):
         em.addAction("Open with default app", lambda: bridge.open_with_system(r.primary_path))
         if len(rows) == 1 and r.primary_path.casefold().endswith(".blend"):
             em.addAction("Open in Animation", lambda: self.open_animation(r.primary_path))
+        elif len(rows) == 1 and r.type == "daz" and (r.subtype == "Animation" or motion.of_item(self.index, r.id)):
+            em.addAction("Open in Animation", lambda: self.play_animation(r))
         em.addAction("Rename... (F2)", self.rename_selected)
         em.addAction("Cut (Ctrl+X)", lambda: self.clip_rows(True))
         em.addAction("Move to folder...", lambda: self.move_rows(every(), None))
@@ -5189,6 +5191,10 @@ class MainWindow(QMainWindow):
         if self.animation.may_leave():
             self.show_page(self.stack.indexOf(self.animation))
             self.animation.open_source(path)
+
+    def play_animation(self, row):
+        self.show_page(self.stack.indexOf(self.animation))
+        self.animation.open_card(row)
 
     # ------------------------------------------------------------ look-alikes
     def find_look_alikes(self, row):

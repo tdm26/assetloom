@@ -1,0 +1,161 @@
+"""Choosing an animation of the library in the Animation tab."""
+import json
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+from PySide6.QtCore import QEventLoop, QProcess, QTimer         # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QListView, QWidget    # noqa: E402
+
+from assetloom import animation_library as library              # noqa: E402
+from assetloom.db import Index, Row                             # noqa: E402
+from assetloom.ui import animation_cards, animation_page        # noqa: E402
+
+DUF = '{"scene": {"animations": []}}'
+
+
+@pytest.fixture
+def shelf(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "FOLDER", str(tmp_path / "made"))
+    daz = tmp_path / "lib"
+    (daz / "data").mkdir(parents=True)
+    index = Index(str(tmp_path / "db.sqlite"))
+    lib = index.add_library(str(daz))
+    rows = {}
+    for name, folder, subtype, figure, adult in (
+            ("Genesis 9", "People/Genesis 9", "Character", "Genesis 9", 0),
+            ("Genesis 8 Basic Male", "People/Genesis 8 Male", "Character", "Genesis 8 Male", 0),
+            ("Run", "People/Genesis 9/Animations", "Animation", "Genesis 9", 0),
+            ("Walk G8M", "People/Genesis 8/Animations", "Animation", "Genesis 8", 0),
+            ("Night", "People/Genesis 9/Animations", "Animation", "Genesis 9", 1),
+            ("Stand", "People/Genesis 9/Poses", "Pose", "Genesis 9", 0)):
+        file = daz / folder / (name + ".duf")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(DUF)
+        rows[name] = (name, str(file), subtype, figure, adult)
+    for i, (name, path, subtype, figure, adult) in enumerate(rows.values()):
+        index.conn.execute("INSERT INTO assets (id, library_id, name, type, subtype, primary_path, meta, adult, dir, size, mtime)"
+                           " VALUES (?,?,?,'daz',?,?,?,?,?,1,1)",
+                           (f"{i:032x}", lib, name, subtype, path, json.dumps({"figure": figure}), adult, os.path.dirname(path)))
+        index.conn.execute("INSERT INTO assets_fts (id, name) VALUES (?,?)", (f"{i:032x}", name))
+    index.conn.commit()
+    return index
+
+
+def card(index, name) -> Row:
+    return next(r for r in index.search(text="", types=["daz"]) if r.name == name)
+
+
+def test_the_character_comes_from_the_card_or_the_names(shelf):
+    run = library.job(shelf, card(shelf, "Run"))
+    assert run["figure"] == "Genesis 9" and run["character"].endswith("Genesis 9.duf")
+    walk = library.job(shelf, card(shelf, "Walk G8M"))
+    assert walk["figure"] == "Genesis 8 Male" and walk["character"].endswith("Genesis 8 Basic Male.duf")
+    assert run["stand"] != walk["stand"] and os.path.dirname(run["scene"]) == library.FOLDER
+    os.utime(card(shelf, "Run").primary_path, (5, 5))           # another version of it needs another scene
+    assert library.job(shelf, card(shelf, "Run"))["scene"] != run["scene"]
+
+
+def test_a_missing_character_is_named(shelf):
+    row = card(shelf, "Run")
+    row.meta["figure"] = "Genesis 3 Female"
+    with pytest.raises(ValueError, match="Genesis 3 Female"):
+        library.job(shelf, row)
+
+
+def test_old_scenes_go_but_not_one_with_a_take(shelf):
+    os.makedirs(library.FOLDER)
+    paths = [os.path.join(library.FOLDER, f"{n}.blend") for n in range(5)]
+    for age, path in enumerate(paths):
+        open(path, "w").close()
+        os.utime(path, (100 + age, 100 + age))
+    library.hold(paths[0])
+    library.hold(os.path.join(os.path.dirname(library.FOLDER), "elsewhere.blend"))
+    library.clear(keep=2)
+    assert [os.path.exists(p) for p in paths] == [True, False, False, True, True]
+    assert not os.path.exists(os.path.join(os.path.dirname(library.FOLDER), "elsewhere.blend.keep"))
+
+
+@pytest.fixture
+def tab(shelf, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = QWidget()
+    window.settings, window.index = {}, shelf
+    window.view, window.adult_combo = QListView(window), QComboBox(window)
+    for label, key in (("Hide", "hide"), ("Blur", "blur")):
+        window.adult_combo.addItem(label, key)
+    page = animation_page.AnimationPage(window, "")
+    page.opened = []
+
+    def open_source(path):
+        page.close_session()
+        page.pages.setCurrentWidget(page.work)
+        page.source = path
+        page.opened.append(path)
+    monkeypatch.setattr(page, "open_source", open_source)
+    window.resize(1200, 800)
+    page.resize(1200, 800)
+    window.show()
+    app.processEvents()
+    yield page
+    page.close_session()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+
+
+def names(page):
+    return [r.name for r in page.cards.grid.model().rows]
+
+
+def test_the_tab_starts_with_the_cards_of_all_animations(tab):
+    assert tab.pages.currentWidget() is tab.cards
+    assert names(tab) == ["Run", "Walk G8M"]                    # adult ones are hidden in this library
+    tab.window.adult_combo.setCurrentIndex(1)
+    tab.cards.refresh()
+    assert names(tab) == ["Night", "Run", "Walk G8M"] and tab.cards.grid.model().blur_ids == {f"{4:032x}"}
+    tab.cards.search.setText("walk")
+    tab.cards.refresh()
+    assert names(tab) == ["Walk G8M"]
+    assert tab.library.isHidden() and tab.save.isHidden() and not tab.open.isHidden()
+
+
+def test_opening_a_card_makes_the_scene_and_the_cards_go_away(tab, monkeypatch, tmp_path):
+    script = tmp_path / "blender.py"
+    script.write_text("import json, sys, os\n"
+                      "job = json.load(open(sys.argv[-1], encoding='utf-8'))\n"
+                      "print('ASSETLOOM_ANIMATION ' + json.dumps({'kind': 'progress', 'message': 'Working'}), flush=True)\n"
+                      "os.makedirs(os.path.dirname(job['scene']), exist_ok=True); open(job['scene'], 'w').close()\n"
+                      "print('noise'); print('ASSETLOOM_ANIMATION ' + json.dumps({'kind': 'done', 'message': ''}), flush=True)\n")
+    start = QProcess.start
+    monkeypatch.setattr(animation_cards, "blender_executable", lambda *_a: sys.executable)
+    monkeypatch.setattr(QProcess, "start", lambda self, exe, args: start(self, exe, [str(script), args[-1]]))
+    grid = tab.cards.grid
+    grid.activated.emit(grid.model().index(0))
+    assert tab.pages.currentWidget() is tab.work and tab.maker.running() and tab.unsaved()
+    wait = QEventLoop()
+    tab.maker.done.connect(wait.quit)
+    tab.maker.failed.connect(wait.quit)
+    QTimer.singleShot(20000, wait.quit)
+    wait.exec()
+    row = card(tab.window.index, "Run")
+    scene = library.job(tab.window.index, row)["scene"]
+    assert tab.opened == [scene] and not tab.maker.running() and not tab.unsaved()
+    tab.library.click()
+    assert tab.pages.currentWidget() is tab.cards and tab.source == ""
+    tab.open_card(row)                                          # made already: at once
+    assert tab.opened == [scene, scene] and not tab.maker.running()
+
+
+def test_what_went_wrong_is_said_next_to_the_cards(tab, monkeypatch):
+    def none(*_a):
+        raise ValueError("Set a Blender 5.0 or newer executable in AssetLoom Settings.")
+    monkeypatch.setattr(animation_cards, "blender_executable", none)
+    tab.open_card(card(tab.window.index, "Run"))
+    assert tab.pages.currentWidget() is tab.cards and "Blender 5.0" in tab.message.text()
+    tab._card = "Run"
+    tab._not_made("The importer is missing.")
+    assert "Run could not be opened. The importer is missing." == tab.message.text()

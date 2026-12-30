@@ -10,6 +10,10 @@ Preview evaluation restores edited inputs before each frame. A cue applies offse
 
 Export evaluates the take at source frame rate and writes a new slotted Action in a separate `.blend`. The source Action and prior NLA data remain recoverable in the copied project. Source paths stay relative to their new file location when Blender remaps them. The source file is unchanged. Independent scene-object animation and time-driven morph keys keep their scene timing. A long take, a complex rig with expensive dependencies, or heavy hair may slow the stage or omit a mesh from the preview. The Blender copy uses the original scene detail settings.
 
+## Choosing an animation
+
+Without an open scene the tab shows the cards of the library's Animation category (`ui/animation_cards.py`), with the adult and copy settings of the Local tab. A chosen card needs a Blender scene. `animation_library.py` finds the plain character the animation is made for, and `hosts/blender/animation_library.py` puts the two together with the bridge's `daztransfer` and Diffeomorphic in a background Blender. The scenes are kept in `.assetloom/animation`: each character once in `characters`, and the last 12 animations. A scene that a take was saved for (a `.keep` file next to it) stays. A changed animation or character file gives another scene name, so nothing old is shown.
+
 ## Live performance
 
 *Grab like a doll*, *Push*, *Drop a rock* and *Keep going* are cues of the kinds `grab`, `push`, `rock` and `extend` (take version 4). They live on the performed clock. All older cues keep their place on the clock of the source motion, so the list shows for each cue when it happens in the performance.
