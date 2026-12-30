@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 from PIL import Image
 
-from . import dazfile, design, meshview, tailor_fix
+from . import bending, dazfile, design, meshview, tailor_fix
 from .design import CantDo
 
 FIGURES = {"Genesis 9": "Genesis 9/Base/Genesis9.dsf",
@@ -33,6 +33,7 @@ FOREARM = re.compile(r"^([lr])_?(forearm|forearmbend)$", re.I)
 HAND = re.compile(r"^([lr])_?hand$", re.I)
 THIGH = re.compile(r"^([lr])_?(thigh|thighbend)$", re.I)
 SHIN = re.compile(r"^([lr])_?shin$", re.I)
+PELVIS = re.compile(r"^pelvis$", re.I)
 FOOT = re.compile(r"^([lr])_?foot$", re.I)
 SMALL = 6.0                         # cm: a separate piece up to this size (a button) is never cut through
 GAP = .3                            # cm between the skin and cloth that was moved
@@ -505,6 +506,7 @@ class Figure:
         got = _skin(doc, len(self.pos))
         self.joints, self.skin = got if got else ([], np.zeros((len(self.pos), 0), np.float32))
         self.near = Near(self.pos, .8)
+        self.mix = bending.mix_of(doc)          # how its skin bends
         self._skin = None
 
     def as_skin(self) -> tailor_fix.Skin:
@@ -1748,7 +1750,8 @@ POSES = {
     "Elbows bent": [("l", UPPER_ARM, 0, 0, -25), ("r", UPPER_ARM, 0, 0, 25), ("l", FOREARM, -80, -20, 0), ("r", FOREARM, -80, 20, 0)],
     "Walking": [("l", THIGH, -32, 0, 0), ("r", THIGH, 22, 0, 0), ("l", SHIN, 12, 0, 0), ("r", SHIN, 28, 0, 0),
                 ("l", UPPER_ARM, 28, 0, -32), ("r", UPPER_ARM, -28, 0, 32), ("l", FOREARM, -18, 0, 0), ("r", FOREARM, -28, 0, 0)],
-    "Sitting": [("l", THIGH, -85, 0, 3), ("r", THIGH, -85, 0, -3), ("l", SHIN, 85, 0, 0), ("r", SHIN, 85, 0, 0),
+    # who sits down tilts the pelvis, too: with the thighs alone the skin folds hard at the hips
+    "Sitting": [("", PELVIS, -20, 0, 0), ("l", THIGH, -65, 0, 3), ("r", THIGH, -65, 0, -3), ("l", SHIN, 85, 0, 0), ("r", SHIN, 85, 0, 0),
                 ("l", UPPER_ARM, -15, 0, -30), ("r", UPPER_ARM, -15, 0, 30), ("l", FOREARM, -45, 0, 0), ("r", FOREARM, -45, 0, 0)]}
 
 
@@ -1794,6 +1797,10 @@ def posed(g: Garment, pos, skin, joints, pose, bones: dict | None = None) -> np.
     made = turns(bones or g.bones, pose)
     if not made:
         return pos
+    if g.figure is not None and g.figure.mix > 0:               # like the skin below it
+        m = bending.blend(made, joints, skin / np.maximum(skin.sum(1, keepdims=True), 1e-6), g.figure.mix)
+        some = skin.sum(1) > 1e-6
+        return np.where(some[:, None], np.einsum("nij,nj->ni", m[:, :, :3], pos) + m[:, :, 3], pos)
     p = np.concatenate([pos, np.ones((len(pos), 1))], 1)
     out, all_ = np.zeros((len(pos), 3)), np.zeros(len(pos))
     for i, j in enumerate(joints):
