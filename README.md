@@ -1,8 +1,12 @@
-# AssetLoom 0.12.54
+# AssetLoom 0.12.55
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.55
+
+- **Layers of clothing stay apart in Blender.** Underwear no longer comes through the dress or shorts on top of it, and a dress no longer comes through a top. When you send a piece to a character that already wears something, AssetLoom sees which one is on top and gives both a little room. A strong pose can still make some of the lower layer show. If Blender is open, restart it once to get the new add-on.
 
 ## New in 0.12.54
 
@@ -1679,6 +1683,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.55: **Layers of clothing in Blender** stay apart: underwear no longer comes through the clothes on top of it.
 - 0.12.54: **Feet that fit the high heels**: an outfit brings the foot pose of its shoes along. *The outfit bar*.
 - 0.12.53: **Genesis 9 clothing and hair on Genesis 8 characters in Blender**, fitted by themselves. *Send to Blender*.
 - 0.12.51: **Send a tattoo or a cut to Blender on its own**, onto the skin of the character in the scene. *Send to Blender*.
