@@ -262,6 +262,10 @@ lost = says({"asset_info": {"type": "preset_pose"}, "scene": {"animations": [
 assert "facs_ctrl_Nowhere" in lost, lost
 json.dump({"scene": {"nodes": [{"parent": "name://@selection/r_pinky2:"}, {"parent": "#a"}]}}, open(note, "w"))
 assert dt._named_bones(note) == ["r_pinky2"]
+for one, other_name in (("lShldrBend", "l_upperarm"), ("neckLower", "neck1"), ("lForeArm", "l_forearm"), ("rHand", "r_hand"), ("rToe", "r_toes")):
+    assert dt._joint(one) == dt._joint(other_name), one
+assert [dt._said_figure(t) for t in ("Zombie/Bat Wearable G8F.duf", "Genesis 3 Female/Hand R.duf", "Genesis 8 Male/x G9M.duf", "Bat 8.1.duf")] == [
+    "genesis8female", "genesis3female", "genesis9", ""]
 
 C.view_layer.objects.active = None
 for o in list(bpy.data.objects):
