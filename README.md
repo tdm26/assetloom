@@ -1,8 +1,12 @@
-# AssetLoom 0.12.64
+# AssetLoom 0.12.65
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.65
+
+- **AssetLoom keeps a history of its own program files.** When they change, by an update or by your own coding, a copy is kept two minutes after the last change. Click *Update* in the toolbar and then *Earlier files...* to see what changed when, and to go back to any of the newest 40 copies.
 
 ## New in 0.12.64
 
@@ -1725,6 +1729,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.65: **Go back to earlier program files**: *Update*, then *Earlier files...*. Your own coding in AssetLoom's folder is kept too.
 - 0.12.61: **Clothing follows the pose it was shaped for**: send the pose, and a dress that has a shape for it takes it.
 - 0.12.60: **Clear many saved Brave cards at once**: filter or search, then *Remove these...*.
 - 0.12.59: **Saved Brave cards you already have** are marked, with a filter for the ones you still miss.
@@ -1864,6 +1869,7 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 
 ### Your own changes, from a zip
 
+- **Earlier files...** in that window lists the copies AssetLoom keeps of its program files. They are in `.assetloom\code-history` in your user folder, as zips.
 Click **Update** in the toolbar (or *Help > Update AssetLoom from a zip*) and drop your zip in the window. It can hold all of AssetLoom, also GitHub's zip, or only the files you changed in their folders.
 
 - The new version is started once out of sight before anything is replaced. A zip with a mistake in it changes nothing, and the window says where the mistake is.
