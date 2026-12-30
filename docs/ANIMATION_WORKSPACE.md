@@ -10,6 +10,16 @@ Preview evaluation restores edited inputs before each frame. A cue applies offse
 
 Export evaluates the take at source frame rate and writes a new slotted Action in a separate `.blend`. The source Action and prior NLA data remain recoverable in the copied project. Source paths stay relative to their new file location when Blender remaps them. The source file is unchanged. Independent scene-object animation and time-driven morph keys keep their scene timing. A long take, a complex rig with expensive dependencies, or heavy hair may slow the stage or omit a mesh from the preview. The Blender copy uses the original scene detail settings.
 
+## Live performance
+
+*Grab like a doll*, *Push*, *Drop a rock* and *Keep going* are cues of the kinds `grab`, `push`, `rock` and `extend` (take version 4). They live on the performed clock. All older cues keep their place on the clock of the source motion, so the list shows for each cue when it happens in the performance.
+
+`hosts/blender/animation_doll.py` (numpy only) plays the source motion, with the older cues in it, forward in steps of 1/60 s. After a push or a foot that meets a rock the body is an inverted pendulum. The point it is falling to decides which foot steps, where to, and how often. Then the character gathers its feet, looks at what happened for *Pause after* seconds, and joins the source motion again from the place where it stands. A pull is solved for the whole trunk and arm, and both legs follow. The result depends on the take alone, so scrubbing, preview and export agree, and moving a rock changes everything after it.
+
+`animation_doll_rig.py` reads the source motion once with the character's modifiers switched off, and puts the pose on the rig: FK bones, active hand and foot IK controls with their poles, and the bone that carries the hips. The page sends only the time, the take after it changed, and the pull under the mouse. Export bakes the same frames and adds the rocks as meshes.
+
+Limits: the ground is one flat height, taken from where the feet of the source motion come down. The character cannot fall down, climb or take steps while it is being pulled. A character needs known hips, chest, head and legs.
+
 ## Assisted recovery
 
 **Cue on foot contact → Stumble, pause, and continue** asks for distinct obstacle and walking-surface meshes. The contact search locates the approaching foot. `animation_recovery.py` then samples the evaluated performance after impact, projects foot and toe joint markers onto the selected surface, and ranks nearby stances with the torso position and its horizontal motion. It can lower the second foot and move the root only within bounds proportional to character height. It rejects a candidate when a foot is too far from the surface, the obstacle is still too close, the torso needs a larger shift, or the actual rig misses its anchors. The solver fits leg length around the local knee limit and checks the evaluated result. This matters on MHX, where a general reach can be clamped at the knee.
