@@ -480,24 +480,31 @@ class Doll:
         """The feet of the source motion find the real ground: a foot rises or sinks on its way to where it comes down."""
         if self.ground is None:
             return
-        planted = []
+        planted, floor = [], self.track.floor
+        ahead = [joints, *(self._source(s, min(self.track.duration, s.tau + after * s.rate))[0] for after in (0.035, 0.07, 0.105))]
         for side in SIDES:
             foot, toe = joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]]
             now = getattr(s, f"up_{side}")
             coming = next(((a, b, spot) for a, b, spot in self._plants[side] if b >= s.tau), None)
             if coming is None:
-                wanted, soon = self.under((foot + toe) / 2, s) - self.track.floor, 0.1
+                wanted, soon = self.under((foot + toe) / 2, s) - floor, 0.1
             else:
                 begin, _, spot = coming
-                wanted = self.under(yaw(s.turn) @ spot + s.move, s) - self.track.floor
+                wanted = self.under(yaw(s.turn) @ spot + s.move, s) - floor
                 soon = max(0.0, begin - s.tau) / max(0.2, s.rate)
                 if soon <= 0.0:
                     planted.append(side)
-                elif soon < 0.45:               # over what is in between
-                    ahead = (yaw(s.turn) @ spot + s.move - toe) * min(1.0, 0.13 / soon)
-                    free = min(foot[2] - self.track.ankle, toe[2] - self.ball) - self.track.floor
-                    clear = max(self.under(toe, s), self.under(toe + ahead, s)) - self.track.floor
-                    wanted = max(wanted, clear + 0.025 * self.H - free if clear > 0.0 else wanted)
+            if side not in planted:             # over what is in between
+                needed = 0.0
+                for source in ahead:
+                    for part, low in (("foot", self.track.ankle), ("toe", self.ball)):
+                        spot = source[INDEX[f"{part}_{side}"]]
+                        if (rise := self.under(spot, s) - floor) > 0.0:
+                            needed = max(needed, rise + 0.02 * self.H - (spot[2] - floor - low))
+                if needed > max(wanted, now):   # an edge is close: at once, not by and by
+                    wanted, soon = needed, 0.0
+                else:
+                    wanted = max(wanted, needed)
             speed = 1.0 if at_once else min(1.0, STEP / max(0.035, min(0.20, soon * 0.5)))
             setattr(s, f"up_{side}", now + (wanted - now) * speed)
         both = (s.up_l + s.up_r) / 2

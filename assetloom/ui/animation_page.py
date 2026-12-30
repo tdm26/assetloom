@@ -533,6 +533,7 @@ class AnimationPage(QWidget):
         self._take_sent = False
         self._inside = result["clock"]
         self.viewport.floor = result["floor"]
+        self.viewport.climb(result.get("level", 0.0))
         if self._draft is not None and "pulled" in result:
             self._draft["pulled"] = result["pulled"]        # the pull as the character felt it: this is what is kept
         if self._reading:

@@ -328,6 +328,7 @@ class Performance:
         inside, state = self.evaluate(time, draft)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
         return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
+                "level": state.level,
                 "doing": "jumping" if state.leap else (_TOLD if state.calm else _HAPPENED)[state.mode]}
 
     def spot(self, time, size):

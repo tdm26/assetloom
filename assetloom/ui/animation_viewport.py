@@ -103,6 +103,7 @@ class AnimationViewport(GLView):
         self.drag_role = ""
         self.drag_total = np.zeros(3)
         self.floor = None                       # height of the ground, once Blender has worked it out
+        self._level = 0.0                       # how high the character has climbed
         self._tile = None
         self._pressed = None
         self.meshes = {}
@@ -121,7 +122,7 @@ class AnimationViewport(GLView):
     def clear_scene(self):
         self.cancel_drag()
         self.handles.clear()
-        self.floor = None
+        self.floor, self._level = None, 0.0
         self.highlight = ""
         self._retired.extend(self.parts)
         self.meshes.clear()
@@ -210,6 +211,12 @@ class AnimationViewport(GLView):
             if self.floor is not None and self._tile != self._under_foot():
                 self._build_grid()              # the ground goes along with the character
         super().paintGL()
+
+    def climb(self, level):
+        """The view goes up the stairs too."""
+        if self.follow and level != self._level:
+            self.target[1] += level - self._level
+        self._level = level
 
     def _under_foot(self):
         step = self.character_height * 0.3
