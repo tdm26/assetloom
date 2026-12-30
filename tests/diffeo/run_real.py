@@ -727,4 +727,44 @@ assert min(far[0]) > wide - unit
 assert dt._layers(rig, [swim]) == []                     # and once is enough
 held = {swim.vertex_groups[g.group].name for v in swim.data.vertices for g in v.groups if g.weight > 0.01}
 assert held == {two}, held                                  # under the shorts it bends as they do
+# presets that show or hide parts: faces of the skin, all of an item, an object of its own, and a boot's list of faces
+from assetloom_bridge import dazparts
+def switches(name, *changes):
+    at = os.path.join(tmp, name + ".duf")
+    json.dump({"asset_info": {"type": "preset_properties"}, "scene": {"animations": [
+        {"url": "name://@selection" + u, "keys": [[0, v]]} for u, v in changes]}}, open(at, "w"))
+    return at
+node = "%s:?extra/studio_node_channels/channels/Visible/value"
+body = dt.main_mesh(rig)
+bpy.context.view_layer.objects.active = body
+faces = lambda ob: len(ob.evaluated_get(C.evaluated_depsgraph_get()).data.polygons)
+full = faces(body)
+off, on = switches("Hide", (node % "/body", False)), switches("Show", (node % "/body", True))
+assert dt.duf_kind(off) == "parts"
+assert dt.send(off, C) == "Hidden: body." and faces(body) < full
+assert dt.send(off, C).startswith("Nothing to change")
+assert dt.send(on, C) == "Shown: body." and faces(body) == full
+box = bpy.data.objects.new("Lid.001", bpy.data.meshes.new("Lid"))
+C.collection.objects.link(box)
+got = dt._show_parts([("Lid", "Visible", False)], [], [box])
+assert got == ({"Lid"}, {"Lid"}) and box.hide_render and box.hide_viewport
+for wrong in switches("Nobody has it", (node % "/Window", False)), switches("Smoothing 5", ("#S:?extra/x/value", 5)):
+    try:
+        dt.send(wrong, C)
+        raise SystemExit("it should say why not")
+    except dt.TransferError as e:
+        assert "isn't in the Blender scene" in str(e) or "DAZ Studio uses itself" in str(e), e
+home = os.path.join(tmp, "boot")
+for heel, left_out in ("Heel0", [0, 1, 2]), ("Zip Per", [2, 3]):       # face 2 is in both lists
+    os.makedirs(os.path.join(home, "Morphs", "Me"), exist_ok=True)
+    json.dump({"modifier_library": [{"extra": [{"self_cull_target_poly_count": len(body.data.polygons),
+                                              "graft": {"self_cull_polys": {"values": left_out}}}]}]},
+              open(os.path.join(home, "Morphs", "Me", heel + ".dsf"), "w"))
+heels = lambda a, b: dazparts.put_on(dt.diffeo(), body, [("Heel0", "Enable", a), ("Zip Per", "Enable", b)], home, dt._read_duf)
+heels(True, True)
+both = faces(body)
+heels(True, False)
+one = faces(body)
+heels(False, False)
+assert both < one < full == faces(body), (both, one, full)
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])
