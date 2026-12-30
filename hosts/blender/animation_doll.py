@@ -32,7 +32,7 @@ INDEX = {role: i for i, role in enumerate(ROLES)}
 TIPS = ("head", "hand_l", "hand_r", "toe_l", "toe_r")     # bones whose far end matters too
 SIDES = ("l", "r")
 UP = np.array((0.0, 0.0, 1.0))
-FREE, CATCH, GATHER, THINK, RESUME, FALL = range(6)
+FREE, CATCH, GATHER, THINK, RESUME, FALL, WALK = range(7)
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
 
 
@@ -219,7 +219,7 @@ class Track:
 
 class State:
     """All that changes from step to step, as numbers that can be mixed for a time between two steps."""
-    KEYS = ("tau", "rate", "move", "turn", "veer", "tuck", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "fling", "swing", "gaze",
+    KEYS = ("tau", "rate", "move", "turn", "veer", "tuck", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "fling", "stride", "swing", "gaze",
             "foot_l", "foot_r", "hold_l", "hold_r", "level_l", "level_r", "twist", "spin", "look", "away", "lie", "nod", "point_l", "point_r", "hand_l", "hand_r", "grip_l",
             "grip_r", "went")
 
@@ -239,6 +239,7 @@ class State:
         self.stand = 0.0                        # 0 the source's pose, 1 a standing one
         self.arms = self.swing = 0.0            # arms thrown out for balance
         self.fling = np.zeros(3)                # which way
+        self.stride = 0.0                       # the arms swing: how far the left foot is ahead
         self.gaze = 0.0
         self.look = np.zeros(3)
         self.foot_l, self.foot_r = np.zeros(3), np.zeros(3)
@@ -312,7 +313,8 @@ class Doll:
     def duration(self):
         if self.end is None:
             limit = self.track.duration / self._slowest() + 25.0 * (1 + len(self.rocks) + len(self.pushes)) + sum(
-                8.0 + e.get("pause", 0.0) for e in self.directions)
+                8.0 + e.get("pause", 0.0) for e in self.directions) + sum(
+                float(np.linalg.norm(e["place"] - self.track.joints[0, 0])) / (0.2 * self.metre) for e in self.directions if e["kind"] == "go")
             while self.end is None and len(self.states) * STEP < limit:
                 self._advance()
             if self.end is None:
@@ -394,9 +396,14 @@ class Doll:
         self.bank = np.zeros(3)
         # a little late, so that a pull that is still going on is never guessed ahead: what was seen is what is kept
         self.drag = self._pulled(time - 2 * STEP) if self.pulls else np.zeros(3)
-        getattr(self, ("_free", "_catch", "_gather", "_think", "_resume", "_fall")[s.mode])(s, time)
+        getattr(self, ("_free", "_catch", "_gather", "_think", "_resume", "_fall", "_walk")[s.mode])(s, time)
+        if s.mode != WALK:
+            s.stride *= 1.0 - STEP / 0.15
+        if s.mode in (CATCH, GATHER, THINK, RESUME):
+            for foot in SIDES:                  # the soles come back from the roll of a walk
+                setattr(s, f"point_{foot}", getattr(s, f"point_{foot}") * (1.0 - STEP / 0.07))
         if s.mode != FREE:
-            s.veer = 0.0
+            s.veer = s.veer if s.mode == WALK else 0.0
             self._come_down(s)
         if s.mode != FALL:
             self._springs(s)
@@ -414,7 +421,7 @@ class Doll:
 
     def _springs(self, s):
         """The trunk rights itself, with the limited strength a body has."""
-        strong = {FREE: 34.0, CATCH: 13.0, GATHER: 20.0, THINK: 26.0, RESUME: 26.0}[s.mode]
+        strong = {FREE: 34.0, CATCH: 13.0, GATHER: 20.0, THINK: 26.0, RESUME: 26.0, WALK: 30.0}[s.mode]
         late = self.plan is not None and self.plan["time"] < 0.13      # nobody reacts faster than this
         if late:
             strong = 0.0
@@ -540,6 +547,9 @@ class Doll:
         """Waiting, jumping and looking. True when the character has stopped following the source motion."""
         if s.mode != FREE:
             return True
+        if s.leap is None and self._told(s, time, "go") and self._stands(s.tau):
+            self._set_off(s, joints)
+            return True
         for one in self.directions:
             if one["kind"] == "look" and one["start"] <= time < one["start"] + one["pause"]:
                 self._watch(s, one["place"], 1.0)
@@ -559,6 +569,125 @@ class Doll:
     def _halt(self, s, time, joints, pause):
         """Comes to a stop with the steps it takes, and stands for a while."""
         self._lose_balance(s, time, joints, self._velocity(s) + s.speed, None, {"amount": 0.5, "pause": pause, "calm": True})
+
+    # ............................................................ walking where the source motion only stands
+    def _stands(self, tau):
+        a, b = max(0.0, tau - 0.5), min(self.track.duration, tau + 0.5)
+        if b - a < 0.2:
+            return False
+        way = self.track.at(b)[0][0] - self.track.at(a)[0][0]
+        return float(np.linalg.norm(flat(way))) / (b - a) < 0.2 * self.metre
+
+    def _set_off(self, s, joints):
+        """The hips and feet are from now on where the walk puts them."""
+        if s.away < 1.0:
+            here = flat(joints[INDEX["pelvis"]])
+            s.body = here + s.body if s.away <= 0.0 else here * (1 - s.away) + s.body * s.away
+            s.away = 1.0
+        for foot in SIDES:
+            hold = getattr(s, f"hold_{foot}")
+            setattr(s, f"foot_{foot}", getattr(s, f"foot_{foot}") * hold + joints[INDEX[f"foot_{foot}"]] * (1 - hold))
+            setattr(s, f"hold_{foot}", 1.0)
+        self.plan = {"time": 1.0, "side": None, "amount": 0.5, "pause": 0.3, "rock": None, "size": 0.0, "pace": 0.0,
+                     "feet": {foot: {"down": True, "step": None} for foot in SIDES}, "ahead": None, "steps": 0, "still": 0.0,
+                     "tau": s.tau, "rate": 1.0, "fall": False, "calm": True, "walked": True, "phase": 0.0, "gathered": 0,
+                     "swing": None, "step": None}
+        s.mode, s.calm, s.rate, s.sink = WALK, True, 0.0, 0.0
+
+    def _walk(self, s, time):
+        """Steps towards the place it was sent to. The clock of the source motion waits."""
+        plan, ahead = self.plan, np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+        goal, wait = self._told(s, time, "go"), self._told(s, time, "wait")
+        pace = float(np.linalg.norm(s.speed))
+        if wait is not None:
+            s.done = (*s.done, (wait["id"], time))
+            self._halt_here(plan, s, wait["pause"])
+            return
+        most = 1.3 * self.metre * min(1.5, self._pace(time))
+        want, far = 0.0, 0.0
+        if goal is not None:
+            to = flat(goal["place"] - s.body)
+            far = float(np.linalg.norm(to))
+            angle = math.atan2(ahead[0] * to[1] - ahead[1] * to[0], float(ahead @ to))
+            if far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2):
+                s.done = (*s.done, (goal["id"], time))
+                self._halt_here(plan, s, max(0.3, goal.get("pause", 0.0)))
+                return
+            s.veer += (max(-2.4, min(2.4, angle * 3.0)) * min(1.0, far / (0.2 * self.H)) - s.veer) * STEP / 0.12
+            s.heading += s.veer * STEP
+            want = min(most * max(0.12, math.cos(min(math.pi / 2, abs(angle)))), math.sqrt(2.0 * 1.6 * self.metre * far) * 0.8)
+            self._watch(s, goal["place"] + UP * 0.6 * self.H, min(0.6, abs(angle)))
+        if abs(s.veer) < 0.2 or goal is None:
+            s.gaze = max(0.0, s.gaze - STEP / 0.5)
+        ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+        pace += max(-3.0 * STEP * self.metre, min(2.2 * STEP * self.metre, want - pace))
+        s.speed = ahead * pace
+        s.body = s.body + s.speed * STEP
+        s.stand = min(0.94, s.stand + STEP / 0.40)
+        s.swing += (-30.0 * s.arms - 11.0 * s.swing) * STEP
+        s.arms += s.swing * STEP
+
+        step = plan["step"]
+        if step is None:
+            # the foot that is further behind goes first
+            behind = {f: float((getattr(s, f"foot_{f}") - s.body) @ ahead) for f in SIDES}
+            foot = plan["swing"] and ("r" if plan["swing"] == "l" else "l") or min(SIDES, key=behind.get)
+            plan["swing"], other = foot, "r" if foot == "l" else "l"
+            step = plan["step"] = {"time": 0.0, "from": getattr(s, f"foot_{foot}").copy(), "foot": foot, "other": other,
+                                   "at": getattr(s, f"foot_{other}").copy(), "point": getattr(s, f"point_{foot}"),
+                                   "heel": getattr(s, f"point_{other}")}
+        whole = 0.60 - 0.10 * min(1.4, pace / (1.3 * self.metre))
+        step["time"] += STEP / whole
+        x, foot, other = min(1.0, step["time"]), step["foot"], step["other"]
+        ground = self.track.floor + self.track.ankle
+        sole = 0.085 * self.H
+        # the foot in the air: from the toes over the ground to the heel
+        land = flat(s.body) + s.speed * whole * (1.0 - x) + ahead * (pace * whole * 0.5) + self._side_of(s, foot) * 0.048 * self.H
+        brisk = min(1.0, pace / (1.1 * self.metre))
+        w = ease(x / 0.94)
+        place = flat(step["from"]) * (1 - w) + land * w
+        tall = step["from"][2] * (1 - ease(x / 0.8)) + ground * ease(x / 0.8)
+        place[2] = tall + (0.022 + 0.012 * brisk) * self.H * math.sin(math.pi * min(1.0, x / 0.94)) + sole * 0.22 * brisk * ease((x - 0.6) / 0.3)
+        setattr(s, f"foot_{foot}", place)
+        toes_up = -0.30 * brisk * ease((x - 0.45) / 0.4)
+        setattr(s, f"point_{foot}", step["point"] * (1.0 - ease(x / 0.55)) + toes_up)
+        # the foot on the ground: flat first, then the heel comes up
+        flat_again = step["heel"] * (1.0 - ease(x / 0.22))
+        rolled = 0.62 * brisk * ease((x - 0.50) / 0.55)
+        point = flat_again + rolled
+        down = flat(step["at"]) + ahead * sole * (1.0 - math.cos(rolled)) + UP * (ground + sole * (math.sin(rolled) + 0.75 * max(0.0, -flat_again)))
+        lower = step["at"] * (1.0 - ease(x / 0.12)) + down * ease(x / 0.12)
+        setattr(s, f"foot_{other}", lower)
+        setattr(s, f"point_{other}", point)
+        for side in SIDES:
+            setattr(s, f"level_{side}", min(1.0, getattr(s, f"level_{side}") + STEP / 0.25))
+        self._reach_down(s, 0.012 * self.H + 0.010 * self.H * brisk * math.cos(math.pi * x) ** 2)
+        apart = float((s.foot_l - s.foot_r) @ ahead) / (0.36 * self.H)
+        s.stride += (max(-1.2, min(1.2, apart)) - s.stride) * STEP / 0.06
+        self.bank = np.cross(UP, ahead) * 0.05 * brisk + np.cross(UP, np.cross(UP, ahead)) * math.atan(pace * s.veer / self.track.gravity) * 0.6
+        if x >= 1.0:
+            plan["step"] = None
+        ball = {side: getattr(s, f"foot_{side}") + ahead * sole - UP * self.track.ankle * 0.7 for side in SIDES}
+        joints = np.zeros((len(ROLES), 3))
+        for side in SIDES:
+            joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]] = getattr(s, f"foot_{side}"), ball[side]
+        joints[INDEX["pelvis"]] = s.body
+        self._watch_feet(s, time, joints, np.stack([np.zeros(3)] * 3 + [ball[side] + ahead * 0.05 * self.H for side in SIDES]))
+
+    def _reach_down(self, s, least):
+        """The hips come down as far as the legs need to reach both feet."""
+        deep = least
+        for foot in SIDES:
+            place = getattr(s, f"foot_{foot}")
+            away, up = float(np.linalg.norm(flat(place) - flat(s.body))), place[2] - self.track.floor
+            leg = self.track.leg * 0.99
+            deep = max(deep, self.hips - up - self.hip_joint - math.sqrt(max(0.0, leg * leg - away * away)))
+        self._sink_to(s, min(deep, 0.12 * self.H), 160.0)
+
+    def _halt_here(self, plan, s, pause):
+        """The last step brings the feet together."""
+        plan.update(pause=pause, phase=0.0, gathered=0, step=None, feet={foot: {"down": True, "step": None} for foot in SIDES})
+        s.mode = GATHER
 
     CROUCH = 0.20
 
@@ -679,7 +808,7 @@ class Doll:
             joints, _, _ = self._source(s)
             self._lose_balance(s, time, joints, self._velocity(s) + s.speed, None, self._cause(time))
             self.plan["shove"] = shove
-        elif s.mode in (GATHER, THINK, RESUME) and np.linalg.norm(shove) > 0.5 * self.metre:
+        elif s.mode in (GATHER, THINK, RESUME, WALK) and np.linalg.norm(shove) > 0.5 * self.metre:
             joints, _, _ = self._source(s)
             moving = s.speed.copy()
             self._lose_balance(s, time, joints, moving, None, self._cause(time))
@@ -907,6 +1036,7 @@ class Doll:
         s.swing += (40.0 * (0.12 - s.arms) - 11.0 * s.swing) * STEP
         s.arms += s.swing * STEP
         self._stay_up(plan, s)
+        s.gaze = max(0.0, s.gaze - STEP / 0.5)
         feet = plan["feet"]
         flying = [f for f in SIDES if feet[f]["step"]]
         if not flying and plan["phase"] > 0.10:
@@ -959,7 +1089,11 @@ class Doll:
             wanted = ease(t / 0.4) * ease((pause - t) / 0.4) if pause > 0.5 else 0.0
             s.gaze += (wanted - s.gaze) * min(1.0, STEP / 0.12)
         if t >= pause and not self.drag.any():      # as long as someone pulls, it stays where it is
-            self._go_on(s)
+            if self._told(s, time, "go") and self._stands(plan["tau"]):
+                self._set_off(s, self._source(s)[0])
+                self.plan["tau"] = plan["tau"]
+            else:
+                self._go_on(s)
 
     def _go_on(self, s):
         """Back into the source motion where one of its feet stands under the body: from there it can walk off."""
@@ -977,6 +1111,8 @@ class Doll:
                     best = float(cost), tau, foot
         _, tau, foot = best
         joints, _, _ = track.at(tau)
+        if self.plan.get("walked"):             # the source motion goes on the way it looks now
+            s.turn += math.remainder(s.heading - s.turn - self._facing(track.at(tau)[2]), math.tau)
         joints = joints @ yaw(s.turn).T
         s.tau, s.rate, s.mode = tau, 0.0, RESUME
         s.move = flat(getattr(s, f"foot_{foot}") - joints[INDEX[f"foot_{foot}"]])
@@ -1069,6 +1205,14 @@ class Doll:
                 wanted = rotation(lean * (0.55 + 0.45 * s.lie)) @ face @ self._stand[name] @ turns[INDEX[name]].T
                 carried = G["chest"]
                 G[name] = part_way(wanted @ carried.T, stand) @ carried
+        if abs(s.stride) > 1e-3:
+            for side, sign in (("l", 1.0), ("r", -1.0)):
+                back = sign * s.stride
+                swing = rotation(left * back * (0.42 if back > 0 else 0.34))
+                bend = rotation(left * min(0.0, back) * 0.30 - left * 0.12 * abs(s.stride))
+                G[f"upper_arm_{side}"] = swing @ G[f"upper_arm_{side}"]
+                for role in ("forearm", "hand"):
+                    G[f"{role}_{side}"] = bend @ swing @ G[f"{role}_{side}"]
         if s.arms > 1e-3:
             self._throw_arms(G, joints, s, ahead, left, angle)
 

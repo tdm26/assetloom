@@ -27,7 +27,7 @@ _ROCK = 0.07                # of the character's height
 _PUSH = 6.0                 # metres a second for a drag as long as the character is tall
 _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "looking": "Looking what happened",
           "going on": "Going on", "falling": "Falling and getting up",
-          "jumping": "Jumping", "stopping": "Coming to a stop", "waiting": "Waiting"}
+          "jumping": "Jumping", "stopping": "Coming to a stop", "waiting": "Waiting", "walking": "Walking there"}
 
 
 class AnimationPage(QWidget):

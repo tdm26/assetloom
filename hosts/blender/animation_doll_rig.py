@@ -119,8 +119,8 @@ class RockPreview:
 
 
 # what the character is doing, by the mode of the doll
-_HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling")
-_TOLD = ("", "stopping", "stopping", "waiting", "going on", "")
+_HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling", "")
+_TOLD = ("", "stopping", "stopping", "waiting", "going on", "", "walking")
 
 
 class Performance:

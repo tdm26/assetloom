@@ -229,3 +229,24 @@ def test_it_looks_at_a_place_and_goes_on():
     seen = actor.pose(1.8)[1].turns["head"] @ (0, -1, 0)
     assert seen[0] > 0.4
     assert not actor.pose(3.5)[1].changed or abs((actor.pose(3.5)[1].turns["head"] @ (0, -1, 0))[0]) < 0.05
+
+
+def test_a_standing_character_walks_to_the_place_and_goes_on_there():
+    track = runner(seconds=3.0, speed=0.0)
+    actor = doll.Doll(track, [told("go", place=(2.0, 1.5, 0.0))])
+    way = np.array([actor.pose(t / 30)[1].joints for t in range(int(actor.duration * 30))])
+    assert doll.WALK in [state.mode for state in actor.states] and actor.states[-1].mode == doll.FREE
+    np.testing.assert_allclose(way[-1, 0, :2], (2.0, 1.5), atol=0.3)
+    assert np.linalg.norm(np.diff(way[:, 0], axis=0), axis=1).max() * 30 < 1.8
+    assert way[:, :, 2].min() > track.floor - 0.05
+    facing = actor.state(actor.duration).heading            # it stays turned the way it came
+    assert math.cos(facing - math.atan2(1.5, 2.0)) > 0.8
+
+
+def test_a_push_on_the_way_does_not_make_it_forget_the_place():
+    track = runner(seconds=3.0, speed=0.0)
+    push = {"id": "p", "kind": "push", "start": 2.0, "push": (0, 1.8, 0), "amount": 1.0, "pause": 0.5}
+    actor = doll.Doll(track, [told("go", place=(3.0, 0.0, 0.0)), push])
+    end = hips(actor, actor.duration)
+    modes = [state.mode for state in actor.states]
+    assert doll.CATCH in modes and np.linalg.norm(end[:2] - (3.0, 0.0)) < 0.3
