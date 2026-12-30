@@ -664,4 +664,37 @@ people = [o for o in bpy.data.objects if o.type == "ARMATURE"]
 assert len(people) == 1 and bpy.data.objects["Mini Shirt Mesh"].parent == people[0]
 assert "Imported" not in dt.send(shirt_path, C, wearer=P["figure_duf"])
 assert len([o for o in bpy.data.objects if o.type == "ARMATURE"]) == 1
+# clothes over clothes: shorts and a swimsuit that weave through each other. The shorts end up on top, both outside of the skin
+import math
+rig = people[0]
+body = dt.main_mesh(rig)
+if body.data.polygons[0].normal.dot(body.data.polygons[0].center) < 0:
+    body.data.flip_normals()                    # the mini figure is inside out
+unit = body.dimensions.z / 1700
+low, high = 0.3 * body.dimensions.z, 0.5 * body.dimensions.z
+wide = max(math.hypot(v.co.x, v.co.y) for v in body.data.vertices if low < v.co.z < high)
+def tube(name, out):
+    points, faces, n = [], [], 48
+    for r in range(12):
+        for k in range(n):
+            t = 2 * math.pi * k / n
+            d = wide + out(k, r) * unit
+            points.append((d * math.cos(t), d * math.sin(t), low + (high - low) * r / 11))
+    for r in range(11):
+        faces += [(r * n + k, r * n + (k + 1) % n, (r + 1) * n + (k + 1) % n, (r + 1) * n + k) for k in range(n)]
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(points, [], faces)
+    ob = bpy.data.objects.new(name, me)
+    C.collection.objects.link(ob)
+    ob.parent = rig
+    ob.modifiers.new("Armature", "ARMATURE").object = rig
+    return ob
+swim, shorts = tube("Test Swimsuit", lambda k, r: 6 + 3 * math.sin(k / 4)), tube("Test Shorts", lambda k, r: 6)
+C.view_layer.update()
+changed = dt._layers(rig, [swim])
+assert changed == ["Test Swimsuit"], changed           # room enough for it to go in, so the shorts stay as they are
+far = [[math.hypot(v.co.x, v.co.y) for v in o.data.vertices] for o in (swim, shorts)]
+assert all(b - a > 0.3 * unit for a, b in zip(*far)), min((b - a) / unit for a, b in zip(*far))
+assert min(far[0]) > wide - unit
+assert dt._layers(rig, [swim]) == []                     # and once is enough
 print("REAL DIFFEOMORPHIC PASSED", res["diffeo"])

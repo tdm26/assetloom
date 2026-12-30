@@ -1354,6 +1354,168 @@ def _into_heels(path, context, rig, dirs):
 UNDER = "Hidden under "
 
 
+PART_OF_FACE = re.compile(r"lash|brow|tear|eye|mouth|teeth|tongue|beard", re.I)
+
+
+def _outer(name):
+    """0 for underwear and the like, up to 3 for a coat."""
+    for rank, words in ((0, r"bra(?![a-z])|brassi|pant(y|ies)|thong|brief|underwear|undies|bikini|swim|body ?suit|leotard|lingerie|"
+                            r"sock|stocking|tights|pantyhose|legging|catsuit"),
+                        (3, r"jacket|coat|cardigan|hoodie|blazer|cape|cloak|belt|harness|armou?r|vest(?![a-z])"),
+                        (2, r"pants|jeans|trousers|shorts|skirt|shoe|boot|heel|sandal|overall")):
+        if re.search(words, name, re.I):
+            return rank
+    return 1
+
+
+def _loose_parts(ob):
+    """The points of each piece of a mesh that is not joined to the rest."""
+    root = list(range(len(ob.data.vertices)))
+
+    def top(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+    for e in ob.data.edges:
+        a, b = map(top, e.vertices)
+        root[a] = b
+    parts = {}
+    for i in range(len(root)):
+        parts.setdefault(top(i), []).append(i)
+    return list(parts.values())
+
+
+def _layers(rig, meshes):
+    """Clothes over clothes: where underwear comes through the dress that lies on it, one of them gives way. Which one is
+    on top is seen from where most of it lies. What is under goes in, but never into the skin; what is on top goes out where
+    that is not enough. Only pairs with one of ``meshes``, the new ones, are looked at. Returns the names of what changed."""
+    import numpy as np
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    body = main_mesh(rig)
+    if body is None:
+        return []
+    way, mm = body.matrix_world.inverted(), body.dimensions.z / 1700 or 1
+
+    def cloth(ob):
+        n = len(ob.data.vertices)
+        return ob.type == "MESH" and ob != body and 50 < n < 200000 and len(ob.data.polygons) > 30 and ob.find_armature() == rig \
+            and not HAIRY.search(ob.name) and not PART_OF_FACE.search(ob.name) and not ob.hide_get() \
+            and not len(getattr(sys.modules[diffeo().__name__ + ".utils"].dazRna(ob.data), "DazGraftGroup", ())) \
+            and all(abs((way @ ob.matrix_world)[i][j] - (i == j)) < 1e-4 for i in range(4) for j in range(4))
+
+    def places(ob):
+        keys = ob.data.shape_keys
+        return [v.co.copy() for v in (keys.reference_key.data if keys else ob.data.vertices)]
+
+    def tree_of(ob, points):
+        tris = [(v[0], v[i], v[i + 1]) for v in (p.vertices for p in ob.data.polygons) for i in range(1, len(v) - 1)]
+        return BVHTree.FromPolygons(points, tris, all_triangles=True), tris
+
+    worn = [o for o in rig.children_recursive if o.type == "MESH" and cloth(o)]
+    new = [o for o in worn if o in meshes]
+    if len(worn) < 2 or not new:
+        return []
+    skin, _tris = tree_of(body, places(body))
+    at = {o.name: places(o) for o in worn}
+    trees = {o.name: tree_of(o, at[o.name]) for o in worn}
+    moved = {}
+
+    def over(points, name):
+        """[(how far a point is outside of that cloth, its outward side, the triangle)], only where they lie on each other."""
+        out, (tree, tris) = {}, trees[name]
+        for i, co in enumerate(points):
+            hit, normal, tri, far = tree.find_nearest(co, 20 * mm)
+            if hit is None:
+                continue
+            _on, outward, _t, _f = skin.find_nearest(co)
+            if abs(normal.dot(outward)) < 0.5:
+                continue                                            # an edge, a fold, a buckle that stands off
+            normal = normal if normal.dot(outward) > 0 else -normal
+            s = (co - hit).dot(normal)
+            if far < mm or abs(s) > 0.8 * far:                      # over or under it, not beside it
+                out[i] = s, normal, tri
+        return out
+
+    def shift(ob, by):
+        points = at[ob.name]
+        for i, d in by.items():
+            points[i] = points[i] + d
+        total = moved.setdefault(ob.name, {})
+        for i, d in by.items():
+            total[i] = total[i] + d if i in total else d
+        trees[ob.name] = tree_of(ob, points)
+
+    for k, a in enumerate(worn):
+        for b in worn[k + 1:]:
+            if a not in new and b not in new or a.parent == b or b.parent == a:         # a buckle belongs on its shorts
+                continue
+            seen = over(at[a.name], b.name)
+            if len(seen) < 30:
+                continue
+            above = sum(s > 0 for s, _n, _t in seen.values()) / len(seen)
+            top, low = (a, b) if above > 0.5 else (b, a)
+            if 0.3 < above < 0.7:                                   # as close to the skin: what they are says it, or the last one
+                ranks = [_outer(o.name) + (0.5 if o in new else 0) for o in (a, b)]
+                top, low = (a, b) if ranks[0] > ranks[1] else (b, a) if ranks[1] > ranks[0] else (top, low)
+            back = over(at[b.name], a.name)
+            if all((s > 0) == (top == a) for s, _n, _t in seen.values()) and all((s > 0) == (top == b) for s, _n, _t in back.values()):
+                continue                                            # nothing comes through
+            by = {}
+            for i, (s, n, _t) in over(at[low.name], top.name).items():
+                if s > -1.5 * mm:
+                    co = at[low.name][i]
+                    on, out, _t, _f = skin.find_nearest(co)
+                    room = (co - on).dot(out) - 0.4 * mm            # as far as the skin lets it
+                    if room > 0:
+                        by[i] = -n * min(s + 2 * mm, room)
+            shift(low, by)
+            by, tree = {}, trees[top.name][0]
+            for part in _loose_parts(low):                      # a bow on it: as a whole, also into the skin
+                if len(part) > 0.2 * len(at[low.name]):
+                    continue
+                most, inward = 0, None
+                for i in part:
+                    co = at[low.name][i]
+                    on, out, _t, _f = skin.find_nearest(co)
+                    high = (co - on).dot(out)
+                    hit = tree.ray_cast(on, out, high)[3] if 0 < high < 30 * mm else None
+                    if hit is not None and high - hit + mm > most:
+                        most, inward = high - hit + mm, -out
+                if inward is not None:
+                    by.update((i, inward * most) for i in part)
+            shift(low, by)
+            for _ in range(3):
+                by, tris = {}, trees[top.name][1]
+                for s, n, t in over(at[low.name], top.name).values():
+                    if -1.2 * mm < s < 8 * mm:                      # smoothing the surface moves it a little, too
+                        for v in tris[t]:
+                            if v not in by or by[v].length < s + 1.5 * mm:
+                                by[v] = n * (s + 1.5 * mm)
+                if not by:
+                    break
+                push = np.zeros((len(at[top.name]), 3))
+                for v, d in by.items():
+                    push[v] = d
+                edges = np.array([e.vertices[:] for e in top.data.edges])
+                for _round in range(8):                             # the cloth around it comes along
+                    spread = _smooth(push, edges, np.ones(len(push)), 1)
+                    push = np.where((np.linalg.norm(spread, axis=1) > np.linalg.norm(push, axis=1))[:, None], spread, push)
+                shift(top, {int(v): Vector(push[v]) for v in np.flatnonzero(np.linalg.norm(push, axis=1) > 0.02 * mm)})
+    done = []
+    for o in worn:
+        by = {i: d for i, d in moved.get(o.name, {}).items() if d.length > 1e-7}
+        if by:
+            keys = o.data.shape_keys
+            for data in [o.data.vertices] + [k.data for k in keys.key_blocks] if keys else [o.data.vertices]:
+                for i, d in by.items():
+                    data[i].co += d
+            o.data.update()
+            done.append(o.name)
+    return done
+
+
 def hide_under(rig, meshes):
     """Shoes, gloves and suits can say which parts of the body are not to be seen while they are worn:
     DAZ Studio hides those, so toes don't show through a shoe. Does the same with a Mask modifier on
@@ -1621,6 +1783,8 @@ def wear(context, rig, new, fit=True):
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
                 "dress it in DAZ Studio and send the scene then."
+    if _layers(rig, meshes):
+        note += " Where layers of clothing came through each other, they were set apart."
     under = hide_under(rig, meshes)
     if under:
         note += " The skin under %s is hidden, as in DAZ Studio." % " and ".join(n.removesuffix(" Mesh") for n in under)
