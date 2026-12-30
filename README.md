@@ -8,6 +8,7 @@ Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
 - **The model's underwear is real cloth now.** In the Tailor and Design tabs it follows the hips, waist, seat and legs of your character, standing and in poses, with smooth edges. It also follows your character's own body shapes. The front stays plain and smooth.
 - **Save and send to Blender** from the Tailor and Design tabs. The new fit, with your design on it, goes on the character in your Blender scene. When there is none, the character you chose comes along, with its bones, skin and body shapes.
+- **Hips, knees and elbows bend without a pinch.** The figure in the Tailor tab now bends the way DAZ Studio does it, with DAZ's own joint corrections from your library, and the clothes go along.
 - **Character parts.** Press *Model* in the Tailor or Design tab to switch single clothes, shoes, accessories or the hair of your character on and off. It is remembered for each character.
 - **Skin no longer comes through clothes in Blender.** Clothing you send is moved off the skin, and stays off it in every pose and in animations. The add-on in Blender updates itself (version 0.10.42).
 

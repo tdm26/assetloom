@@ -19,7 +19,7 @@ from urllib.parse import unquote
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
-from . import applog, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
+from . import applog, bending, config, dazfile, design, meshview, tailor, tailor_fix, upgrade, upgrade_eyes, upgrade_pose, upgrade_shape, upgrade_skin
 from .design import CantDo
 
 VERSION = 6
@@ -164,8 +164,9 @@ class Wearer:
 
     def turned(self, fig: tailor.Figure, pose: str):
         """How every point of the figure's own mesh is moved by a pose, None when it is not."""
-        m = tailor.turns(self.bones(fig), pose)
-        return upgrade.blend(m, fig.joints, fig.skin) if m else None
+        bones = self.bones(fig)
+        m = tailor.turns(bones, pose)
+        return bending.bent(fig, m, bones)[0] if m else None
 
     def hide(self, names) -> None:
         """Switches parts off, never the body."""
