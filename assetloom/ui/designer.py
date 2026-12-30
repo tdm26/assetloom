@@ -1576,7 +1576,7 @@ class DesignerDialog(QDialog):
             own = model is not None and model.figure == fig.name
             who = model if own else wearer.plain(fig)
             if w.points is not None:                    # a tattoo or a cut lies on the model's skin
-                things = who.things
+                things = who.beside(None)
                 at, pos = who.with_shell(fig, w.points, w.mesh.tri, pose)
                 return stage.pieces(who, at, things) + stage.underwear(who, at, things, pos), pos
             hair = "/hair/" in w.item_path.replace("\\", "/").lower()
