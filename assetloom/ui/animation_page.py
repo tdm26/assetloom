@@ -24,7 +24,7 @@ _READ_AT_ONCE = 1500        # frames; the motion of a longer scene is read when 
 _ROCK = 0.07                # of the character's height
 _PUSH = 6.0                 # metres a second for a drag as long as the character is tall
 _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "looking": "Looking what happened",
-          "going on": "Going on"}
+          "going on": "Going on", "falling": "Falling and getting up"}
 
 
 class AnimationPage(QWidget):

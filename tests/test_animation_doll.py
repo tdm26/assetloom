@@ -119,3 +119,30 @@ def test_keep_going_runs_on_without_a_jump():
     pelvis = np.array([track.at(t)[0][doll.INDEX["pelvis"]] for t in np.arange(0, 9.0, 1 / 30)])
     steps = np.linalg.norm(np.diff(pelvis, axis=0), axis=1)
     assert steps.max() < 0.13 and pelvis[-1, 1] < -25
+
+
+@pytest.mark.parametrize("speed, push, lowest_head", [(3.0, None, 0.30), (0.8, (0, 5.0, 0), 0.75), (1.5, (5.0, 0, 0), 0.30)])
+def test_a_fall_goes_to_the_ground_and_up_again(speed, push, lowest_head):
+    """Over a rock, backwards onto the seat, and to the side."""
+    track = runner(speed=speed)
+    event = {**rock(track), "fall": True} if push is None else \
+        {"id": "p", "kind": "push", "start": 1.0, "push": push, "role": "chest", "amount": 1.0, "pause": 1.0, "fall": True}
+    actor = doll.Doll(track, [event])
+    modes = []
+    end = actor.duration
+    for state in actor.states:
+        if not modes or modes[-1] != state.mode:
+            modes.append(state.mode)
+    assert modes == [doll.FREE, doll.CATCH, doll.FALL, doll.THINK, doll.RESUME, doll.FREE]
+    before, lowest = None, 9.0
+    for time in np.arange(0, end, doll.STEP):
+        _, pose, _, state = actor.pose(time)
+        assert np.isfinite(pose.joints).all()
+        assert pose.joints[:, 2].min() > track.floor - 0.04
+        if before is not None:                              # nothing jumps
+            moved = pose.joints - before
+            assert np.linalg.norm(moved - moved[0], axis=1).max() < 0.45, (time, state.mode)
+        before = pose.joints
+        lowest = min(lowest, pose.joints[doll.INDEX["head"], 2])
+    assert lowest < lowest_head
+    assert hips(actor, end)[2] > 0.85

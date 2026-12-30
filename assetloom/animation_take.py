@@ -90,7 +90,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
-    live: dict = field(default_factory=dict)    # rock: place, size; push: push (metres a second)
+    live: dict = field(default_factory=dict)    # rock: place, size; push: push (metres a second); both: fall
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -289,6 +289,8 @@ def _live(kind, raw, version):
     result = {vector: [_number(axis, -1e9, 1e9) for axis in raw[vector]]}
     if kind == "rock":
         result["size"] = _number(raw["size"], 1e-6, 1e6)
+    if raw.get("fall"):
+        result["fall"] = True
     return result
 
 
