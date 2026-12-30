@@ -55,6 +55,12 @@ def daz_asset(row) -> dict:
         own = dazfile.made_on(row.primary_path, classify.daz_library_root(row.primary_path) or "")
         if own and not a["figure"].startswith(own):         # "Genesis 8" says less than "Genesis 8 Female"
             a["figure"] = own
+    if row.type == "daz" and row.subtype == "Pose":
+        from . import dazfile, footpose
+        shape = footpose.clothes_for(row.primary_path)
+        made = footpose.clothes_beside(row.primary_path, dazfile.load_json) if shape else ()
+        if made:                 # the outfit it comes with has a shape for this pose
+            a["shape"] = {"file": shape, "on": sorted(made)}
     return a
 
 

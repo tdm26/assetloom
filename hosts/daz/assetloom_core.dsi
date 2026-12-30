@@ -602,7 +602,7 @@ function alLoadDaz(asset) {
 	if (before && before.known && alLookOf(on).text == before.text) {
 		note += " Nothing changed on " + alLabel(sel) + ": it may have this look already.";
 	}
-	if (posed) { note += alDrape(asset.primary, posed, legs != alLegs(posed), sel); }
+	if (posed) { note += alDrape(asset.shape, posed, legs != alLegs(posed), sel); }
 	var verb = needs ? "Applied " : "Loaded ";
 	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
 }
@@ -621,11 +621,12 @@ function alLegs(person) {
 	return out.join(";");
 }
 
-// Some clothing comes with a shape for one pose, next to that pose: "Sitting4.M.duf" for "Sitting4.duf". What the
-// person wears takes it, and gives up the one for the pose before.
+// Some clothing comes with a shape for one pose, next to that pose: "Sitting4.M.duf" for "Sitting4.duf". When the
+// person wears it, it takes that shape, and gives up the one for the pose before. "shape": the preset and the files
+// of the clothing it is for, because other outfits have poses with the same names.
 var alDraped = [];
-function alDrape(path, person, turned, sel) {
-	var said = "", i, n, m, stem = String(path).replace(/\.duf$/i, ""), file = "", ends = [".M", ".Morph"];
+function alDrape(shape, person, turned, sel) {
+	var said = "", i, n, m, file = shape ? String(shape.file).replace(/\\/g, "/").replace(/\.duf$/i, "") : "";
 	try {
 		if (turned) {
 			for (i = 0; i < alDraped.length; i++) {
@@ -636,11 +637,12 @@ function alDrape(path, person, turned, sel) {
 			}
 			alDraped = [];
 		}
-		for (i = 0; i < ends.length && !file; i++) { if ((new DzFile(stem + ends[i] + ".duf")).exists()) { file = stem + ends[i]; } }
 		if (!file) { return said; }
 		var name = file.split("/").pop(), family = alFigureFamily(person), on = [], turnedOn = [];
 		for (n = 1; n < family.length; n++) {
-			var obj = family[n].getObject();
+			var obj = family[n].getObject(), own = false, from = alNodeFile(family[n]);
+			for (i = 0; i < shape.on.length; i++) { if (from && from.split("#")[0].split("?")[0] == shape.on[i]) { own = true; } }
+			if (!own) { continue; }
 			for (m = 0; obj && m < obj.getNumModifiers(); m++) {
 				// the file can have the item's short name in front: "RQL LTD Bend1.M.duf" turns "Bend1.M"
 				var x = obj.getModifier(m), dial = String(x.name);

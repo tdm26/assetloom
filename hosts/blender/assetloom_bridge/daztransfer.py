@@ -880,6 +880,7 @@ def _drape(path, context, rig, dirs):
         urls = [a.get("url") for a in (_read_duf(path).get("scene") or {}).get("animations") or ()]
         file = footpose.clothes_for(path)
         dials = dazshape.preset_dials(_read_duf(file), zeros=True) if file else {}
+        made = footpose.clothes_beside(path, _read_duf) if dials else ()
     except (OSError, EOFError, ValueError, AttributeError, TypeError):
         return ""
     if not any("Thigh" in b or "thigh" in b for b in footpose.turned_bones(urls)):
@@ -891,9 +892,7 @@ def _drape(path, context, rig, dirs):
         said = " The clothes are back in their normal shape."
     if DRAPE in rig.keys():
         del rig[DRAPE]
-    names = {d.lower() for d in dials}
-    worn = [o for o in rig.children if o.type == "MESH" and o != body and (
-        names & _morph_files(o).keys() or any(k.rsplit("-0x", 1)[0].lower() in names for k in _body_keys(o)))] if names else []
+    worn = [o for o in rig.children if o.type == "MESH" and o != body and _data_file(_daz_file(o)) in made]
     if worn:
         before = {k: rig[k] for k in rig.keys() if "-0x" in k}
         r = _apply_morphs({"kind": "shape", "path": file, "meshes": worn, "dirs": dirs}, context, rig, body, None)
