@@ -103,7 +103,7 @@ class Performance:
     def __init__(self, preview):
         self.preview = preview
         self.track = self.doll = self.take = None
-        self._read = self._happened = None
+        self._read = self._happened = self._hand = None
         self.missing = missing(preview)
 
     # ------------------------------------------------------------ reading
@@ -129,9 +129,11 @@ class Performance:
         events = [{"id": cue.id, "kind": cue.kind, "start": cue.start if cue.kind == "push" else 0.0,
                    "amount": cue.amount, "pause": cue.duration if cue.duration > 0.02 else 0.0,
                    "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push")]
+        events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
+                    "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         if events != self._happened or self.doll is None:
             self.doll = doll.Doll(self.track, events)
-            self._happened = events
+            self._happened, self._hand = events, None
         self.times = self._when(take)
 
     def _when(self, take):
@@ -262,7 +264,8 @@ class Performance:
     def play(self, time, draft=None):
         """One frame for the window: what it shows besides the picture."""
         inside, state = self.evaluate(time, draft)
-        return {"clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
+        hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
+        return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
                 "doing": ("", "catching", "gathering", "looking", "going on", "falling")[state.mode]}
 
     def spot(self, time, size):
@@ -286,10 +289,28 @@ class Performance:
             names.update(name for part in ("elbow", "knee") if (name := f"{part}.pt.ik.{side}") in preview.rig.pose.bones)
         return names
 
+    def _held(self, time, draft):
+        """The character while a hand pulls at it: the pull so far is part of what happens to it."""
+        start = draft.get("start", time)
+        if time <= start + 1e-6 or start >= self.duration:
+            self._hand = None
+            return None
+        value = tuple(draft["value"])
+        if self._hand is None or self._hand[0] != (start, draft["role"]) or time - start < self._hand[1]["points"][-1][0]:
+            pull = {"id": "", "kind": "grab", "start": start, "points": [(0.0, (0.0, 0.0, 0.0))], "latch": True, "role": draft["role"]}
+            self._hand = (start, draft["role"]), pull, self.doll.branch(pull)
+        _, pull, actor = self._hand
+        if time - start > pull["points"][-1][0]:
+            pull["points"].append((time - start, value))
+        else:
+            pull["points"][-1] = (time - start, value)
+        return actor
+
     def evaluate(self, time, draft=None):
         """Puts the scene and the rig into the pose of this moment. Returns (clock of the older cues, state)."""
         preview, take = self.preview, self.source
-        inside, pose, angle, state = self.doll.pose(min(time, self.duration), self.pulls(time, draft))
+        actor = self._held(time, draft) if draft and draft["kind"] == "grab" else None
+        inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft))
         frame, controls = take.sample(inside)
         if draft and draft["kind"] != "grab":           # one limb, moved with the mouse
             channels = controls.setdefault(draft["role"], {})
