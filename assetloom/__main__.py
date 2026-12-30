@@ -73,7 +73,9 @@ def make_app(args, percent):
 def main() -> int:
     import gc
     gc.disable()                # from the first thread on; ui/tidy.py does this work in the main thread
-    from assetloom import config
+    from assetloom import config, onewindow
+    if not onewindow.first(sys.argv):
+        return 0
     threading.Thread(target=read_ahead, args=(config.DB_PATH,), daemon=True).start()
     from assetloom.ui.main_window import MainWindow
     from assetloom.ui.viewer import configure_default_format
@@ -93,6 +95,7 @@ def main() -> int:
     from PySide6.QtCore import Qt
     app = make_app(sys.argv, config.load().get("ui_scale"))
     app.setApplicationName(APP_NAME)
+    onewindow.answer(app)
 
     def signed_out(_manager):
         applog.log("Windows is closing: signing out, restarting or shutting down")
@@ -106,6 +109,7 @@ def main() -> int:
         applog.running_mark(False)
         return 1
     w = MainWindow()
+    onewindow.newer = w.restart_for_update
     tidy = Tidy(app, idle=lambda: not in_use(app.applicationState() == Qt.ApplicationActive),      # noqa: F841
                 busy=lambda: w.scan_worker is not None and w.scan_worker.isRunning(), window=w)
     if "--minimized" in sys.argv:
@@ -118,6 +122,7 @@ def main() -> int:
     QTimer.singleShot(1500, loader.start)
     code = app.exec()
     applog.running_mark(False)
+    onewindow.let_go()
     if w.restart_wanted:
         from assetloom import updates
         applog.log("restarting for a new version")

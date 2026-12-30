@@ -68,15 +68,16 @@ def feet_for(index, rows):
             continue
         pose = index.get(item_id(footpose.beside(
             r.primary_path, lambda f: getattr(index.get(item_id(f)), "subtype", "") in kinds) or "-"))
-        if pose is not None and _only_feet(pose.primary_path, pose.mtime):
+        if pose is not None and pose.id not in index.marked_ids("hidden") and _only_feet(pose.primary_path, pose.mtime):
             found[pose.id] = pose
     return next(iter(found.values())) if len(found) == 1 else None
 
 
 @functools.lru_cache(512)
 def _only_feet(path: str, _when) -> bool:
-    scene = (dazfile.load_json(path) or {}).get("scene") or {}
-    return footpose.only_feet([a.get("url") for a in scene.get("animations") or () if isinstance(a, dict)])
+    scene = (dazfile.load_json(path) or {}).get("scene")
+    turns = scene.get("animations") if isinstance(scene, dict) else ()
+    return footpose.only_feet([a.get("url") for a in turns or () if isinstance(a, dict)])
 
 
 class _Things(QListWidget):
