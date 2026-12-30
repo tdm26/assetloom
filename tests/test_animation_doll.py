@@ -329,3 +329,57 @@ def test_stairs_are_no_wall_and_an_edge_is_not_walked_over():
     top = next(i for i, state in enumerate(actor.states) if state.level > 0.9) // 2
     assert np.abs(way[:top, 0]).max() < 0.3                         # straight up
     assert way[:, 1].min() > -9.2 and np.abs(way[top:, 0]).max() < 1.6      # and it stays on the platform
+
+
+@pytest.mark.parametrize("mood", [mood for mood in doll.MOODS if mood != "normal"])
+def test_a_mood_changes_the_posture_and_leaves_the_feet_on_the_ground(mood):
+    track = runner(speed=1.8)
+    plain = doll.Doll(track)
+    actor = doll.Doll(track, [{"id": "m", "kind": "mood", "mood": mood, "start": 1.0, "amount": 1.0}])
+    np.testing.assert_allclose(actor.pose(0.9)[1].joints, plain.pose(0.9)[1].joints, atol=1e-9)
+    last, most = None, 0.0
+    for i in range(60, int(actor.duration * 60)):
+        inside, pose, _, state = actor.pose(i / 60)
+        assert np.isfinite(pose.joints).all()
+        low = pose.joints[[doll.INDEX["foot_l"], doll.INDEX["foot_r"]], 2].min()
+        assert low > track.floor + track.ankle - 0.03
+        if last is not None:
+            assert np.abs(pose.joints - last).max() * 60 < 14
+        last, source = pose.joints, track.at(inside)[0]
+        most = max(most, np.abs((pose.joints - pose.joints[0]) - (source - source[0])).max())
+    assert np.abs(state.style - doll.MOODS[mood]).max() < 0.02
+    assert most > 0.03
+
+
+def test_a_mood_ends_and_a_limp_hurries_over_the_bad_leg():
+    track = runner(speed=1.8, extra=4.0)
+    actor = doll.Doll(track, [{"id": "a", "kind": "mood", "mood": "limping left", "start": 0.0, "amount": 1.0},
+                              {"id": "b", "kind": "mood", "mood": "normal", "start": 4.0, "amount": 1.0}])
+    actor.duration
+    limping = actor.states[60:240]
+    bad = np.mean([s.rate for s in limping if s.favour > 0.3])
+    good = np.mean([s.rate for s in limping if s.favour < -0.3])
+    assert bad > good
+    assert not actor.states[-1].style.any()
+
+
+def test_directions_seen_from_the_character():
+    track = runner(speed=1.8, extra=6.0)
+    left = doll.Doll(track, [{"id": "g", "kind": "go", "own": [1.0, 4.0, 0.0], "start": 1.0, "amount": 1.0, "pause": 0.0}])
+    end = hips(left, left.duration)
+    assert end[0] > 2.0                             # it runs towards -Y, so left is +X
+    assert left.over("g", "go", 1.0, 0.0) > 1.5
+    pushed = doll.Doll(track, [{"id": "p", "kind": "push", "push": [0.0, 2.6, 0.0], "own": True, "start": 1.0, "amount": 1.0,
+                                "pause": 1.0, "role": "chest"}])
+    assert hips(pushed, 1.6)[0] > 0.15
+    over = pushed.over("p", "push", 1.0, 1.0)
+    assert over > 2.0 and pushed.state(over + 0.05).mode == doll.FREE
+
+
+def test_a_slippery_spot_lies_where_a_foot_comes_down():
+    track = runner(speed=1.8, extra=4.0)
+    for time in (0.5, 1.1, 1.7):
+        place = doll.Doll(track).in_the_way(time, 0.5, slick=True)
+        actor = doll.Doll(track, [{"id": "s", "kind": "rock", "slick": True, "place": place, "size": 0.5, "amount": 1.0, "pause": 1.0}])
+        actor.duration
+        assert time < actor.met["s"] < time + 1.6

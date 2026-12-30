@@ -102,7 +102,7 @@ def _serve(source, take_module, shared):
             elif command == "spot":
                 live = _performance(preview, request, _take_loader(take_module),
                                     lambda text: publish("progress", {"message": text}, serial=serial))
-                publish("spot", live.spot(float(request["time"]), float(request["size"])), serial=serial)
+                publish("spot", live.spot(float(request["time"]), float(request["size"]), bool(request.get("slick"))), serial=serial)
             elif command == "export":
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])

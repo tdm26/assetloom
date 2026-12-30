@@ -80,7 +80,7 @@ class RockPreview:
         data = []
         wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
         for cue in take.cues if take else ():
-            if cue.enabled and cue.kind in ("go", "look"):
+            if cue.enabled and cue.kind in ("go", "look") and "place" in cue.live:
                 x, y, z = cue.live["place"]
                 if ground is not None and cue.kind == "go":     # on the step that is there
                     z = max(z, ground(x, y, z + self.height) or z)
@@ -207,6 +207,8 @@ class Performance:
             self.doll = doll.Doll(self.track, events, self._ground if real else None)
             self._happened, self._hand = (events, real), None
         self.times = self._when(take)
+        self.over = {cue.id: self.doll.over(cue.id, cue.kind, self.times.get(cue.id), cue.duration) for cue in take.cues
+                     if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)}
 
     def _when(self, take):
         """When each cue happens in the performance. A rock that nobody hits has no time."""
@@ -337,13 +339,13 @@ class Performance:
         """One frame for the window: what it shows besides the picture."""
         inside, state = self.evaluate(time, draft)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
-        return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
+        return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "over": self.over, "floor": self.track.floor,
                 "level": state.level,
                 "doing": "jumping" if state.leap else (_TOLD if state.calm else _HAPPENED)[state.mode]}
 
-    def spot(self, time, size):
+    def spot(self, time, size, slick=False):
         """Where a rock has to lie to be hit soon after this moment."""
-        place = self.doll.in_the_way(time, size * self.preview.height)
+        place = self.doll.in_the_way(time, size * self.preview.height, slick=slick)
         hit = place is not None
         if not hit:                             # nobody walks here: in front of the feet
             _, pose, _, state = self.doll.pose(min(time, self.duration))

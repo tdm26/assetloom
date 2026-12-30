@@ -9,11 +9,12 @@ from uuid import uuid4
 
 from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import animation_take as motion
+from .. import animation_words
 from .animation_connection import BlenderSession, blender_executable
 from .animation_cues import CueEditor
 from .animation_viewport import AnimationViewport
@@ -63,6 +64,7 @@ class AnimationPage(QWidget):
         self._take_news = True      # the take has changes that Blender has not seen
         self._take_sent = False     # and has not answered yet
         self._want_rock = self._slick = False
+        self._script = None         # what was written, while it is being worked out
         self._reading = False
         self._go_to = ""
         self._last_clock = 0.0
@@ -203,6 +205,23 @@ class AnimationPage(QWidget):
 
         side.addSpacing(7)
         side.addWidget(self._heading("Performance cues"))
+        self.words = QLineEdit()
+        self.words.setPlaceholderText("Write what happens…")
+        self.words.setAccessibleName("Write what happens")
+        self.words.setClearButtonEnabled(True)
+        self.words.returnPressed.connect(self._act_out)
+        self.act = QPushButton("Act it out", clicked=self._act_out)
+        said = QHBoxLayout()
+        said.addWidget(self.words, 1)
+        said.addWidget(self.act)
+        side.addLayout(said)
+        self.mood = QComboBox()
+        self.mood.setAccessibleName("Mood")
+        self.mood.addItem("Mood from here on…", "")
+        for mood in motion.MOODS:
+            self.mood.addItem(mood.capitalize(), mood)
+        self.mood.activated.connect(self._feel)
+        side.addWidget(self.mood)
         self.rock = QPushButton("Drop a rock", clicked=lambda: self._drop_rock())
         self.slick = QPushButton("Slippery spot", clicked=lambda: self._drop_rock(slick=True))
         self.jump = QPushButton("Jump", clicked=lambda: self._tell("jump", 0.8, "Jump"))
@@ -284,7 +303,11 @@ class AnimationPage(QWidget):
                              (self.wait, "The character comes to a stop, stands for a while and goes on."),
                              (self.slower, "From this moment on the character is slower."),
                              (self.faster, "From this moment on the character is faster."),
-                             (self.further, "The motion goes on after its end.")):
+                             (self.further, "The motion goes on after its end."),
+                             (self.mood, "From this moment on the character moves like that. Strength in the list sets how much."),
+                             (self.words, "For example: trips on a rock, looks around, then limps on\n"
+                                          "It starts at this moment. One thing follows the other."),
+                             (self.act, "The character does what you wrote, from this moment on.")):
             widget.setEnabled(editable and not missing)
             widget.setToolTip(text if not missing else self._not_a_doll())
         self._show_ground(editable and not missing)
@@ -400,7 +423,7 @@ class AnimationPage(QWidget):
         self._selected = False
         self._request = None
         self._need_frame = self._want_rock = self._take_sent = False
-        self._length = None
+        self._length = self._script = None
         self.viewport.caption = ""
         self._draft = None
         if self.source_watcher.files():
@@ -418,7 +441,7 @@ class AnimationPage(QWidget):
         self.pause()
         self._selected = False
         self._job = ""
-        self._request = None
+        self._request = self._script = None
         self.empty.setText("Could not open the animation preview.")
         self.stage.setCurrentWidget(self.empty)
         self._update_controls()
@@ -547,6 +570,8 @@ class AnimationPage(QWidget):
                 self.position = self._length
                 self._need_frame = True
             self._show_clock()
+        if self._script is not None and not self._take_news and not self._want_rock and "rock" not in self._script:
+            self._next_step(result.get("over"))
         when = result["times"].get(self._go_to)
         if when is not None and not self._take_news:
             self._go_to = ""
@@ -678,7 +703,8 @@ class AnimationPage(QWidget):
                 self._take_news, self._take_sent = False, True
             if self._want_rock:
                 self._want_rock = False
-                self._request = self.session.send("spot", time=self.position, size=_SLICK if self._slick else _ROCK, **news)
+                self._request = self.session.send("spot", time=self.position, size=_SLICK if self._slick else _ROCK,
+                                                  slick=self._slick, **news)
                 return
             if self._draft is not None and self._draft["kind"] not in ("rock", "push"):
                 news["draft"] = {**{key: self._draft[key] for key in ("role", "kind", "value")}, "start": self._draft["began"]}
@@ -843,6 +869,71 @@ class AnimationPage(QWidget):
         if not self.playing:
             self.toggle_play()
 
+    def _feel(self, index):
+        mood = self.mood.itemData(index)
+        self.mood.setCurrentIndex(0)
+        if mood:
+            self._tell("mood", 1.0, mood.capitalize(), mood=mood)
+
+    # what was written happens step by step: each one begins when Blender knows how long the one before takes
+    def _act_out(self):
+        steps, unknown = animation_words.read(self.words.text())
+        not_known = f"Not understood: {'; '.join(unknown)}." if unknown else ""
+        if not steps:
+            self._status(not_known or "Write what the character does, for example: trips on a rock, looks around, then limps on.")
+            return
+        self.pause()
+        self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(),
+                        "said": not_known, "missed": []}
+        self._next_step()
+
+    def _next_step(self, over=None):
+        script = self._script
+        together = bool(script["steps"]) and script["steps"][0].together
+        if not together:                        # what goes on at the same time ends with the last of it
+            for ident, name in script["last"]:
+                end = (over or {}).get(ident)
+                if end is None:
+                    script["missed"].append(name)
+                    end = script["begin"] + 1.0
+                script["at"] = max(script["at"], end)
+            script["last"] = []
+        if not script["steps"]:
+            self._script = None
+            missed = [f"{name} did not happen in time." for name in script["missed"]]
+            self._status(" ".join(filter(None, [script["said"], *missed])) or "Every step is in the list below, where you can change it.")
+            self._set_position(script["back"])
+            if not self.playing:
+                self.toggle_play()
+            return
+        step = script["steps"].pop(0)
+        at = (script["begin"] if step.together else script["at"]) + step.after
+        script["begin"] = at
+        need = at + step.duration + _ROOM - (self._length if self._length is not None else self._extent())
+        cues = []
+        if need > 0:
+            room = script.get("room")
+            if room is not None and room in self.take.cues:
+                room.duration += max(5.0, math.ceil(need))
+            else:
+                script["room"] = room = motion.Cue("extend", 0.0, max(5.0, float(math.ceil(need))), "Keep going")
+                cues.append(room)
+            self._take_news = True
+        if step.kind == "rock":
+            script["rock"] = step
+            if cues:
+                self.cue_editor.add_many(cues, again=script.get("begun", False))
+                script["begun"] = True
+            self._want_rock, self._slick = True, bool(step.live.get("slick"))
+            self.position = at
+            self._refresh_frame()
+            return
+        cue = motion.Cue(step.kind, at, step.duration, step.name, role="chest" if step.kind == "push" else "",
+                         amount=step.amount, live=dict(step.live))
+        again, script["begun"] = script.get("begun", False), True
+        script["last"].append((cue.id, step.name))
+        self.cue_editor.add_many([*cues, cue], again=again)
+
     def _change_pace(self, step):
         start = self._cue_time()
         now = max((cue for cue in self.take.cues if cue.kind == "pace" and cue.enabled and cue.start <= start + 1e-6),
@@ -864,6 +955,14 @@ class AnimationPage(QWidget):
             self._tell("look", 1.5, "Looks at a place", place=[x, y, z + 0.5 * self.viewport.character_height])
 
     def _place_rock(self, spot):
+        script = self._script
+        if script is not None and (step := script.pop("rock", None)):
+            cue = motion.Cue("rock", 0.0, step.duration, step.name, amount=step.amount,
+                             live={"place": spot["place"], "size": spot["size"], **step.live})
+            again, script["begun"] = script.get("begun", False), True
+            script["last"].append((cue.id, step.name))
+            self.cue_editor.add_many([cue], again=again)
+            return
         self.cue_editor.add(motion.Cue("rock", 0.0, 1.5, "Slippery spot" if self._slick else "Rock", live={
             "place": spot["place"], "size": spot["size"], **({"slick": True} if self._slick else {})}))
         self._status("Drag it to change where the character trips." if spot["hit"] else

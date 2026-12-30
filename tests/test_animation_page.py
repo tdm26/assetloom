@@ -179,3 +179,38 @@ def test_the_scene_ground_is_offered_once_and_only_when_there_is_one(page):
     page.ground.click()
     assert [cue.kind for cue in page.take.cues] == ["ground"] and not page.ground.isEnabled()
     assert motion.from_dict(motion.to_dict(page.take)).is_live
+
+
+def test_what_is_written_happens_step_by_step_and_is_one_undo(page):
+    select(page)
+    answer(page)
+    page.words.setText("trips on a rock, then jumps, then does a cartwheel")
+    page.act.click()
+    while page.asked[-1][0] != "spot":
+        answer_once(page)
+    page._received({"kind": "spot", "serial": page._request, "place": [0, -1, 0], "size": 0.12, "hit": True})
+    rock = page.take.cues[-1]
+    assert rock.kind == "rock" and page._script is not None
+    answer_once(page, 12.0, times={rock.id: 1.0}, over={rock.id: 4.5})
+    jump = page.take.cues[-1]
+    assert jump.kind == "jump" and jump.start == 4.5
+    answer_once(page, 12.0, times={rock.id: 1.0, jump.id: 4.5}, over={rock.id: 4.5, jump.id: 5.2})
+    assert page._script is None and page.playing and "cartwheel" in page.message.text()
+    page.pause()
+    page.cue_editor.undo.click()
+    assert page.take.cues == []
+
+
+def answer_once(page, duration=2.0, times=None, over=None):
+    page._received({"kind": "frame", "serial": page._request, "handles": {"pelvis": (0, 1, 0)}, "parts": [], "removed": [],
+                    "duration": duration, "clock": 0.0, "times": times or {}, "over": over or {}, "floor": 0.0, "doing": ""})
+
+
+def test_a_mood_starts_at_the_playhead(page):
+    select(page)
+    answer(page, duration=9.0)
+    page.seek(0.5)
+    page.mood.activated.emit(page.mood.findData("tired"))
+    page.pause()
+    cue = page.take.cues[-1]
+    assert (cue.kind, cue.start, cue.live) == ("mood", 0.5, {"mood": "tired"}) and page.mood.currentIndex() == 0
