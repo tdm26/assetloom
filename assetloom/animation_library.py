@@ -1,0 +1,85 @@
+"""Animations of the library for the Animation tab: which character one is for, and the Blender scene that is made of the two."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+
+from . import config, dazmeta, picrender
+
+FOLDER = os.path.join(config.HOME, "animation")
+KEEP = 12                   # scenes of animations; one a take was saved for stays as well
+_REV = "1"                  # another one when the scenes have to be made again
+_MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
+
+
+def figure_of(row) -> str:
+    """The character an animation is made for, or "" when nothing says so. "Genesis 8" alone gets its sex from the names."""
+    figure = str((row.meta or {}).get("figure") or "") or dazmeta.figure_from_text(row.primary_path) or ""
+    if figure in ("Genesis 8", "Genesis 8.1", "Genesis 3", "Genesis 2"):
+        file = os.path.splitext(os.path.basename(row.primary_path.replace("\\", "/")))[0]
+        figure += " Male" if _MALE.search(file) or _MALE.search(row.name or "") else " Female"
+    return figure
+
+
+def character_for(index, figure: str) -> str:
+    """The file of the plain character. A Genesis 8.1 animation also moves Genesis 8, and the other way round."""
+    other = figure.replace("8.1", "8") if "8.1" in figure else figure.replace("Genesis 8", "Genesis 8.1")
+    return picrender.figure_file(index, figure) or picrender.figure_file(index, other)
+
+
+def _made_from(*files) -> str:
+    said = [_REV]
+    for file in files:
+        said += [os.path.normcase(os.path.abspath(file)), str(int(os.stat(file).st_mtime))]
+    return hashlib.sha1("|".join(said).encode("utf-8")).hexdigest()[:10]
+
+
+def file_name(name: str) -> str:
+    return re.sub(r'[^\w .()-]+', "_", name).strip(" .")[:60] or "Animation"
+
+
+def job(index, row) -> dict:
+    """What Blender has to do for this animation. ValueError says why it can't be shown."""
+    if row.type != "daz" or not row.primary_path.lower().endswith(".duf"):
+        raise ValueError("Only DAZ animations can be put on a character here.")
+    if not os.path.isfile(row.primary_path):
+        raise ValueError("The file of this animation is missing.")
+    figure = figure_of(row)
+    if not figure:
+        raise ValueError(f"Nothing in {row.name} says which character it is for.")
+    character = character_for(index, figure)
+    if not character:
+        raise ValueError(f"This animation is for {figure}, and the plain {figure} character is not in your library.")
+    return {"figure": figure, "character": character, "animation": row.primary_path,
+            "dirs": picrender.content_dirs([{"figure": row.primary_path}, {"figure": character}]),
+            "stand": os.path.join(FOLDER, "characters", f"{figure} {_made_from(character)}.blend"),
+            "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character)}.blend")}
+
+
+def _scenes(folder):
+    try:
+        return [entry for entry in os.scandir(folder) if entry.name.endswith(".blend")]
+    except OSError:
+        return []
+
+
+def ours(scene: str) -> bool:
+    return os.path.normcase(os.path.dirname(os.path.abspath(scene))) == os.path.normcase(os.path.abspath(FOLDER))
+
+
+def hold(scene: str) -> None:
+    """A take was saved for this scene: it is not cleared away."""
+    if ours(scene):
+        with open(scene + ".keep", "w"):
+            pass
+
+
+def clear(keep: int = KEEP) -> None:
+    """Removes the scenes that were not opened for the longest time. They are made again when they are needed."""
+    loose = [e for e in _scenes(FOLDER) if not os.path.exists(e.path + ".keep") and " - Performance" not in e.name]
+    for entry in sorted(loose, key=lambda e: e.stat().st_mtime, reverse=True)[keep:]:
+        try:
+            os.remove(entry.path)
+        except OSError:
+            pass                    # open in Blender
