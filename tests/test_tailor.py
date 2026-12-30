@@ -405,3 +405,18 @@ def test_the_window(lib, monkeypatch):
     _until(app, idle)
     assert d.shape.parts[0]["kind"] == "zipper" and d.g.item_path == row.primary_path
     w.close()
+
+
+def test_the_nearest_points_are_the_nearest():
+    """Also for points far from all others, such as long hair beside a body."""
+    rng = np.random.default_rng(4)
+    pts = rng.random((3000, 3)) * 5
+    near = tailor.Near(pts, .8)
+    q = rng.random((1500, 3)) * 5
+    d, i = near.query(q, 5)
+    all_of = np.linalg.norm(q[:, None] - pts[None], axis=2)
+    assert np.allclose(d, np.sort(all_of, axis=1)[:, :5]) and np.allclose(np.take_along_axis(all_of, i, 1), d)
+    q = rng.random((60, 3)) * 90 - 20                       # far away, points close together count as one
+    d, i = near.query(q, 1)
+    all_of = np.linalg.norm(q[:, None] - pts[None], axis=2)
+    assert np.isfinite(d).all() and (d[:, 0] <= all_of.min(1) * 1.2 + 1e-9).all()

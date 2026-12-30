@@ -79,8 +79,8 @@ class Near:
         span = np.ptp(np.concatenate([self.pts, q]), axis=0).max() + 1e-6 if len(q) else 1
         while len(todo):
             whole = h > span
-            for s in range(0, len(todo), 4000):
-                self._some(q, todo[s:s + 4000], h, k, dist, idx, whole)
+            for s in range(0, len(todo), 1000):
+                self._some(q, todo[s:s + 1000], h, k, dist, idx, whole)
             todo = todo[dist[todo, -1] > h] if not whole else todo[:0]
             h *= 2
         return dist, idx
@@ -96,7 +96,7 @@ class Near:
             return
         n, key, order = self._grid(h)
         c = np.floor((q[t] - self.lo) / h).astype(np.int64) + 2
-        who, what = [], []
+        who, what, far = [], [], []
         rng = np.arange(-1, 2)
         for dx in rng:
             for dy in rng:
@@ -110,12 +110,16 @@ class Near:
                     continue
                 w = np.repeat(np.arange(len(t)), m)
                 start = np.repeat(a - np.concatenate([[0], np.cumsum(m)[:-1]]), m)
-                who.append(w)
-                what.append(order[start + np.arange(len(w))])
+                p = order[start + np.arange(len(w))]
+                v = q[t[w]] - self.pts[p]
+                d = np.einsum("ij,ij->i", v, v)
+                use = np.flatnonzero(d <= h * h)            # farther ones are looked for again with larger cells
+                who.append(w[use])
+                what.append(p[use])
+                far.append(d[use])
         if not who:
             return
-        who, what = np.concatenate(who), np.concatenate(what)
-        d = np.linalg.norm(q[t[who]] - self.pts[what], axis=1)
+        who, what, d = np.concatenate(who), np.concatenate(what), np.sqrt(np.concatenate(far))
         o = np.lexsort((d, who))
         who, what, d = who[o], what[o], d[o]
         at = np.searchsorted(who, np.arange(len(t)))

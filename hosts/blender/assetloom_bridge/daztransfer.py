@@ -643,7 +643,7 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
     try:
         first = ""
         if wearer and os.path.isfile(wearer) and duf_kind(path) in ("wearable", "material") and find_rig(context) is None:
-            first = _import_complete(wearer, context, dirs, joints) + " "
+            first = _import_complete(wearer, context, dirs, joints).rstrip(".") + ". "
             _note_person(context)
         return first + _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
     finally:
@@ -674,7 +674,7 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     first = ""
     if kind == "shape" and person and bases and (rig is None or rig.type != "ARMATURE"):
         # a character that is only a shape for the Genesis figure: the figure comes first
-        first = _import_complete(bases[0], context, dirs, joints, False) + " "
+        first = _import_complete(bases[0], context, dirs, joints, False).rstrip(".") + ". "
         rig = find_rig(context)
     if rig is None or rig.type != "ARMATURE":
         if kind in ("pose", "animation", "material", "shape"):
@@ -1287,7 +1287,8 @@ def wear(context, rig, new, fit=True):
         raise TransferError("Diffeomorphic kept its bones apart from the character's.")
     _refresh_drivers(rig, *[o.data.shape_keys for o in meshes if o.data.shape_keys])
     context.view_layer.update()
-    msg = "%s is on %s and follows its poses" % (names[0] if len(names) == 1 else "The clothing", rig.name)
+    own = [n for n, o in zip(names, meshes) if o.parent not in meshes]       # without the buttons that hang on it
+    msg = "%s is on %s and follows its poses" % (re.sub(r" Mesh$", "", own[0]) if len(own) == 1 else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
     if refitted:
         note = " It is made for another figure and was fitted to this one." + note
