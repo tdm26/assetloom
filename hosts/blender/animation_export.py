@@ -1,0 +1,296 @@
+"""Write the performed character as a new Action in an independent .blend copy."""
+from __future__ import annotations
+
+from contextlib import contextmanager, nullcontext
+import json
+import math
+import os
+import sys
+from pathlib import Path
+import tempfile
+
+import bpy
+import numpy as np
+
+from animation_doll_rig import Performance, rock_mesh, rocks
+from animation_clips import ROTATION_PROPERTY, action_curves, restore_transform, transform_state
+
+
+_BATCH_LIMIT = 24000
+
+
+def _strips(strips):
+    for strip in strips:
+        if strip.action is not None:
+            yield strip.action, getattr(strip, "action_slot", None)
+        yield from _strips(strip.strips)
+
+
+def _channels(preview, clips, extra_controls):
+    """Keep animated rig properties such as FK/IK decisions with the pose."""
+    rig = preview.rig
+    paths = {}
+    ad = rig.animation_data
+    if ad:
+        sources = [(ad.action, getattr(ad, "action_slot", None))]
+        for track in ad.nla_tracks:
+            if not track.mute:
+                sources.extend(_strips(track.strips))
+        for action, slot in sources:
+            for curve in action_curves(action, slot):
+                paths.setdefault(curve.data_path, set()).add(curve.array_index)
+    for clip in clips:
+        for path, channel in clip.channels.items():
+            indices = range(len(getattr(channel.owner, channel.prop))) if channel.prop.startswith("rotation_") else channel.curves
+            paths.setdefault(path, set()).update(indices)
+    # Include the controls we can move even if the source held them still.
+    controls = {bone.name for bone in preview.roles.values()}
+    controls.update(extra_controls)
+    controls.update(bone.name for _, bone in preview.ik_controls.values())
+    if preview.root:
+        controls.add(preview.root.name)
+    for owner in (rig, *(rig.pose.bones[name] for name in sorted(controls))):
+        rotation = ROTATION_PROPERTY.get(owner.rotation_mode, "rotation_euler")
+        for prop in ("location", rotation, "scale"):
+            path = owner.path_from_id(prop)
+            paths.setdefault(path, set()).update(range(len(getattr(owner, prop))))
+    driven = {(curve.data_path, curve.array_index) for curve in ad.drivers} if ad else set()
+    for path, indices in sorted(paths.items()):
+        try:
+            value = rig.path_resolve(path)
+        except (ValueError, KeyError):
+            continue
+        scalar = isinstance(value, (float, int))
+        if not scalar and not hasattr(value, "__len__"):
+            continue
+        for index in sorted(indices):
+            if (path, index) not in driven and (scalar or index < len(value)):
+                yield path, index, scalar, isinstance(value if scalar else value[index], (bool, int))
+
+
+def _new_action(rig, label):
+    action = bpy.data.actions.new(label)
+    slot = action.slots.new(id_type="OBJECT", name=rig.name)
+    strip = action.layers.new("Performance").strips.new(type="KEYFRAME")
+    return action, slot, strip.channelbag(slot, ensure=True).fcurves
+
+
+def _continuous_rotations(samples, channels):
+    quaternions = {}
+    for column, (path, index, _scalar, _discrete) in enumerate(channels):
+        if path.endswith("rotation_quaternion"):
+            quaternions.setdefault(path, {})[index] = column
+        elif path.endswith("rotation_euler"):
+            samples[:, column] = np.unwrap(samples[:, column])
+    for components in quaternions.values():
+        if len(components) != 4:
+            continue
+        columns = [components[index] for index in range(4)]
+        values = samples[:, columns]
+        reverse = np.sum(values[1:] * values[:-1], axis=1) < 0
+        signs = np.concatenate(([1], np.cumprod(np.where(reverse, -1, 1))))
+        samples[:, columns] = values * signs[:, None]
+
+
+def _fill(action_curves, frames, samples, channels, cancelled):
+    coordinates = np.empty((len(frames), 2), np.float32)
+    coordinates[:, 0] = frames
+    for column, (path, index, _scalar, discrete) in enumerate(channels):
+        if cancelled():
+            raise ValueError("Blender export cancelled.")
+        values = samples[:, column]
+        if not np.isfinite(values).all():
+            raise ValueError(f"The Blender rig produced a non-finite value for {path}.")
+        curve = action_curves.new(path, index=index)
+        if np.max(values) - np.min(values) <= 1e-8:
+            curve.keyframe_points.insert(float(frames[0]), float(values[0]))
+        else:
+            coordinates[:, 1] = values
+            points = curve.keyframe_points
+            points.add(len(frames))
+            points.foreach_set("co", coordinates.ravel())
+            interpolation = "CONSTANT" if discrete else "LINEAR"
+            for point in points:
+                point.interpolation = interpolation
+            curve.update()
+
+
+def _write_new(destination, cancelled):
+    # Publish atomically and refuse to overwrite even if another application
+    # created the output while Blender was baking.
+    with tempfile.TemporaryDirectory(prefix=".assetloom-animation-", dir=destination.parent) as folder:
+        # Blender's relative paths need to be relative to the final location.
+        # Saving one directory deeper would change them on publish.
+        staged = destination.with_name(f"{Path(folder).name}.blend")
+        try:
+            bpy.ops.wm.save_as_mainfile(filepath=str(staged), copy=True, relative_remap=True)
+            if cancelled():
+                raise ValueError("Blender export cancelled.")
+            if os.name == "nt":
+                os.rename(staged, destination)
+            else:
+                os.link(staged, destination)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+@contextmanager
+def _performance_binding(preview, action, slot, first, last, fps, program):
+    rig, scene = preview.rig, preview.scene
+    had_animation = rig.animation_data is not None
+    ad = rig.animation_data_create()
+    source, source_slot = ad.action, getattr(ad, "action_slot", None)
+    if ad.use_tweak_mode:
+        raise ValueError("Exit NLA tweak mode in Blender and save the scene before exporting the take.")
+    use_nla = ad.use_nla
+    influence, blend, extrapolation = ad.action_influence, ad.action_blend_type, ad.action_extrapolation
+    frame_range = (scene.frame_start, scene.frame_end, scene.use_preview_range)
+    source_rate = (scene.render.fps, scene.render.fps_base)
+    pose = [(bone, transform_state(bone)) for bone in rig.pose.bones]
+    transform = transform_state(rig)
+    output_name = "assetloom_performance_take"
+    had_metadata = output_name in scene
+    metadata = scene.get(output_name)
+    fake_user = source.use_fake_user if source else None
+    try:
+        if source:
+            source.use_fake_user = True
+        ad.use_nla = False
+        ad.action = action
+        if slot:
+            ad.action_slot = slot
+        ad.action_blend_type = "REPLACE"
+        ad.action_influence = 1.0
+        ad.action_extrapolation = "HOLD"
+        scene.use_preview_range = False
+        scene.frame_start, scene.frame_end = first, last
+        if abs(scene.render.fps / scene.render.fps_base - fps) > 1e-6:
+            scene.render.fps = max(1, round(fps))
+            scene.render.fps_base = scene.render.fps / fps
+        scene[output_name] = program
+        scene.frame_set(first)
+        yield
+    finally:
+        if had_animation:
+            ad.action = source
+            if source_slot is not None:
+                ad.action_slot = source_slot
+            ad.action_extrapolation, ad.action_influence, ad.action_blend_type = extrapolation, influence, blend
+            ad.use_nla = use_nla
+        else:
+            rig.animation_data_clear()
+        restore_transform(rig, transform)
+        for bone, original in pose:
+            restore_transform(bone, original)
+        if source:
+            source.use_fake_user = fake_user
+        scene.frame_start, scene.frame_end, scene.use_preview_range = frame_range
+        scene.render.fps, scene.render.fps_base = source_rate
+        if had_metadata:
+            scene[output_name] = metadata
+        elif output_name in scene:
+            del scene[output_name]
+
+
+@contextmanager
+def _rocks(preview, take):
+    """The rocks of the take are real objects in the saved copy."""
+    made = []
+    try:
+        for cue in rocks(take):
+            mesh = rock_mesh(cue.live["size"], cue.id)
+            obj = bpy.data.objects.new("AssetLoom rock", mesh)
+            obj.location = cue.live["place"]
+            preview.scene.collection.objects.link(obj)
+            made.append((obj, mesh))
+        yield
+    finally:
+        for obj, mesh in made:
+            bpy.data.objects.remove(obj)
+            bpy.data.meshes.remove(mesh)
+
+
+def export_take(preview, take, source, request, publish):
+    destination = Path(request["path"]).resolve()
+    if destination == Path(source).resolve() or destination.exists() or destination.suffix.lower() != ".blend":
+        raise ValueError("Choose an unused .blend filename for the Blender performance copy.")
+    if preview.rig.library or not preview.rig.is_editable:
+        raise ValueError("Export requires an editable character rig in the source Blender file.")
+    if take.scene != preview.scene.name or take.rig != preview.rig.name:
+        raise ValueError("The performance take does not match the current scene and rig.")
+    serial = request["serial"]
+    cancel_path = request.get("cancel")
+    def cancelled():
+        return bool(cancel_path and Path(cancel_path).exists())
+
+    live = None
+    if take.is_live:
+        live = Performance(preview)
+        live.use(take, sys.modules[type(take).__module__], lambda text: publish("progress", {"message": text}, serial=serial),
+                 cancelled)
+    length = live.duration if live else take.duration
+    steps = math.ceil(length * take.fps - 1e-8)
+    first, last = math.ceil(take.first), math.ceil(take.first) + steps
+    if steps < 0 or steps + 1 > _BATCH_LIMIT or last > 1048574:
+        raise ValueError(f"This take is too long for a single export ({_BATCH_LIMIT:,} frames maximum).")
+    scene = preview.scene
+    original = scene.frame_current + scene.frame_subframe
+    extra = []
+    for cue in take.cues:
+        if cue.enabled and cue.clip:
+            clip = preview.clips.sources.get((cue.clip.action, cue.clip.slot))
+            if clip is None:
+                raise ValueError(f"The saved clip {cue.clip.action} is missing from this Blender scene.")
+            extra.append(clip)
+    extra_controls = {cue.role[5:] for cue in take.cues if cue.enabled and cue.role.startswith("bone:")}
+    if live:
+        extra_controls |= live.controls()
+    if any(preview.rig.pose.bones.get(name) is None for name in extra_controls):
+        raise ValueError("A recorded rig control is missing from this Blender scene.")
+    channels = tuple(_channels(preview, extra, extra_controls))
+    if (steps + 1) * len(channels) > 80_000_000:
+        raise ValueError("This take has too many animated channels for one export. Use a shorter preview range in Blender.")
+    samples = np.empty((steps + 1, len(channels)), np.float32)
+    frames = range(first, last + 1)
+    action = None
+    released = 0
+    try:
+        preview.configure_preview(False)
+        with live.light() if live else nullcontext():
+            for index in range(steps + 1):
+                if cancelled():
+                    raise ValueError("Blender export cancelled.")
+                if index % max(1, (steps + 1) // 100) == 0:
+                    publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
+                seconds = min(length, index / take.fps)
+                if live:
+                    live.evaluate(seconds)
+                    controls = {}
+                else:
+                    frame, controls = take.sample(seconds)
+                    preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+                if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
+                    released += 1
+                rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                previous = ""
+                for column, (path, component, scalar, _discrete) in enumerate(channels):
+                    if path != previous:
+                        value = rig.path_resolve(path)
+                        previous = path
+                    samples[index, column] = float(value if scalar else value[component])
+        preview.restore()
+        publish("progress", {"message": "Writing the new Blender Action and performance copy…"}, serial=serial)
+        action, slot, action_curves = _new_action(preview.rig, f"{destination.stem} | AssetLoom Performance")
+        _continuous_rotations(samples, channels)
+        _fill(action_curves, frames, samples, channels, cancelled)
+        action.use_frame_range = True
+        action.frame_start, action.frame_end = first, last
+        with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)), \
+                _rocks(preview, take):
+            _write_new(destination, cancelled)
+    finally:
+        if action is not None and action.users == 0:
+            bpy.data.actions.remove(action)
+        preview.configure_preview(True)
+        preview.evaluate(original, {})
+    return released

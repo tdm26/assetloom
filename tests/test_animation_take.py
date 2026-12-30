@@ -1,0 +1,137 @@
+import math
+from pathlib import Path
+import tempfile
+import unittest
+
+from assetloom.animation_take import (Cue, HOLD_RAMP, LIVE_VERSION, MotionClip, Reaction, REACTION_VERSION,
+                                      Recovery, RECOVERY_VERSION, Take, VERSION, from_dict, load, save, to_dict)
+
+
+class AnimationTakeTests(unittest.TestCase):
+    def setUp(self):
+        self.take = Take("source.blend", "Scene", "Actor", 1, 121, 24)
+
+    def test_live_cues_are_saved_and_leave_the_old_clock_alone(self):
+        take = self.take
+        take.cues += [Cue("rock", 0.0, 1.5, "Rock", live={"place": [1.0, -2.0, 0.5], "size": 0.1}),
+                      Cue("push", 1.0, 1.0, "Push", "chest", live={"push": [2.0, 0.0, 0.0]}),
+                      Cue("grab", 90.0, 0.5, "Pull", "head", points=[(0.0, (0, 0, 0)), (0.2, (0, 0.1, 0))], latch=True),
+                      Cue("extend", 0.0, 5.0, "Keep going")]
+        self.assertTrue(take.is_live)
+        self.assertEqual(take.duration, take.source_duration)
+        self.assertEqual(take.sample(91.0)[1], {})
+        data = to_dict(take)
+        self.assertEqual(data["version"], LIVE_VERSION)
+        self.assertEqual(from_dict(data).cues, take.cues)
+        for spoiled in ({"place": [0, 0], "size": 1}, {"place": [0, 0, float("nan")], "size": 1}, {"place": [0, 0, 0], "size": 0}):
+            data["cues"][0]["live"] = spoiled
+            with self.assertRaises(ValueError):
+                from_dict(data)
+        with self.assertRaises(ValueError):
+            from_dict({**to_dict(take), "version": VERSION})
+
+    def test_recovery_holds_at_the_measured_stance_then_resumes(self):
+        take = self.take
+        self.assertEqual(to_dict(take)["version"], VERSION)
+        stance = 1.54
+        take.cues.append(Cue("recovery", stance, 1.15, "Braced pause",
+                             recovery=Recovery("Walkway", (0, 0, 0), (0.2, 0, 0), (0.02, 0, 0))))
+        begin, end = take.recovery_span(stance, 1.15)
+        self.assertEqual(take.sample(begin)[1], {})
+        self.assertAlmostEqual(take.sample(begin + HOLD_RAMP)[0], 1 + stance * 24)
+        frame, controls = take.sample((begin + end) / 2.0)
+        self.assertAlmostEqual(frame, 1 + stance * 24)
+        self.assertEqual(controls["recovery"]["weight"], 1)
+        self.assertEqual(take.sample(end + 0.1)[1], {})
+        self.assertAlmostEqual(take.sample(end + 0.1)[0], 1 + (stance + HOLD_RAMP / 2 + 0.1) * 24)
+        self.assertAlmostEqual(take.sample(take.duration)[0], take.last)
+        data = to_dict(take)
+        self.assertEqual(data["version"], RECOVERY_VERSION)
+        copy = from_dict(data)
+        self.assertEqual(copy.sample((begin + end) / 2.0), (frame, controls))
+        self.assertFalse(take.can_place_recovery(2.0, 1.0))
+
+    def test_source_is_exact_outside_edited_motion(self):
+        take = self.take
+        take.cues.append(Cue("stumble", 1, 1.2, "Stumble"))
+        for time in (0.0, 0.99, 2.20, 4.999):
+            self.assertEqual(take.sample(time), (1.0 + time * 24.0, {}))
+        self.assertTrue(take.sample(1.25)[1]["chest"])
+        self.assertEqual(take.sample(1.25, original=True), (31.0, {}))
+
+    def test_overlapping_holds_slow_once_and_rejoin_at_source_end(self):
+        take = self.take
+        take.cues.extend([Cue("hold", 1, 2, "First"), Cue("hold", 2, 2, "Second")])
+        self.assertAlmostEqual(take.duration, 7.82)
+        self.assertAlmostEqual(take.sample(1.5)[0], take.sample(3.5)[0])
+        self.assertEqual(take.sample(0.9)[0], 22.6)
+        self.assertAlmostEqual(take.sample(take.duration)[0], 121.0)
+        frames = [take.sample(i / 100.0)[0] for i in range(900)]
+        self.assertTrue(all(b >= a - 1e-9 for a, b in zip(frames, frames[1:])))
+
+    def test_reach_recording_and_smooth_release_replay_after_roundtrip(self):
+        take = self.take
+        gesture = Cue("reach", 0.5, 1, "Left hand", "hand_l", points=[(0.0, (0, 0, 0)), (0.5, (0.1, 0.0, 0.0))])
+        take.cues.append(gesture)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "My take.altake")
+            save(take, path)
+            restored = load(path)
+        self.assertEqual(restored.cues[0].id, gesture.id)
+        self.assertEqual(restored.sample(1.0), take.sample(1.0))
+        self.assertAlmostEqual(restored.sample(1.25)[1]["hand_l"]["reach"][0], 0.05)
+        self.assertEqual(restored.sample(1.5)[1], {})
+
+    def test_take_can_continue_after_the_source_clip(self):
+        self.take.cues.append(Cue("stumble", 5, 1, "React"))
+        self.assertEqual(self.take.duration, 6)
+        frame, controls = self.take.sample(5.3)
+        self.assertEqual(frame, self.take.last)
+        self.assertIn("chest", controls)
+
+    def test_final_gesture_offset_can_follow_later_motion(self):
+        cue = Cue("translate", 0.5, 1, "New path", "pelvis",
+                  points=[(0.0, (0, 0, 0)), (0.5, (0.1, 0.0, 0.0))], latch=True)
+        self.take.cues.append(cue)
+        self.assertEqual(self.take.sample(4)[1]["pelvis"]["translate"], (0.1, 0.0, 0.0))
+        self.assertEqual(self.take.sample(4, original=True)[1], {})
+        self.assertTrue(from_dict(to_dict(self.take)).cues[0].latch)
+
+    def test_continuation_extends_take_and_hold_pauses_its_motion(self):
+        self.take.cues.append(Cue("clip", 5, 2, "Running", clip=MotionClip("Run", "OBActor", 1, 49)))
+        self.take.cues.append(Cue("hold", 5.6, 1, "Wait"))
+        self.assertEqual(self.take.clip_plan(4.99), [])
+        self.assertAlmostEqual(self.take.duration, 7.82)
+        self.assertAlmostEqual(self.take.playback_time(5.9), self.take.playback_time(6.3))
+        self.assertEqual(self.take.clip_plan(7.1)[0]["action"], "Run")
+        self.assertEqual(from_dict(to_dict(self.take)).clip_plan(7.1), self.take.clip_plan(7.1))
+
+    def test_reaction_runs_on_take_time_and_resumes_the_paused_motion(self):
+        take = self.take
+        reference = MotionClip("Catch", "OBActor", 1, 25)
+        take.cues.append(Cue("reaction", 1.0, 1.0, "Catch", clip=reference, reaction=Reaction(True, True)))
+        self.assertEqual(take.clip_plan(0.9), [])
+        self.assertAlmostEqual(take.sample(1.3)[0], take.sample(1.7)[0])
+        self.assertAlmostEqual(take.clip_plan(1.7)[0]["reaction"]["elapsed"], 0.7)
+        self.assertAlmostEqual(take.sample(2.2)[0], 1 + (1.2 + HOLD_RAMP) * 24)
+        self.assertEqual(take.clip_plan(2.2)[0]["reaction"], {"elapsed": 1.0, "keep_travel": True, "upper_body": False})
+        raw = to_dict(take)
+        self.assertEqual(raw["version"], REACTION_VERSION)
+        self.assertEqual(from_dict(raw).clip_plan(1.6), take.clip_plan(1.6))
+        take.cues[0].reaction = Reaction(False, False)
+        self.assertEqual(take.sample(1.7), take.sample(1.7, original=True))
+        self.assertEqual(take.clip_plan(2.2), [])
+        take.cues[0].reaction = Reaction(False, True, True)
+        self.assertTrue(take.clip_plan(1.5)[0]["reaction"]["upper_body"])
+        self.assertEqual(take.clip_plan(2.2), [])
+
+    def test_bad_or_duplicate_data_is_rejected(self):
+        self.take.cues.append(Cue("hold", 1, 1, "Wait"))
+        edited = to_dict(self.take)
+        edited["cues"].append(edited["cues"][0])
+        with self.assertRaises(ValueError):
+            from_dict(edited)
+        edited["cues"].pop()
+        edited["cues"][0]["start"] = math.nan
+        with self.assertRaises(ValueError):
+            from_dict(edited)

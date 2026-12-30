@@ -1,0 +1,377 @@
+"""Between the doll and the rig in the Blender scene: reads the source motion, and puts the doll's pose on the bones."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import math
+import zlib
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+import numpy as np
+
+import animation_doll as doll
+
+
+_MHX_LIMBS = ("upper_arm", "forearm", "hand", "thigh", "shin", "foot", "toe")
+
+
+def _rotation(matrix):
+    q, _ = np.linalg.qr(matrix)
+    return q * np.sign(np.sum(q * matrix, axis=0))
+
+
+def missing(preview):
+    return [role for role in doll.NEEDED if role not in preview.roles]
+
+
+def rocks(take):
+    return [cue for cue in take.cues if cue.enabled and cue.kind == "rock"]
+
+
+def rock_mesh(size, name):
+    """A small stone lying on the ground: a ball that is squeezed and has flat spots. The same name gives the same stone."""
+    form = bmesh.new()
+    bmesh.ops.create_icosphere(form, subdivisions=2, radius=size / 2.0)
+    random = np.random.default_rng(zlib.crc32(name.encode()))
+    cuts = random.normal(size=(9, 3))
+    cuts /= np.linalg.norm(cuts, axis=1, keepdims=True)
+    for vertex in form.verts:
+        point = np.array(vertex.co)
+        for cut in cuts:
+            over = point @ cut - size * 0.40
+            if over > 0:
+                point = point - cut * over
+        vertex.co = point * (1.0, 1.0, 0.8)
+    lowest = min(vertex.co.z for vertex in form.verts)
+    for vertex in form.verts:
+        vertex.co.z -= lowest
+    mesh = bpy.data.meshes.new("AssetLoom rock")
+    form.to_mesh(mesh)
+    form.free()
+    return mesh
+
+
+class RockPreview:
+    """Adds the take's rocks to the picture for the window. Only what changed is sent."""
+
+    def __init__(self):
+        self.shown = {}
+
+    def add(self, payload, take):
+        data = []
+        wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
+        for name in [name for name in self.shown if name not in wanted]:
+            payload["removed"].append(name)
+            del self.shown[name]
+        for name, cue in wanted.items():
+            place, size = cue.live["place"], cue.live["size"]
+            payload["handles"][name] = (place[0], place[2] + size * 0.4, -place[1])
+            old = self.shown.get(name)
+            if old is None or old[0] != size:
+                points, normals = self._shape(size, cue.id)
+            elif old[1] != place:
+                points, normals = old[2:]
+            else:
+                continue
+            self.shown[name] = size, list(place), points, normals
+            topology = None
+            moved = (points + np.array((place[0], place[2], -place[1]))).astype("<f4")
+            data += [moved.tobytes(), normals.tobytes()]
+            if old is None or old[0] != size:
+                data.append(np.arange(len(points), dtype="<u4").tobytes())
+                topology = {"index_count": len(points), "color": (0.42, 0.39, 0.36), "character": False}
+            payload["parts"].append({"id": name, "count": len(points), "topology": topology})
+        return b"".join(data)
+
+    @staticmethod
+    def _shape(size, name):
+        mesh = rock_mesh(size, name)
+        try:
+            corners = np.array([[mesh.vertices[v].co for v in face.vertices] for face in mesh.polygons])
+        finally:
+            bpy.data.meshes.remove(mesh)
+        corners = np.stack((corners[..., 0], corners[..., 2], -corners[..., 1]), axis=-1)
+        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+        return corners.reshape(-1, 3), np.repeat(normals, 3, axis=0).astype("<f4")
+
+
+class Performance:
+    """One take on one rig. Kept between frames; `use` finds out what a changed take makes necessary."""
+
+    def __init__(self, preview):
+        self.preview = preview
+        self.track = self.doll = self.take = None
+        self._read = self._happened = None
+        self.missing = missing(preview)
+
+    # ------------------------------------------------------------ reading
+    def _source_key(self, take):
+        old = [repr(cue) for cue in take.cues if cue.enabled and cue.kind not in self.live_kinds]
+        return take.first, take.last, take.fps, tuple(old)
+
+    def use(self, take, model, progress=lambda text: None, cancelled=lambda: False):
+        if self.missing:
+            raise ValueError("This character has no bones AssetLoom knows for: " + ", ".join(self.missing))
+        self.take, self.live_kinds = take, model.LIVE
+        extra = sum(cue.duration for cue in take.cues if cue.enabled and cue.kind == "extend")
+        key = self._source_key(take)
+        if key != self._read:
+            self.source = model.from_dict(model.to_dict(take))
+            self.source.cues = [cue for cue in self.source.cues if cue.kind not in model.LIVE]
+            self._samples = self._bake(self.source, progress, cancelled)
+            self._read, self.track = key, None
+        if self.track is None or self.track.wanted != extra:
+            joints, tips, turns, rest, rest_tips, forward = self._samples
+            self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra)
+            self._happened = None
+        events = [{"id": cue.id, "kind": cue.kind, "start": cue.start if cue.kind == "push" else 0.0,
+                   "amount": cue.amount, "pause": cue.duration if cue.duration > 0.02 else 0.0,
+                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push")]
+        if events != self._happened or self.doll is None:
+            self.doll = doll.Doll(self.track, events)
+            self._happened = events
+        self.times = self._when(take)
+
+    def _when(self, take):
+        """When each cue happens in the performance. A rock that nobody hits has no time."""
+        length = self.doll.duration
+        clock = [state.tau for state in self.doll.states]
+        times = {}
+        for cue in take.cues:
+            if cue.kind == "rock":
+                times[cue.id] = self.doll.met.get(cue.id)
+            elif cue.kind == "extend":
+                times[cue.id] = float(np.searchsorted(clock, self.track.length)) * doll.STEP
+            elif cue.kind in self.live_kinds:
+                times[cue.id] = cue.start
+            else:
+                times[cue.id] = min(length, float(np.searchsorted(clock, cue.start - 1e-6)) * doll.STEP)
+        return times
+
+    @contextmanager
+    def light(self):
+        """Without the character's skin and clothes: only the bones are read."""
+        off = [m for obj in self.preview.layer.objects if obj.type == "MESH"
+               and any(m.type == "ARMATURE" and m.object == self.preview.rig for m in obj.modifiers)
+               for m in obj.modifiers if m.show_viewport]      # a hidden object would still be worked out by Blender
+        try:
+            for modifier in off:
+                modifier.show_viewport = False
+            yield
+        finally:
+            for modifier in off:
+                modifier.show_viewport = True
+
+    def _bones(self, rig):
+        """The bones that show where the body really is: on an MHX rig not the controls."""
+        found = {}
+        mhx = self.preview.adapter is not None and self.preview.adapter.family == "MHX"
+        for role, bone in self.preview.roles.items():
+            if role not in doll.INDEX:
+                continue
+            real = None
+            if mhx and role.rsplit("_", 1)[0] in _MHX_LIMBS:
+                part, side = role.rsplit("_", 1)
+                real = rig.pose.bones.get(f"{part}.{side.upper()}") or rig.pose.bones.get(f"{part}.bend.{side.upper()}")
+            found[role] = (real or rig.pose.bones[bone.name]).name
+        return found
+
+    def _bake(self, take, progress, cancelled):
+        preview = self.preview
+        count = max(2, int(round(take.duration * take.fps)) + 1)
+        n, k = len(doll.ROLES), len(doll.TIPS)
+        joints, tips, turns = np.zeros((count, n, 3)), np.zeros((count, k, 3)), np.tile(np.eye(3), (count, n, 1, 1))
+        names = self._bones(preview.rig)
+        roles = [r for r in doll.ROLES if r in names]
+        at = [doll.INDEX[r] for r in roles]
+        rest_turn = [np.array(preview.rig.data.bones[names[r]].matrix_local.to_3x3()) for r in roles]
+        base = None
+        with self.light():
+            for i in range(count):
+                if cancelled():
+                    raise ValueError("Cancelled.")
+                if i % 40 == 0:
+                    progress(f"Reading the motion · {i} / {count}")
+                seconds = min(take.duration, i / take.fps)
+                frame, controls = take.sample(seconds)
+                preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+                rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                world = np.array(rig.matrix_world)
+                spin = _rotation(world[:3, :3])
+                if base is None:
+                    base = world[:3, :3].copy()
+                    base_inverse = [(_rotation(base) @ r).T for r in rest_turn]
+                for role, j, back in zip(roles, at, base_inverse):
+                    bone = rig.pose.bones[names[role]]
+                    joints[i, j] = world[:3, :3] @ np.array(bone.head) + world[:3, 3]
+                    turns[i, j] = spin @ _rotation(np.array(bone.matrix.to_3x3())) @ back
+                    if role in doll.TIPS:
+                        tips[i, doll.TIPS.index(role)] = world[:3, :3] @ np.array(bone.tail) + world[:3, 3]
+        rest, rest_tips = np.zeros((n, 3)), np.zeros((k, 3))
+        for role, j in zip(roles, at):
+            bone = preview.rig.data.bones[names[role]]
+            rest[j] = base @ np.array(bone.head_local)
+            if role in doll.TIPS:
+                rest_tips[doll.TIPS.index(role)] = base @ np.array(bone.tail_local)
+        self._fill(names, joints, tips, turns, rest, rest_tips)
+        return joints, tips, turns, rest, rest_tips, base @ np.array(preview.adapter.forward_vector() if preview.adapter
+                                                                     else preview.forward)
+
+    @staticmethod
+    def _fill(names, joints, tips, turns, rest, rest_tips):
+        """Rigs without a neck, collarbones or toes get joints that move with the next bone they have."""
+        for role in doll.ROLES:
+            if role in names:
+                continue
+            i, p = doll.INDEX[role], doll.INDEX[doll.PARENTS[role]]
+            child = next((c for c in doll.ROLES if doll.PARENTS[c] == role and c in names), None)
+            place = rest[p].copy()
+            if role == "neck" or role.startswith("clavicle") or role == "spine_mid":
+                place = (rest[p] + rest[doll.INDEX[child]]) / 2.0 if child else rest[p]
+            turns[:, i] = turns[:, p]
+            offset = place - rest[p]
+            tip = None
+            if role.startswith("toe"):              # the far end of the foot bone is not known here: a foot is about this long
+                offset = np.zeros(3)
+            rest[i] = rest[p] + offset
+            joints[:, i] = joints[:, p] + np.einsum("nij,j->ni", turns[:, p], offset)
+            if role in doll.TIPS:
+                k = doll.TIPS.index(role)
+                tip = rest[i] if tip is None else tip
+                rest_tips[k], tips[:, k] = tip, joints[:, i]
+
+    # ------------------------------------------------------------ playing
+    @property
+    def duration(self):
+        return self.doll.duration
+
+    def pulls(self, time, draft=None):
+        """What hands hold at this moment: recorded pulls, and the one that is going on."""
+        found = {}
+        for cue in self.take.cues:
+            if cue.enabled and cue.kind == "grab":
+                value = doll.pull_at(cue.points, cue.start, cue.duration, cue.latch, cue.amount, time)
+                if value is not None:
+                    found[cue.role] = found.get(cue.role, 0.0) + value * self.preview.height
+        if draft and draft["kind"] == "grab":
+            found[draft["role"]] = found.get(draft["role"], 0.0) + np.asarray(draft["value"], float) * self.preview.height
+        return list(found.items())
+
+    def play(self, time, draft=None):
+        """One frame for the window: what it shows besides the picture."""
+        inside, state = self.evaluate(time, draft)
+        return {"clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
+                "doing": ("", "catching", "gathering", "looking", "going on")[state.mode]}
+
+    def spot(self, time, size):
+        """Where a rock has to lie to be hit soon after this moment."""
+        place = self.doll.in_the_way(time, size * self.preview.height)
+        hit = place is not None
+        if not hit:                             # nobody walks here: in front of the feet
+            _, pose, _, state = self.doll.pose(min(time, self.duration))
+            ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
+            place = doll.flat(pose.joints[doll.INDEX["pelvis"]]) + ahead * 0.35 * self.preview.height
+            place[2] = self.track.floor
+        return {"place": [float(v) for v in place], "size": size * self.preview.height, "hit": hit}
+
+    def controls(self):
+        """Names of all bones that a pose can move."""
+        preview = self.preview
+        names = {self._carrier().name}
+        if preview.root is not None:
+            names.add(preview.root.name)
+        for side in "LR":
+            names.update(name for part in ("elbow", "knee") if (name := f"{part}.pt.ik.{side}") in preview.rig.pose.bones)
+        return names
+
+    def evaluate(self, time, draft=None):
+        """Puts the scene and the rig into the pose of this moment. Returns (clock of the older cues, state)."""
+        preview, take = self.preview, self.source
+        inside, pose, angle, state = self.doll.pose(min(time, self.duration), self.pulls(time, draft))
+        frame, controls = take.sample(inside)
+        if draft and draft["kind"] != "grab":           # one limb, moved with the mouse
+            channels = controls.setdefault(draft["role"], {})
+            channels[draft["kind"]] = tuple(a + b for a, b in zip(channels.get(draft["kind"], (0, 0, 0)), draft["value"]))
+        preview.evaluate(frame, controls, take.clip_plan(inside), take.playback_time(inside))
+        _, _, move = self.track.clock(state.tau)
+        self._put(pose, angle, move + state.move, self.track.at(state.tau)[0] + state.move)
+        return inside, state
+
+    def _put(self, pose, angle, move, source):
+        """`source` is where the joints are without the doll, on the moved ground."""
+        preview = self.preview
+        rig = preview.rig
+        moved = bool(angle) or float(np.abs(move).max()) > 1e-7
+        if not pose.changed and not moved:
+            return
+        world = rig.matrix_world.copy()
+        inverse = world.inverted_safe()
+        ground = Matrix.Translation(Vector(move)) @ Matrix(doll.yaw(angle).tolist()).to_4x4()
+
+        def rigid(role):
+            """World transform that carries the bone from the source pose to the doll's."""
+            if role is None:
+                return ground
+            old, new = source[doll.INDEX[role]], pose.joints[doll.INDEX[role]]
+            turn = Matrix(pose.turns[role].tolist()).to_4x4()
+            return Matrix.Translation(Vector(new)) @ turn @ Matrix.Translation(-Vector(old)) @ ground
+
+        owners = {}
+        if moved and preview.root is not None:
+            owners[preview.root.name] = (preview.root, ground, Matrix.Identity(4), True)
+        if pose.changed:
+            transforms = {role: rigid(role) for role in doll.ROLES}
+            above = ground if owners else Matrix.Identity(4)
+            hips = self._carrier()
+            for role in doll.ROLES:
+                bone = preview.roles.get(role)
+                if bone is None:
+                    continue
+                parent = doll.PARENTS[role]
+                while parent and parent not in preview.roles:
+                    parent = doll.PARENTS[parent]
+                base = transforms[parent] if parent else above
+                if role == "pelvis":
+                    owners[hips.name] = (hips, transforms[role], base if hips.name != getattr(preview.root, "name", "")
+                                         else Matrix.Identity(4), True)
+                    continue
+                if role.rsplit("_", 1)[0] in ("hand", "foot"):
+                    control = preview._active_ik(role)
+                    if control is not None:
+                        owners[control.name] = (control, transforms[role], above, True)
+                        self._poles(role, transforms, above, owners)
+                        continue
+                owners[bone.name] = (bone, transforms[role], base, False)
+        for bone, target, base, free in owners.values():
+            preview._remember_pose(bone)
+            old = world @ bone.matrix
+            new = inverse @ base.inverted_safe() @ target @ old
+            if not free:
+                new.translation = bone.head
+            bone.matrix = new
+        preview.layer.update()
+
+    def _carrier(self):
+        """The bone that carries hips, trunk and legs."""
+        roles = self.preview.roles
+        line = [roles["pelvis"], *roles["pelvis"].parent_recursive]
+        for bone in line:
+            if all(bone == roles[r] or bone in roles[r].parent_recursive for r in ("thigh_l", "thigh_r", "chest")):
+                return bone
+        return self.preview.root or roles["pelvis"]
+
+    def _poles(self, role, transforms, above, owners):
+        side = role[-1].upper()
+        name, joint = (("elbow.pt.ik", "forearm") if role.startswith("hand") else ("knee.pt.ik", "shin"))
+        pole = self.preview.rig.pose.bones.get(f"{name}.{side}")
+        if pole is not None:
+            owners[pole.name] = (pole, transforms[f"{joint}_{role[-1]}"], above, True)
+
+    def measured(self):
+        """Joints as the rig has them now, to compare with what was asked for."""
+        rig = self.preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        world = np.array(rig.matrix_world)
+        return {role: world[:3, :3] @ np.array(rig.pose.bones[name].head) + world[:3, 3]
+                for role, name in self._bones(rig).items()}

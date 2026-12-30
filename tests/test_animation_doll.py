@@ -1,0 +1,121 @@
+"""The character that keeps its own balance, on a made-up runner."""
+import math
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hosts/blender"))
+import animation_doll as doll   # noqa: E402
+
+
+def runner(seconds=4.0, speed=3.0, extra=0.0):
+    """Swings its legs and moves towards -Y."""
+    at = {"pelvis": (0, 0, .95), "spine_low": (0, 0, 1.05), "spine_mid": (0, 0, 1.15), "chest": (0, 0, 1.28),
+          "neck": (0, 0, 1.47), "head": (0, 0, 1.55)}
+    for side, x in (("l", 1), ("r", -1)):
+        at.update({f"clavicle_{side}": (.03 * x, 0, 1.44), f"upper_arm_{side}": (.17 * x, 0, 1.42),
+                   f"forearm_{side}": (.19 * x, .02, 1.14), f"hand_{side}": (.20 * x, -.02, .9),
+                   f"thigh_{side}": (.09 * x, 0, .92), f"shin_{side}": (.09 * x, -.02, .5),
+                   f"foot_{side}": (.09 * x, .02, .08), f"toe_{side}": (.09 * x, -.10, .02)})
+    rest = np.array([at[role] for role in doll.ROLES], float)
+    tip = {"head": (0, 0, 1.7), "hand_l": (.2, -.04, .75), "hand_r": (-.2, -.04, .75), "toe_l": (.09, -.16, .02), "toe_r": (-.09, -.16, .02)}
+    rest_tips = np.array([tip[role] for role in doll.TIPS], float)
+    count = round(seconds * 30) + 1
+    joints, tips = np.empty((count, *rest.shape)), np.empty((count, *rest_tips.shape))
+    turns = np.empty((count, len(doll.ROLES), 3, 3))
+    for i in range(count):
+        t = i / 30
+        place = np.zeros_like(rest)
+        for role in doll.ROLES:
+            j, parent = doll.INDEX[role], doll.PARENTS[role]
+            turn = turns[i, doll.INDEX[parent]] if parent else np.eye(3)
+            phase = 2 * math.pi * 1.5 * t + (math.pi if role.endswith("_r") else 0)
+            if role.startswith("thigh"):
+                turn = doll.rotation((-0.55 * math.sin(phase), 0, 0))
+            elif role.startswith("shin"):
+                turn = doll.rotation((0.55 * max(0, math.cos(phase)), 0, 0)) @ turn
+            turns[i, j] = turn
+            place[j] = place[doll.INDEX[parent]] + turns[i, doll.INDEX[parent]] @ (rest[j] - rest[doll.INDEX[parent]]) if parent \
+                else rest[j] + (0, -speed * t, 0)
+        joints[i] = place
+        for k, role in enumerate(doll.TIPS):
+            tips[i, k] = place[doll.INDEX[role]] + turns[i, doll.INDEX[role]] @ (rest_tips[k] - rest[doll.INDEX[role]])
+    return doll.Track(30, joints, tips, turns, rest, rest_tips, (0, -1, 0), 1.7, extra)
+
+
+def rock(track, time=1.0, **more):
+    place = doll.Doll(track).in_the_way(time, 0.1)
+    assert place is not None
+    return {"id": "r", "kind": "rock", "place": place, "size": 0.1, "amount": 1.0, "pause": 1.0, **more}
+
+
+def hips(actor, time):
+    return actor.pose(time)[1].joints[doll.INDEX["pelvis"]]
+
+
+def test_nothing_happens_without_events():
+    track = runner()
+    actor = doll.Doll(track)
+    assert actor.duration == pytest.approx(track.length, abs=0.04)
+    inside, pose, angle, _ = actor.pose(1.7)
+    assert not pose.changed and angle == 0 and inside == pytest.approx(1.7)
+    np.testing.assert_allclose(pose.joints, track.at(1.7)[0], atol=1e-9)
+
+
+def test_a_rock_trips_the_runner_who_stops_and_runs_on():
+    track = runner()
+    event = rock(track)
+    actor = doll.Doll(track, [event])
+    hit = actor.met.get("r") if actor.duration else None
+    assert 1.0 < hit < 4
+    modes = [state.mode for state in actor.states]
+    order = [mode for i, mode in enumerate(modes) if i == 0 or mode != modes[i - 1]]
+    assert order == [doll.FREE, doll.CATCH, doll.GATHER, doll.THINK, doll.RESUME, doll.FREE]
+    assert actor.duration > track.length + event["pause"]
+    standing = modes.index(doll.THINK) * doll.STEP + 0.4
+    assert np.linalg.norm(hips(actor, standing) - hips(actor, standing + 0.3)) < 0.05
+    assert hips(actor, actor.duration)[1] < hips(actor, standing)[1] - 1.0        # and further along the way
+    for time in np.arange(0, actor.duration, 1 / 30):
+        joints = actor.pose(time)[1].joints
+        assert np.isfinite(joints).all()
+        assert joints[:, 2].min() > track.floor - 0.06
+
+
+def test_the_same_take_gives_the_same_performance_in_any_order():
+    track = runner()
+    event = rock(track)
+    one, other = doll.Doll(track, [event]), doll.Doll(track, [event])
+    late = other.pose(3.0)[1].joints
+    for time in np.arange(0, 3.0, 0.1):
+        one.pose(time)
+    np.testing.assert_array_equal(one.pose(3.0)[1].joints, late)
+
+
+def test_a_push_moves_the_character_that_way():
+    track = runner()
+    actor = doll.Doll(track, [{"id": "p", "kind": "push", "start": 1.0, "push": (2.5, 0, 0), "role": "chest", "amount": 1.0, "pause": 0.5}])
+    assert hips(actor, 1.5)[0] > 0.1
+    assert np.isfinite(hips(actor, actor.duration)).all()
+
+
+def test_a_pull_reaches_its_place_and_swings_back():
+    actor = doll.Doll(runner())
+    before = actor.pose(1.0)[1].joints
+    after = actor.pose(1.0, [("hand_l", np.array((0.1, -0.1, 0.25)))])[1].joints
+    hand = doll.INDEX["hand_l"]
+    assert np.linalg.norm(after[hand] - before[hand] - (0.1, -0.1, 0.25)) < 0.08
+    points = [(0.0, (0, 0, 0)), (0.2, (0, 0, 0.2))]
+    assert doll.pull_at(points, 1.0, 0.2, False, 1.0, 0.9) is None
+    np.testing.assert_allclose(doll.pull_at(points, 1.0, 0.2, False, 1.0, 1.1), (0, 0, 0.1))
+    assert doll.pull_at(points, 1.0, 0.2, False, 1.0, 1.2 + doll.SETTLED + 0.01) is None
+    np.testing.assert_allclose(doll.pull_at(points, 1.0, 0.2, True, 1.0, 9.0), (0, 0, 0.2))
+
+
+def test_keep_going_runs_on_without_a_jump():
+    track = runner(extra=5.0)
+    assert track.duration == pytest.approx(9.0)
+    pelvis = np.array([track.at(t)[0][doll.INDEX["pelvis"]] for t in np.arange(0, 9.0, 1 / 30)])
+    steps = np.linalg.norm(np.diff(pelvis, axis=0), axis=1)
+    assert steps.max() < 0.13 and pelvis[-1, 1] < -25

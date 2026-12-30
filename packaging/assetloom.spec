@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_submodules
 
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [(os.path.join(root, "hosts"), "hosts"), (os.path.join(root, "README.md"), "."),
+         (os.path.join(root, "assetloom", "animation_take.py"), "assetloom"),     # Blender reads this file too
          (os.path.join(root, "assetloom", "resources"), "assetloom/resources")]
 datas = [d for d in datas if os.path.exists(d[0])]
 
