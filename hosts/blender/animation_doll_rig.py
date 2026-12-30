@@ -263,7 +263,7 @@ class Performance:
         """One frame for the window: what it shows besides the picture."""
         inside, state = self.evaluate(time, draft)
         return {"clock": inside, "duration": self.duration, "times": self.times, "floor": self.track.floor,
-                "doing": ("", "catching", "gathering", "looking", "going on")[state.mode]}
+                "doing": ("", "catching", "gathering", "looking", "going on", "falling")[state.mode]}
 
     def spot(self, time, size):
         """Where a rock has to lie to be hit soon after this moment."""

@@ -14,7 +14,7 @@ class AnimationTakeTests(unittest.TestCase):
     def test_live_cues_are_saved_and_leave_the_old_clock_alone(self):
         take = self.take
         take.cues += [Cue("rock", 0.0, 1.5, "Rock", live={"place": [1.0, -2.0, 0.5], "size": 0.1}),
-                      Cue("push", 1.0, 1.0, "Push", "chest", live={"push": [2.0, 0.0, 0.0]}),
+                      Cue("push", 1.0, 1.0, "Push", "chest", live={"push": [2.0, 0.0, 0.0], "fall": True}),
                       Cue("grab", 90.0, 0.5, "Pull", "head", points=[(0.0, (0, 0, 0)), (0.2, (0, 0.1, 0))], latch=True),
                       Cue("extend", 0.0, 5.0, "Keep going")]
         self.assertTrue(take.is_live)
