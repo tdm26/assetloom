@@ -719,19 +719,24 @@ def _put_shells(path, rig, preset=""):
         raise TransferError("This is a layer for private parts. AssetLoom leaves those out in Blender.")
     body = main_mesh(rig)
     meshes = [body, *(o for o in rig.children if o.type == "MESH" and o != body)] if body else []
-    lost, on, turned = [], [], False
+    lost, on = [], []
     for s in shells:
         wanted = {_surface(k) for k in s["looks"]}
         for ob in meshes:                       # the skin first; a shell for clothing has the clothing's surfaces
             has = _surfaces(ob)
             if not wanted & set(has):
                 continue
+            for name in {s["uvs"][k] for k in s["looks"] if s["uvs"].get(k)}:
+                _bring_uvs(ob, name)
+            uvs = {u.name.lower() for u in ob.data.uv_layers}
+            other = [s["uvs"][k] for k in s["looks"] if _surface(k) in has and s["uvs"].get(k, "").lower() not in uvs | {""}]
+            if ob == body and other:            # it would lie somewhere else, in pieces
+                raise TransferError("%s is made for another texture layout (%s), which this character doesn't have. It may be made "
+                                    "for another figure." % (s["name"], other[0]))
             n, missing = dazshell.put_on(s, ob, has, _library_file, _surface)
             lost += missing
             if n:
                 on.append(ob)
-                uvs = {u.name.lower() for u in ob.data.uv_layers}
-                turned = turned or any(v and v.lower() not in uvs for k, v in s["uvs"].items() if k in s["looks"])
                 break
     name = " and ".join(s["name"] for s in shells[:3])
     if lost and not on:
@@ -745,9 +750,34 @@ def _put_shells(path, rig, preset=""):
     msg += ". It is part of the material, so it follows every pose."
     if lost:
         msg += " Missing: %s." % ", ".join(sorted(set(lost))[:3])
-    if turned:
-        msg += " Its pictures are laid out for another UV set than this character has, so it may sit in the wrong place."
     return msg
+
+
+def _bring_uvs(ob, name):
+    """Gives a mesh one of the other texture layouts its figure has in the library. The usual one stays the active one."""
+    import glob
+    me = ob.data
+    file = _library_file(_daz_file(ob))
+    if not file or len(me.uv_layers) > 7 or any(u.name.lower() == name.lower() for u in me.uv_layers):
+        return
+    home = os.path.dirname(file)
+    for f in sorted(glob.glob(os.path.join(glob.escape(home) + "*", "UV Sets", "**", "*.dsf"), recursive=True)):  # Female, Female 8_1
+        if os.path.splitext(os.path.basename(f))[0].lower() != name.lower():
+            continue
+        try:
+            us = _read_duf(f)["uv_set_library"][0]
+            if us["vertex_count"] != len(me.vertices):
+                continue
+            at, own = us["uvs"]["values"], {(p, v): t for p, v, t in us.get("polygon_vertex_indices") or ()}
+            values = [c for p in me.polygons for v in p.vertices for c in at[own.get((p.index, v), v)]]
+        except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError):
+            continue
+        usual = me.uv_layers.active.name if me.uv_layers.active else ""
+        me.uv_layers.new(name=name, do_init=False)
+        me.uv_layers[name].data.foreach_set("uv", values)
+        if usual:
+            me.uv_layers.active = me.uv_layers[usual]
+        return
 
 
 def _shells_on(ob):
@@ -1006,6 +1036,10 @@ def _clone_shape(rig, count, figure):
 
 
 def _clone_pose(rig, figure):
+    return _clone_pose_in(os.path.dirname(_library_file(_daz_file(rig))), figure)
+
+
+def _clone_pose_in(home, figure):
     """{bone of the other figure: matrix}: how DAZ Studio turns its joints before it fits its clothing (Genesis 8
     stands with its legs further apart than Genesis 9)."""
     from mathutils import Euler, Matrix, Vector
@@ -1013,7 +1047,7 @@ def _clone_pose(rig, figure):
     utils = sys.modules[diffeo().__name__ + ".utils"]
     axes = [utils.d2b(v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
     to_blender = Matrix(axes).transposed().to_4x4()
-    file = os.path.join(os.path.dirname(_library_file(_daz_file(rig))), "Tools", "Clones", "Clone%s.dsj" % figure)
+    file = os.path.join(home, "Tools", "Clones", "Clone%s.dsj" % figure)
     turned = {}
     try:
         for n in _read_duf(file).get("nodes") or ():        # parents come first
@@ -1091,6 +1125,61 @@ def _keep_outside(tree, places, gap, edges, near):
     return places
 
 
+def _newer_body(body, now, bones, skin, figure, name):
+    """The other way around: clothing of Genesis 9 (``figure``) on a Genesis 8 character (``name``). Only the newer figure
+    knows the older one's shape, so its own body is taken along: its points on it, where they come to lie on the character,
+    its faces, and the character's bones for each of its points. None when the library doesn't have it."""
+    import glob
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+    from mathutils.interpolate import poly_3d_calc
+    was = _original_shape(body, len(now))
+    number = re.match(r"genesis(\d)", figure.lower())
+    if was is None or not number:
+        return None
+    kinds = {"8": ("Genesis 8", "Female", "Male"), "9": ("Genesis 9", "Base")}.get(number.group(1), ())
+    utils = sys.modules[diffeo().__name__ + ".utils"]
+    for kind in kinds[1:]:
+        file = _library_file("/data/DAZ 3D/%s/%s/%s.dsf" % (kinds[0], kind, "Genesis9" if kind == "Base" else "Genesis8" + kind))
+        home = os.path.dirname(file) if file else ""
+        clones = [f for f in glob.glob(os.path.join(glob.escape(home), "Morphs", "*", "Clones", "Clone*.dsf")) if home and
+                  os.path.basename(f).lower() == "clone%s.dsf" % name]
+        if not clones:
+            continue
+        try:
+            geo = next(g for g in _read_duf(file).get("geometry_library") or () if g.get("vertices"))
+            points = [utils.d2b(v) for v in geo["vertices"]["values"]]
+            faces = [p[2:] for p in geo["polylist"]["values"]]
+            there = [v.copy() for v in points]
+            for m in _read_duf(clones[0]).get("modifier_library") or ():
+                for i, *d in ((m.get("morph") or {}).get("deltas") or {}).get("values") or ():
+                    there[i] = there[i] + utils.d2b(d)
+        except (OSError, EOFError, ValueError, AttributeError, KeyError, TypeError, IndexError, StopIteration):
+            continue
+        turned = _clone_pose_in(home, os.path.basename(clones[0])[5:-4])
+        # the older figure as it stands while the newer one has its shape
+        stand = np.zeros((len(was), 3))
+        old, total = np.array([[*v, 1] for v in was]), np.zeros(len(was))
+        for b, bone in enumerate(bones):
+            if bone in turned and skin[:, b].any():
+                stand += skin[:, b:b + 1] * (old @ np.array(turned[bone]).T[:, :3])
+                total += skin[:, b]
+        stand += (1 - total)[:, None] * old[:, :3]
+        tris = [(v[0], v[i], v[i + 1]) for v in (p.vertices for p in body.data.polygons) for i in range(1, len(v) - 1)]
+        tree = BVHTree.FromPolygons([type(now[0])(v) for v in stand], tris, all_triangles=True)
+        lie, weight = [], np.zeros((len(points), len(bones)), dtype=np.float32)
+        for i, co in enumerate(there):
+            at, _normal, tri, _far = tree.find_nearest(co)
+            part = poly_3d_calc([type(now[0])(stand[k]) for k in tris[tri]], at)
+            place = type(now[0])()
+            for k, p in zip(tris[tri], part):
+                place += now[k] * p
+                weight[i] += skin[k] * p
+            lie.append(place)
+        return points, lie, [(v[0], v[i], v[i + 1]) for v in faces for i in range(1, len(v) - 1)], weight
+    return None
+
+
 def _refit(context, rig, body, rigs, meshes):
     """Clothing of another figure (Genesis 8) on this character (Genesis 9), the way DAZ Studio does it: the figure has
     a shape in which its body is the other figure's. What a clothing vertex is nearest to there moves it to the
@@ -1103,21 +1192,24 @@ def _refit(context, rig, body, rigs, meshes):
     figure, hair = _made_for([*meshes, *rigs])
     own_figure = bool(_figure_name(rig)) and figure.lower().startswith(_figure_name(rig))      # a belt with bones of its own
     was = _original_shape(body, len(now)) if own_figure else _clone_shape(rig, len(now), figure)
-    if was is None:
-        return False
-    turned = {} if own_figure else _clone_pose(rig, figure)
+    turned = {} if own_figure or was is None else _clone_pose(rig, figure)
     tris = []
     for p in body.data.polygons:
         v = p.vertices
         tris += [(v[0], v[i], v[i + 1]) for i in range(1, len(v) - 1)]
-    tree = BVHTree.FromPolygons(was, tris, all_triangles=True)
-    skin_tree = BVHTree.FromPolygons(now, tris, all_triangles=True)
-    shift = np.array([b - a for a, b in zip(was, now)], dtype=np.float32)
     bones = [g.name for g in body.vertex_groups]
     skin = np.zeros((len(now), len(bones)), dtype=np.float32)
     for v in body.data.vertices:
         for g in v.groups:
             skin[v.index, g.group] = g.weight if bones[g.group] in rig.data.bones else 0
+    if was is None:
+        newer = _newer_body(body, now, bones, skin, figure, _figure_name(rig))
+        if newer is None:
+            return False
+        was, now, tris, skin = newer
+    tree = BVHTree.FromPolygons(was, tris, all_triangles=True)
+    skin_tree = BVHTree.FromPolygons(now, tris, all_triangles=True)
+    shift = np.array([b - a for a, b in zip(was, now)], dtype=np.float32)
     head = np.array([b.lower().startswith(("head", "neck")) for b in bones])
     near = 0.02 * max(v.length for v in was)                 # about 3 cm: further away the cloth hangs loose
     for ob in meshes:
@@ -1144,7 +1236,9 @@ def _refit(context, rig, body, rigs, meshes):
         move = _smooth((shift[corner] * part[:, :, None]).sum(1), edges, loose, 30)
         move += np.array([v[:] for v in posed], dtype=np.float32).reshape(-1, 3) - spots
         move = _keep_outside(skin_tree, spots + move, gap, edges, near) - spots
-        used = np.flatnonzero(skin[corner].any((0, 1)))
+        used = np.flatnonzero(skin[np.unique(corner)].any(0))
+        if hair & {ob.name, own.name if own else ""} and head[used].any():          # the others are left out below: no need to
+            used = used[head[used]]                                                 # work them out for a million points
         weight = _smooth((skin[:, used][corner] * part[:, :, None]).sum(1), edges, loose, 20)
         for block in (okeys.key_blocks if okeys else ()):
             for v, m in zip(block.data, move):
