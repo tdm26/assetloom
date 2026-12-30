@@ -2023,7 +2023,7 @@ _FIGURES = ("Genesis/Base/Genesis", "Genesis 2/Female/Genesis2Female", "Genesis 
 
 
 @functools.lru_cache(maxsize=16)
-def _joints(file, _changed):
+def _figure_joints(file, _changed):
     """{joint: its place} of a figure that nobody turned, and {bone name: joint}."""
     from mathutils import Vector
     d2b, places, names = sys.modules[diffeo().__name__ + ".utils"].d2b, {}, {}
@@ -2039,7 +2039,7 @@ def _joints(file, _changed):
 
 def _joints_of(file):
     try:
-        return _joints(file, os.path.getmtime(file)) if file else ({}, {})
+        return _figure_joints(file, os.path.getmtime(file)) if file else ({}, {})
     except (OSError, EOFError, ValueError, AttributeError):
         return {}, {}
 

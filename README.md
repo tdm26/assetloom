@@ -1,8 +1,13 @@
-# AssetLoom 0.12.75
+# AssetLoom 0.12.76
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.76
+
+- **Animation tab: characters can really fall.** Switch on *Falls down* for a rock or a push, and the character goes to the ground, lies there for a moment and gets up again. Pull a part hard, and the whole character staggers that way.
+- **Swords, bags and food made for older Genesis figures go into the hand in Blender**, also on Genesis 9. A pair, such as two pompoms, goes to both hands, and things for the neck or wrist are attached there.
 
 ## New in 0.12.75
 
