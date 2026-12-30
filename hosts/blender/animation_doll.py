@@ -64,6 +64,34 @@ MOODS = {
     "limping left": _mood(limp_l=1.0, pace=-0.22, swing=-0.2, nod=0.08),
     "limping right": _mood(limp_r=1.0, pace=-0.22, swing=-0.2, nod=0.08),
 }
+
+
+def _both(upper, lower):
+    return {"l": (upper, lower), "r": (upper, lower)}
+
+
+# What a character does with its arms, head and trunk for a while. Each gives, for a time in seconds, changes as in STYLE
+# ("shake": the head turns) and "aim": for each arm the directions (ahead, out, up) of upper arm and forearm. "r" is the
+# arm that does it, and changes places with "l" for someone who uses the left one.
+GESTURES = {
+    "wave": lambda t: {"aim": {"r": ((0.15, 1.0, 0.25), (0.15, 0.20 + 0.55 * math.sin(9.0 * t), 1.0))}, "nod": -0.05},
+    "point": lambda t: {"aim": {"r": ((1.0, 0.15, -0.08), (1.0, 0.0, 0.04))}},
+    "cheer": lambda t: {"aim": _both((0.10, 0.50, 1.0 + 0.25 * math.sin(11.0 * t)), (0.05, 0.12, 1.0)), "bow": -0.10, "nod": -0.20},
+    "clap": lambda t: {"aim": _both((0.50, 0.10, -0.90), (0.90, -0.42 + 0.20 * math.sin(15.0 * t), 0.40))},
+    "hands on hips": lambda t: {"aim": _both((-0.25, 0.85, -0.75), (0.45, -0.95, -0.40)), "bow": -0.03},
+    "shrug": lambda t: {"aim": _both((0.05, 0.30, -1.0), (0.55, 0.80, 0.15)), "nod": -0.04, "shake": 0.12 * math.sin(4.0 * t)},
+    "nod": lambda t: {"nod": 0.16 - 0.20 * math.cos(9.0 * t)},
+    "shake the head": lambda t: {"shake": 0.45 * math.sin(8.0 * t), "nod": 0.05},
+    "cover the face": lambda t: {"aim": _both((0.80, 0.12, -0.35), (0.05, -0.38, 1.0)), "nod": 0.35, "bow": 0.12},
+    "phone": lambda t: {"aim": {"r": ((0.30, 0.45, -0.90), (0.15, -0.15, 1.0))}, "nod": 0.06},
+    "check the time": lambda t: {"aim": {"l": ((0.55, 0.15, -0.80), (0.55, -0.90, 0.25))}, "nod": 0.38},
+    "duck": lambda t: {"drop": 0.14, "bow": 0.62, "nod": -0.05},
+    "bow": lambda t: {"bow": 0.95, "nod": 0.20},
+    "crouch": lambda t: {"drop": 0.26, "bow": 0.42, "nod": -0.25, "aim": _both((0.70, 0.20, -0.75), (0.75, -0.25, -0.35))},
+    "pick something up": lambda t: {"drop": 0.31 * ease(t / 0.7) * ease((2.1 - t) / 0.8), "bow": 0.95 * ease(t / 0.7) * ease((2.1 - t) / 0.8),
+                                    "nod": 0.10, "aim": {"r": ((0.45, 0.05, -1.0), (0.35 + 0.65 * ease((t - 1.2) / 0.7), -0.10, -0.90 + 1.1 * ease((t - 1.2) / 0.7)))}},
+}
+STANDING = ("bow", "crouch", "pick something up")       # it stops for these
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
 
 
@@ -288,6 +316,7 @@ class State:
         self.heading = 0.0
         self.style = np.zeros(len(STYLE))       # the mood, that comes and goes by and by
         self.favour = 0.0                       # a limp: 1 the left foot carries the body, -1 the right one
+        self.acts = ()                          # (id, time) of the gestures that began
         self.clock = 0.0                        # for what goes on in the character's own time
 
     def copy(self):
@@ -317,7 +346,8 @@ class Doll:
         """events: dicts with "kind" ("rock" or "push"), "start", "amount" (0 to 2), "pause", "fall", and for a rock "place" and
         "size", for a push "push" (metres a second for someone 1.7 m tall) and "role". A rock that is "slick" is a slippery
         spot. Directions: "go" to a "place" (and "pause" there), "look" at a "place" for "pause" seconds, "wait" for
-        "pause" seconds, "jump", "pace" ("amount" times as fast from then on), and "mood" (a name in MOODS, from then on).
+        "pause" seconds, "jump", "pace" ("amount" times as fast from then on), "mood" (a name in MOODS, from then on), and
+        "gesture" (a name in GESTURES, for "pause" seconds, with "side" "l" for the left arm).
         "own" in place of "place" is seen from the character at that moment: metres ahead, to the left and up, for
         someone 1.7 m tall. "own" with a push means that "push" is given that way.
         `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat."""
@@ -330,7 +360,7 @@ class Doll:
         self.pushes = sorted((dict(e, push=np.asarray(e["push"], float)) for e in events if e["kind"] == "push"),
                              key=lambda e: e["start"])
         self.pulls = [e for e in events if e["kind"] == "grab"]
-        self.directions = sorted((dict(e) for e in events if e["kind"] in ("go", "look", "wait", "jump", "pace", "mood")),
+        self.directions = sorted((dict(e) for e in events if e["kind"] in ("go", "look", "wait", "jump", "pace", "mood", "gesture")),
                                  key=lambda e: e["start"])
         for one in self.directions:
             if "place" in one:
@@ -343,6 +373,7 @@ class Doll:
         self.states[0].heading = track._heading(0)
         self.states[0].style = self._style(0.0)
         self.memory = [None]                    # what the state does not hold: the plan of the catch
+        self.kicked = {}                        # rock id -> (time, speed it got)
         self.met = {}                           # rock id -> time it was hit
         self.plan = None
         self.end = None
@@ -388,10 +419,11 @@ class Doll:
             return None
         if kind in ("pace", "mood"):
             return begin + 0.6
-        if kind == "look":
+        halts = kind == "gesture" and next((e["gesture"] in STANDING for e in self.directions if e["id"] == ident), False)
+        if kind == "look" or (kind == "gesture" and not halts):
             return begin + seconds
         length = self.duration
-        if kind in ("go", "wait", "jump"):
+        if kind in ("go", "wait", "jump", "gesture"):
             begin = dict(self.states[-1].done).get(ident)
             if begin is None:
                 return None
@@ -433,6 +465,7 @@ class Doll:
         other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground)
         other.states = self.states[:begin]
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
+        other.kicked = {key: kick for key, kick in self.kicked.items() if key in other.met}
         return other
 
     # how far a part can be pulled, in character heights, before the character has to go along
@@ -466,6 +499,9 @@ class Doll:
         if np.abs(s.style).max() < 1e-4:
             s.style = np.zeros(len(STYLE))
         for one in self.directions:
+            if one["kind"] == "gesture" and one["start"] <= time and all(one["id"] != ident for ident, _ in s.acts) and (
+                    one["gesture"] not in STANDING or (s.mode == THINK and any(one["id"] == ident for ident, _ in s.done))):
+                s.acts = (*s.acts, (one["id"], time))
             if "own" in one and "place" not in one and one["start"] <= time:
                 one["place"] = self._here(s) + self._from_own(s, one["own"])
         for push in self.pushes:
@@ -820,6 +856,12 @@ class Doll:
             s.done = (*s.done, (told["id"], time))
             self._halt(s, time, joints, told["pause"])
             return True
+        for one in self.directions:
+            if (one["kind"] == "gesture" and one["gesture"] in STANDING and one["start"] <= time
+                    and all(one["id"] != ident for ident, _ in s.done)):
+                s.done = (*s.done, (one["id"], time))
+                self._halt(s, time, joints, one["pause"] + 0.1)
+                return True
         told = self._told(s, time, "jump")
         if told is not None:
             s.done = (*s.done, (told["id"], time))
@@ -1044,8 +1086,20 @@ class Doll:
                     high = float(min(old[2], new[2])) - rock["place"][2]
                     if gap < size * 0.5 + 0.030 * self.H and high < size * 0.62 + 0.022 * self.H:
                         self.met[key] = time
+                        going = self._velocity(s)
+                        kick = way / STEP if float(way @ going) > 0.0 else going
+                        self.kicked[key] = time, kick * (0.45 * min(1.0, 0.07 * self.H / max(1e-9, size)))
                         self._lose_balance(s, time, joints, self._velocity(s) + s.speed, side, rock)
                         return
+
+    def rock_at(self, ident, time):
+        """How far a rock that was hit has rolled by now. It rolls less the bigger it is."""
+        begin, speed = self.kicked.get(ident, (math.inf, None))
+        if time <= begin:
+            return np.zeros(3)
+        fastest = 2.6 * self.metre
+        pace = float(np.linalg.norm(speed))
+        return speed * (min(1.0, fastest / max(1e-9, pace)) * (1.0 - math.exp(-3.2 * (time - begin))) / 3.2)
 
     def in_the_way(self, time, size, after=0.45, slick=False):
         """A place on the ground where a foot will hit something of this size, soon after `time`. None if there is none."""
@@ -1458,7 +1512,7 @@ class Doll:
         inside, angle, _ = self.track.clock(s.tau)
         joints, tips, turns = self._source(s)
         pose = Pose(joints.copy(), tips.copy())
-        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0 and not s.style.any()
+        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0 and not s.style.any() and not self._acting(s)
         if s.went.any():
             pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
         if not quiet or pulls:
@@ -1475,14 +1529,22 @@ class Doll:
         left = np.cross(UP, ahead)
         lean, angle = s.lean, float(np.linalg.norm(s.lean))
         look, nod = self._gaze(s, joints, face) if s.gaze > 1e-4 else (0.0, 0.0)
-        style = s.style * (1.0 - s.lie) if s.style.any() else None
+        acting = self._acting(s)
+        style = s.style * (1.0 - s.lie) if s.style.any() or acting else None
         droop = s.nod
         if style is not None:
             feel = dict(zip(STYLE, style.tolist()))
+            shake, aims = 0.0, []
+            for weight, act, left_handed in acting:
+                for name in ("bow", "nod", "drop"):
+                    feel[name] += act.get(name, 0.0) * weight
+                shake += act.get("shake", 0.0) * weight
+                for side, goal in act.get("aim", {}).items():
+                    aims.append(({"l": "r", "r": "l"}[side] if left_handed else side, goal, weight))
             bow, tip, look_ = self._carriage(s, feel)
             lean = lean + left * bow + ahead * tip
             droop = droop + feel["nod"] + 0.35 * bow * 0.4
-            look += look_ * (1.0 - min(1.0, s.gaze))
+            look += look_ * (1.0 - min(1.0, s.gaze)) + shake
 
         shares = {"pelvis": (0.34, 0.10), "spine_low": (0.54, 0.22), "spine_mid": (0.76, 0.36), "chest": (1.0, 0.52),
                   "neck": (0.66, 0.76), "head": (0.40, 1.0)}
@@ -1514,6 +1576,8 @@ class Doll:
                     G[f"{role}_{side}"] = bend @ swing @ G[f"{role}_{side}"]
         if style is not None:
             self._carry_arms(G, joints, feel, ahead, left, bow, 1.0 - min(1.0, max(0.0, s.arms)))
+            for side, (upper, lower), weight in aims:
+                self._aim(G, joints, side, ahead, left, upper, lower, weight * (1.0 - min(1.0, max(0.0, s.arms))))
         if s.arms > 1e-3:
             self._throw_arms(G, joints, s, ahead, left, angle)
 
@@ -1554,6 +1618,33 @@ class Doll:
             self._pull(pose, joints, tips, feet, pulls)
         self._legs(pose, joints, tips, feet, ahead, s.stand, self.track.floor + s.level + 0.030 * self.H if s.lie > 0.02 else None)
 
+    def _acting(self, s):
+        """[(how much, what, with the left arm)] for the gestures of this moment."""
+        found, begun = [], dict(s.acts)
+        for one in self.directions:
+            if one["kind"] != "gesture" or one["id"] not in begun:
+                continue
+            t, long = s.clock - begun[one["id"]], max(0.3, one["pause"])
+            if 0.0 < t < long:
+                come = min(0.35, long / 3)
+                weight = ease(t / come) * ease((long - t) / come) * (1.0 - s.lie) * min(1.0, one.get("amount", 1.0))
+                if one["gesture"] in STANDING:
+                    weight *= s.stand
+                found.append((weight, GESTURES[one["gesture"]](t), one.get("side") == "l"))
+        return found
+
+    @staticmethod
+    def _aim(G, joints, side, ahead, left, upper, lower, amount):
+        """Points upper arm and forearm in directions given as ahead, out and up."""
+        sign = 1.0 if side == "l" else -1.0
+        a, b, c = (joints[INDEX[f"{part}_{side}"]] for part in ("upper_arm", "forearm", "hand"))
+        names = [f"{part}_{side}" for part in ("upper_arm", "forearm", "hand")]
+        for k, goal, bone in ((0, upper, b - a), (1, lower, c - b)):
+            goal = ahead * goal[0] + left * sign * goal[1] + UP * goal[2]
+            turn = part_way(between(G[names[k]] @ bone, goal), amount)
+            for name in names[k:]:
+                G[name] = turn @ G[name]
+
     def _carriage(self, s, feel):
         """(bend ahead, bend to the side, turn of the head) that the mood gives the trunk at this moment."""
         t = s.clock
@@ -1569,8 +1660,8 @@ class Doll:
     @staticmethod
     def _carry_arms(G, joints, feel, ahead, left, bow, free):
         """The arms hang from a trunk that is bent, swing more or less, or go where the mood wants them."""
-        for side, sign in (("l", 1.0), ("r", -1.0)):
-            a, b, c = (joints[INDEX[f"{part}_{side}"]] for part in ("upper_arm", "forearm", "hand"))
+        for side in SIDES:
+            a, b = (joints[INDEX[f"{part}_{side}"]] for part in ("upper_arm", "forearm"))
             names = [f"{part}_{side}" for part in ("upper_arm", "forearm", "hand")]
             turn = rotation(left * -bow * 0.75 * free)
             if feel["swing"]:
@@ -1578,15 +1669,8 @@ class Doll:
             for name in names:
                 G[name] = turn @ G[name]
             if feel["arms"] > 1e-3:
-                part = min(1.0, feel["arms"]) * free
-                goal = ahead * feel["up_ahead"] + left * sign * feel["up_out"] + UP * feel["up_up"]
-                turn = part_way(between(G[names[0]] @ (b - a), goal), part)
-                for name in names:
-                    G[name] = turn @ G[name]
-                goal = ahead * feel["low_ahead"] + left * sign * feel["low_out"] + UP * feel["low_up"]
-                turn = part_way(between(G[names[1]] @ (c - b), goal), part)
-                for name in names[1:]:
-                    G[name] = turn @ G[name]
+                Doll._aim(G, joints, side, ahead, left, [feel[f"up_{way}"] for way in ("ahead", "out", "up")],
+                          [feel[f"low_{way}"] for way in ("ahead", "out", "up")], min(1.0, feel["arms"]) * free)
 
     def _tilt(self, G, s, joints, side, place):
         """The sole lies on a slope. On a step, where the ground has an edge, it stays level."""

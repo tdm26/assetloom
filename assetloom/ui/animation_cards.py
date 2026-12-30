@@ -1,0 +1,221 @@
+"""The animations of the library as cards, and the process that puts a chosen one on its character."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PySide6.QtCore import QObject, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QVBoxLayout,
+                               QWidget)
+
+from .animation_connection import blender_executable
+
+_PREFIX = b"ASSETLOOM_ANIMATION "
+_ICONS = 400            # pictures kept in memory, next to those of the Local tab
+_FIGURES = ("Genesis 9", "Genesis 8.1 Female", "Genesis 8.1 Male", "Genesis 8 Female", "Genesis 8 Male", "Genesis 8",
+            "Genesis 3 Female", "Genesis 3 Male")
+_LENGTHS = (("Any length", None), ("Up to 2 seconds", "-2"), ("2 to 10 seconds", "2-10"), ("Over 10 seconds", "10-"))
+
+
+class SceneMaker(QObject):
+    """Blender in the background, once for each animation that is opened for the first time."""
+    progress = Signal(str)
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.process = None
+        self._folder = None
+        self._scene = self._error = ""
+        self._stderr = b""
+        self._ready = False
+
+    def start(self, configured, resources, job):
+        self.stop()
+        executable = blender_executable(configured, "")
+        self._scene, self._error, self._stderr, self._ready = job["scene"], "", b"", False
+        self._folder = TemporaryDirectory(prefix="assetloom-animation-", ignore_cleanup_errors=True)
+        file = Path(self._folder.name, "job.json")
+        file.write_text(json.dumps(job), "utf-8")
+        process = self.process = QProcess(self)
+        process.readyReadStandardOutput.connect(self._read)
+        process.readyReadStandardError.connect(self._errors)
+        process.errorOccurred.connect(self._process_error)
+        process.finished.connect(self._finished)
+        process.start(executable, ["--background", "--disable-autoexec", "--python",
+                                   str(Path(resources) / "hosts/blender/animation_library.py"), "--", str(file)])
+
+    def running(self) -> bool:
+        return self.process is not None
+
+    def stop(self):
+        process = self._forget()
+        if process is not None and process.state() != QProcess.NotRunning:
+            process.kill()
+            process.waitForFinished(1500)
+
+    def _forget(self):
+        process, self.process = self.process, None
+        if process is not None:
+            for signal in (process.readyReadStandardOutput, process.readyReadStandardError, process.errorOccurred,
+                           process.finished):
+                signal.disconnect()
+            process.deleteLater()
+        if self._folder is not None:
+            self._folder.cleanup()
+            self._folder = None
+        return process
+
+    def _read(self):
+        while self.process is not None and self.process.canReadLine():
+            line = bytes(self.process.readLine())
+            if not line.startswith(_PREFIX):
+                continue
+            try:
+                said = json.loads(line[len(_PREFIX):])
+            except ValueError:
+                continue
+            if said["kind"] == "progress":
+                self.progress.emit(said["message"])
+            elif said["kind"] == "error":
+                self._error = said["message"]
+            else:
+                self._ready = True
+
+    def _errors(self):
+        self._stderr = (self._stderr + bytes(self.process.readAllStandardError()))[-4096:]
+
+    def _process_error(self, error):
+        if error == QProcess.FailedToStart:
+            text = self.process.errorString()
+            self._forget()
+            self.failed.emit(text)
+
+    def _finished(self, code, _status):
+        self._read()
+        lines = self._stderr.decode("utf-8", "replace").strip().splitlines()
+        self._forget()
+        if self._ready and not self._error and os.path.isfile(self._scene):
+            self.done.emit(self._scene)
+        else:
+            self.failed.emit(self._error or (lines[-1] if lines else f"Blender stopped (exit {code})."))
+
+
+def _grid(window):
+    """The grid of the Local tab, without what belongs to that tab: its details, its keys and dragging."""
+    from .main_window import AssetModel, AssetView, CardDelegate, visible_rows
+
+    class Model(AssetModel):
+        ICON_CACHE = _ICONS
+
+    class Grid(AssetView):
+        def keyPressEvent(self, event):
+            QListView.keyPressEvent(self, event)
+
+        def resizeEvent(self, event):
+            QListView.resizeEvent(self, event)
+            self.fit_columns()
+            looked.start()
+
+    grid = Grid(window)
+    model = Model(grid)
+    model.library = window.index
+    looked = QTimer(grid, singleShot=True, interval=30)
+
+    def look():
+        model.window = visible_rows(grid)
+        grid.viewport().update()
+    looked.timeout.connect(look)
+    grid.verticalScrollBar().valueChanged.connect(lambda _value: look())
+    grid.verticalScrollBar().rangeChanged.connect(lambda *_range: looked.start())
+    grid.setModel(model)
+    grid.setItemDelegate(CardDelegate(grid))
+    grid.setMouseTracking(True)
+    grid.setViewMode(QListView.IconMode)
+    grid.setResizeMode(QListView.Adjust)
+    grid.setMovement(QListView.Static)
+    grid.setUniformItemSizes(True)
+    grid.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    grid.setSpacing(2)
+    grid.setSelectionMode(QAbstractItemView.SingleSelection)
+    grid.setDragEnabled(False)
+    grid.setLayoutMode(QListView.Batched)
+    grid.setBatchSize(200)
+    grid.setAccessibleName("Animations")
+    return grid
+
+
+class AnimationCards(QWidget):
+    chosen = Signal(object)
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        bar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search your animations…")
+        self.search.setAccessibleName("Search your animations")
+        self.search.setClearButtonEnabled(True)
+        self._typed = QTimer(self, singleShot=True, interval=220, timeout=self.refresh)
+        self.search.textChanged.connect(lambda _text: self._typed.start())
+        self.figure = QComboBox()
+        self.figure.setAccessibleName("Made for")
+        self.figure.addItem("Any character", None)
+        for figure in _FIGURES:
+            self.figure.addItem(figure, figure)
+        self.length = QComboBox()
+        self.length.setAccessibleName("Length")
+        for label, span in _LENGTHS:
+            self.length.addItem(label, span)
+        for choice in (self.figure, self.length):
+            choice.currentIndexChanged.connect(lambda _index: self.refresh())
+        bar.addWidget(self.search, 1)
+        bar.addWidget(self.figure)
+        bar.addWidget(self.length)
+        box.addLayout(bar)
+        self.grid = None
+        self.count = QLabel("")
+        self.count.setAlignment(Qt.AlignCenter)
+        self.count.setStyleSheet("color: #aaa;")
+        box.addWidget(self.count)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        """Read again each time the cards come into view: the library can have changed meanwhile."""
+        window = self.window
+        if not self.isVisible() or getattr(window, "index", None) is None:
+            return
+        if self.grid is None:
+            self.grid = _grid(window)
+            self.grid.activated.connect(self._activated)
+            self.layout().insertWidget(1, self.grid, 1)
+        self.grid.setIconSize(window.view.iconSize() if window.view.iconSize().width() >= 96 else QSize(160, 160))
+        self.grid.fit_columns()
+        adult = window.adult_combo.currentData()
+        rows = window.index.search(text=self.search.text().strip(), types=["daz"], subtype="Animation",
+                                   figure=self.figure.currentData(), length=self.length.currentData(), adult=adult,
+                                   sort="name", lazy=True, hide_copies=bool(window.settings.get("hide_copies", True)))
+        model = self.grid.model()
+        blurred = window.index.adult_ids() if adult == "blur" else set()
+        same = getattr(rows, "ids", None) == getattr(model.rows, "ids", ()) and blurred == model.blur_ids
+        if not same:
+            model.blur_ids = blurred
+            model.set_rows(rows)
+        asked = self.search.text().strip() or self.figure.currentData() or self.length.currentData()
+        self.count.setText("%s animation%s · double-click one to play it" % (f"{len(rows):,}", "" if len(rows) == 1 else "s")
+                           if len(rows) else "No animation fits this search." if asked else
+                           "No animations in your library yet. Add a folder with DAZ animations in the Local tab.")
+
+    def _activated(self, index):
+        row = index.data(Qt.UserRole)
+        if row is not None:
+            self.chosen.emit(row)

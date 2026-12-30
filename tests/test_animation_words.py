@@ -23,6 +23,9 @@ def test_the_runner_who_trips_and_runs_on():
     ("runs faster", [("pace", "Speed 135%")]),
     ("jumps", [("jump", "Jump")]),
     ("recovers", [("mood", "Normal")]),
+    ("waves with the left hand", [("gesture", "Wave")]),
+    ("picks up a coin, then shakes his head", [("gesture", "Pick something up"), ("gesture", "Shake the head")]),
+    ("checks the time", [("gesture", "Check the time")]),
 ])
 def test_what_it_knows(text, expected):
     steps, unknown = read(text)
@@ -43,9 +46,9 @@ def test_it_says_what_it_does_not_know():
 
 
 def test_every_step_can_be_saved_in_a_take():
-    text = "is pushed from behind, turns around scared, looks up, limps, walks slowly, jumps, waits, falls down"
+    text = "is pushed from behind, turns around scared, looks up, limps, walks slowly, jumps, waits, waves with the left hand, bows, falls down"
     take = motion.Take("a.blend", "Scene", "Actor", 1, 61, 30.0)
     take.cues = [motion.Cue(step.kind, 1.0, step.duration, step.name, amount=step.amount, live=step.live)
                  for step in read(text)[0]]
-    assert len(take.cues) >= 8
+    assert len(take.cues) >= 10
     assert motion.from_dict(motion.to_dict(take)) == take

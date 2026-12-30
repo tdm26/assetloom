@@ -3,18 +3,21 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+import os
 from pathlib import Path
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
+from .. import animation_library as library
 from .. import animation_take as motion
 from .. import animation_words
+from .animation_cards import AnimationCards, SceneMaker
 from .animation_connection import BlenderSession, blender_executable
 from .animation_cues import CueEditor
 from .animation_viewport import AnimationViewport
@@ -39,9 +42,15 @@ class AnimationPage(QWidget):
         self.session = BlenderSession(self)
         self.session.response.connect(self._received)
         self.session.failed.connect(self._failed)
+        self.maker = SceneMaker(self)
+        self.maker.progress.connect(self._making)
+        self.maker.done.connect(self._made)
+        self.maker.failed.connect(self._not_made)
         self.take = None
         self.take_path = ""
         self.source = ""
+        self._card = ""             # the name of the animation that was opened from its card
+        self._start_playing = False
         self.source_watcher = QFileSystemWatcher(self)
         self.source_watcher.fileChanged.connect(self._source_changed)
         self.metadata = {}
@@ -80,6 +89,8 @@ class AnimationPage(QWidget):
         layout.setSpacing(10)
         toolbar = QHBoxLayout()
         layout.addLayout(toolbar)
+        self.library = QPushButton("‹ All animations", clicked=self.show_cards)
+        self.library.setToolTip("Go back to the cards of your animations.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
         self.open_take = QPushButton("Open take…", clicked=self.open_performance)
         self.save = QToolButton()
@@ -94,7 +105,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -106,7 +117,13 @@ class AnimationPage(QWidget):
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
-        layout.addWidget(splitter, 1)
+        self.pages = QStackedWidget()
+        self.cards = AnimationCards(self.window)
+        self.cards.chosen.connect(self.open_card)
+        self.pages.addWidget(self.cards)
+        self.pages.addWidget(splitter)
+        self.work = splitter
+        layout.addWidget(self.pages, 1)
         stage = QWidget()
         stage_box = QVBoxLayout(stage)
         stage_box.setContentsMargins(0, 0, 0, 0)
@@ -217,11 +234,22 @@ class AnimationPage(QWidget):
         side.addLayout(said)
         self.mood = QComboBox()
         self.mood.setAccessibleName("Mood")
-        self.mood.addItem("Mood from here on…", "")
+        self.mood.addItem("Mood…", "")
         for mood in motion.MOODS:
             self.mood.addItem(mood.capitalize(), mood)
         self.mood.activated.connect(self._feel)
-        side.addWidget(self.mood)
+        self.gesture = QComboBox()
+        self.gesture.setAccessibleName("Gesture")
+        self.gesture.addItem("Gesture…", "")
+        for gesture in motion.ACTS:
+            self.gesture.addItem(gesture.capitalize(), gesture)
+        self.gesture.activated.connect(self._gesture)
+        chosen = QHBoxLayout()
+        for box in (self.mood, self.gesture):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(9)
+            chosen.addWidget(box, 1)
+        side.addLayout(chosen)
         self.rock = QPushButton("Drop a rock", clicked=lambda: self._drop_rock())
         self.slick = QPushButton("Slippery spot", clicked=lambda: self._drop_rock(slick=True))
         self.jump = QPushButton("Jump", clicked=lambda: self._tell("jump", 0.8, "Jump"))
@@ -263,7 +291,7 @@ class AnimationPage(QWidget):
         self.cue_editor.changed.connect(self._changed)
         self.cue_editor.seek_requested.connect(self.seek)
         side.addWidget(self.cue_editor, 1)
-        self.message = QLabel("Actions and NLA are evaluated from the saved Blender scene.")
+        self.message = QLabel("")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
 
@@ -284,13 +312,17 @@ class AnimationPage(QWidget):
         ready = self._selected and has_take and not self._job
         editable = ready and not self.original.isChecked()
         self.viewport.editable = editable
+        choosing = self.pages.currentWidget() is self.cards
+        for widget in (self.library, self.save, self.export, self.reload, self.rigs):
+            widget.setVisible(not choosing)
+        self.library.setEnabled(not self._job)
         self.play.setText("Pause" if self.playing else "Play")
         self.open.setEnabled(not self._job)
         self.open_take.setEnabled(not self._job)
         self.reload.setEnabled(bool(self.source) and not self._job)
         self.save.setEnabled(has_take and not self._job)
         self.export.setEnabled(editable)
-        self.cancel_job.setVisible(bool(self._job))
+        self.cancel_job.setVisible(bool(self._job) or self.maker.running())
         self.rigs.setEnabled(ready and self.rigs.count() > 1)
         for widget in (self.play, self.rewind, self.scrub, self.speed, self.detail, self.loop, self.original, self.frame):
             widget.setEnabled(ready)
@@ -305,6 +337,7 @@ class AnimationPage(QWidget):
                              (self.faster, "From this moment on the character is faster."),
                              (self.further, "The motion goes on after its end."),
                              (self.mood, "From this moment on the character moves like that. Strength in the list sets how much."),
+                             (self.gesture, "The character does this now. For a bow or to pick something up it stops first."),
                              (self.words, "For example: trips on a rock, looks around, then limps on\n"
                                           "It starts at this moment. One thing follows the other."),
                              (self.act, "The character does what you wrote, from this moment on.")):
@@ -335,7 +368,7 @@ class AnimationPage(QWidget):
 
     def unsaved(self) -> bool:
         """Changes, or work in Blender: AssetLoom doesn't restart by itself then."""
-        return bool(self.dirty or self._job)
+        return bool(self.dirty or self._job or self.maker.running())
 
     def may_leave(self):
         if self._job:
@@ -347,6 +380,68 @@ class AnimationPage(QWidget):
         decision = QMessageBox.question(self, "Save performance take?", "Keep your Animation cues before leaving?",
                                         QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         return decision == QMessageBox.Discard or (decision == QMessageBox.Save and self.save_performance())
+
+    def show_cards(self):
+        """Back to the cards. The animation that was open is closed."""
+        if not self.may_leave():
+            return
+        self.close_session()
+        self.take, self.take_path, self.source, self.dirty = None, "", "", False
+        self.metadata = {}
+        self.cue_editor.use_take(None)
+        self._choose()
+        self._status("")
+
+    def _choose(self):
+        self.pages.setCurrentWidget(self.cards)
+        self._update_controls()
+
+    def open_card(self, row):
+        """Put an animation of the library on its character and play it. The cards make way for it."""
+        if not self.may_leave():
+            return
+        self.close_session()
+        self.take, self.take_path, self.source, self.dirty = None, "", "", False
+        self.metadata = {}
+        try:
+            job = library.job(self.window.index, row)
+            self._card = row.name
+            if Path(job["scene"]).is_file():
+                self._made(job["scene"])
+                return
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._choose()
+            self._status(str(exc))
+            return
+        self.cue_editor.use_take(None)
+        self.stage.setCurrentWidget(self.empty)
+        self.pages.setCurrentWidget(self.work)
+        self._making("Starting Blender in the background…")
+        self._update_controls()
+
+    def _making(self, message):
+        self.empty.setText(f"{self._card}\n\n{message}")
+        self._status(message)
+
+    def _made(self, scene):
+        name = self._card
+        try:
+            os.utime(scene)             # used now: the others are cleared away first
+        except OSError:
+            pass
+        library.clear()
+        self.open_source(scene)
+        if not self.source:             # no Blender for it: the message below says so
+            self._choose()
+            return
+        self._card = name
+        self._start_playing = self.session.process.state() != QProcess.NotRunning
+        self.empty.setText(f"{name}\n\nOpening it…")
+
+    def _not_made(self, error):
+        self._choose()
+        self._status(f"{self._card} could not be opened. {error}")
 
     def open_scene(self):
         if not self.may_leave():
@@ -386,6 +481,7 @@ class AnimationPage(QWidget):
             self._status(str(exc))
             return
         self.close_session()
+        self.pages.setCurrentWidget(self.work)
         self.source, self.take_path = source, take_path
         self.take = take
         self.metadata = {}
@@ -420,6 +516,9 @@ class AnimationPage(QWidget):
 
     def close_session(self):
         self.pause()
+        self.maker.stop()
+        self._start_playing = False
+        self._card = ""
         self._selected = False
         self._request = None
         self._need_frame = self._want_rock = self._take_sent = False
@@ -477,6 +576,10 @@ class AnimationPage(QWidget):
             if self.stage.currentWidget() != self.viewport:
                 self.stage.setCurrentWidget(self.viewport)
                 self._scene_status(result.get("skipped", []))
+                if self._start_playing:
+                    self._start_playing = False
+                    self.loop.setChecked(True)
+                    self.toggle_play()
             recovery = result.get("recovery", "")
             if recovery == "released" and self._recovery_preview != recovery:
                 self._status("The braced stance released to preserve the current pose.")
@@ -589,7 +692,7 @@ class AnimationPage(QWidget):
             missing += f" · Missing saved clip {unavailable[0]}"
         if self._source_updated:
             missing += " · Source file updated on disk"
-        self._status(f"{Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}")
+        self._status(f"{self._card or Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}")
 
     def _change_rig(self, name):
         if not self._selected or not name or name == self.take.rig:
@@ -875,6 +978,12 @@ class AnimationPage(QWidget):
         if mood:
             self._tell("mood", 1.0, mood.capitalize(), mood=mood)
 
+    def _gesture(self, index):
+        gesture = self.gesture.itemData(index)
+        self.gesture.setCurrentIndex(0)
+        if gesture:
+            self._tell("gesture", animation_words.SECONDS.get(gesture, 1.8), gesture.capitalize(), gesture=gesture)
+
     # what was written happens step by step: each one begins when Blender knows how long the one before takes
     def _act_out(self):
         steps, unknown = animation_words.read(self.words.text())
@@ -1044,7 +1153,7 @@ class AnimationPage(QWidget):
         if len(selected) > 1:
             reactions.addItem(f"Replay {len(selected)} selected cues", selected)
         for cue in self.take.cues:
-            if cue.kind in motion.GESTURES:
+            if cue.kind in motion.ACTS:
                 reactions.addItem(f"{cue.name} gesture at {cue.start:.2f} s", [cue])
         for index in range(self.clip.count()):
             reference = self.clip.itemData(index)
@@ -1124,6 +1233,14 @@ class AnimationPage(QWidget):
         self._show_clock()
         self._refresh_frame()
 
+    def _own_file(self, ending):
+        """Where a take or a copy is saved by default: next to the scene, or in Documents for one made from a card."""
+        if self._card and library.ours(self.source):
+            documents = Path.home() / "Documents"
+            return (documents if documents.is_dir() else Path.home()) / (library.file_name(self._card) + ending)
+        source = Path(self.source)
+        return source.with_name(source.stem + ending)
+
     def save_performance(self, copy_as=False):
         if self.take is None:
             return False
@@ -1131,7 +1248,7 @@ class AnimationPage(QWidget):
         if self.take_path and not copy_as:
             path = self.take_path
         else:
-            existing = Path(self.take_path) if self.take_path else Path(self.source).with_suffix(".altake")
+            existing = Path(self.take_path) if self.take_path else self._own_file(".altake")
             suggested = str(existing.with_stem(existing.stem + " - Variant")) if copy_as else str(existing)
             path, _ = QFileDialog.getSaveFileName(self, "Save performance take", suggested, _FILE_FILTER)
             if not path:
@@ -1140,6 +1257,7 @@ class AnimationPage(QWidget):
                 path += ".altake"
         try:
             motion.save(self.take, path)
+            library.hold(self.take.source)
         except (OSError, ValueError) as exc:
             self._status(str(exc))
             return False
@@ -1151,7 +1269,7 @@ class AnimationPage(QWidget):
         if self.take is None or not self._selected or self._job:
             return
         self.pause()
-        proposed = str(Path(self.source).with_name(Path(self.source).stem + " - Performance.blend"))
+        proposed = str(self._own_file(" - Performance.blend"))
         path, _ = QFileDialog.getSaveFileName(self, "Export Blender performance copy", proposed,
                                              "Blender scenes (*.blend)")
         if not path:
@@ -1173,6 +1291,10 @@ class AnimationPage(QWidget):
         self._request = self.session.send(job, take=motion.to_dict(self.take), cancel=str(cancel), **options)
 
     def _cancel_job(self):
-        if self._job:
+        if self.maker.running():
+            self.maker.stop()
+            self._choose()
+            self._status("")
+        elif self._job:
             self.session.cancel_file().touch()
             self._status("Cancelling the Blender operation…")

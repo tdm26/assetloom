@@ -30,7 +30,7 @@ _MOODS = (
     ("limping", r"\b(limp\w*|hobbl\w+|hurts? (?:\w+ )?(?:left |right )?(?:leg|foot|knee|ankle)|injured|twist\w* (?:\w+ )?(?:left |right )?ankle)\b"),
     ("tired", r"\b(tired\w*|exhausted|worn out|out of breath|weary|wearily|sleepy)\b"),
     ("sad", r"\b(sad\w*|depressed|disappointed|upset|gloomy)\b"),
-    ("happy", r"\b(happy|happily|cheerful\w*|joyful\w*|glad\w*|excited\w*)\b"),
+    ("happy", r"\b(happy|happily|cheerful(?:ly)?|joyful\w*|glad\w*|excited\w*)\b"),
     ("proud", r"\b(proud\w*|confiden\w+|brave\w*)\b"),
     ("angry", r"\b(angry|angrily|furious\w*|mad|annoyed)\b"),
     ("scared", r"\b(scared|afraid|frightened|nervous\w*|terrified|panic\w*|anxious\w*|fearful\w*)\b"),
@@ -40,6 +40,24 @@ _MOODS = (
     ("old", r"\b(old|elderly|frail)\b"),
     ("normal", r"\b(normal\w*|recovers?|feels? (?:better|fine)|shakes? it off|as before)\b"),
 )
+_GESTURES = (
+    ("wave", r"\b(wav(?:e|es|ing)|greets?|says? (?:hi|hello|goodbye))\b"),
+    ("point", r"\bpoint(?:s|ing)?\b"),
+    ("cheer", r"\b(cheer(?:s|ing)?|celebrat\w+|raises? (?:\w+ )?(?:arms|hands))\b"),
+    ("clap", r"\b(clap\w*|applaud\w*)\b"),
+    ("hands on hips", r"\bhands? on (?:\w+ )?hips?\b"),
+    ("shrug", r"\bshrug\w*\b"),
+    ("shake the head", r"\b(shak(?:es?|ing) (?:\w+ )?head|says? no)\b"),
+    ("nod", r"\b(nod(?:s|ding)?|says? yes|agrees?)\b"),
+    ("cover the face", r"\b(cover\w* (?:\w+ )?face|cry|cries|crying|facepalm\w*)\b"),
+    ("phone", r"\b(phone|calls?|calling)\b"),
+    ("check the time", r"\b(watch|(?:checks?|looks? at) the time)\b"),
+    ("duck", r"\b(duck(?:s|ing)?|ducks? under)\b"),
+    ("pick something up", r"\bpick(?:s|ing)? (?:\w+ ){0,3}?up\b|\bpick(?:s|ing)? up\b"),
+    ("crouch", r"\b(crouch\w*|squat\w*|kneel\w*)\b"),
+    ("bow", r"\bbow(?:s|ing)?\b"),
+)
+SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continues?|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
@@ -91,7 +109,11 @@ def _clause(text):
         found.append(Step("push", "Falls down", pause, 1.0, {"push": [1.2, 0.0, 0.0], "own": True, "fall": True}))
     if has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
         found.append(Step("jump", "Jump", 0.8, hard))
-    if has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks?\b"):
+    gesture = next((name for name, words in _GESTURES if has(words)), "")
+    if gesture:
+        found.append(Step("gesture", gesture.capitalize(), _seconds(text, SECONDS.get(gesture, 1.8)),
+                          live={"gesture": gesture, **({"side": "l"} if side == "left" else {})}))
+    if gesture != "check the time" and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):
         seconds = _seconds(text, 1.2)
         if has(r"\baround\b|\babout\b|\bboth\b"):
             found += [Step("look", "Looks left", seconds, live={"own": [8.0, 20.0, 1.4]}),

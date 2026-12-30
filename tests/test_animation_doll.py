@@ -383,3 +383,45 @@ def test_a_slippery_spot_lies_where_a_foot_comes_down():
         actor = doll.Doll(track, [{"id": "s", "kind": "rock", "slick": True, "place": place, "size": 0.5, "amount": 1.0, "pause": 1.0}])
         actor.duration
         assert time < actor.met["s"] < time + 1.6
+
+
+@pytest.mark.parametrize("gesture", list(doll.GESTURES))
+def test_a_gesture_comes_and_goes(gesture):
+    track = runner(speed=1.8, extra=4.0)
+    actor = doll.Doll(track, [{"id": "g", "kind": "gesture", "gesture": gesture, "start": 1.0, "amount": 1.0, "pause": 2.0}])
+    plain = doll.Doll(track)
+    actor.duration
+    over = actor.over("g", "gesture", 1.0, 2.0)
+    begun = dict(actor.states[-1].acts)["g"]
+    assert over >= begun + 1.9
+    last = None
+    for i in range(int((begun - 0.1) * 60), int((over + 0.2) * 60)):
+        joints = actor.pose(i / 60)[1].joints
+        assert np.isfinite(joints).all() and (last is None or np.abs(joints - last).max() * 60 < 14)
+        last = joints
+    if gesture in doll.STANDING:
+        assert np.linalg.norm(hips(actor, begun + 1.5) - hips(actor, begun + 0.5)) < 0.45      # it stands
+        assert actor.duration > plain.duration + 2.0
+    else:
+        np.testing.assert_allclose(actor.pose(over + 0.1)[1].joints, plain.pose(over + 0.1)[1].joints, atol=1e-6)
+
+
+def test_the_left_hand_can_wave():
+    track = runner(speed=1.8)
+    high = {}
+    for side in "lr":
+        actor = doll.Doll(track, [{"id": "g", "kind": "gesture", "gesture": "wave", "side": side, "start": 0.5, "amount": 1.0, "pause": 2.0}])
+        joints = actor.pose(1.5)[1].joints
+        high[side] = joints[doll.INDEX["hand_l"], 2] - joints[doll.INDEX["hand_r"], 2]
+    assert high["l"] > 0.3 and high["r"] < -0.3
+
+
+def test_a_rock_that_is_hit_rolls_ahead_and_comes_to_rest():
+    track = runner()
+    event = rock(track)
+    actor = doll.Doll(track, [event])
+    actor.duration
+    hit = actor.met["r"]
+    assert not actor.rock_at("r", hit).any()
+    soon, late, last = (actor.rock_at("r", hit + t) for t in (0.2, 2.0, 2.5))
+    assert soon[1] < -0.05 and late[1] < soon[1] and abs(last[1] - late[1]) < 0.01 and abs(late[1]) < 1.0

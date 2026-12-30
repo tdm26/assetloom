@@ -91,7 +91,8 @@ def _serve(source, take_module, shared):
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 payload.update(extra)
                 data += rocks.add(payload, preview.performance.take if extra else None,
-                                  preview.performance.doll.ground if extra else None)
+                                  preview.performance.doll.ground if extra else None,
+                                  (lambda cue: preview.performance.rolled(cue, float(request["time"]))) if extra else None)
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:

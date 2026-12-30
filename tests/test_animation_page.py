@@ -214,3 +214,13 @@ def test_a_mood_starts_at_the_playhead(page):
     page.pause()
     cue = page.take.cues[-1]
     assert (cue.kind, cue.start, cue.live) == ("mood", 0.5, {"mood": "tired"}) and page.mood.currentIndex() == 0
+
+
+def test_a_gesture_starts_at_the_playhead(page):
+    select(page)
+    answer(page, duration=9.0)
+    page.seek(0.5)
+    page.gesture.activated.emit(page.gesture.findData("bow"))
+    page.pause()
+    cue = page.take.cues[-1]
+    assert (cue.kind, cue.start, cue.live) == ("gesture", 0.5, {"gesture": "bow"}) and page.gesture.currentIndex() == 0

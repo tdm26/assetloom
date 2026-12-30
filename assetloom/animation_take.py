@@ -17,9 +17,11 @@ REACTION_VERSION = 3
 LIVE_VERSION = 4
 GESTURES = {"rotate", "reach", "translate"}
 PULLS = GESTURES | {"grab"}                 # recorded with the mouse
-DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood")     # what the character is told to do
+DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood", "gesture")     # what the character is told to do
 MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", "dizzy", "sneaking", "old", "limping left",
          "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
+ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
+            "check the time", "duck", "bow", "crouch", "pick something up")      # GESTURES there
 LIVE = ("grab", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
@@ -96,7 +98,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
-    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall; mood: mood; own: seen from the character
+    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall; mood: mood; gesture: gesture, side; own: seen from the character
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -292,6 +294,10 @@ def _live(kind, raw, version):
         if raw["mood"] not in MOODS:
             raise ValueError("Unknown mood.")
         return {"mood": raw["mood"]}
+    if kind == "gesture":
+        if raw["gesture"] not in ACTS or raw.get("side", "r") not in ("l", "r"):
+            raise ValueError("Unknown gesture.")
+        return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {})}
     if vector is None:
         return {}
     if vector == "place" and kind != "rock" and "own" in raw:   # seen from the character: metres ahead, left and up

@@ -10,6 +10,10 @@ Preview evaluation restores edited inputs before each frame. A cue applies offse
 
 Export evaluates the take at source frame rate and writes a new slotted Action in a separate `.blend`. The source Action and prior NLA data remain recoverable in the copied project. Source paths stay relative to their new file location when Blender remaps them. The source file is unchanged. Independent scene-object animation and time-driven morph keys keep their scene timing. A long take, a complex rig with expensive dependencies, or heavy hair may slow the stage or omit a mesh from the preview. The Blender copy uses the original scene detail settings.
 
+## Choosing an animation
+
+Without an open scene the tab shows the cards of the library's Animation category (`ui/animation_cards.py`), with the adult and copy settings of the Local tab. A chosen card needs a Blender scene. `animation_library.py` finds the plain character the animation is made for, and `hosts/blender/animation_library.py` puts the two together with the bridge's `daztransfer` and Diffeomorphic in a background Blender. The scenes are kept in `.assetloom/animation`: each character once in `characters`, and the last 12 animations. A scene that a take was saved for (a `.keep` file next to it) stays. A changed animation or character file gives another scene name, so nothing old is shown.
+
 ## Live performance
 
 *Grab like a doll*, *Push*, *Drop a rock* and *Keep going* are cues of the kinds `grab`, `push`, `rock` and `extend` (take version 4). They live on the performed clock. All older cues keep their place on the clock of the source motion, so the list shows for each cue when it happens in the performance.
@@ -33,6 +37,10 @@ When the source motion only stands, `go` lets the character walk with steps of i
 With that cue the character also looks where it is going (`_clear`, `_around`): it turns away from walls, furniture and edges that are too deep to step down, slower when it gets tight. When there is no way past, it runs into the thing, staggers back, walks a few steps to where the way is free and goes on. After four times it stays there. The way around is found step by step and is not a planned route. The soles lie on slopes.
 
 A `mood` cue changes the way the character moves from that moment on: `MOODS` holds for each mood how the trunk bends, how far the head hangs, how fast the source motion runs, how much the arms swing or where they go, and what comes and goes by itself (swaying, shivering, glancing around, wandering off the straight line). A limp follows the feet: the clock hurries while the bad leg carries the body, and the trunk leans over it. The feet of the source motion stay where they are. *Strength* sets how much of the mood is seen.
+
+A `gesture` cue (`GESTURES`) points arms and forearms in directions seen from the character, and bends trunk and head, for as long as it lasts. The legs go on meanwhile. For the ones in `STANDING` (bow, crouch, pick something up) the character stops first. Hands don't hold anything.
+
+A rock that a foot hits rolls ahead and comes to rest, less far the bigger it is; it is keyframed in the exported copy. Its handle stays where it was put.
 
 *Act it out* takes plain English. `assetloom/animation_words.py` turns "trips on a rock, looks around, then limps on" into the cues above. It is a list of words and works offline, without AI; the page says which parts it did not understand. One step follows the other: the worker reports for each cue when it is over (`Doll.over`), and only then the page places the next one. Turns, looks and pushes from such a sentence are seen from the character (`own` in `live`) and are turned into places when their time has come.
 
