@@ -198,8 +198,8 @@ def _rocks(preview, take):
     made = []
     try:
         for cue in rocks(take):
-            mesh = rock_mesh(cue.live["size"], cue.id)
-            obj = bpy.data.objects.new("AssetLoom rock", mesh)
+            mesh = rock_mesh(cue.live["size"], cue.id, cue.live.get("slick"))
+            obj = bpy.data.objects.new(mesh.name, mesh)
             obj.location = cue.live["place"]
             preview.scene.collection.objects.link(obj)
             made.append((obj, mesh))

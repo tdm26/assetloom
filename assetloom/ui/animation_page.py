@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
+                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
                                QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -21,10 +21,13 @@ from .animation_viewport import AnimationViewport
 
 _FILE_FILTER = "AssetLoom takes (*.altake)"
 _READ_AT_ONCE = 1500        # frames; the motion of a longer scene is read when something first happens to the character
+_SLICK = 0.30
+_ROOM = 3.0                 # seconds that should be left after something happens
 _ROCK = 0.07                # of the character's height
 _PUSH = 6.0                 # metres a second for a drag as long as the character is tall
 _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "looking": "Looking what happened",
-          "going on": "Going on", "falling": "Falling and getting up"}
+          "going on": "Going on", "falling": "Falling and getting up",
+          "jumping": "Jumping", "stopping": "Coming to a stop", "waiting": "Waiting"}
 
 
 class AnimationPage(QWidget):
@@ -59,7 +62,7 @@ class AnimationPage(QWidget):
         self._inside = 0.0          # the moment of the source motion that is shown
         self._take_news = True      # the take has changes that Blender has not seen
         self._take_sent = False     # and has not answered yet
-        self._want_rock = False
+        self._want_rock = self._slick = False
         self._reading = False
         self._go_to = ""
         self._last_clock = 0.0
@@ -113,6 +116,7 @@ class AnimationPage(QWidget):
         self.viewport.gesture_moved.connect(self._move_gesture)
         self.viewport.gesture_ended.connect(self._end_gesture)
         self.viewport.toggle_play.connect(self.toggle_play)
+        self.viewport.pointed.connect(self._point_at)
         self.viewport.status.connect(self._status)
         self.empty = QLabel("Open a saved Blender scene with an animated character.")
         self.empty.setWordWrap(True)
@@ -164,6 +168,8 @@ class AnimationPage(QWidget):
         self.mode = QComboBox()
         self.mode.addItem("Grab like a doll", "grab")
         self.mode.addItem("Push", "push")
+        self.mode.addItem("Send it to a place", "go")
+        self.mode.addItem("Let it look at a place", "look")
         self.mode.addItem("Move only a hand or foot", "reach")
         self.mode.addItem("Turn a body part", "rotate")
         self.mode.addItem("Move the character", "translate")
@@ -197,11 +203,17 @@ class AnimationPage(QWidget):
 
         side.addSpacing(7)
         side.addWidget(self._heading("Performance cues"))
-        happen = QHBoxLayout()
-        self.rock = QPushButton("Drop a rock", clicked=self._drop_rock)
+        self.rock = QPushButton("Drop a rock", clicked=lambda: self._drop_rock())
+        self.slick = QPushButton("Slippery spot", clicked=lambda: self._drop_rock(slick=True))
+        self.jump = QPushButton("Jump", clicked=lambda: self._tell("jump", 0.8, "Jump"))
+        self.wait = QPushButton("Stop and wait", clicked=lambda: self._tell("wait", 1.5, "Stop and wait"))
+        self.slower = QPushButton("Slower", clicked=lambda: self._change_pace(-0.2))
+        self.faster = QPushButton("Faster", clicked=lambda: self._change_pace(0.2))
         self.further = QPushButton("Keep going +5 s", clicked=self._go_further)
-        happen.addWidget(self.rock)
-        happen.addWidget(self.further)
+        happen = QGridLayout()
+        for place, button in enumerate((self.rock, self.slick, self.jump, self.wait, self.slower, self.faster)):
+            happen.addWidget(button, place // 2, place % 2)
+        happen.addWidget(self.further, 3, 0, 1, 2)
         side.addLayout(happen)
         buttons = QHBoxLayout()
         self.stumble = QPushButton("Stumble && catch", clicked=self._stumble)
@@ -265,6 +277,11 @@ class AnimationPage(QWidget):
             widget.setEnabled(editable)
         missing = self.metadata.get("missing", [])
         for widget, text in ((self.rock, "Put a rock in the way of the next step. Drag it to another place at any time."),
+                             (self.slick, "Put a slippery spot in the way. Drag it to another place at any time."),
+                             (self.jump, "The character jumps at this moment, also over a rock."),
+                             (self.wait, "The character comes to a stop, stands for a while and goes on."),
+                             (self.slower, "From this moment on the character is slower."),
+                             (self.faster, "From this moment on the character is faster."),
                              (self.further, "The motion goes on after its end.")):
             widget.setEnabled(editable and not missing)
             widget.setToolTip(text if not missing else self._not_a_doll())
@@ -498,11 +515,11 @@ class AnimationPage(QWidget):
         self._need_frame = True
 
     def _allow_doll(self, allowed):
-        for mode in ("grab", "push"):
+        for mode in ("grab", "push", "go", "look"):
             index = self.mode.findData(mode)
             self.mode.model().item(index).setEnabled(allowed)
             self.mode.setItemData(index, "" if allowed else self._not_a_doll(), Qt.ToolTipRole)
-        if not allowed and self.mode.currentData() in ("grab", "push"):
+        if not allowed and self.mode.currentData() in ("grab", "push", "go", "look"):
             self.mode.setCurrentIndex(self.mode.findData("reach"))
 
     def _performed(self, result):
@@ -657,7 +674,7 @@ class AnimationPage(QWidget):
                 self._take_news, self._take_sent = False, True
             if self._want_rock:
                 self._want_rock = False
-                self._request = self.session.send("spot", time=self.position, size=_ROCK, **news)
+                self._request = self.session.send("spot", time=self.position, size=_SLICK if self._slick else _ROCK, **news)
                 return
             if self._draft is not None and self._draft["kind"] not in ("rock", "push"):
                 news["draft"] = {**{key: self._draft[key] for key in ("role", "kind", "value")}, "start": self._draft["began"]}
@@ -695,6 +712,10 @@ class AnimationPage(QWidget):
             self.help.setText("Pull any handle, also while it plays. The whole body follows and swings back when you let go.")
         elif self.viewport.mode == "push":
             self.help.setText("Drag from a handle in the direction of the push. The character has to catch itself.")
+        elif self.viewport.mode == "go":
+            self.help.setText("Click on the ground, also while it plays. The character turns and goes there.")
+        elif self.viewport.mode == "look":
+            self.help.setText("Click on the ground. The character looks that way for a while.")
         elif self.viewport.mode == "translate":
             self.help.setText("Drag the hips handle to move the whole character.")
         elif self._selected and not self.viewport.reach_roles:
@@ -751,7 +772,7 @@ class AnimationPage(QWidget):
         draft = self._draft
         draft["value"] = value
         if draft["kind"] == "rock":
-            cue = next((cue for cue in self.take.cues if motion.ROCK_PREFIX + cue.id == draft["role"]), None)
+            cue = next((cue for cue in self.take.cues if cue.id == draft["role"].partition(":")[2]), None)
             if cue:
                 cue.live["place"] = [value[0], value[1], cue.live["place"][2]]
                 self._take_news = True
@@ -766,7 +787,7 @@ class AnimationPage(QWidget):
             return
         value = draft["value"]
         if draft["kind"] == "rock":
-            self.cue_editor.end_change(draft["role"].removeprefix(motion.ROCK_PREFIX))
+            self.cue_editor.end_change(draft["role"].partition(":")[2])
             return
         if draft["kind"] == "push":
             self._add_push(draft)
@@ -800,14 +821,49 @@ class AnimationPage(QWidget):
         if not self.playing:
             self.toggle_play()
 
-    def _drop_rock(self):
-        self._want_rock = True
+    def _drop_rock(self, slick=False):
+        self._more_room()
+        self._want_rock, self._slick = True, slick
         self._refresh_frame()
 
+    def _more_room(self):
+        """A clip that is nearly over goes on, or there would be no time left for what was just added."""
+        if self._extent() - self._cue_time() < _ROOM and not any(cue.kind == "extend" and cue.enabled for cue in self.take.cues):
+            self._go_further()
+
+    def _tell(self, kind, duration, name, amount=1.0, **live):
+        """The character is told to do something at this moment."""
+        start = self._cue_time()
+        self._more_room()
+        self.cue_editor.add(motion.Cue(kind, start, duration, name, amount=amount, live=live))
+        if not self.playing:
+            self.toggle_play()
+
+    def _change_pace(self, step):
+        start = self._cue_time()
+        now = max((cue for cue in self.take.cues if cue.kind == "pace" and cue.enabled and cue.start <= start + 1e-6),
+                  key=lambda cue: cue.start, default=None)
+        pace = round(min(2.0, max(0.4, (now.amount if now else 1.0) + step)), 2)
+        if now is not None and start - now.start < 0.4:     # pressed twice: the same change, only more of it
+            self.cue_editor.begin_change()
+            now.amount, now.name = pace, f"Speed {pace:.0%}"
+            self.cue_editor.end_change(now.id)
+        else:
+            self._tell("pace", 1.0, f"Speed {pace:.0%}", pace)
+
+    def _point_at(self, place):
+        if self.viewport.mode == "go":
+            self._tell("go", 0.001, "Goes to a place", place=list(place))
+            self._status("Drag the ring to send the character somewhere else. Set Waits there to let it stop.")
+        else:
+            x, y, z = place
+            self._tell("look", 1.5, "Looks at a place", place=[x, y, z + 0.5 * self.viewport.character_height])
+
     def _place_rock(self, spot):
-        self.cue_editor.add(motion.Cue("rock", 0.0, 1.5, "Rock", live={"place": spot["place"], "size": spot["size"]}))
-        self._status("Drag the rock to change where the character trips." if spot["hit"] else
-                     "Nobody walks here soon. Drag the rock to where a foot passes.")
+        self.cue_editor.add(motion.Cue("rock", 0.0, 1.5, "Slippery spot" if self._slick else "Rock", live={
+            "place": spot["place"], "size": spot["size"], **({"slick": True} if self._slick else {})}))
+        self._status("Drag it to change where the character trips." if spot["hit"] else
+                     "Nobody walks here soon. Drag it to where a foot passes.")
         if spot["hit"] and not self.playing:
             self.toggle_play()
 
