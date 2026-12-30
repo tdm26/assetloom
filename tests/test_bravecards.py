@@ -194,7 +194,7 @@ def test_in_the_window(tmp_path, monkeypatch):
     assert [c.name.text() for c in page.built] == ["Castle <b>Hall</b>"] and not page.undo.isHidden()
     page.undo.click()
     assert [c.card["id"] for c in page.built] == ["a", "b"] and page.undo.isHidden()
-    assert [r["do"] for r in bravecards.todo.all()] == ["mark", "remove", "restore"]
+    assert [r["do"] for r in bravecards.todo.all()] == ["mark", "remove", "restore", "mark"]      # it was downloaded
 
     bravecards.save(bravecards.clean({"format": "CRF-ASSETLOOM-SYNC", "assets": [
         {"id": str(i), "name": "Card %d" % i, "savedAt": i + 1} for i in range(200)]}))
@@ -278,3 +278,29 @@ def test_a_picture_without_its_last_bytes_is_read(tmp_path):
     with Image.open(short) as im:
         im.load()
         assert im.size == (256, 256)
+
+
+def test_remove_all_that_a_filter_shows(monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from assetloom import config
+    from assetloom.ui import savedcards
+    app = QApplication.instance() or QApplication([])
+    asked = []
+    monkeypatch.setattr(savedcards.QMessageBox, "exec", lambda s: asked.append(s.informativeText()) or QMessageBox.Yes)
+    bravecards.save(bravecards.clean({"format": "CRF-ASSETLOOM-SYNC", "assets": [
+        {"id": str(i), "name": ("Hat %d" if i < 12 else "Shoe %d") % i, "savedAt": i + 1} for i in range(20)],
+        "downloadStatuses": {"3": {"status": "manual"}}}))
+    page = savedcards.SavedCards(dict(config.DEFAULTS))
+    page.fill()
+    assert page.remove_all.isHidden()                         # nobody clears the whole list by accident
+    page.search("hat")
+    assert page.remove_all.text() == "Remove these 12..." and not page.remove_all.isHidden()
+    page.remove_all.click()
+    assert asked[0].count("\n") == 10 and asked[0].endswith("and 2 more")
+    assert not page.view and len(bravecards.cards()) == 8 and page.undo.text() == "Undo remove (12)"
+    assert {r["do"] for r in bravecards.todo.all()} == {"remove"} and len({r["n"] for r in bravecards.todo.all()}) == 12
+    page.undo.click()
+    assert len(page.view) == 12 and len(bravecards.cards()) == 20
+    assert [c["id"] for c in bravecards.cards() if c["status"]] == ["3"]
+    page.pool.waitForDone()
+    app.processEvents()

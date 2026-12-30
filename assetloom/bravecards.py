@@ -227,10 +227,10 @@ class _Todo:
             self._load()
             return list(self.rows)
 
-    def add(self, row: dict):
+    def add(self, *rows: dict):
         with self.lock:
             self._load()
-            self.rows.append(dict(row, n=uuid.uuid4().hex))
+            self.rows += [dict(row, n=uuid.uuid4().hex) for row in rows]
             self._save()
             self.lock.notify_all()
 
@@ -246,9 +246,12 @@ class _Todo:
 todo = _Todo()
 
 
-def press(do: str, card: dict):
+def press(do: str, *cards: dict):
     """``do`` is "mark" (downloaded), "clear" (that again), "remove" or "restore"."""
-    todo.add({"do": do, "id": card["id"], "card": card})
+    rows = [{"do": do, "id": c["id"], "card": c} for c in cards]
+    if do == "restore":                    # Brave forgot that it was downloaded when it removed the card
+        rows += [{"do": "mark", "id": c["id"], "card": c} for c in cards if c["status"]]
+    todo.add(*rows)
 
 
 def open_url(url: str) -> str:

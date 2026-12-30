@@ -220,7 +220,7 @@ class SavedCards(QWidget):
         self.words = ""
         self.view: list[dict] = []      # all that match, the first len(self.built) of them are on the page
         self.built: list[Card] = []
-        self.removed: list[dict] = []
+        self.removed: list[list[dict]] = []         # what each "Remove" took away
         self.have: dict[str, str] = {}  # card id: the name it has in the library
         self.looked: set[str] = set()   # the cards that were looked up
         self.looking, self.looked_at = False, 0.0
@@ -242,11 +242,14 @@ class SavedCards(QWidget):
         self.undo = QPushButton("Undo remove")
         self.undo.clicked.connect(self.bring_back)
         self.undo.setVisible(False)
+        self.remove_all = QPushButton()
+        self.remove_all.setToolTip("Remove all cards that the filter or your search shows, in Brave too")
+        self.remove_all.clicked.connect(self.remove_shown)
         self.from_file = QPushButton("Load from a file...")
         self.from_file.setToolTip('Takes over the file that "Backup Favorites" in the extension saves')
         self.from_file.clicked.connect(self.load_file)
         bar = QHBoxLayout()
-        for w in (self.only, self.sort, self.count, self.undo):
+        for w in (self.only, self.sort, self.count, self.remove_all, self.undo):
             bar.addWidget(w)
         bar.addStretch(1)
         bar.addWidget(self.link)
@@ -317,6 +320,10 @@ class SavedCards(QWidget):
         self.note.setVisible(not n)
         self.area.setVisible(bool(n))
         self.undo.setVisible(bool(self.removed))
+        last = len(self.removed[-1]) if self.removed else 0
+        self.undo.setText("Undo remove" if last < 2 else "Undo remove (%d)" % last)
+        self.remove_all.setText("Remove these %d..." % n)
+        self.remove_all.setVisible(n > 1 and bool(only or self.words.strip()))      # never for the whole list
 
     def _look_up(self, again: bool = False):
         """Which cards are in the library already: in the background, for new cards and when the page is opened again."""
@@ -400,15 +407,28 @@ class SavedCards(QWidget):
         ask.setTextFormat(Qt.PlainText)
         ask.setInformativeText(c["name"])
         if ask.exec() == QMessageBox.Yes:
-            self.removed.append(c)
+            self.removed.append([c])
             self._press("remove", c)
+
+    def remove_shown(self):
+        cards = list(self.view)              # the list can change while the question is open
+        ask = QMessageBox(QMessageBox.Question, "Saved cards", "Remove these %d cards? They go from Brave too. "
+                          "You can undo this afterward." % len(cards),
+                          QMessageBox.Yes | QMessageBox.No, self)
+        ask.setTextFormat(Qt.PlainText)
+        ask.setDefaultButton(QMessageBox.No)
+        more = len(cards) - 10
+        ask.setInformativeText("\n".join([c["name"] for c in cards[:10]] + ["and %d more" % more] * (more > 0)))
+        if ask.exec() == QMessageBox.Yes:
+            self.removed.append(cards)
+            self._press("remove", *cards)
 
     def bring_back(self):
         if self.removed:
-            self._press("restore", self.removed.pop())
+            self._press("restore", *self.removed.pop())
 
-    def _press(self, do: str, c: dict):
-        bravecards.press(do, c)
+    def _press(self, do: str, *cards: dict):
+        bravecards.press(do, *cards)
         self.fill()
         self._connection()
 
