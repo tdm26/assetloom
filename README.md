@@ -1,8 +1,13 @@
-# AssetLoom 0.12.77
+# AssetLoom 0.12.78
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.78
+
+- **Skins for another Genesis figure work far more often.** The *Upgrade* tab took many skins, make-ups and clothing styles for facial expressions. It now knows them, also skins that come in one file with the eyes and lashes, and items in folders such as "Genesis 9 Toon". Make-up for the face no longer changes the skin of the body.
+- **Walk to a place and up the stairs in the Animation tab.** A standing character walks to where you click. With *Use the ground* the feet step up and down on the stairs, ramps and curbs of the scene.
 
 ## New in 0.12.77
 

@@ -326,3 +326,47 @@ def test_the_figure_in_a_name():
     assert said("C:\\Props\\G8M\\Food\\Pie G8F.duf") == G8 and said("/Props/G8M/Food/Pie.duf") == "Genesis 8 Male"
     assert said("/Props/Bow G8.1F.duf") == "Genesis 8.1 Female" and said("/Props/Bow Genesis 9.duf") == G9
     assert said("/Props/G9 and G8F/Bow.duf") == said("/Props/G8/Bow.duf") == said("/Props/Bag8f.duf") == ""
+
+
+def _preset(lib, rel, kind, scene):
+    p = os.path.join(lib, *rel.split("/"))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"file_version": "0.6.0.0", "asset_info": {"type": kind}, "scene": scene}, f)
+    return p
+
+
+def _surfaces(figure, group, *parts):
+    """A skin of one file with the settings among the "animations", as DAZ Studio saves it; with other parts of the figure in it."""
+    nodes, mats, keys = [], [], []
+    for n, g in ((figure, group), *parts):
+        nodes.append({"id": n, "url": "name://@selection/%s:" % n, "geometries": [{"id": n + "-1", "url": "name://@selection#geometries/%s:" % n}]})
+        mats.append({"id": g, "geometry": "#%s-1" % n, "groups": [g], "diffuse": {"channel": {"id": "diffuse"}}})
+        keys += [{"url": "%s#materials/%s:?uv_set" % (n, g), "keys": [[0, "x"]]},
+                 {"url": "%s#materials/%s:?diffuse/value" % (n, g), "keys": [[0, [1, 0, 0]]]}]
+    return {"nodes": nodes, "materials": mats, "animations": keys}
+
+
+def test_a_skin_in_one_file_with_the_eyes(lib):
+    group = upgrade.body(G9, [lib]).geo["polygon_material_groups"]["values"][0]
+    p = _preset(lib, "People/Genesis 9/Characters/Loom/All.duf", "preset_hierarchical_material",
+                _surfaces("Genesis9", group, ("Genesis9Eyes", "Eye Left")))
+    doc = upgrade_item.own_skin(dazfile.load_json(p))
+    assert [m["groups"] for m in doc["scene"]["materials"]] == [[group]] and doc["apart"] == ["Eyes"]
+    assert all("Genesis9#" in a["url"] for a in doc["scene"]["animations"]) and len(doc["scene"]["animations"]) == 2
+    assert (upgrade_item.look(p, [lib]).kind, upgrade_item.look(p, [lib]).source) == ("skin", G9)
+    eyes = _preset(lib, "People/Genesis 9/Characters/Loom/Eyes.duf", "preset_hierarchical_material", _surfaces("Genesis9Eyes", "Eye Left"))
+    assert upgrade_item.look(eyes, [lib]).kind == "" and "wears" in upgrade_item.look(eyes, [lib]).text
+
+
+def test_a_style_is_no_expression(lib):
+    group = upgrade.body(G9, [lib]).geo["polygon_material_groups"]["values"][0]
+    keys = {"materials": [{"id": group, "groups": [group]}], "animations": [
+        {"url": "name://@selection#materials/%s:?uv_set" % group, "keys": [[0, "x"]]},
+        {"url": "name://@selection#materials/%s:?diffuse/value" % group, "keys": [[0, .5]]}]}
+    look = lambda rel, kind="preset_material": upgrade_item.look(_preset(lib, rel, kind, keys), [lib])
+    assert look("People/Genesis 9 Toon/Materials/Loom/Blush.duf").kind == "skin"        # the same body
+    assert look("People/Genesis 9/Clothing/Loom/Red.duf").kind == ""
+    assert look("Props/Loom/Red.duf").kind == ""
+    keys.pop("materials")
+    assert look("People/Genesis 9/Materials/Loom/Scar.duf", "preset_layered_image").kind == ""
