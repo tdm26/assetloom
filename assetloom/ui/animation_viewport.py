@@ -8,10 +8,12 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..animation_take import BONE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
+from ..animation_take import BONE_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
 from .viewer import GL, GLView, Part
 
 
+_ON_GROUND = (ROCK_PREFIX, PLACE_PREFIX)     # handles of things that lie on the ground
+_POINTING = ("go", "look")                  # a click on the ground says where
 _LINKS = (("pelvis", "spine_low"), ("spine_low", "chest"), ("chest", "head")) + tuple(
     (f"{start}_{side}" if start not in ("pelvis", "chest") else start, f"{end}_{side}")
     for side in ("l", "r") for start, end in (("chest", "upper_arm"), ("upper_arm", "forearm"),
@@ -43,6 +45,10 @@ class HandleOverlay(QWidget):
         if view.mode == "push" and view.drag_role in ROLE_LABELS and view.drag_role in points:
             self._arrow(painter, points[view.drag_role], QPointF(view.last))
         for role, point in points.items():
+            if role.startswith(PLACE_PREFIX):
+                painter.setPen(QPen(QColor("#fcaa60"), 2.0))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(point, 13.0, 6.5)
             active = role in (view.highlight, view.drag_role)
             available = view.can_drag(role)
             painter.setPen(QPen(QColor("#181515"), 1.5))
@@ -77,6 +83,7 @@ class AnimationViewport(GLView):
     gesture_moved = Signal(tuple)
     gesture_ended = Signal()
     toggle_play = Signal()
+    pointed = Signal(tuple)                     # a place on the ground was clicked
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,6 +104,7 @@ class AnimationViewport(GLView):
         self.drag_total = np.zeros(3)
         self.floor = None                       # height of the ground, once Blender has worked it out
         self._tile = None
+        self._pressed = None
         self.meshes = {}
         self._changed = set()
         self._retired = []
@@ -161,7 +169,7 @@ class AnimationViewport(GLView):
         previous = self.handles.get("pelvis")
         first = not self.handles
         self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
-                        if role in ROLE_LABELS or role == self.focused_control or role.startswith(ROCK_PREFIX)}
+                        if role in ROLE_LABELS or role == self.focused_control or role.startswith(_ON_GROUND)}
         current = self.handles.get("pelvis")
         if current is not None and previous is not None and self.follow:
             delta = current - previous
@@ -251,7 +259,7 @@ class AnimationViewport(GLView):
         return spot if np.linalg.norm(spot - middle) < 12.0 * self.character_height else None
 
     def can_drag(self, role):
-        if role.startswith(ROCK_PREFIX):
+        if role.startswith(_ON_GROUND):
             return self.editable
         if self.focused_control and self.mode == "rotate":
             return self.editable and role == self.focused_control
@@ -278,14 +286,16 @@ class AnimationViewport(GLView):
             if self.drag_role:
                 self.drag_total[:] = 0.0
                 self._ground = self.handles[self.drag_role][1]
-                self.gesture_started.emit(self.drag_role, "rock" if self.drag_role.startswith(ROCK_PREFIX) else self.mode)
+                self.gesture_started.emit(self.drag_role, "rock" if self.drag_role.startswith(_ON_GROUND) else self.mode)
+            elif self.editable and self.mode in _POINTING:
+                self._pressed = event.position()
 
     def mouseMoveEvent(self, event):
         if self.drag_role:
             pos = event.position().toPoint()
             delta = pos - self.last
             self.last = pos
-            if self.drag_role.startswith(ROCK_PREFIX):
+            if self.drag_role.startswith(_ON_GROUND):
                 spot = self._on_ground(event.position())
                 if spot is not None:
                     self.gesture_moved.emit((float(spot[0]), float(-spot[2]), 0.0))
@@ -317,6 +327,13 @@ class AnimationViewport(GLView):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.cancel_drag()
+            start, self._pressed = self._pressed, None
+            if start is not None and (event.position() - start).manhattanLength() < 6:      # not turning the view
+                self._ground = self.floor if self.floor is not None else min(
+                    (point[1] for role, point in self.handles.items() if role in ROLE_LABELS), default=0.0)
+                spot = self._on_ground(event.position())
+                if spot is not None:
+                    self.pointed.emit((float(spot[0]), float(-spot[2]), float(spot[1])))
         super().mouseReleaseEvent(event)
 
     def cancel_drag(self):

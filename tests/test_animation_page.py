@@ -56,7 +56,7 @@ def test_a_rock_makes_the_take_longer_and_shows_when_it_is_hit(page):
     assert page._extent() == 2.0
     page.seek(0.5)
     assert "take" not in page.asked[-1][1]          # nothing changed since
-    answer(page, clock=0.5)
+    answer(page, duration=6.0, clock=0.5)
     page.rock.click()
     assert page.asked[-1][0] == "spot"
     page._received({"kind": "spot", "serial": page._request, "place": [0, -1, 0], "size": 0.12, "hit": True})
@@ -131,3 +131,40 @@ def test_a_pull_while_playing_is_kept_as_the_character_felt_it(page):
     page.pause()
     cue, = page.take.cues
     assert cue.points == [(0.0, (0, 0, 0)), (0.1, (0.2, 0, 0)), (0.4, (0.3, 0, 0))] and cue.duration == 0.4
+
+
+def test_a_click_on_the_ground_sends_the_character_there(page):
+    select(page)
+    answer(page, duration=6.0)
+    page.seek(1.0)
+    page.mode.setCurrentIndex(page.mode.findData("go"))
+    page._point_at((1.0, -2.0, 0.0))
+    page.pause()
+    cue = page.take.cues[-1]
+    assert (cue.kind, cue.live) == ("go", {"place": [1.0, -2.0, 0.0]})
+    page._begin_gesture(f"place:{cue.id}", "rock")
+    page._move_gesture((3.0, 4.0, 0.0))
+    page._end_gesture()
+    assert page.take.cues[-1].live["place"] == [3.0, 4.0, 0.0]
+    again = motion.from_dict(motion.to_dict(page.take))
+    assert again.cues[-1].live == {"place": [3.0, 4.0, 0.0]}
+
+
+def test_slower_twice_is_one_change_of_pace(page):
+    select(page)
+    answer(page, duration=60.0)
+    page.slower.click()
+    page.pause()
+    page.slower.click()
+    page.pause()
+    paces = [cue for cue in page.take.cues if cue.kind == "pace"]
+    assert [cue.amount for cue in paces] == [0.6]
+
+
+def test_a_clip_that_is_nearly_over_goes_on(page):
+    select(page)
+    answer(page, duration=2.0)
+    page.jump.click()
+    page.wait.click()
+    page.pause()
+    assert sorted(cue.kind for cue in page.take.cues) == ["extend", "jump", "wait"]

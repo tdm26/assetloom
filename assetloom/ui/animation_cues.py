@@ -107,16 +107,18 @@ class CueEditor(QWidget):
         self.redo.setEnabled(enabled and bool(self._redo))
         self.remove.setEnabled(selected)
         self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend"))
-        self.duration.setEnabled(selected)
-        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend"))
+        self.duration.setEnabled(selected and cue.kind not in ("jump", "pace"))
+        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "go", "look", "wait"))
         self.start.setToolTip("The pause is anchored to the stance found on the walking surface."
                               if cue and cue.kind == "recovery" else
                               "It happens when a foot reaches the rock. Drag the rock to change that."
                               if cue and cue.kind == "rock" else "")
         self.properties.setRowVisible(self.size, cue is not None and cue.kind == "rock")
         self.size.setEnabled(selected)
-        self.properties.labelForField(self.duration).setText("Pause after" if cue and cue.kind in ("rock", "push")
-                                                             else "Duration")
+        kind = cue.kind if cue else ""
+        self.properties.labelForField(self.duration).setText({"rock": "Pause after", "push": "Pause after", "go": "Waits there"}
+                                                             .get(kind, "Duration"))
+        self.properties.labelForField(self.amount).setText({"pace": "Speed", "jump": "Height"}.get(kind, "Strength"))
         self.latch.setVisible(cue is not None and cue.kind in PULLS)
         self.latch.setEnabled(selected)
         self.fall.setVisible(cue is not None and cue.kind in ("rock", "push"))
@@ -283,7 +285,7 @@ class CueEditor(QWidget):
 
     def _edit(self):
         cue = self._cue()
-        if not cue or self._refreshing or not self.duration.isEnabled():
+        if not cue or self._refreshing or not self._editable:
             return
         start = self.start.value() if self.start.isEnabled() else cue.start
         duration, amount = self.duration.value(), self.amount.value()
