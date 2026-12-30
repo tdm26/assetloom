@@ -231,18 +231,21 @@ M.scene.sel = fig;
   for (const f of ['Sit.duf', 'RQ Sit.duf', 'RQ Sit.M.duf', 'Hand.duf', 'Walk.duf']) fs.writeFileSync(dir + '/' + f, '{}');
   let angle = 0; const turn = { getValue: () => angle }, zero = { getValue: () => 0 };
   const bone = { name: 'lThighBend', getXRotControl: () => turn, getYRotControl: () => zero, getZRotControl: () => zero };
+  const uri = f => () => ({ toString: () => 'daz:' + encodeURI(f) });
   const p = new M.Node('Genesis 8 Female'); p.kind = 'DzFigure'; p.getNumBones = () => 1; p.getBone = () => bone;
-  const dress = new M.Node('Dress'), hat = new M.Node('Hat'), v = { 'Sit.M': 0, 'Bend.M': 0 }; dress.follow = p; hat.follow = p;
+  const dress = new M.Node('Dress'), hat = new M.Node('Hat'), v = { 'Sit.M': 0, 'Bend.M': 0 }; dress.follow = p; hat.follow = p; dress.getAssetUri = uri('/data/V/My Dress/Dress.dsf');
   const mods = Object.keys(v).map(k => ({ name: k, getValueChannel: () => ({ setValue: x => { v[k] = x; } }) }));
   dress.getObject = () => ({ getNumModifiers: () => 2, getModifier: i => mods[i] }); hat.getObject = () => null;
   App.getContentMgr = () => ({ findFile: () => '', openFile: f => { opened.push([f.split('/').pop(), M.scene.sel]);
     if (/M\.duf$/.test(f)) v['Sit.M'] = 1; else if (!/Hand/.test(f)) angle++; return true; } });
-  const pose = n => alLoadDaz({ type: 'daz', subtype: 'Pose', name: n, primary: dir + '/' + n + '.duf', figure: 'Genesis 8 Female' });
+  const pose = n => alLoadDaz({ type: 'daz', subtype: 'Pose', name: n, primary: dir + '/' + n + '.duf', figure: 'Genesis 8 Female',
+    ...(n == 'RQ Sit' ? { shape: { file: dir + '/RQ Sit.M.duf', on: ['/data/v/my dress/dress.dsf'] } } : {}) });
   M.scene.nodes = [p, hat, dress]; M.scene.sel = p;
   assert(!/shape/.test(pose('Sit'))); assert.equal(v['Sit.M'], 0);
   let said = pose('RQ Sit'); console.log(said); assert(/Dress took the shape/.test(said)); assert.deepEqual(opened.pop(), ['RQ Sit.M.duf', dress]); assert.equal(M.scene.sel, p);
   assert(!/shape/.test(pose('Hand'))); assert.equal(v['Sit.M'], 1);
   assert(/normal shape/.test(pose('Walk'))); assert.equal(v['Sit.M'], 0);
+  dress.getAssetUri = uri('/data/V/Other/Dress.dsf'); assert(!/shape that/.test(pose('RQ Sit'))); assert.equal(v['Sit.M'], 0);     // another outfit
   App.getContentMgr = was; fs.rmSync(dir, { recursive: true });
 }
 // the view is nudged after a send, so DAZ Studio 6 draws the new look

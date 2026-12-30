@@ -1,6 +1,7 @@
 """Shoes with heels come with a pose for the feet: which file it is. The Blender add-on has a copy of this file."""
 import os
 import re
+from urllib.parse import unquote
 
 FEET = re.compile(r"foot|feet|heel|(?:shoe|boot|sandal|pump|sneaker).*pose", re.I)
 NO_POSE = re.compile(r"reset|remove|hide|zero|\boff\b|flat|barefoot", re.I)
@@ -23,6 +24,29 @@ def clothes_for(pose):
     if stem.endswith("Reset-Pose"):
         names.append(stem[:-4] + "Morph" + end)
     return next((n for n in names if os.path.isfile(n)), "")
+
+
+def clothes_beside(pose, load):
+    """The clothing ``pose`` comes with, as the files of their meshes in the library ("/data/...", small letters): what lies
+    in the folder above it, or else further up. Other outfits have poses of the same names. ``load``: a file's content."""
+    folder, found = os.path.dirname(os.path.dirname(pose)), set()
+    for _up in range(3):
+        try:
+            files = [f.path for f in os.scandir(folder) if f.name.lower().endswith(".duf")]
+        except OSError:
+            break
+        for file in files if len(files) < 40 else ():
+            try:
+                doc = load(file) or {}
+                if (doc.get("asset_info") or {}).get("type") in ("wearable", "figure"):
+                    found |= {unquote(n.get("url") or "").split("#")[0].lower()
+                              for n in (doc.get("scene") or {}).get("nodes") or () if n.get("geometries")} - {""}
+            except (OSError, EOFError, ValueError, AttributeError, TypeError):
+                pass
+        if found:
+            break
+        folder = os.path.dirname(folder)
+    return found
 
 
 def _name(path):
