@@ -535,7 +535,7 @@ def _import_complete(path, context, dirs, joints, thing=False):
     for rig in r["rigs"] if thing else ():
         rig[THING] = True
     if r["rig"] is not None:
-        note = " with its eyes, mouth and other parts" if done else ""
+        note = (" with its other parts" if failed else " with its eyes, mouth and other parts") if done else ""
         if failed:
             note += ", without %s (not found, or refused by Diffeomorphic)" % ", ".join(failed).lower()
     for rig in r["rigs"]:
@@ -593,6 +593,10 @@ def _send_material(path, context, rig, bases, person, others, dirs, joints):
     found for it, brought along when they aren't in the scene yet; ``person``: that is a
     character, which is only brought into a scene without one; ``others``: items it could be for as
     well, such as the other pieces of a wardrobe."""
+    for b in bases if rig is not None and not person else ():
+        said = _put_shells(b, rig, path)                        # another color for a tattoo is not for the skin
+        if said:
+            return said
     meshes, said = _in_scene(bases, context, rig), ""
     if others and context.object not in meshes:
         there = _in_scene(others, context, rig)
@@ -681,6 +685,9 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
         if kind in ("pose", "animation", "material", "shape"):
             raise TransferError("This goes on a DAZ character, and there is none in the Blender scene: send the "
                                 "figure first.")
+        if kind == "wearable" and _beside("dazshell").read(_read_duf(path), _read_url):
+            raise TransferError("This lies on the skin of a DAZ character, and there is none in the Blender scene: send "
+                                "the figure first.")
         return _import_complete(path, context, dirs, joints, thing)
     said = _put_shells(path, rig) if kind == "wearable" else ""
     if said:
@@ -698,11 +705,12 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
 SHELLS = "AssetLoomShells"         # on a mesh: the files of the tattoos and other shells on its skin
 
 
-def _put_shells(path, rig):
-    """A tattoo, cut or other shell goes on the character's own skin, see dazshell.py. "" when the file is none."""
+def _put_shells(path, rig, preset=""):
+    """A tattoo, cut or other shell goes on the character's own skin, see dazshell.py. "" when the file is none.
+    ``preset``: another look for it."""
     dazshell = _beside("dazshell")
     try:
-        shells = dazshell.read(_read_duf(path), _read_url)
+        shells = dazshell.read(_read_duf(path), _read_url, _read_duf(preset) if preset else None)
     except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError):
         return ""
     if not shells:
@@ -732,7 +740,7 @@ def _put_shells(path, rig):
         raise TransferError("%s is for a surface that %s doesn't have (%s). It may be made for another figure." % (
             name, rig.name, ", ".join(sorted({k for s in shells for k in s["looks"]})[:3])))
     for ob in on:
-        ob[SHELLS] = json.dumps([p for p in _shells_on(ob) if p != path] + [path])
+        ob[SHELLS] = json.dumps([p for p in _shells_on(ob) if p[0] != path] + [[path, preset]])
     msg = "%s is on the skin of %s" % (name, rig.name) if on[0] == body else "%s is on %s" % (name, on[0].name)
     msg += ". It is part of the material, so it follows every pose."
     if lost:
@@ -744,16 +752,16 @@ def _put_shells(path, rig):
 
 def _shells_on(ob):
     try:
-        return [p for p in json.loads(ob.get(SHELLS, "[]")) if isinstance(p, str)]
+        return [p for p in json.loads(ob.get(SHELLS, "[]")) if isinstance(p, list) and len(p) == 2]
     except ValueError:
         return []
 
 
 def _shells_again(ob):
     """A new skin has new materials: the tattoos go on it once more."""
-    for path in _shells_on(ob):
+    for path, preset in _shells_on(ob):
         try:
-            for s in _beside("dazshell").read(_read_duf(path), _read_url):
+            for s in _beside("dazshell").read(_read_duf(path), _read_url, _read_duf(preset) if preset else None):
                 _beside("dazshell").put_on(s, ob, _surfaces(ob), _library_file, _surface)
         except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError):
             traceback.print_exc()
@@ -1093,10 +1101,11 @@ def _refit(context, rig, body, rigs, meshes):
     keys = body.data.shape_keys
     now = [v.co.copy() for v in (keys.reference_key.data if keys else body.data.vertices)]
     figure, hair = _made_for([*meshes, *rigs])
-    was = _clone_shape(rig, len(now), figure)
+    own_figure = bool(_figure_name(rig)) and figure.lower().startswith(_figure_name(rig))      # a belt with bones of its own
+    was = _original_shape(body, len(now)) if own_figure else _clone_shape(rig, len(now), figure)
     if was is None:
         return False
-    turned = _clone_pose(rig, figure)
+    turned = {} if own_figure else _clone_pose(rig, figure)
     tris = []
     for p in body.data.polygons:
         v = p.vertices
@@ -1113,8 +1122,9 @@ def _refit(context, rig, body, rigs, meshes):
     near = 0.02 * max(v.length for v in was)                 # about 3 cm: further away the cloth hangs loose
     for ob in meshes:
         own = next((r for r in rigs if ob in r.children_recursive), None)
-        ob.data.transform((own.matrix_world.inverted() if own else rig.matrix_world.inverted()) @ ob.matrix_world,
-                          shape_keys=True)
+        # it came in where it belongs on a character that stands in the middle of the scene
+        ob.data.transform((rig.matrix_world.inverted() if own is None or ob in rig.children_recursive else own.matrix_world.inverted()
+                           if turned else type(own.matrix_world)()) @ ob.matrix_world, shape_keys=True)
         okeys = ob.data.shape_keys
         base = [v.co.copy() for v in (okeys.reference_key.data if okeys else ob.data.vertices)]
         posed = _turn_joints(ob, own, base, turned) if own and turned and base else base
@@ -1456,8 +1466,10 @@ def wear(context, rig, new, fit=True):
         # made for another figure (Genesis 8 clothing, Genesis 9 character): only a few names agree
         if own and same < 20 and same * 2 < len(own) and not (
                 same > 2 and _figure_name(rig) and _made_for([*meshes, *rigs])[0].lower().startswith(_figure_name(rig))):
+            own_one = _made_for([*meshes, *rigs])[0].lower().startswith(_figure_name(rig) or "?")
             refitted = body is not None and _refit(context, rig, body, rigs, meshes)
             if refitted:
+                refitted = "own" if own_one else refitted
                 break
             return {"worn": False, "meshes": names, "keys": 0, "message":
                     "Imported, but not put on %s: it is made for another figure (%d of its %d bones match). Fit it "
@@ -1515,7 +1527,8 @@ def wear(context, rig, new, fit=True):
                                                          "The hair" if any(HAIRY.search(n) for n in names) else "The clothing", rig.name)
     msg += " and %d of its morphs." % keys if keys else "."
     if refitted:
-        note = " It is made for another figure and was fitted to this one." + note
+        note = (" It was fitted to the character's own body shape." if refitted == "own" else
+                " It is made for another figure and was fitted to this one.") + note
     elif fitted:
         note = " It was fitted to the character's own body shape." + note
     elif fitted is None:

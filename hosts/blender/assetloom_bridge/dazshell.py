@@ -7,6 +7,8 @@ import re
 
 SHELL = "studio/node/shell"
 BARE = re.compile(r"nipple|areola|genital|golden ?palace|platinum ?palace|labia|vagin|penis|anus|anatom", re.I)      # stay out
+LAYERS = {"blend_source_over": "MIX", "alpha_blend": "MIX", "add": "ADD", "multiply": "MULTIPLY", "screen": "SCREEN",
+          "subtract": "SUBTRACT"}
 LAYER = "AssetLoom shell "          # so begin the names of the nodes
 
 
@@ -43,15 +45,48 @@ def _value(c, usual):
     return usual if v is None or isinstance(v, bool) else v
 
 
-def _picture(c):
-    """The picture of a channel, "" for none. ``image``: a layered picture, which can't be put together here"""
-    return _name((c or {}).get("image_file"))
+def _picture(c, images):
+    """The picture of a channel, "" for none; for pictures that lie on top of each other [(picture, how, how much)], the lowest
+    first. ``images``: the file's own list, which some channels point into"""
+    c = c or {}
+    if c.get("image"):
+        layers = [(_name(m["url"]), LAYERS.get(m.get("operation"), ""), float(m.get("transparency", 1)))
+                  for m in images.get(_name(c["image"]).lstrip("#"), {}).get("map") or () if m.get("url") and m.get("active", True)]
+        layers[:1] = [(layers[0][0], "MIX", 1.0)] if layers else []
+        return layers[0][0] if len(layers) == 1 else layers or ""
+    return _name(c.get("image_file"))
 
 
-def read(doc, read_file):
+def _plain(surface):
+    return re.sub(r"(-\d+|\.\d+)+$", "", _name(surface)).lower()
+
+
+def changes(doc):
+    """What a material preset sets: {surface in small letters: {channel in small letters: {"current_value" and the like}}}"""
+    scene, out = doc.get("scene") or {}, {}
+    for m in scene.get("materials") or ():
+        for g in m.get("groups") or ():
+            for k, c in _channels({**_base(m, doc, lambda url: None), **m}).items():
+                out.setdefault(_plain(g), {}).setdefault(k, {}).update(c)
+    for a in scene.get("animations") or ():
+        m = re.search(r"#materials/([^:]+):\?(?:extra/[^/]+/channels/)?([^?]+)/(value|image_file|image)$", _name(a.get("url")))
+        if m and a.get("keys"):
+            c = out.setdefault(_plain(m.group(1)), {}).setdefault(m.group(2).lower(), {})
+            what = m.group(3)
+            if what != "value":                                 # the one takes the place of the other
+                if a["keys"][0][1] is None and c.get("image" if what == "image_file" else "image_file"):
+                    continue
+                c.update(image=None, image_file=None)
+            c["current_value" if what == "value" else what] = a["keys"][0][1]
+    return out
+
+
+def read(doc, read_file, preset=None):
     """The shells of a file, [] when it holds anything else too: [{"name", "hidden": parts of the body that are not covered,
-    "uvs": {surface: name of its UV set}, "looks": {surface: {"color", "picture", "opacity", "mask", "rough", "normal"}}}]"""
-    scene = doc.get("scene") or {}
+    "uvs": {surface: name of its UV set}, "looks": {surface: {"color", "picture", "opacity", "mask", "rough", "normal", ...}}}]
+    ``preset``: a material preset made for it, laid over the look it has."""
+    scene, over = doc.get("scene") or {}, changes(preset) if preset else {}
+    images = {_name(i.get("id")): i for d in (doc, preset or {}) for i in d.get("image_library") or ()}
     out = []
     for node in scene.get("nodes") or ():
         if not node.get("geometries"):
@@ -69,17 +104,12 @@ def read(doc, read_file):
             c = _channels({**_base(m, doc, read_file), **m})
             if m.get("extra"):
                 c = {**_channels(_base(m, doc, read_file)), **c}
-            opacity = _value(c.get("cutout opacity") or c.get("transparency"), 1.0)
-            color = _value(c.get("diffuse"), [1, 1, 1])
-            look = {"color": tuple(float(v) for v in color)[:3] if isinstance(color, (list, tuple)) else (float(color),) * 3,
-                    "picture": _picture(c.get("diffuse")),
-                    "opacity": max(0.0, min(1.0, float(opacity))) if isinstance(opacity, (int, float)) else 1.0,
-                    "mask": _picture(c.get("cutout opacity") or c.get("transparency")),
-                    "rough": float(_value(c.get("glossy roughness"), .5)), "normal": _picture(c.get("normal map"))}
-            if look["opacity"] <= 0:
-                continue
             for g in m.get("groups") or ():
-                if _on(ch.get("material_group_%s_vis" % g)):
+                own = dict(c)
+                for k, v in over.get(_plain(g), {}).items():
+                    own[k] = {**own.get(k, {}), **({"image": None, "image_file": None} if "image" in v or "image_file" in v else {}), **v}
+                look = _look(own, images)
+                if look["opacity"] > 0 and _on(ch.get("material_group_%s_vis" % g)):
                     looks[g] = look
         if looks:
             out.append({"name": str(node.get("label") or node.get("name") or "Shell"), "looks": looks,
@@ -87,6 +117,26 @@ def read(doc, read_file):
                         "uvs": {str(p[0]): str(p[1]) for x in extra if x.get("type") == SHELL
                                 for p in x.get("material_uvs") or () if isinstance(p, (list, tuple)) and len(p) == 2}})
     return out
+
+
+def _color(c, usual):
+    color = _value(c, usual)
+    return tuple(float(v) for v in color)[:3] if isinstance(color, (list, tuple)) else (float(color),) * 3
+
+
+def _look(c, images):
+    def number(k, usual):
+        v = _value(c.get(k), usual)
+        return max(0.0, min(1.0, float(v))) if isinstance(v, (int, float)) else usual
+
+    clear = "cutout opacity" if c.get("cutout opacity") else "transparency"
+    glow = _color(c.get("emission color"), [0, 0, 0])
+    shines = max(glow) > 0 and float(_value(c.get("luminance"), 0) or 0) > 0
+    return {"color": _color(c.get("diffuse"), [1, 1, 1]), "picture": _picture(c.get("diffuse"), images),
+            "opacity": number(clear, 1.0), "mask": _picture(c.get(clear), images),
+            "rough": number("glossy roughness", .5), "normal": _picture(c.get("normal map"), images),
+            "metal": number("metallic weight", 0.0), "glow": glow if shines else (0.0, 0.0, 0.0),
+            "glow picture": _picture(c.get("emission color"), images) if shines else ""}
 
 
 def _base(material, doc, read_file):
@@ -164,10 +214,14 @@ def _parts(ob, shell, label):
 def _layer(mat, label, look, uv, part, find, missing):
     tree = mat.node_tree
     files = {}
-    for k in ("picture", "mask", "normal"):
-        files[k] = find(look[k]) if look[k] else ""
-        if look[k] and not files[k]:
-            missing.append(re.split(r"[/\\]", look[k])[-1])
+    for k in ("picture", "mask", "normal", "glow picture"):
+        files[k] = []
+        for url, how, much in [(look[k], "MIX", 1.0)] if isinstance(look[k], str) else look[k]:
+            file = find(url) if url else ""
+            if file and how:
+                files[k].append((file, how, much))
+            elif url:
+                missing.append(re.split(r"[/\\]", url)[-1])
     if look["mask"] and not files["mask"] or look["picture"] and not files["picture"]:
         return False                                            # it would cover the skin with one color
     for n in [n for n in tree.nodes if n.name.startswith(label + " |")]:        # sent once more: the new one takes its place
@@ -195,11 +249,26 @@ def _layer(mat, label, look, uv, part, find, missing):
         where.uv_map = uv
 
     def picture(k, dy):
-        n = node("ShaderNodeTexImage", k, -850, dy)
-        n.image = _image(files[k], k != "picture")
-        if where is not None:
-            tree.links.new(where.outputs[0], n.inputs[0])
-        return n.outputs[0]
+        out = None
+        for i, (file, how, much) in enumerate(files[k]):
+            n = node("ShaderNodeTexImage", k + (" %d" % (i + 1) if i else ""), -850 - 300 * i, dy)
+            n.image = _image(file, k in ("mask", "normal"))
+            if where is not None:
+                tree.links.new(where.outputs[0], n.inputs[0])
+            if out is None:
+                out = n.outputs[0]
+                continue
+            mix = node("ShaderNodeMix", "%s, layer %d" % (k, i + 1), -650, dy - 60 * i)
+            mix.data_type, mix.blend_type = "RGBA", how
+            see = node("ShaderNodeMath", "%s, how much of layer %d" % (k, i + 1), -700, dy - 60 * i)
+            see.operation = "MULTIPLY"
+            see.inputs[1].default_value = much
+            tree.links.new(n.outputs[1], see.inputs[0])
+            tree.links.new(see.outputs[0], mix.inputs[0])
+            tree.links.new(out, mix.inputs[6])
+            tree.links.new(n.outputs[0], mix.inputs[7])
+            out = mix.outputs[2]
+        return out
 
     skin = node("ShaderNodeBsdfPrincipled", "look", -250, 0)
     color = tuple(_linear(max(0.0, min(1.0, v))) for v in look["color"]) + (1.0,)
@@ -215,6 +284,18 @@ def _layer(mat, label, look, uv, part, find, missing):
             tree.links.new(out, mix.inputs[6])
             out = mix.outputs[2]
         tree.links.new(out, skin.inputs["Base Color"])
+    skin.inputs["Metallic"].default_value = look["metal"]
+    if max(look["glow"]) > 0:
+        shine = tuple(_linear(max(0.0, min(1.0, v))) for v in look["glow"]) + (1.0,)
+        skin.inputs["Emission Color"].default_value = shine
+        skin.inputs["Emission Strength"].default_value = 1.0
+        if files["glow picture"]:
+            mix = node("ShaderNodeMix", "glow color", -500, -550)
+            mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+            mix.inputs[0].default_value = 1.0
+            mix.inputs[7].default_value = shine
+            tree.links.new(picture("glow picture", -550), mix.inputs[6])
+            tree.links.new(mix.outputs[2], skin.inputs["Emission Color"])
     if files["normal"]:
         n = node("ShaderNodeNormalMap", "relief", -500, -300)
         if uv:
