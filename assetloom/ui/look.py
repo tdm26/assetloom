@@ -131,8 +131,13 @@ def _upgrade(p):
     p.drawPolyline([QPointF(*q) for q in ((14, 9), (17.5, 5), (21, 9))])
 
 
+def _animation(p):
+    p.drawRoundedRect(QRectF(2.5, 4.5, 19, 15), 2, 2)
+    p.drawPolygon([QPointF(10, 8.5), QPointF(16, 12), QPointF(10, 15.5)])
+
+
 _DRAW = {"folder": _folder, "add-folder": _add_folder, "rescan": _rescan, "library": _library, "online": _online, "create": _create,
-         "design": _design, "tailor": _tailor, "upgrade": _upgrade}
+         "design": _design, "tailor": _tailor, "upgrade": _upgrade, "animation": _animation}
 
 
 def line_icon(name: str) -> QIcon:

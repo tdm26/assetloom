@@ -1,0 +1,265 @@
+"""AssetLoom's existing 3D renderer with streamed geometry and body handles."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+from ..animation_take import BONE_PREFIX, ROLE_LABELS, role_label
+from .viewer import GL, GLView, Part
+
+
+_LINKS = (("pelvis", "spine_low"), ("spine_low", "chest"), ("chest", "head")) + tuple(
+    (f"{start}_{side}" if start not in ("pelvis", "chest") else start, f"{end}_{side}")
+    for side in ("l", "r") for start, end in (("chest", "upper_arm"), ("upper_arm", "forearm"),
+                                               ("forearm", "hand"), ("pelvis", "thigh"),
+                                               ("thigh", "shin"), ("shin", "foot")))
+
+
+class HandleOverlay(QWidget):
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+
+    def paintEvent(self, _event):
+        view = self.view
+        points = view.projected()
+        if not points or not view.show_handles:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(37, 33, 29, 190), 3.5))
+        for start, end in _LINKS:
+            if start in points and end in points:
+                painter.drawLine(points[start], points[end])
+        for role, point in points.items():
+            active = role in (view.highlight, view.drag_role)
+            available = view.can_drag(role)
+            painter.setPen(QPen(QColor("#181515"), 1.5))
+            painter.setBrush(QColor("#fcaa60" if active else "#f2d3b4" if available else "#827d77"))
+            radius = 7.0 if active else 4.5
+            painter.drawEllipse(point, radius, radius)
+            if active:
+                label = role_label(role)
+                origin = point + QPointF(11, -8)
+                rect = painter.fontMetrics().boundingRect(label).adjusted(-5, -2, 5, 2)
+                rect.translate(origin.toPoint())
+                painter.fillRect(rect, QColor(28, 25, 23, 225))
+                painter.setPen(QColor("#fff0e2"))
+                painter.drawText(origin, label)
+
+
+class AnimationViewport(GLView):
+    gesture_started = Signal(str, str)
+    gesture_moved = Signal(tuple)
+    gesture_ended = Signal()
+    toggle_play = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        self.overlay = HandleOverlay(self)
+        self.handles = {}
+        self.show_handles = True
+        self.follow = True
+        self.editable = False
+        self.reach_roles = set()
+        self.character_height = 1.0
+        self.mode = "reach"
+        self.focused_control = ""
+        self.highlight = ""
+        self.drag_role = ""
+        self.drag_total = np.zeros(3)
+        self.meshes = {}
+        self._changed = set()
+        self._retired = []
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.overlay.setGeometry(self.rect())
+
+    def update(self):
+        super().update()
+        if hasattr(self, "overlay"):
+            self.overlay.update()
+
+    def clear_scene(self):
+        self.cancel_drag()
+        self.handles.clear()
+        self.highlight = ""
+        self._retired.extend(self.parts)
+        self.meshes.clear()
+        self._changed.clear()
+        self.set_content([], frame=False)
+
+    def initializeGL(self):
+        for part in self.meshes.values():
+            part.vao = None
+        self._retired.clear()
+        super().initializeGL()
+
+    def receive(self, frame, data):
+        changed_topology = False
+        offset = 0
+        for ident in frame.get("removed", ()):
+            if ident in self.meshes:
+                self._retired.append(self.meshes.pop(ident))
+                self._changed.discard(ident)
+                changed_topology = True
+        for block in frame["parts"]:
+            ident, count = block["id"], block["count"]
+            topology = block["topology"]
+            position = np.frombuffer(data, dtype="<f4", count=count * 3, offset=offset).reshape(-1, 3)
+            normal = np.frombuffer(data, dtype="<f4", count=count * 3, offset=offset + count * 12).reshape(-1, 3)
+            offset += count * 24
+            if topology is not None:
+                count_indices = topology["index_count"]
+                indices = np.frombuffer(data, dtype="<u4", count=count_indices, offset=offset)
+                offset += count_indices * 4
+                old = self.meshes.get(ident)
+                if old is not None:
+                    self._retired.append(old)
+                part = Part(position, normal, None, [], color=topology["color"])
+                part.idx, part.count = indices, len(indices)
+                part.character = topology["character"]
+                self.meshes[ident] = part
+                changed_topology = True
+            else:
+                part = self.meshes[ident]
+                part.pos, part.nor = position, normal
+                self._changed.add(ident)
+        if offset != len(data):
+            raise ValueError("Blender returned an unexpected preview buffer size.")
+        previous = self.handles.get("pelvis")
+        first = not self.handles
+        self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
+                        if role in ROLE_LABELS or role == self.focused_control}
+        current = self.handles.get("pelvis")
+        if current is not None and previous is not None and self.follow:
+            delta = current - previous
+            delta[1] = 0
+            self.target += delta
+        if changed_topology:
+            self.set_content(list(self.meshes.values()), frame=False)
+        if first:
+            self.frame_all()
+        self.update()
+
+    def frame_all(self):
+        points = [point for role, point in self.handles.items() if role in ROLE_LABELS]
+        if not points:
+            super().frame_all()
+            return
+        bounds = np.array(points)
+        self.target = (bounds.max(axis=0) + bounds.min(axis=0)) * 0.5
+        self.radius = max(self.character_height * 0.62, 0.005)
+        self.dist = self.radius * 3.25
+        self.yaw, self.pitch = 0.65, 0.17
+
+    def paintGL(self):
+        if self.ready:
+            for part in self._retired:
+                if part.vao is not None:
+                    GL.glDeleteVertexArrays(1, [part.vao])
+                    GL.glDeleteBuffers(len(part.vbos), part.vbos)
+                    part.vao = None
+            self._retired.clear()
+            for ident in self._changed:
+                part = self.meshes[ident]
+                if part.vao is not None:
+                    for buffer, array in zip(part.vbos, (part.pos, part.nor)):
+                        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, buffer)
+                        GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, array.nbytes, array)
+            self._changed.clear()
+        super().paintGL()
+
+    def projected(self):
+        if not self.handles:
+            return {}
+        proj, view, _eye = self._matrices()
+        vp = proj @ view
+        w, h = self.width(), self.height()
+        points = {}
+        for role, position in self.handles.items():
+            x, y, _z, depth = vp @ np.append(position, 1.0)
+            if depth > 0:
+                points[role] = QPointF(w * (x / depth + 1.0) * 0.5, h * (1.0 - y / depth) * 0.5)
+        return points
+
+    def can_drag(self, role):
+        if self.focused_control and self.mode == "rotate":
+            return self.editable and role == self.focused_control
+        if role.startswith(BONE_PREFIX):
+            return False
+        return self.editable and (self.mode == "rotate" or (self.mode == "translate" and role == "pelvis")
+                                  or (self.mode == "reach" and role in self.reach_roles))
+
+    def _at(self, position, *, available=False):
+        closest, distance = "", 15.0
+        if self.show_handles:
+            for role, point in self.projected().items():
+                if available and not self.can_drag(role):
+                    continue
+                size = math.hypot(position.x() - point.x(), position.y() - point.y())
+                if size < distance:
+                    closest, distance = role, size
+        return closest
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier:
+            self.drag_role = self._at(event.position(), available=True)
+            if self.drag_role:
+                self.drag_total[:] = 0.0
+                self.gesture_started.emit(self.drag_role, self.mode)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_role:
+            pos = event.position().toPoint()
+            delta = pos - self.last
+            self.last = pos
+            _, view, _ = self._matrices()
+            right, up = view[0, :3], view[1, :3]
+            if self.mode == "rotate":
+                self.drag_total += (right * delta.y() + up * delta.x()) * 0.5
+                maximum = 62.0
+            else:
+                metre_per_pixel = 2.0 * self.dist * math.tan(math.radians(20)) / max(1, self.height())
+                self.drag_total += (right * delta.x() - up * delta.y()) * metre_per_pixel / self.character_height
+                maximum = 0.44 if self.mode == "translate" else 0.22
+            length = np.linalg.norm(self.drag_total)
+            if length > maximum:
+                self.drag_total *= maximum / length
+            x, y, z = self.drag_total
+            self.gesture_moved.emit((float(x), float(-z), float(y)))
+            return
+        self.highlight = self._at(event.position()) if not event.buttons() else ""
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.cancel_drag()
+        super().mouseReleaseEvent(event)
+
+    def cancel_drag(self):
+        if self.drag_role:
+            self.drag_role = ""
+            self.gesture_ended.emit()
+
+    def leaveEvent(self, event):
+        self.highlight = ""
+        self.overlay.update()
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self.toggle_play.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)

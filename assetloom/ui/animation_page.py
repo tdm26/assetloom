@@ -1,0 +1,849 @@
+"""Playback, direct manipulation and editable performance cues."""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+import time
+from uuid import uuid4
+
+from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
+                               QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from .. import animation_take as motion
+from .animation_connection import BlenderSession, blender_executable
+from .animation_cues import CueEditor
+from .animation_viewport import AnimationViewport
+
+
+_FILE_FILTER = "AssetLoom takes (*.altake)"
+
+
+class AnimationPage(QWidget):
+    def __init__(self, window, resources):
+        super().__init__(window)
+        self.window = window
+        self.resources = resources
+        self.session = BlenderSession(self)
+        self.session.response.connect(self._received)
+        self.session.failed.connect(self._failed)
+        self.take = None
+        self.take_path = ""
+        self.source = ""
+        self.source_watcher = QFileSystemWatcher(self)
+        self.source_watcher.fileChanged.connect(self._source_changed)
+        self.metadata = {}
+        self.position = 0.0
+        self.playing = False
+        self.dirty = False
+        self._pending_take = None
+        self._request = None
+        self._need_frame = False
+        self._sent_time = self._displayed_time = 0.0
+        self._source_updated = False
+        self._selected = False
+        self._job = ""
+        self._contact_response = []
+        self._recovery_preview = ""
+        self._compare_take_time = 0.0
+        self._draft = None
+        self._last_clock = 0.0
+        self.timer = QTimer(self, interval=16)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self._tick)
+        self._build()
+        self._update_controls()
+
+    def _build(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setSpacing(10)
+        toolbar = QHBoxLayout()
+        layout.addLayout(toolbar)
+        self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
+        self.open_take = QPushButton("Open take…", clicked=self.open_performance)
+        self.save = QToolButton()
+        self.save.setText("Save take")
+        self.save.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.save.setPopupMode(QToolButton.MenuButtonPopup)
+        self.save.clicked.connect(self.save_performance)
+        save_menu = QMenu(self.save)
+        save_menu.addAction("Save take as…", lambda: self.save_performance(copy_as=True))
+        self.save.setMenu(save_menu)
+        self.export = QPushButton("Export Blender copy…", clicked=self.export_performance)
+        self.reload = QPushButton("Reload source", clicked=self.reload_source)
+        self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
+        self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
+        for button in (self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+        self.rigs = QComboBox()
+        self.rigs.setMinimumContentsLength(15)
+        self.rigs.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.rigs.setAccessibleName("Character")
+        self.rigs.currentTextChanged.connect(self._change_rig)
+        toolbar.addWidget(self.rigs)
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        layout.addWidget(splitter, 1)
+        stage = QWidget()
+        stage_box = QVBoxLayout(stage)
+        stage_box.setContentsMargins(0, 0, 0, 0)
+        stage_box.setSpacing(8)
+        splitter.addWidget(stage)
+        self.stage = QStackedWidget()
+        self.viewport = AnimationViewport()
+        self.viewport.gesture_started.connect(self._begin_gesture)
+        self.viewport.gesture_moved.connect(self._move_gesture)
+        self.viewport.gesture_ended.connect(self._end_gesture)
+        self.viewport.toggle_play.connect(self.toggle_play)
+        self.viewport.status.connect(self._status)
+        self.empty = QLabel("Open a saved Blender scene with an animated character.")
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setMinimumHeight(280)
+        self.empty.setStyleSheet("padding: 30px; background-color: #252525; border-radius: 6px;")
+        self.stage.addWidget(self.empty)
+        self.stage.addWidget(self.viewport)
+        stage_box.addWidget(self.stage, 1)
+
+        transport = QHBoxLayout()
+        self.rewind = QPushButton("Start", clicked=lambda: self.seek(0.0))
+        self.play = QPushButton("Play", clicked=self.toggle_play)
+        self.play.setMinimumWidth(76)
+        self.clock = QLabel("0.00 s")
+        self.clock.setMinimumWidth(133)
+        self.scrub = QSlider(Qt.Horizontal)
+        self.scrub.setAccessibleName("Take playhead")
+        self.scrub.valueChanged.connect(lambda tick: self.seek(tick / 1000.0))
+        self.loop = QCheckBox("Loop")
+        self.speed = QComboBox()
+        self.speed.setAccessibleName("Playback speed")
+        for label, rate in (("¼×", 0.25), ("½×", 0.5), ("1×", 1.0), ("1½×", 1.5), ("2×", 2.0)):
+            self.speed.addItem(label, rate)
+        self.speed.setCurrentIndex(2)
+        self.detail = QComboBox()
+        self.detail.setAccessibleName("Viewport detail")
+        self.detail.addItem("Responsive mesh", True)
+        self.detail.addItem("Full mesh", False)
+        self.detail.currentIndexChanged.connect(self._change_detail)
+        for widget in (self.rewind, self.play, self.clock):
+            transport.addWidget(widget)
+        transport.addWidget(self.scrub, 1)
+        transport.addWidget(self.detail)
+        transport.addWidget(self.speed)
+        transport.addWidget(self.loop)
+        stage_box.addLayout(transport)
+
+        panel = QFrame()
+        panel.setMinimumWidth(270)
+        panel.setMaximumWidth(390)
+        side = QVBoxLayout(panel)
+        side.setContentsMargins(10, 0, 0, 0)
+        side.setSpacing(9)
+        splitter.addWidget(panel)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([930, 305])
+        side.addWidget(self._heading("Direct the character"))
+        self.mode = QComboBox()
+        self.mode.addItem("Move hands and feet", "reach")
+        self.mode.addItem("Turn a body part", "rotate")
+        self.mode.addItem("Move the character", "translate")
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        side.addWidget(self.mode)
+        self.rig_control = QPushButton("Choose a rig control…", clicked=self._pick_control)
+        self.rig_control.setToolTip("Expose an individual Blender bone, including detail controls such as fingers.")
+        side.addWidget(self.rig_control)
+        self.help = QLabel("Drag a hand or foot handle. Drag the background to orbit.")
+        self.help.setWordWrap(True)
+        self.help.setStyleSheet("color: palette(midlight);")
+        side.addWidget(self.help)
+
+        flags = QHBoxLayout()
+        self.handles = QCheckBox("Handles")
+        self.handles.setChecked(True)
+        self.handles.toggled.connect(self._show_handles)
+        self.follow = QCheckBox("Follow")
+        self.follow.setChecked(True)
+        self.follow.toggled.connect(lambda enabled: setattr(self.viewport, "follow", enabled))
+        self.frame = QPushButton("Frame", clicked=self._frame)
+        for widget in (self.handles, self.follow, self.frame):
+            flags.addWidget(widget)
+        side.addLayout(flags)
+        self.keep = QCheckBox("Keep gestures in take")
+        self.keep.setChecked(True)
+        side.addWidget(self.keep)
+        self.original = QCheckBox("Compare source")
+        self.original.toggled.connect(self._compare)
+        side.addWidget(self.original)
+
+        side.addSpacing(7)
+        side.addWidget(self._heading("Performance cues"))
+        buttons = QHBoxLayout()
+        self.stumble = QPushButton("Stumble && catch", clicked=self._stumble)
+        self.hold = QPushButton("Hold motion", clicked=self._hold)
+        buttons.addWidget(self.stumble)
+        buttons.addWidget(self.hold)
+        side.addLayout(buttons)
+        clips = QHBoxLayout()
+        self.clip = QComboBox()
+        self.clip.setAccessibleName("Saved Blender motion clip")
+        self.clip.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.clip.setMinimumContentsLength(12)
+        self.clip.setToolTip("Use a compatible Action already saved in this Blender scene.")
+        self.continue_clip = QPushButton("Continue", clicked=self._continue_clip)
+        self.continue_clip.setToolTip("Switch to this clip and hold its last pose until the next clip.")
+        self.react_clip = QPushButton("React now", clicked=self._react_clip)
+        self.react_clip.setToolTip("Play this clip as a temporary reaction, then resume the underlying motion.")
+        clips.addWidget(self.clip, 1)
+        clips.addWidget(self.continue_clip)
+        clips.addWidget(self.react_clip)
+        side.addLayout(clips)
+        self.contact = QPushButton("Cue on foot contact…", clicked=self._on_contact)
+        self.contact.setToolTip("Find where a moving foot first comes close to a prop in the next 12 seconds.")
+        side.addWidget(self.contact)
+        self.cue_editor = CueEditor()
+        self.cue_editor.changed.connect(self._changed)
+        self.cue_editor.seek_requested.connect(self.seek)
+        side.addWidget(self.cue_editor, 1)
+        self.message = QLabel("Actions and NLA are evaluated from the saved Blender scene.")
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+
+    @staticmethod
+    def _heading(text):
+        label = QLabel(text)
+        font = label.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() + 1)
+        label.setFont(font)
+        return label
+
+    def _status(self, message):
+        self.message.setText(message)
+
+    def _update_controls(self):
+        has_take = self.take is not None
+        ready = self._selected and has_take and not self._job
+        editable = ready and not self.original.isChecked()
+        self.viewport.editable = editable
+        self.play.setText("Pause" if self.playing else "Play")
+        self.open.setEnabled(not self._job)
+        self.open_take.setEnabled(not self._job)
+        self.reload.setEnabled(bool(self.source) and not self._job)
+        self.save.setEnabled(has_take and not self._job)
+        self.export.setEnabled(editable)
+        self.cancel_job.setVisible(bool(self._job))
+        self.rigs.setEnabled(ready and self.rigs.count() > 1)
+        for widget in (self.play, self.rewind, self.scrub, self.speed, self.detail, self.loop, self.original, self.frame):
+            widget.setEnabled(ready)
+        for widget in (self.mode, self.stumble, self.hold, self.keep):
+            widget.setEnabled(editable)
+        self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
+        self.cue_editor.set_editable(editable)
+        self.contact.setEnabled(editable and bool(self.metadata.get("props")))
+        if ready and not self.metadata.get("props"):
+            self.contact.setToolTip("Add a visible prop in Blender, save the scene, then reload the source.")
+        else:
+            self.contact.setToolTip("Find where a moving foot first comes close to a prop in the next 12 seconds.")
+        self.clip.setEnabled(editable and self.clip.count() > 0)
+        self.continue_clip.setEnabled(editable and self.clip.count() > 0)
+        self.react_clip.setEnabled(editable and self.clip.count() > 0)
+
+    def may_leave(self):
+        if self._job:
+            QMessageBox.information(self, "Animation", "Finish or cancel the active Blender operation first.")
+            return False
+        if not self.dirty:
+            return True
+        self.pause()
+        decision = QMessageBox.question(self, "Save performance take?", "Keep your Animation cues before leaving?",
+                                        QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        return decision == QMessageBox.Discard or (decision == QMessageBox.Save and self.save_performance())
+
+    def open_scene(self):
+        if not self.may_leave():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Open Blender scene", str(Path(self.source).parent),
+                                              "Blender scenes (*.blend)")
+        if path:
+            self.open_source(path)
+
+    def open_performance(self):
+        if not self.may_leave():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Open performance take", self.take_path, _FILE_FILTER)
+        if not path:
+            return
+        try:
+            take = motion.load(path)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        source = Path(take.source)
+        if not source.is_file():
+            replacement, _ = QFileDialog.getOpenFileName(self, "Locate the take's Blender scene", str(source.parent),
+                                                         "Blender scenes (*.blend)")
+            if not replacement:
+                return
+            take.source = replacement
+        self.open_source(take.source, take, path)
+
+    def open_source(self, source, take=None, take_path="", preserve=False):
+        source = str(Path(source).resolve())
+        try:
+            if not Path(source).is_file():
+                raise ValueError("The Blender scene is missing.")
+            executable = blender_executable(self.window.settings.get("blender_exe", ""), source)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self.close_session()
+        self.source, self.take_path = source, take_path
+        self.take = take
+        self.metadata = {}
+        self.viewport.focused_control = ""
+        self._pending_take = take
+        self.dirty = self.dirty if preserve else False
+        self.position = self.position if preserve else 0.0
+        self._sent_time = self._displayed_time = self.position
+        self._source_updated = False
+        self.source_watcher.addPath(self.source)
+        self.original.setChecked(False)
+        self.cue_editor.use_take(self.take)
+        self.empty.setText(f"Opening {Path(source).name} in Blender…")
+        self.stage.setCurrentWidget(self.empty)
+        self._status("Loading the saved scene in a private Blender process.")
+        try:
+            self.session.start(executable, self.resources, source)
+        except OSError as exc:
+            self._failed(str(exc))
+
+    def reload_source(self):
+        if self.source and not self._job:
+            self.open_source(self.source, self.take, self.take_path, preserve=True)
+
+    def _source_changed(self, path):
+        if path != self.source:
+            return
+        self._source_updated = True
+        self._status("The Blender file changed on disk. Reload source to use the latest saved scene.")
+        if Path(path).is_file() and path not in self.source_watcher.files():
+            self.source_watcher.addPath(path)
+
+    def close_session(self):
+        self.pause()
+        self._selected = False
+        self._request = None
+        self._need_frame = False
+        self._draft = None
+        if self.source_watcher.files():
+            self.source_watcher.removePaths(self.source_watcher.files())
+        self.viewport.clear_scene()
+        self.session.stop()
+        self._update_controls()
+
+    def hideEvent(self, event):
+        self.pause()
+        self.viewport.cancel_drag()
+        super().hideEvent(event)
+
+    def _failed(self, error):
+        self.pause()
+        self._selected = False
+        self._job = ""
+        self._request = None
+        self.empty.setText("Could not open the animation preview.")
+        self.stage.setCurrentWidget(self.empty)
+        self._update_controls()
+        self._status(error)
+
+    def _received(self, result):
+        kind = result["kind"]
+        if kind == "ready":
+            session = self._pending_take
+            self._request = self.session.send("select", scene=session.scene if session else "",
+                                              rig=session.rig if session else "", responsive=self.detail.currentData())
+            return
+        if kind == "progress" and result["serial"] == self._request:
+            self._status(result["message"])
+            return
+        if kind == "error" and not result["serial"]:
+            self._failed(result["error"])
+            return
+        if result["serial"] != self._request:
+            return
+        self._request = None
+        if kind == "selection":
+            self._select(result)
+        elif kind == "frame":
+            try:
+                self.viewport.receive(result, self.session.frame_data(result.get("bytes", 0)))
+            except (KeyError, ValueError) as exc:
+                self._failed(f"Could not display the Blender frame. {exc}")
+                return
+            self._displayed_time = self._sent_time
+            if self.stage.currentWidget() != self.viewport:
+                self.stage.setCurrentWidget(self.viewport)
+                self._scene_status(result.get("skipped", []))
+            recovery = result.get("recovery", "")
+            if recovery == "released" and self._recovery_preview != recovery:
+                self._status("The braced stance released to preserve the current pose.")
+            self._recovery_preview = recovery
+        elif kind == "exported":
+            self._job = ""
+            self._update_controls()
+            message = f"Saved Blender performance copy to {result['path']}"
+            if released := result.get("released_recovery_frames", 0):
+                message += f" · Braced stance released on {released} frames"
+            self._status(message)
+        elif kind == "contact":
+            self._job = ""
+            self._complete_contact(result["contact"])
+        elif kind == "error":
+            if self._job:
+                self._job = ""
+                self._update_controls()
+                self._status(result["error"])
+                self._refresh_frame()
+            else:
+                self._failed(result["error"])
+            return
+        self._send_frame()
+
+    def _select(self, result):
+        self.metadata = result
+        self._selected = True
+        self.viewport.character_height = result["height"]
+        self.viewport.reach_roles = set(result["reach"])
+        if self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) not in result["bones"]:
+            self.viewport.focused_control = ""
+        if self._pending_take is None:
+            self.take = motion.Take(self.source, result["scene"], result["rig"], result["first"], result["last"], result["fps"])
+        else:
+            self.take = self._pending_take
+        self._pending_take = None
+        self.rigs.blockSignals(True)
+        self.rigs.clear()
+        self.rigs.addItems(result["rigs"])
+        self.rigs.setCurrentText(result["rig"])
+        self.rigs.blockSignals(False)
+        previous_clip = self.clip.currentData()
+        self.clip.clear()
+        active = 0
+        for index, description in enumerate(result["clips"]):
+            clip = motion.MotionClip(**description)
+            self.clip.addItem(clip.action, clip)
+            if clip == previous_clip or (previous_clip is None and clip.action == result["action"]):
+                active = index
+        if self.clip.count():
+            self.clip.setCurrentIndex(active)
+        self._mode_changed()
+        self.cue_editor.use_take(self.take)
+        self._update_controls()
+        self._show_clock()
+        self._need_frame = True
+
+    def _scene_status(self, skipped):
+        data = self.metadata
+        action = data.get("action") or "Scene animation"
+        studio = " · AI Motion Studio routing" if data.get("motion_rig") == data["rig"] else ""
+        missing = f" · {len(skipped)} meshes skipped by preview budget" if skipped else ""
+        available = {(clip["action"], clip["slot"]) for clip in data.get("clips", [])}
+        unavailable = [cue.clip.action for cue in self.take.cues if cue.enabled and cue.clip
+                       and (cue.clip.action, cue.clip.slot) not in available]
+        if unavailable:
+            missing += f" · Missing saved clip {unavailable[0]}"
+        if self._source_updated:
+            missing += " · Source file updated on disk"
+        self._status(f"{Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}")
+
+    def _change_rig(self, name):
+        if not self._selected or not name or name == self.take.rig:
+            return
+        if not self.may_leave():
+            self.rigs.blockSignals(True)
+            self.rigs.setCurrentText(self.take.rig)
+            self.rigs.blockSignals(False)
+            return
+        self.pause()
+        self._selected = False
+        self.viewport.clear_scene()
+        self.stage.setCurrentWidget(self.empty)
+        self.empty.setText(f"Opening {name}…")
+        self.take_path = ""
+        self.dirty = False
+        self.position = 0.0
+        self._update_controls()
+        self._request = self.session.send("select", scene=self.take.scene, rig=name,
+                                          responsive=self.detail.currentData())
+
+    def _change_detail(self):
+        if not self._selected or self._job:
+            return
+        self.pause()
+        self._selected = False
+        self._pending_take = self.take
+        self.viewport.clear_scene()
+        self.empty.setText("Updating the Blender viewport…")
+        self.stage.setCurrentWidget(self.empty)
+        self._status("Updating the Blender viewport…")
+        self._update_controls()
+        self._request = self.session.send("select", scene=self.take.scene, rig=self.take.rig,
+                                          responsive=self.detail.currentData())
+
+    def _extent(self):
+        if self.take is None:
+            return 0.0
+        if self.original.isChecked():
+            return self.take.source_duration
+        return max(self.position if self._draft else 0.0, self.take.duration)
+
+    def _show_clock(self):
+        extent = self._extent()
+        self.scrub.blockSignals(True)
+        self.scrub.setRange(0, round(extent * 1000))
+        self.scrub.setValue(round(self.position * 1000))
+        self.scrub.blockSignals(False)
+        self.clock.setText(f"{self.position:.2f} / {extent:.2f} s")
+
+    def seek(self, time_seconds):
+        self.pause()
+        self._set_position(time_seconds)
+
+    def _set_position(self, time_seconds):
+        self.position = min(self._extent(), max(0.0, time_seconds))
+        self._show_clock()
+        self._refresh_frame()
+
+    def toggle_play(self):
+        if not self._selected or self._job:
+            return
+        if self.playing:
+            self.pause()
+            return
+        if self.position >= self._extent() and not self._draft:
+            self._set_position(0.0)
+        self._last_clock = time.perf_counter()
+        self.playing = True
+        self.timer.start()
+        self._update_controls()
+
+    def pause(self):
+        self.timer.stop()
+        self.playing = False
+        self._update_controls()
+
+    def _tick(self):
+        now = time.perf_counter()
+        target = self.position + (now - self._last_clock) * self.speed.currentData()
+        self._last_clock = now
+        extent = self._extent()
+        if self._draft:
+            self.position = target
+            self._show_clock()
+            self._refresh_frame()
+        elif target >= extent:
+            if self.loop.isChecked() and extent > 0.0:
+                self._set_position(target % extent)
+            else:
+                self.pause()
+                self._set_position(extent)
+        else:
+            self._set_position(target)
+
+    def _refresh_frame(self):
+        self._need_frame = True
+        self._send_frame()
+
+    def _send_frame(self):
+        if self._request is not None or not self._selected or not self._need_frame or self._job:
+            return
+        frame, controls = self.take.sample(self.position, original=self.original.isChecked())
+        if self._draft is not None:
+            role, kind = self._draft["role"], self._draft["kind"]
+            channels = controls.setdefault(role, {})
+            channels[kind] = tuple(a + b for a, b in zip(channels.get(kind, motion.ZERO), self._draft["value"]))
+        clips = [] if self.original.isChecked() else self.take.clip_plan(self.position)
+        focus = self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) if self.viewport.mode == "rotate" else ""
+        self._request = self.session.send("frame", frame=frame, controls=controls, clips=clips, focus_bone=focus,
+                                          clock=self.take.playback_time(self.position))
+        self._sent_time = self.position
+        self._need_frame = False
+
+    def _show_handles(self, checked):
+        self.viewport.show_handles = checked
+        self.viewport.update()
+
+    def _frame(self):
+        self.viewport.frame_all()
+        self.viewport.update()
+
+    def _mode_changed(self):
+        self.viewport.cancel_drag()
+        self.viewport.mode = self.mode.currentData()
+        if self.viewport.mode == "rotate" and self.viewport.focused_control:
+            self.help.setText(f"Drag the highlighted control for {motion.role_label(self.viewport.focused_control)}.")
+        elif self.viewport.mode == "rotate":
+            self.help.setText("Drag any highlighted handle to turn that body part.")
+        elif self.viewport.mode == "translate":
+            self.help.setText("Drag the hips handle to move the whole character.")
+        elif self._selected and not self.viewport.reach_roles:
+            self.help.setText("This rig has no exposed FK limbs for dragging. Choose Turn a body part.")
+        else:
+            self.help.setText("Drag a hand or foot handle. Drag the background to orbit.")
+        self.viewport.update()
+        self._refresh_frame()
+
+    def _pick_control(self):
+        self.pause()
+        body = "Use body handles"
+        bones = self.metadata.get("bones", [])
+        current = self.viewport.focused_control.removeprefix(motion.BONE_PREFIX)
+        names = [body, *bones]
+        index = names.index(current) if current in names else 0
+        choice, okay = QInputDialog.getItem(self, "Choose a rig control", "Blender bone", names, index, True)
+        if not okay:
+            return
+        if choice not in names:
+            self._status("Choose a bone from the character's saved rig.")
+            return
+        self.viewport.focused_control = f"{motion.BONE_PREFIX}{choice}" if choice != body else ""
+        self.mode.setCurrentIndex(self.mode.findData("rotate"))
+        self._mode_changed()
+
+    def _compare(self, original):
+        if self.take is not None:
+            # Compare the same position in the source even when the take has a hold.
+            if original:
+                self._compare_take_time = self.position
+                frame, _ = self.take.sample(self.position)
+                self.position = (frame - self.take.first) / self.take.fps
+            else:
+                self.position = self.take.performed_time(self.position, self._compare_take_time)
+            self._set_position(self.position)
+        self._update_controls()
+
+    def _begin_gesture(self, role, kind):
+        self._draft = {"role": role, "kind": kind, "start": self._cue_time(), "playing": self.playing,
+                       "value": motion.ZERO, "points": [(0.0, motion.ZERO)]}
+
+    def _move_gesture(self, value):
+        if self._draft is None:
+            return
+        draft = self._draft
+        draft["value"] = value
+        elapsed = self.position - draft["start"]
+        if draft["playing"] and elapsed - draft["points"][-1][0] >= 1.0 / 30.0:
+            draft["points"].append((elapsed, value))
+        self._refresh_frame()
+
+    def _end_gesture(self):
+        draft, self._draft = self._draft, None
+        if not draft:
+            return
+        value = draft["value"]
+        if self.keep.isChecked() and (value != motion.ZERO or len(draft["points"]) > 1):
+            points = draft["points"]
+            if draft["playing"]:
+                elapsed = max(0.07, self.position - draft["start"], points[-1][0] + 0.001)
+                points.append((elapsed, value))
+            else:
+                elapsed = 0.50
+                points.extend([(0.15, value), (elapsed, value)])
+            self.cue_editor.add(motion.Cue(draft["kind"], draft["start"], elapsed + 0.24,
+                                          motion.role_label(draft["role"]), draft["role"], points=points))
+            if not draft["playing"]:
+                self._set_position(draft["start"] + 0.15)
+        else:
+            self._set_position(self.position)
+
+    def _stumble(self):
+        self.cue_editor.add(motion.Cue("stumble", self._cue_time(), motion.STUMBLE_DURATION, "Stumble & catch"))
+        if not self.playing:
+            self.toggle_play()
+
+    def _hold(self):
+        self.cue_editor.add(motion.Cue("hold", self._cue_time(), 1.15, "Hold motion"))
+        if not self.playing:
+            self.toggle_play()
+
+    def _cue_time(self):
+        if self.playing and self._displayed_time <= self.position:
+            return self._displayed_time
+        return self.position
+
+    def _clip_cue(self, reference):
+        return motion.Cue("clip", self._cue_time(), (reference.last - reference.first) / self.take.fps,
+                          reference.action, clip=reference)
+
+    def _continue_clip(self):
+        reference = self.clip.currentData()
+        if reference:
+            self.cue_editor.add(self._clip_cue(reference))
+            if not self.playing:
+                self.toggle_play()
+
+    def _reaction_cue(self, reference):
+        duration = (reference.last - reference.first) / self.take.fps
+        return motion.Cue("reaction", self._cue_time(), duration, f"React with {reference.action}",
+                          clip=reference, reaction=motion.Reaction())
+
+    def _react_clip(self):
+        reference = self.clip.currentData()
+        if reference:
+            self.cue_editor.add(self._reaction_cue(reference))
+            if not self.playing:
+                self.toggle_play()
+
+    def _on_contact(self):
+        self.pause()
+        self.viewport.cancel_drag()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Cue on foot contact")
+        form = QFormLayout(dialog)
+        props = QComboBox()
+        props.addItems(self.metadata["props"])
+        form.addRow("Scene prop", props)
+        reactions = QComboBox()
+        assisted = len(self.metadata["props"]) > 1
+        if assisted:
+            reactions.addItem("Stumble, pause, and continue")
+        reactions.addItem("Stumble & catch", [motion.Cue("stumble", 0.0, motion.STUMBLE_DURATION, "Stumble & catch")])
+        reactions.addItem("Hold motion", [motion.Cue("hold", 0.0, 1.15, "Hold motion")])
+        selected = [cue for cue in self.cue_editor.selected() if cue.kind != "recovery"]
+        if len(selected) > 1:
+            reactions.addItem(f"Replay {len(selected)} selected cues", selected)
+        for cue in self.take.cues:
+            if cue.kind in motion.GESTURES:
+                reactions.addItem(f"{cue.name} gesture at {cue.start:.2f} s", [cue])
+        for index in range(self.clip.count()):
+            reference = self.clip.itemData(index)
+            reactions.addItem(f"React with {reference.action}, then resume", [self._reaction_cue(reference)])
+            reactions.addItem(f"Continue with {reference.action}", [self._clip_cue(reference)])
+        form.addRow("Response", reactions)
+        surfaces = QComboBox()
+        surface_label = QLabel("Walking surface")
+        surface_label.setBuddy(surfaces)
+        surfaces.setToolTip("Choose the ground or walkway that can support the character's feet.")
+        form.addRow(surface_label, surfaces)
+
+        def update_surfaces():
+            visible = assisted and reactions.currentIndex() == 0
+            surface_label.setVisible(visible)
+            surfaces.setVisible(visible)
+            previous = surfaces.currentText()
+            surfaces.clear()
+            surfaces.addItems([name for name in self.metadata["props"] if name != props.currentText()])
+            if previous:
+                surfaces.setCurrentText(previous)
+
+        props.currentTextChanged.connect(update_surfaces)
+        reactions.currentIndexChanged.connect(update_surfaces)
+        update_surfaces()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Find contact")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        if assisted and reactions.currentIndex() == 0:
+            self._contact_response = [motion.Cue("stumble", 0.0, motion.STUMBLE_DURATION, "Stumble & catch")]
+            ground = surfaces.currentText()
+        else:
+            self._contact_response = deepcopy(reactions.currentData())
+            ground = ""
+        self._start_job("contact", "Looking for foot contact…", obstacle=props.currentText(),
+                        start=self.position, ground=ground)
+
+    def _complete_contact(self, contact):
+        responses, self._contact_response = self._contact_response, []
+        if contact and responses:
+            beginning = min(cue.start for cue in responses)
+            detail = f"{contact['side'].capitalize()} foot near {contact['prop']} at source frame {contact['frame']:.2f}."
+            for cue in responses:
+                cue.id = uuid4().hex
+                cue.start = contact["time"] + (cue.start - beginning)
+                cue.enabled = True
+                cue.name = f"{cue.name} at {contact['prop']}"
+                cue.detail = detail
+                if cue.kind == "stumble":
+                    cue.contact_side = contact["side"][0] if contact["moving"] else ""
+            if plan := contact.get("recovery"):
+                support = motion.Recovery(plan["surface"], tuple(plan["left"]), tuple(plan["right"]), tuple(plan["shift"]))
+                responses.append(motion.Cue("recovery", plan["time"], plan["duration"], f"Braced pause on {support.surface}",
+                                            detail=f"Supported stance measured on {support.surface}.", recovery=support))
+                detail += f" Added a braced pause on {support.surface}."
+            elif "recovery" in contact:
+                detail += " Added the stumble. The feet were outside reach of a braced stance on the selected surface."
+            self.cue_editor.add_many(responses)
+            self._set_position(contact["time"])
+            self._status(detail)
+        else:
+            self._update_controls()
+            self._status("No close foot contact found in the next 12 seconds of this take.")
+
+    def _changed(self):
+        self.dirty = True
+        self._update_controls()
+        if self._draft is None:
+            self.position = min(self.position, self._extent())
+        self._show_clock()
+        self._refresh_frame()
+
+    def save_performance(self, copy_as=False):
+        if self.take is None:
+            return False
+        self.pause()
+        if self.take_path and not copy_as:
+            path = self.take_path
+        else:
+            existing = Path(self.take_path) if self.take_path else Path(self.source).with_suffix(".altake")
+            suggested = str(existing.with_stem(existing.stem + " - Variant")) if copy_as else str(existing)
+            path, _ = QFileDialog.getSaveFileName(self, "Save performance take", suggested, _FILE_FILTER)
+            if not path:
+                return False
+            if not path.casefold().endswith(".altake"):
+                path += ".altake"
+        try:
+            motion.save(self.take, path)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return False
+        self.take_path, self.dirty = path, False
+        self._status(f"Saved performance take to {path}")
+        return True
+
+    def export_performance(self):
+        if self.take is None or not self._selected or self._job:
+            return
+        self.pause()
+        proposed = str(Path(self.source).with_name(Path(self.source).stem + " - Performance.blend"))
+        path, _ = QFileDialog.getSaveFileName(self, "Export Blender performance copy", proposed,
+                                             "Blender scenes (*.blend)")
+        if not path:
+            return
+        if not path.casefold().endswith(".blend"):
+            path += ".blend"
+        destination = Path(path).resolve()
+        if destination.exists():
+            self._status("Choose an unused file name for the Blender performance copy.")
+            return
+        self._start_job("export", "Preparing the Blender performance copy…", path=str(destination))
+
+    def _start_job(self, job, message, **options):
+        self._job = job
+        self._update_controls()
+        self._status(message)
+        cancel = self.session.cancel_file()
+        cancel.unlink(missing_ok=True)
+        self._request = self.session.send(job, take=motion.to_dict(self.take), cancel=str(cancel), **options)
+
+    def _cancel_job(self):
+        if self._job:
+            self.session.cancel_file().touch()
+            self._status("Cancelling the Blender operation…")

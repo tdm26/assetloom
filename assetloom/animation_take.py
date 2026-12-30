@@ -1,0 +1,350 @@
+"""AssetLoom performance takes. Times are seconds on the performed take."""
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import asdict, dataclass, field
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+from uuid import uuid4
+
+
+VERSION = 1
+RECOVERY_VERSION = 2
+REACTION_VERSION = 3
+GESTURES = {"rotate", "reach", "translate"}
+CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"}
+HOLD_RAMP = 0.18
+MIN_RECOVERY_DURATION = 0.55
+STUMBLE_DURATION = 1.28
+ROLE_LABELS = {
+    "pelvis": "Hips", "spine_low": "Waist", "chest": "Chest", "head": "Head",
+    "upper_arm_l": "Left shoulder", "forearm_l": "Left elbow", "hand_l": "Left hand",
+    "upper_arm_r": "Right shoulder", "forearm_r": "Right elbow", "hand_r": "Right hand",
+    "thigh_l": "Left hip", "shin_l": "Left knee", "foot_l": "Left foot",
+    "thigh_r": "Right hip", "shin_r": "Right knee", "foot_r": "Right foot",
+}
+Vec = tuple[float, float, float]
+ZERO: Vec = (0.0, 0.0, 0.0)
+BONE_PREFIX = "bone:"
+
+
+def role_label(role: str) -> str:
+    return ROLE_LABELS.get(role, role.removeprefix(BONE_PREFIX))
+
+
+def ease(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _interpolate(a: Vec, b: Vec, weight: float) -> Vec:
+    return tuple(x + (y - x) * weight for x, y in zip(a, b))
+
+
+@dataclass(frozen=True)
+class MotionClip:
+    action: str
+    slot: str
+    first: float
+    last: float
+
+
+@dataclass(frozen=True)
+class Recovery:
+    surface: str
+    left: Vec
+    right: Vec
+    shift: Vec
+
+
+@dataclass(frozen=True)
+class Reaction:
+    pause_source: bool = True
+    keep_travel: bool = True
+    upper_body: bool = False
+
+
+@dataclass
+class Cue:
+    kind: str
+    start: float
+    duration: float
+    name: str
+    role: str = ""
+    amount: float = 1.0
+    enabled: bool = True
+    points: list[tuple[float, Vec]] = field(default_factory=list)
+    id: str = field(default_factory=lambda: uuid4().hex)
+    detail: str = ""
+    clip: MotionClip | None = None
+    contact_side: str = ""
+    latch: bool = False
+    recovery: Recovery | None = None
+    reaction: Reaction | None = None
+
+    def value(self, time: float) -> Vec:
+        elapsed = time - self.start
+        if not self.points or elapsed < 0.0:
+            return ZERO
+        if self.latch and elapsed >= self.points[-1][0]:
+            return self.points[-1][1]
+        if elapsed >= self.duration:
+            return ZERO
+        vertex = bisect_right(self.points, elapsed, key=lambda point: point[0])
+        if vertex == 0:
+            return ZERO
+        lo, a = self.points[vertex - 1]
+        hi, b = self.points[vertex] if vertex < len(self.points) else (self.duration, ZERO)
+        weight = (elapsed - lo) / (hi - lo) if hi > lo else 1.0
+        return _interpolate(a, b, weight if vertex < len(self.points) else ease(weight))
+
+
+@dataclass
+class Take:
+    source: str
+    scene: str
+    rig: str
+    first: float
+    last: float
+    fps: float
+    cues: list[Cue] = field(default_factory=list)
+
+    @property
+    def source_duration(self) -> float:
+        return (self.last - self.first) / self.fps
+
+    @staticmethod
+    def recovery_span(stance: float, duration: float) -> tuple[float, float]:
+        # The integrated slowdown reaches zero speed half a ramp after its
+        # starting source moment. Place that source moment at the tested stance.
+        start = max(0.0, stance - HOLD_RAMP / 2.0)
+        return start, start + duration
+
+    def can_place_recovery(self, stance: float, duration: float) -> bool:
+        start, end = self.recovery_span(stance, duration)
+        return stance >= HOLD_RAMP / 2.0 and all(end <= a or start >= b for a, b in self._holds())
+
+    def _holds(self) -> list[tuple[float, float]]:
+        intervals = []
+        for cue in self.cues:
+            if not cue.enabled:
+                continue
+            if cue.kind == "hold":
+                intervals.append((cue.start, cue.start + cue.duration))
+            elif cue.kind == "recovery" and cue.recovery:
+                intervals.append(self.recovery_span(cue.start, cue.duration))
+            elif cue.kind == "reaction" and cue.reaction and cue.reaction.pause_source:
+                intervals.append((cue.start, cue.start + cue.duration))
+        merged = []
+        for start, end in sorted(intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        return merged
+
+    def _delay(self, time: float, holds=None) -> float:
+        delay = 0.0
+        for start, end in self._holds() if holds is None else holds:
+            elapsed = time - start
+            if elapsed <= 0.0:
+                break
+            length = end - start
+            ramp = min(HOLD_RAMP, length / 2.0)
+            if elapsed >= length:
+                delay += length - ramp
+            elif elapsed <= ramp:
+                x = elapsed / ramp
+                delay += ramp * (x**3 - x**4 / 2.0)
+            elif elapsed >= length - ramp:
+                x = (length - elapsed) / ramp
+                delay += length - ramp - ramp * (x**3 - x**4 / 2.0)
+            else:
+                delay += elapsed - ramp / 2.0
+        return delay
+
+    @property
+    def duration(self) -> float:
+        end = max((self.recovery_span(cue.start, cue.duration)[1] if cue.kind == "recovery" else cue.start + cue.duration
+                   for cue in self.cues if cue.enabled), default=0.0)
+        last_motion = self.source_duration
+        holds = self._holds()
+        for cue in self.cues:
+            if cue.enabled and cue.kind == "clip":
+                last_motion = max(last_motion, cue.start - self._delay(cue.start, holds) + cue.duration)
+        return max(end, last_motion + self._delay(end, holds))
+
+    def sample(self, time: float, *, original: bool = False) -> tuple[float, dict]:
+        """Return the source frame and additive control instructions at the playhead."""
+        if original:
+            return self.first + min(max(time, 0.0), self.source_duration) * self.fps, {}
+        frame = min(self.last, self.first + max(0.0, time - self._delay(time)) * self.fps)
+        controls: dict = {}
+
+        def add(role, channel, value, amount):
+            if value == ZERO:
+                return
+            channels = controls.setdefault(role, {})
+            channels[channel] = tuple(a + b * amount for a, b in zip(channels.get(channel, ZERO), value))
+
+        for cue in self.cues:
+            if cue.enabled and cue.kind == "recovery" and cue.recovery:
+                begin, end = self.recovery_span(cue.start, cue.duration)
+                weight = ease((time - begin) / HOLD_RAMP) * ease((end - time) / HOLD_RAMP) * cue.amount
+                if weight > 0 and weight > controls.get("recovery", {}).get("weight", 0):
+                    controls["recovery"] = {**asdict(cue.recovery), "weight": min(1.0, weight)}
+                continue
+            elapsed = time - cue.start
+            if not cue.enabled or elapsed < 0.0 or (elapsed >= cue.duration and not cue.latch):
+                continue
+            if cue.kind in GESTURES:
+                add(cue.role, cue.kind, cue.value(time), cue.amount)
+            elif cue.kind == "stumble":
+                phase = elapsed / cue.duration
+                impact = ease(phase / 0.16) * ease((0.54 - phase) / 0.30)
+                balance = ease((phase - 0.14) / 0.24) * ease((1.0 - phase) / 0.36)
+                add("pelvis", "body_turn", (12.0 * impact, 0.0, 0.0), cue.amount)
+                add("chest", "body_turn", (16.0 * impact, -6.0 * balance, 0.0), cue.amount)
+                add("head", "body_turn", (-10.0 * impact + 13.0 * balance, 9.0 * balance, 0.0), cue.amount)
+                if cue.contact_side:
+                    release = ease((phase - 0.12) / 0.16) * ease((0.62 - phase) / 0.26)
+                    add(f"foot_{cue.contact_side}", "body_reach", (0.0, -0.045 * impact, 0.035 * release), cue.amount)
+                for side, direction in (("l", -1.0), ("r", 1.0)):
+                    add(f"hand_{side}", "body_reach", (0.07 * direction * balance, 0.08 * impact,
+                                                       0.055 * balance), cue.amount)
+        return frame, controls
+
+    def clip_plan(self, time: float) -> list[dict]:
+        """Describe the underlying clips and temporary reactions at this moment."""
+        result = []
+        holds = self._holds()
+        for cue in sorted(self.cues, key=lambda item: item.start):
+            if not cue.enabled or cue.clip is None or time < cue.start:
+                continue
+            clock_start = cue.start - self._delay(cue.start, holds)
+            frame = min(self.last, self.first + clock_start * self.fps)
+            spec = {**asdict(cue.clip), "id": cue.id, "start": cue.start,
+                    "clock_start": clock_start, "duration": cue.duration, "anchor": frame}
+            if cue.kind == "clip":
+                result.append(spec)
+            elif cue.kind == "reaction" and cue.reaction:
+                elapsed = time - cue.start
+                keep = cue.reaction.keep_travel and not cue.reaction.upper_body
+                if elapsed < cue.duration or keep:
+                    spec["reaction"] = {"elapsed": min(elapsed, cue.duration), "keep_travel": keep,
+                                        "upper_body": cue.reaction.upper_body}
+                    result.append(spec)
+        return result
+
+    def playback_time(self, time: float) -> float:
+        return max(0.0, time - self._delay(time))
+
+    def performed_time(self, source_seconds: float, near: float) -> float:
+        """Return a take position at the same source moment as the comparison."""
+        wanted = min(self.source_duration, max(0.0, source_seconds))
+        at = lambda seconds: min(self.source_duration, max(0.0, seconds - self._delay(seconds)))
+        near = min(self.duration, max(0.0, near))
+        if abs(at(near) - wanted) < 1e-6:
+            return near
+        low, high = (near, self.duration) if at(near) < wanted else (0.0, near)
+        for _ in range(42):
+            middle = (low + high) / 2.0
+            if at(middle) < wanted:
+                low = middle
+            else:
+                high = middle
+        return (low + high) / 2.0
+
+
+def _number(value, lower, upper):
+    value = float(value)
+    if not math.isfinite(value) or not lower <= value <= upper:
+        raise ValueError("A performance value is outside the supported range.")
+    return value
+
+
+def from_dict(data: dict) -> Take:
+    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION):
+        raise ValueError("Unsupported AssetLoom take format.")
+    first = _number(data["first"], -1048574, 1048574)
+    take = Take(str(data["source"]), str(data["scene"]), str(data["rig"]), first,
+                _number(data["last"], first, 1048574), _number(data["fps"], 0.01, 1000))
+    ids = set()
+    for item in data.get("cues", []):
+        cue = Cue(str(item["kind"]), _number(item["start"], 0, 86400),
+                  _number(item["duration"], 0.001, 86400), str(item["name"]),
+                  str(item["role"]), _number(item["amount"], 0, 2),
+                  bool(item["enabled"]), id=str(item["id"]), detail=str(item.get("detail", "")))
+        has_bone = cue.kind == "rotate" and cue.role.startswith(BONE_PREFIX) and bool(cue.role[len(BONE_PREFIX):])
+        if (cue.kind not in CUE_TYPES or not cue.id or cue.id in ids
+                or (cue.kind in GESTURES and cue.role not in ROLE_LABELS and not has_bone)):
+            raise ValueError("Invalid or duplicate performance cue.")
+        ids.add(cue.id)
+        cue.contact_side = str(item.get("contact_side", ""))
+        cue.latch = cue.kind in GESTURES and bool(item.get("latch", False))
+        if cue.contact_side not in ("", "l", "r"):
+            raise ValueError("Invalid foot-contact side.")
+        if cue.kind in ("clip", "reaction"):
+            clip = item["clip"]
+            start_frame = _number(clip["first"], -1048574, 1048574)
+            end_frame = _number(clip["last"], start_frame, 1048574)
+            if not clip["action"] or not clip["slot"] or end_frame <= start_frame:
+                raise ValueError("Invalid Blender motion clip reference.")
+            cue.clip = MotionClip(str(clip["action"]), str(clip["slot"]), start_frame, end_frame)
+        if cue.kind == "reaction":
+            if data["version"] < REACTION_VERSION:
+                raise ValueError("Temporary reactions require a newer take format.")
+            raw = item["reaction"]
+            flags = (raw["pause_source"], raw["keep_travel"], raw.get("upper_body", False))
+            if not all(isinstance(flag, bool) for flag in flags):
+                raise ValueError("Invalid temporary reaction options.")
+            cue.reaction = Reaction(*flags)
+        if cue.kind == "recovery":
+            if data["version"] < RECOVERY_VERSION:
+                raise ValueError("Assisted recovery requires a newer take format.")
+            raw = item["recovery"]
+            if cue.duration < MIN_RECOVERY_DURATION or cue.start < HOLD_RAMP / 2.0 or not raw["surface"]:
+                raise ValueError("Invalid assisted recovery cue.")
+            vectors = []
+            for key in ("left", "right", "shift"):
+                value = raw[key]
+                if len(value) != 3:
+                    raise ValueError("Invalid recovery anchor.")
+                vectors.append(tuple(_number(axis, -1e9, 1e9) for axis in value))
+            cue.recovery = Recovery(str(raw["surface"]), *vectors)
+        for seconds, vector in item.get("points", []):
+            seconds = _number(seconds, 0, cue.duration)
+            if len(vector) != 3 or (cue.points and seconds <= cue.points[-1][0]):
+                raise ValueError("Invalid gesture samples.")
+            cue.points.append((seconds, tuple(_number(axis, -180, 180) for axis in vector)))
+        take.cues.append(cue)
+    return take
+
+
+def to_dict(take: Take) -> dict:
+    formats = {"recovery": RECOVERY_VERSION, "reaction": REACTION_VERSION}
+    version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
+    return {"version": version, **asdict(take)}
+
+
+def load(path: str | Path) -> Take:
+    try:
+        with open(path, encoding="utf-8") as file:
+            return from_dict(json.load(file))
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError("This file does not contain a valid AssetLoom take.") from exc
+
+
+def save(take: Take, path: str | Path) -> None:
+    path = Path(path)
+    descriptor, temporary = tempfile.mkstemp(prefix=".animation-take-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            json.dump(to_dict(take), file, indent=2, ensure_ascii=False, allow_nan=False)
+            file.write("\n")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
