@@ -1,8 +1,14 @@
-# AssetLoom 0.12.65
+# AssetLoom 0.12.66
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.66
+
+- **Hair made of single strands now shows up in Blender.** dForce hair, beards, eyebrows and body hair are thin lines in their files, and Blender left those out of every picture. *Send to Blender* now gives each strand its real thickness and its color from root to tip, and adds the extra hairs that DAZ Studio only makes when it renders.
+- **That hair follows the character.** Hair of this kind that only lies on the skin stayed in place when the character moved. It follows every pose now.
+- **Hair colors work on it too.** Send a color for such a hair while the character wears it.
 
 ## New in 0.12.65
 
@@ -1729,6 +1735,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.66: **Hair made of single strands shows up in Blender**: dForce hair, beards, eyebrows. *Send to Blender*.
 - 0.12.65: **Go back to earlier program files**: *Update*, then *Earlier files...*. Your own coding in AssetLoom's folder is kept too.
 - 0.12.61: **Clothing follows the pose it was shaped for**: send the pose, and a dress that has a shape for it takes it.
 - 0.12.60: **Clear many saved Brave cards at once**: filter or search, then *Remove these...*.
@@ -1869,12 +1876,12 @@ To get rendered thumbnails and FBX/.blend previews in 3D, install Blender. Asset
 
 ### Your own changes, from a zip
 
-- **Earlier files...** in that window lists the copies AssetLoom keeps of its program files. They are in `.assetloom\code-history` in your user folder, as zips.
 Click **Update** in the toolbar (or *Help > Update AssetLoom from a zip*) and drop your zip in the window. It can hold all of AssetLoom, also GitHub's zip, or only the files you changed in their folders.
 
 - The new version is started once out of sight before anything is replaced. A zip with a mistake in it changes nothing, and the window says where the mistake is.
 - A zip made from an older AssetLoom gets a warning that names the versions you would lose. *Save my AssetLoom as a zip* gives you the current one to start from.
 - AssetLoom restarts by itself, after a running scan or send. **Go back** in the same window brings back the version before. If AssetLoom no longer opens, double-click `undo-last-zip-update.bat` in its folder.
+- **Earlier files...** in that window lists the copies AssetLoom keeps of its program files. They are in `.assetloom\code-history` in your user folder, as zips.
 
 ## Connect Blender (4.2 or newer)
 

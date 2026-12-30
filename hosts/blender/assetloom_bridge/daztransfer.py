@@ -222,6 +222,50 @@ def _activate(context, ob):
 
 
 # ------------------------------------------------------------------ import a figure / scene
+def _skin_for(ob):
+    """For hair that no bone moves: a function that gives the weights of the character's skin at some places. DAZ Studio
+    hangs such hair on the skin itself. None when it has bones, or nobody wears it."""
+    rig = ob.parent
+    body = main_mesh(rig) if rig is not None and rig.type == "ARMATURE" else None
+    if body is None or body == ob or any(g.name in rig.data.bones for g in ob.vertex_groups):
+        return None
+
+    def weights(places):
+        from mathutils import Vector
+        from mathutils.bvhtree import BVHTree
+        keys = body.data.shape_keys
+        now = [v.co for v in (keys.reference_key.data if keys else body.data.vertices)]
+        faces = [p.vertices[:] for p in body.data.polygons]
+        tree, bones = BVHTree.FromPolygons(now, faces), {g.index: g.name for g in body.vertex_groups if g.name in rig.data.bones}
+        for place in places:
+            at, _normal, face, _far = tree.find_nearest(Vector(place))
+            out, total = {}, 0
+            for v in faces[face]:
+                near = 1 / ((now[v] - at).length + 1e-6)
+                for g in body.data.vertices[v].groups:
+                    if g.group in bones and g.weight > 0:
+                        out[bones[g.group]] = out.get(bones[g.group], 0) + near * g.weight
+                        total += near * g.weight
+            yield {k: w / total for k, w in out.items() if w > .01 * total}
+    return weights
+
+
+def grow_hair(context):
+    """Give hair that came as bare lines its thickness and color, see dazhair."""
+    dazhair = _beside("dazhair")
+    for ob in context.scene.objects:
+        if not dazhair.is_lines(ob) or ob.get(dazhair.HAIR) or not ob.get(LOOK):
+            continue
+        try:
+            doc, file = _read_duf(json.loads(ob[LOOK])[0][0]), _data_file(_figure_file(ob))
+            shapes = (_read_url(_daz_file(ob)) or {}).get("geometry_library") or ()
+            shape = next((g for g in shapes if (g.get("polyline_list") or {}).get("values")
+                          and g["vertices"]["count"] == len(ob.data.vertices)), None)
+            dazhair.grow(ob, dazhair.only(doc, file, _data_file), _read_url, shape, _library_file, _skin_for(ob))
+        except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError, IndexError) as e:
+            print("AssetLoom: %s stays as lines: %r" % (ob.name, e))
+
+
 def import_figure(path, context, fit=""):
     """Easy Import a .duf. Fitting uses the .dbz next to it (written by Diffeomorphic's
     'Export To Blender' script in DAZ) if there is one, else 'Morphed' fitting."""
@@ -705,7 +749,9 @@ def send(path, context, dirs=(), joints=False, bases=(), person=False, on=None, 
         if wearer and os.path.isfile(wearer) and duf_kind(path) in ("wearable", "material") and find_rig(context) is None:
             first = _import_complete(wearer, context, dirs, joints).rstrip(".") + ". "
             _note_person(context)
-        return first + _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
+        said = first + _send(path, context, dirs, joints, bases, person, on, slot, others, thing)
+        grow_hair(context)
+        return said
     finally:
         _note_person(context)
 
@@ -1023,6 +1069,8 @@ def apply_mod(mod, context, rig=None, value=None):
             return {"ok": False, "message": str(e)}
         new = [o for o in bpy.data.objects if o not in before]
         detail = {"objects": [o.name for o in new]}
+        if kind != "wearable" or rig is None:
+            grow_hair(context)
         if kind != "wearable":
             return {"ok": True, "message": r["message"], "detail": detail}
         if rig is None:
@@ -1034,6 +1082,7 @@ def apply_mod(mod, context, rig=None, value=None):
         except (TransferError, RuntimeError, ReferenceError) as e:
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
                     "detail": detail}
+        grow_hair(context)
         _activate(context, rig)                  # also when it isn't worn: the next item is for the character
         if worn["worn"] and worn.pop("heels", False):
             worn["message"] += _into_heels(path, context, rig, mod.get("dirs") or ())
@@ -2047,10 +2096,11 @@ def wear(context, rig, new, fit=True):
             fitted = _fit_to_shape(rig, body, meshes) if fit and not refitted else False
             if fit:
                 _keep_skin_in(rig, body, meshes, bool(fitted))
-        shapes = _keys_near(body, meshes)
+        solid = [o for o in meshes if len(o.data.polygons)]     # hair made of lines can't take shapes: it follows the head
+        shapes = _keys_near(body, solid) if solid else []
         if shapes:
             _activate(context, body)
-            for o in meshes:
+            for o in solid:
                 o.select_set(True)
             try:
                 _run("transfer_shapekeys", selection=shapes)
@@ -2457,7 +2507,8 @@ def _surfaces(mesh):
     """{surface name: its number} of a mesh Diffeomorphic made."""
     try:
         utils = sys.modules[diffeo().__name__ + ".utils"]
-        return {_surface(k): g.a for k, g in utils.dazRna(mesh.data).DazMaterialGroup.items()}
+        return {_surface(k): g.a for k, g in utils.dazRna(mesh.data).DazMaterialGroup.items()} or \
+            dict.fromkeys(_beside("dazhair").surfaces(mesh), 0)
     except (AttributeError, KeyError):
         return {}
 
@@ -2637,6 +2688,9 @@ def _apply_material(mod, context, rig, mesh, only=()):
     names_before = {o.name: sig(o) for o in meshes}
     errors, left = [], []
     for ob in meshes:
+        if ob.get(_beside("dazhair").HAIR):
+            _beside("dazhair").recolor(ob, _own_doc(ob, doc), _read_url, _library_file)
+            continue
         full, look, unknown = _on_top(ob, path, doc, mod.get("bases") or (), mod.get("surfaces"))
         left += unknown
         if full and not full["scene"]["materials"]:

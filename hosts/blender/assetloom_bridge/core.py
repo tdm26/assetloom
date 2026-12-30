@@ -609,7 +609,9 @@ def import_daz_file(path, context, mode="easy"):
         daztransfer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(daztransfer)
     try:
-        return daztransfer.import_figure(path, context)["message"]
+        said = daztransfer.import_figure(path, context)["message"]
+        daztransfer.grow_hair(context)
+        return said
     except daztransfer.TransferError as e:
         raise RuntimeError(str(e))
 
