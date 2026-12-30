@@ -15,6 +15,16 @@ def turned_bones(urls):
     return {m.group(1) for m in found if m}
 
 
+def clothes_for(pose):
+    """The preset that shapes clothing for this one pose, as its maker keeps it next to the pose: "Sitting4.M.duf" for
+    "Sitting4.duf", "!Reset-Morph.duf" for "!Reset-Pose.duf". "" when there is none."""
+    stem, end = os.path.splitext(pose)
+    names = [stem + ".M" + end, stem + ".Morph" + end]
+    if stem.endswith("Reset-Pose"):
+        names.append(stem[:-4] + "Morph" + end)
+    return next((n for n in names if os.path.isfile(n)), "")
+
+
 def _name(path):
     return re.sub(r"\s*\(\d+\)$", "", re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0])
 

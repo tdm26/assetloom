@@ -1,8 +1,13 @@
-# AssetLoom 0.12.60
+# AssetLoom 0.12.61
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.61
+
+- **Clothing follows the pose it was shaped for.** Some makers, such as StudioRQL, keep a shape of the dress next to each pose, so a skirt lies over the legs when someone sits. Send the pose while that clothing is on the character: the clothing takes its shape by itself, in DAZ Studio and in Blender. The next pose takes it off again.
+- In Blender, such shapes of clothing work when you send them yourself too. Many did nothing before, two could add up, and *Reset* did not take them off.
 
 ## New in 0.12.60
 
@@ -1708,6 +1713,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.61: **Clothing follows the pose it was shaped for**: send the pose, and a dress that has a shape for it takes it.
 - 0.12.60: **Clear many saved Brave cards at once**: filter or search, then *Remove these...*.
 - 0.12.59: **Saved Brave cards you already have** are marked, with a filter for the ones you still miss.
 - 0.12.58: **Show or hide parts in Blender**: heel types, car windows, helicopter blades, feet inside a shoe.

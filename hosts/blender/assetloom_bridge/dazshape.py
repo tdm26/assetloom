@@ -54,13 +54,13 @@ def scene_dials(doc, figure):
     return out
 
 
-def preset_dials(doc):
-    """{id: value} of the dials a pose, expression or shape preset turns; the ones it sets to zero are left out."""
+def preset_dials(doc, zeros=False):
+    """{id: value} of the dials a pose, expression or shape preset turns; the ones it sets to zero only with ``zeros``."""
     out = {}
     for a in (doc.get("scene") or {}).get("animations") or ():
         _file, name, prop = split_url(re.sub(r"^name://@selection[^#:]*|:(?=\?)", "", a.get("url") or ""))
         values = [k[1] for k in a.get("keys") or () if len(k) > 1 and _number(k[1])]
-        if name and prop == "value/value" and any(values):
+        if name and prop == "value/value" and (any(values) or zeros and values):
             out[name] = max(values, key=abs)
     return out
 

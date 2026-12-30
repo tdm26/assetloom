@@ -582,7 +582,7 @@ function alLoadDaz(asset) {
 	var someone = sub == "Figure" || sub == "Character";
 	if (sub == "Prop" || sub == "Accessory" || someone) { there = alNodeSet(); }
 	// merge=true adds to the scene; presets apply to the current selection
-	var ok = false;
+	var ok = false, posed = sub == "Pose" ? alPersonFor(sel) : null, legs = alLegs(posed);
 	for (var t = 0; t < on.length; t++) {
 		if (on.length > 1) { alSelectOnly([on[t]]); }
 		ok = App.getContentMgr().openFile(asset.primary, true) || ok;
@@ -602,8 +602,64 @@ function alLoadDaz(asset) {
 	if (before && before.known && alLookOf(on).text == before.text) {
 		note += " Nothing changed on " + alLabel(sel) + ": it may have this look already.";
 	}
+	if (posed) { note += alDrape(asset.primary, posed, legs != alLegs(posed), sel); }
 	var verb = needs ? "Applied " : "Loaded ";
 	return verb + asset.name + (picked ? " on " + picked : "") + "." + note;
+}
+
+// How the thighs of a person are turned: a pose of a hand or a foot leaves them alone.
+function alLegs(person) {
+	var out = [];
+	try {
+		for (var i = 0; person && i < person.getNumBones(); i++) {
+			var b = person.getBone(i);
+			if (/thigh/i.test(String(b.name))) {
+				out.push([b.getXRotControl().getValue(), b.getYRotControl().getValue(), b.getZRotControl().getValue()].join(","));
+			}
+		}
+	} catch (e) { }
+	return out.join(";");
+}
+
+// Some clothing comes with a shape for one pose, next to that pose: "Sitting4.M.duf" for "Sitting4.duf". What the
+// person wears takes it, and gives up the one for the pose before.
+var alDraped = [];
+function alDrape(path, person, turned, sel) {
+	var said = "", i, n, m, stem = String(path).replace(/\.duf$/i, ""), file = "", ends = [".M", ".Morph"];
+	try {
+		if (turned) {
+			for (i = 0; i < alDraped.length; i++) {
+				if (alSameNode(alDraped[i].person, person)) {
+					alDraped[i].morph.getValueChannel().setValue(0);
+					said = " The clothes are back in their normal shape.";
+				}
+			}
+			alDraped = [];
+		}
+		for (i = 0; i < ends.length && !file; i++) { if ((new DzFile(stem + ends[i] + ".duf")).exists()) { file = stem + ends[i]; } }
+		if (!file) { return said; }
+		var name = file.split("/").pop(), family = alFigureFamily(person), on = [], turnedOn = [];
+		for (n = 1; n < family.length; n++) {
+			var obj = family[n].getObject();
+			for (m = 0; obj && m < obj.getNumModifiers(); m++) {
+				// the file can have the item's short name in front: "RQL LTD Bend1.M.duf" turns "Bend1.M"
+				var x = obj.getModifier(m), dial = String(x.name);
+				if (/\.(M|Morph)$/.test(dial) && (name == dial || name.slice(-dial.length - 1) == " " + dial)) {
+					on.push(family[n]);
+					turnedOn.push({ person: person, morph: x });
+					break;
+				}
+			}
+		}
+		if (!on.length) { return said; }
+		alSelectOnly(on);
+		if (App.getContentMgr().openFile(file + ".duf", true)) {
+			alDraped = turnedOn;
+			said = " " + alLabel(on[0]) + " took the shape that its maker made for this pose.";
+		}
+		alSelectOnly([sel || person]);
+	} catch (e) { alLog("shape for the pose: " + e); }
+	return said;
 }
 
 // ------------------------------------------------------------------ an item with its styles

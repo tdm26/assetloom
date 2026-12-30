@@ -867,7 +867,46 @@ def _send_styled(path, context, dirs, joints, bases, person, others, thing, kind
     r = apply_mod(mod, context, rig=rig)
     if not r["ok"] and not (r.get("detail") or {}).get("objects"):
         raise TransferError(first + r["message"])
-    return first + r["message"]               # imported but not put on: the message says why
+    return first + r["message"] + (_drape(path, context, rig, dirs) if kind == "pose" else "")   # not put on: it says why
+
+
+DRAPE = "AssetLoomDrape"           # on a character: the dials of its clothing that were turned for its last pose
+
+
+def _drape(path, context, rig, dirs):
+    """Clothing that comes with a shape for this very pose takes it, and gives up the one for the pose before."""
+    footpose, dazshape = _beside("footpose"), _beside("dazshape")
+    try:
+        urls = [a.get("url") for a in (_read_duf(path).get("scene") or {}).get("animations") or ()]
+        file = footpose.clothes_for(path)
+        dials = dazshape.preset_dials(_read_duf(file), zeros=True) if file else {}
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return ""
+    if not any("Thigh" in b or "thigh" in b for b in footpose.turned_bones(urls)):
+        return ""                                 # a hand or a foot: the rest of the pose stays
+    was, body, said = [d for d in rig.get(DRAPE, "").split("\n") if d in rig.keys()], main_mesh(rig), ""
+    if was:
+        for d in was:
+            rig[d] = 0.0
+        said = " The clothes are back in their normal shape."
+    if DRAPE in rig.keys():
+        del rig[DRAPE]
+    names = {d.lower() for d in dials}
+    worn = [o for o in rig.children if o.type == "MESH" and o != body and (
+        names & _morph_files(o).keys() or any(k.rsplit("-0x", 1)[0].lower() in names for k in _body_keys(o)))] if names else []
+    if worn:
+        before = {k: rig[k] for k in rig.keys() if "-0x" in k}
+        r = _apply_morphs({"kind": "shape", "path": file, "meshes": worn, "dirs": dirs}, context, rig, body, None)
+        on = [k for k in rig.keys() if "-0x" in k and isinstance(rig[k], float) and rig[k] and not before.get(k)]
+        if on:
+            rig[DRAPE] = "\n".join(on)
+        if r["ok"] and r["detail"]["moved"] and any(dials.values()):
+            said = " %s took the shape that its maker made for this pose." % " and ".join(o.name.removesuffix(" Mesh") for o in worn)
+    if was or worn:
+        rig.update_tag()
+        _refresh_drivers(rig, rig.data, *[o.data.shape_keys for o in rig.children if o.type == "MESH" and o.data.shape_keys])
+        context.view_layer.update()
+    return said
 
 
 SHELLS = "AssetLoomShells"         # on a mesh: the files of the tattoos and other shells on its skin
@@ -2051,8 +2090,11 @@ def _apply_morphs(mod, context, rig, mesh, value):
                  useClearMorphs=False)
         except TransferError as e:
             return {"ok": False, "message": "Diffeomorphic couldn't load the preset: %s" % e}
+        there = _turn_own(path, context, rig, [o for o in all_of if o != mesh])
         moved = sum(_moved(b, _mesh_positions(o, context)) for b, o in zip(before, all_of))
         ok = moved > 0
+        if there and not ok:
+            return {"ok": True, "message": "Nothing to change: it already looks like that.", "detail": {"moved": 0}}
         return {"ok": ok, "message": _with_dials("Applied; %d vertices changed." % moved, dials) if ok else
                 "Loaded, but nothing changed." + (_other_figure(path, rig) or " The morphs it sets are not in your DAZ "
                 "library, or it is for something that isn't in the scene."), "detail": {"moved": moved}}
@@ -2208,6 +2250,8 @@ def bring_dials(path, context, rig, first=(), dirs=()):
         have = {k.lower() for k in rig.keys()}
         for o in meshes:
             have |= {k.lower() for k in _body_keys(o)}
+        for o in first:                       # see _turn_own
+            have |= {k.lower().rsplit("-0x", 1)[0] for k in _body_keys(o)}
         return [d for d in dials if d.lower() not in have]
     want, count = missing(), 0
     if not want:
@@ -2241,6 +2285,25 @@ def bring_dials(path, context, rig, first=(), dirs=()):
         context.view_layer.update()
     context.view_layer.objects.active = active
     return count
+
+
+def _turn_own(path, context, rig, meshes):
+    """The dials of clothing and hair. Diffeomorphic gives each item its own ("Sitting-0xa81e75f"), and a preset names them
+    without that ending, so it would leave them alone, also the ones it takes back to zero. Returns whether there were any."""
+    try:
+        dials = _beside("dazshape").preset_dials(_read_duf(path), zeros=True)
+    except (OSError, EOFError, ValueError, AttributeError, TypeError):
+        return False
+    ends = {k.name.rsplit("-0x", 1)[1] for o in meshes if o.data.shape_keys for k in o.data.shape_keys.key_blocks if "-0x" in k.name}
+    there = False
+    for name, value in dials.items():
+        for prop in [p for p in ("%s-0x%s" % (name, e) for e in ends) if p in rig.keys()]:
+            rig[prop], there = float(value), True
+    if there:
+        rig.update_tag()
+        _refresh_drivers(rig, rig.data, *[o.data.shape_keys for o in meshes if o.data.shape_keys])
+        context.view_layer.update()
+    return there
 
 
 def _with_dials(message, count):

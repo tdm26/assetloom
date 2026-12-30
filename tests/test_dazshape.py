@@ -73,3 +73,9 @@ def test_dials_of_a_preset_and_the_files_they_need():
     def read(path):
         return {"modifier_library": [{"formulas": [{"output": "G9:" + o} for o in lib[path]]}]}
     assert ds.needs(["/m/Smile.dsf"], read, lambda f: f if f in lib else "") == ["/m/Left.dsf", "/m/Smile.dsf"]
+
+
+def test_a_preset_that_takes_shapes_back_to_zero():
+    doc = {"scene": {"animations": [{"url": "name://@selection#Sit.M:?value/value", "keys": [[0, 1]]},
+                                    {"url": "name://@selection#Bend.M:?value/value", "keys": [[0, 0]]}]}}
+    assert ds.preset_dials(doc) == {"Sit.M": 1} and ds.preset_dials(doc, zeros=True) == {"Sit.M": 1, "Bend.M": 0}
