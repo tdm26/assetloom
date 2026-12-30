@@ -74,6 +74,22 @@ def test_recent_and_rating_put_marked_items_first(tmp_path, lib):
     assert r == [ids[5], ids[9]] + [i for i in ids if i not in (ids[5], ids[9])]
 
 
+def test_folder_search_uses_literal_names_and_includes_descendants(tmp_path):
+    ix = Index(str(tmp_path / "db.sqlite"))
+    lib_id = ix.add_library(str(tmp_path))
+    ix.hide_copies = True
+    folders = ("X:/50%_Fit!", "X:/50%_Fit!/Child", "X:/50%_Fit!\\Other", "X:/50XAFit!/Child", "X:/50%_Fit! 2")
+    ix.conn.executemany("INSERT INTO assets (id, library_id, name, dir, added) VALUES (?, ?, ?, ?, ?)",
+                        [(str(n), lib_id, str(n), folder, n) for n, folder in enumerate(folders)])
+    expected = ["2", "1", "0"]
+    for indexed in (False, True):
+        if indexed:
+            ix.speed_up()
+        assert ix.search(dir_prefix="x:/50%_fit!", sort="added", hide_copies=True, lazy=True).ids == expected
+        assert [r.id for r in ix.search(dir_prefix="x:/50%_fit!", sort="added")] == expected
+    ix.conn.close()
+
+
 def test_sidebar_folders_are_filled_when_opened(tmp_path, lib, monkeypatch):
     widgets = pytest.importorskip("PySide6.QtWidgets")
     app = widgets.QApplication.instance() or widgets.QApplication([])

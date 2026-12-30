@@ -15,7 +15,7 @@ import zipfile
 from PySide6.QtCore import (QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QItemSelectionRange,
                             QMimeData, QModelIndex, QObject, QRect, QPoint, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont,
-                           QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextDocument)
+                           QIcon, QImageReader, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextDocument)
 from PySide6.QtWidgets import (QLayout, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QTextBrowser,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
@@ -2685,17 +2685,17 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Undone: " + text, 8000)
 
     # ---- items the user does not want to see, or not as missing
-    def _marks_menu(self, menu, rows):
+    def _marks_menu(self, menu, rows, ids=None):
         """Take items out of every result, or only off the missing files; and back. ``rows``: items, or cards that
         stand for several."""
-        every = self._ids_of(rows)
+        every = self._ids_of(rows) if ids is None else ids
         ids = set(every)
         n = "" if len(ids) == 1 else " (%s items)" % _n(len(ids))
-        if ids & self.index.marked_ids("hidden"):
+        if self.index.marked_ids("hidden", ids):
             menu.addAction("Bring back to my view" + n, lambda: self._mark_ids(every, "hidden", False))
         else:
             menu.addAction("Remove from my view" + n, lambda: self._mark_ids(every, "hidden", True))
-        if ids & self.index.marked_ids("miss_ok"):
+        if self.index.marked_ids("miss_ok", ids):
             menu.addAction("Put back on my missing files" + n, lambda: self._mark_ids(every, "miss_ok", False))
         elif ids & self.model.missing_ids:
             menu.addAction("Only take off my missing files" + n, lambda: self._mark_ids(every, "miss_ok", True))
@@ -3299,7 +3299,7 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         res = missing.stored(self.index, r.id)
-        if r.id in self.index.marked_ids("miss_ok"):
+        if self.index.marked_ids("miss_ok", [r.id]):
             self._miss_result = res
             self.d_miss.setText("<span style='color:#7c7'>You took this item off your missing files.</span> "
                                 "<a style='color:#8ab4f8' href='assetloom:putback'>Put it back</a>")
@@ -4343,6 +4343,7 @@ class MainWindow(QMainWindow):
         m.addAction("Copy path", lambda: QApplication.clipboard().setText(path))
         m.addAction("Copy name", lambda: QApplication.clipboard().setText(it.text().split("\n")[0]))
         m.exec(self.d_files.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     def _cycle_preview(self, step):
         if not self.previews:
@@ -4794,8 +4795,10 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction("Delete saved search", lambda: searches.delete(self, val[0]))
         else:
+            menu.deleteLater()
             return
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def _assets_dropped(self, data, ids):
         rows = self.index.rows_of(ids)
@@ -5021,11 +5024,13 @@ class MainWindow(QMainWindow):
     def _chosen(self, cards: bool = False):
         """selected_rows(), or picture_rows() with ``cards``, but a list that loads its items when they are asked for
         when many are selected: with the whole library that takes half a minute."""
-        at, rows = self.view.selectionModel().selectedIndexes(), self.model.rows
-        if len(at) <= self.MANY or not isinstance(rows, LazyRows):
+        selection, rows = self.view.selectionModel().selection(), self.model.rows
+        if not isinstance(rows, LazyRows) or sum(span.height() for span in selection) <= self.MANY:
             return self.picture_rows() if cards else self.selected_rows()
-        some = rows.part(sorted(ix.row() for ix in at))
-        return some if cards else LazyRows(self.index, self._ids_of(some))
+        places = [i for span in sorted(selection, key=lambda span: span.top())
+                  for i in range(span.top(), span.bottom() + 1)]
+        some = rows.part(places)
+        return some if cards or not some.cards else LazyRows(self.index, self._ids_of(some))
 
     @staticmethod
     def _loaded(rows) -> list[Row]:
@@ -5043,6 +5048,13 @@ class MainWindow(QMainWindow):
         return list(dict.fromkeys(i for aid, card in pairs for i in (card.meta["item_ids"] if card else (aid,))))
 
     def _grid_menu(self, pos):
+        with applog.timed("build asset context menu", slow=0.1):
+            menu = self._grid_menu_at(pos)
+        if menu is not None:
+            menu.exec(self.view.viewport().mapToGlobal(pos))
+            menu.deleteLater()
+
+    def _grid_menu_at(self, pos):
         ix = self.view.indexAt(pos)
         pr = ix.data(Qt.UserRole) if ix.isValid() else None
         if pr is not None and pr.type == "product":
@@ -5059,14 +5071,9 @@ class MainWindow(QMainWindow):
             self._add_fix_menu(menu, cards)
             menu.addSeparator()
             self._marks_menu(menu, cards)
-            menu.exec(self.view.viewport().mapToGlobal(pos))
-            return
+            return menu
         rows = self._chosen()
-        if not rows:
-            return
-        menu = self._items_menu(rows)
-        menu.exec(self.view.viewport().mapToGlobal(pos))
-        menu.deleteLater()
+        return self._items_menu(rows) if rows else None
 
     def _items_menu(self, rows) -> QMenu:
         """The right-click menu of one or more items: what is done most is on top, Delete is last."""
@@ -5132,7 +5139,7 @@ class MainWindow(QMainWindow):
                 self.index.remove_from_collection(cid, ids), self.reload_sidebar(), self.refresh()))
         menu.addSeparator()
         fm = menu.addMenu("Find")
-        if len(rows) == 1 and bases.may_have_styles(self.index, r):
+        if len(rows) == 1 and bases.style_hint(r) is not False:
             fm.addAction("Its item and all styles" if r.subtype in bases.STYLES else "All styles for this item", lambda: self.show_styles(r))
         if len(rows) == 1:
             fm.addAction("Items that look like this", lambda: self.find_look_alikes(r))
@@ -5168,7 +5175,7 @@ class MainWindow(QMainWindow):
         am.addAction("Mark as adult", lambda: self.mark_adult_rows(rows, True))
         am.addAction("Mark as not adult", lambda: self.mark_adult_rows(rows, False))
         am.addAction("Let the app decide", lambda: self.mark_adult_rows(rows, None))
-        self._marks_menu(menu, rows)
+        self._marks_menu(menu, rows, ids)
         menu.addSeparator()
         menu.addAction("Delete (to Recycle Bin)", self.delete_selected)
         return menu
@@ -5322,6 +5329,8 @@ class MainWindow(QMainWindow):
                 del self._trail[:-50]
             self.b_back.setEnabled(True)
         self.current = r
+        self._cancel_detail_reads()
+        self._style_available = bases.style_hint(r, self.index)
         if r is not None and getattr(self, "compat_panel", None) is not None and self.compat_panel.isVisible():
             self.compat_panel.set_row(r)
         has = r is not None
@@ -5553,7 +5562,8 @@ class MainWindow(QMainWindow):
         self.d_design.setVisible(can_design(r))
         self.d_tailor.setVisible(can_tailor(r))
         self.d_upgrade.setVisible(can_upgrade(r) and self.upgrade.openable(r))
-        ok = r is not None and bases.may_have_styles(self.index, r)
+        busy = busy or (r is not None and r.id == getattr(self, "_styles_for", None))
+        ok = r is not None and (busy or self._style_available is True)
         self.d_styles.setVisible(ok)
         if ok:
             self.d_styles.setText("Looking for its styles\u2026" if busy else
@@ -5580,6 +5590,7 @@ class MainWindow(QMainWindow):
                 index.conn.close()
 
         def done(res):
+            self._styles_for = None
             item, ids = res if isinstance(res, tuple) else (None, res)
             if self.current is not None:
                 self._styles_link(self.current)
@@ -5595,6 +5606,7 @@ class MainWindow(QMainWindow):
                     viewstate.show_picked(self, ids, "Styles in the folder of " + r.name)
         self._styles_task = _Task(work)
         self._styles_task.sig.done.connect(done)
+        self._styles_for = r.id
         self._styles_link(r, busy=True)
         QThreadPool.globalInstance().start(self._styles_task)
 
@@ -5607,9 +5619,10 @@ class MainWindow(QMainWindow):
                 it.setIcon(self.model.picture(it.data(Qt.UserRole + 1)))
 
     def _fill_files(self, r):
-        """Files with what they are: 'Color Map (2K)  1.2 MB'."""
+        """List paths immediately. Sizes, icons and the style lookup arrive from a worker."""
         from .. import classify as C
         self.d_files_head.setText("Files (%d)" % len(r.files))
+        items = []
         for f in sorted(r.files, key=lambda x: os.path.basename(x).lower()):
             base = os.path.basename(f)
             stem, ext = os.path.splitext(base)
@@ -5635,24 +5648,82 @@ class MainWindow(QMainWindow):
             else:
                 desc = {".duf": "DAZ Studio file", ".mtl": "OBJ materials", ".bin": "glTF data"}.get(
                     ext.lower(), ext[1:].upper() + " file")
-            try:
-                size = human_size(os.path.getsize(f))
-            except OSError:
-                size = "missing"
-            it = QListWidgetItem("%s\n%s \u00b7 %s" % (base, desc, size))
+            it = QListWidgetItem("%s\n%s" % (base, desc))
             it.setData(Qt.UserRole, f)
             it.setToolTip(f)
-            if ext.lower() in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
-                from PySide6.QtGui import QImageReader
-                rd = QImageReader(f)
-                rd.setAutoTransform(True)
-                sz = rd.size()
-                if sz.isValid() and sz.width() > 0:
-                    rd.setScaledSize(sz.scaled(36, 36, Qt.KeepAspectRatio))
-                img = rd.read()
-                if not img.isNull():
-                    it.setIcon(QIcon(QPixmap.fromImage(img)))
             self.d_files.addItem(it)
+            items.append((it, f))
+        if items or self._style_available is None:
+            self._detail_pending = (r, items, self._style_available is None)
+            self._start_detail_reads()
+
+    def _cancel_detail_reads(self):
+        self._detail_pending = None
+        task = getattr(self, "_detail_task", None)
+        if task is not None:
+            task.stop = True
+
+    def _start_detail_reads(self):
+        from .tools import _Task
+        if getattr(self, "_detail_task", None) is not None or self._detail_pending is None:
+            return
+        row, items, check_styles = self._detail_pending
+        self._detail_pending = None
+        paths = [path for _item, path in items]
+        db_path = self.index.path
+
+        def work(task):
+            if not task.stop and check_styles:
+                index = None
+                try:
+                    index = Index(db_path)
+                    task.sig.item.emit(bases.may_have_styles(index, row))
+                except (OSError, ValueError, sqlite3.Error) as exc:
+                    applog.log("could not check style availability: %r" % exc)
+                finally:
+                    if index is not None:
+                        index.conn.close()
+            results = []
+            for path in paths:
+                if task.stop:
+                    break
+                try:
+                    size = human_size(os.path.getsize(path))
+                except OSError:
+                    results.append(("missing", None))
+                    continue
+                img = None
+                if path.lower().endswith((".jpg", ".jpeg", ".png", ".bmp", ".webp")):
+                    reader = QImageReader(path)
+                    reader.setAutoTransform(True)
+                    dimensions = reader.size()
+                    if dimensions.isValid():
+                        reader.setScaledSize(dimensions.scaled(36, 36, Qt.KeepAspectRatio))
+                    img = reader.read()
+                results.append((size, img))
+            return results
+
+        def styles(available):
+            if not task.stop:
+                self._style_available = available
+                self._styles_link(row)
+
+        def done(results):
+            self._detail_task = None
+            if not task.stop:
+                if isinstance(results, Exception):
+                    applog.log("could not read file details: %r" % results)
+                else:
+                    for (item, _path), (size, img) in zip(items, results):
+                        item.setText(item.text() + " \u00b7 " + size)
+                        if img is not None and not img.isNull():
+                            item.setIcon(QIcon(QPixmap.fromImage(img)))
+            self._start_detail_reads()
+
+        self._detail_task = task = _Task(work)
+        task.sig.item.connect(styles)
+        task.sig.done.connect(done)
+        QThreadPool.globalInstance().start(task)
 
     @staticmethod
     def _source_text(r) -> str:
@@ -6625,9 +6696,7 @@ class MainWindow(QMainWindow):
                                 (1024, "1K (quick, about 1 minute each)")):
                 rm.addAction(label, lambda s=size: self.flag_pictures([r for r in every() if r.type == "daz"], "render", str(s)))
         fm.addSeparator()
-        fixed = picfix.fixed_ids(self.index)
-        known = self.index.get_many([i for i in rows.ids if i in fixed]) if isinstance(rows, LazyRows) else \
-            [r for r in rows if r.id in fixed]
+        known = picfix.fixed_ids(self.index, rows.ids if isinstance(rows, LazyRows) else [r.id for r in rows])
         a = fm.addAction("Restore original picture", lambda: self.restore_pictures(known))
         a.setEnabled(bool(known))
         return fm
@@ -6646,8 +6715,7 @@ class MainWindow(QMainWindow):
         if path:
             self.flag_pictures(rows, "file", path)
 
-    def restore_pictures(self, rows):
-        ids = [r.id for r in rows]
+    def restore_pictures(self, ids):
         picfix.restore(self.index, ids)
         self._pictures_changed(ids)
         self.reload_sidebar()
@@ -7889,6 +7957,7 @@ class MainWindow(QMainWindow):
         self.studio.close_design()
         self.tailor.close_design()
         self.upgrade.close_design()
+        self._cancel_detail_reads()
         self._settings_saved = None
         self._keep_view()
         self.view_timer.stop()

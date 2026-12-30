@@ -161,7 +161,8 @@ def how_it_ended() -> str:
             last = f.read().rsplit("  start\n", 1)[-1]
     except OSError:
         last = ""
-    # 0x8001010d: another program read the window's buttons, and the app went on
+    # This COM exception has appeared in the trace while the same process continued startup and heartbeats.
+    # The code identifies a blocked outgoing call during input-synchronous dispatch, not the caller.
     traces = [x for x in last.splitlines() if re.match(r"(Fatal Python error|Windows fatal exception)", x) and "0x8001010d" not in x]
     still = "Timeout (" in last.rsplit("went on after ", 1)[-1]
     out = "the last run did not close normally: " + (

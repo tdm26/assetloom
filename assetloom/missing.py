@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import time
 from urllib.parse import unquote
 
@@ -707,9 +708,13 @@ def store(index, results) -> None:
 
 def stored(index, asset_id: str):
     """The saved result for one item: {'n', 'refs', 'needs', 'mtime'} or None."""
-    ensure_table(index)
-    r = index.conn.execute("SELECT n, refs, needs, mtime FROM missing_files WHERE asset_id=?",
-                           (asset_id,)).fetchone()
+    try:
+        r = index.conn.execute("SELECT n, refs, needs, mtime FROM missing_files WHERE asset_id=?",
+                               (asset_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table: missing_files" not in str(exc):
+            raise
+        return None
     if not r:
         return None
     return {"n": r[0], "refs": r[1], "needs": json.loads(r[2] or "[]"), "mtime": r[3]}
