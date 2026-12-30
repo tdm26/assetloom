@@ -53,7 +53,11 @@ def surroundings(doc):
     "sun": None, or for DAZ's own sun and sky {"height", "turn" (clockwise from Blender's +Y), "size" in degrees,
     "power", "haze"},
     "turn": 3x3 matrix for Blender's Mapping node (as Diffeomorphic turns it), "show": True, False or None}"""
-    ch = _channels((doc or {}).get("scene"), {})
+    ch = {}
+    for node in (doc or {}).get("node_library") or ():          # a scene keeps all of it there, and only its picture with the scene
+        if isinstance(node, dict) and "nvironment" in str(node.get("id")):
+            _channels(node, ch)
+    ch.update(_channels((doc or {}).get("scene"), {}))
 
     def value(name, default):
         c = ch.get(name) or {}

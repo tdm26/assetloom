@@ -229,16 +229,20 @@ def import_figure(path, context, fit=""):
         raise TransferError("File not found: %s" % path)
     if not fit:
         fit = "DBZFILE" if os.path.isfile(os.path.splitext(path)[0] + ".dbz") else "MORPHED"
-    before = set(bpy.data.objects)
+    before, note = set(bpy.data.objects), ""
     kw = dict(files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path), fitMeshes=fit)
     try:
-        _run("easy_import_daz", **kw)
-    except TransferError as e:
-        if "fitMeshes" in str(e):
+        try:
+            _run("easy_import_daz", **kw)
+        except TransferError as e:
+            if "fitMeshes" not in str(e):
+                raise
             kw.pop("fitMeshes")
             _run("easy_import_daz", **kw)
-        else:
+    except TransferError as e:
+        if not REMARK.match(str(e)) or not any(o.type != "EMPTY" for o in bpy.data.objects if o not in before):
             raise
+        note = _not_there(str(e))
     new = [o for o in bpy.data.objects if o not in before]
     if not new:
         raise TransferError("Diffeomorphic imported nothing from %s" % os.path.basename(path))
@@ -247,7 +251,27 @@ def import_figure(path, context, fit=""):
     for o in meshes:
         o[LOOK] = json.dumps([[path, None]])
     return {"rig": rigs[0] if rigs else None, "rigs": rigs, "meshes": meshes, "fit": fit,
-            "message": "Imported %s (%d objects, fitting: %s)" % (os.path.basename(path), len(new), fit.lower())}
+            "message": "Imported %s (%d objects, fitting: %s)" % (os.path.basename(path), len(new), fit.lower()) + note}
+
+
+# Diffeomorphic says these when it is done, like an error. What it could build is in the scene then.
+REMARK = re.compile(r"\s*(Some assets were not found|Objects with legacy skin|Invalid meshes found|Found meshes without|Found formulas for|"
+                    r"Triax approximation|The following (objects|materials)|Unsupported or partially|Could not rebuild sub|Multires vertex|"
+                    r"HD objects missing)")
+
+
+def _not_there(remark):
+    """What the user should know of such a remark: the files that are missing."""
+    print("AssetLoom: Diffeomorphic said:", remark)
+    part = re.match(r"\s*Some assets were not found[^\n]*\n((?:  [^\n]*(?:\n|$))*)", remark)
+    names = [os.path.basename(x.strip().split("#")[0]) for x in part.group(1).splitlines() if x.strip()] if part else []
+    more = re.match(r"\.\.\. and (\d+) more", part.group(1).strip().splitlines()[-1].strip()) if names else None
+    names = list(dict.fromkeys(n for n in names[:-1 if more else None] if n))
+    if not names:
+        return ""
+    n = len(names) + int(more.group(1) if more else 0)
+    return ". %s not in your DAZ libraries: %s%s" % ("One of its files is" if n == 1 else "%d of its files are" % n, ", ".join(names[:3]),
+                                                       "" if n < 4 else " and %d more" % (n - 3))
 
 
 # ------------------------------------------------------------------ checks
@@ -522,7 +546,7 @@ def _import_complete(path, context, dirs, joints, thing=False):
     shape is in a parked morph pack gets it too. Props and figures without all that stay as they are."""
     n, note, done, failed = 0, "", 0, []
     shape = ""
-    had = {o.name for o in bpy.data.objects if o.type == "CAMERA"}
+    had, world = {o.name for o in bpy.data.objects if o.type == "CAMERA"}, context.scene.world
     with parked_too(dirs):
         r = import_figure(path, context)
         if r["rig"] is not None:
@@ -547,7 +571,29 @@ def _import_complete(path, context, dirs, joints, thing=False):
             print("AssetLoom: no joint corrections for %s: %s" % (rig.name, e))
     if r["rig"] is not None:
         set_size(context, r)
-    return r["message"] + note + shape + (", with joint corrections" if n else "") + _look_through(path, context, had)
+    return r["message"] + note + shape + (", with joint corrections" if n else "") + _look_through(path, context, had) + _own_light(path, context, world)
+
+
+def _own_light(path, context, before):
+    """The sky of a scene: Diffeomorphic only knows a picture around it. DAZ Studio's own sun and sky it makes black, and so
+    a scene that is lit by them came in dark. ``before``: the world that was there."""
+    scene = context.scene
+    new = scene.world
+    if new is before and new is not None:                       # the file didn't bring one
+        return ""
+    if new is not None and new.node_tree and any(
+            n.type == "TEX_ENVIRONMENT" or n.type == "BACKGROUND" and (n.inputs[0].is_linked or max(n.inputs[0].default_value[:3]) > 0)
+            for n in new.node_tree.nodes):
+        return ""                                               # it is not black
+    try:
+        light = _beside("dazlight").surroundings(_read_duf(path))
+        lit = bool(light and (light["sun"] or light["picture"]) and _light_with(light, path, context))
+    except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError, RuntimeError):
+        traceback.print_exc()
+        lit = False
+    if not lit and before is not None:
+        scene.world = before                                    # better than darkness
+    return ". It is lit by its own %s, as in DAZ Studio" % ("sun and sky" if light["sun"] else "picture of a place") if lit else ""
 
 
 def _look_through(path, context, had):
@@ -617,22 +663,31 @@ def _send_material(path, context, rig, bases, person, others, dirs, joints):
 
 def _light_scene(path, context, dirs=()):
     """Render settings: of these, Blender can use the HDRI around the scene, or the place of the sun."""
-    from mathutils import Matrix
     set_content_dirs(dirs)
     light = _beside("dazlight").surroundings(_read_duf(path))
+    if not light or not (light["sun"] or light["picture"]):
+        raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
+    said = _light_with(light, path, context)
+    if not said:
+        raise TransferError("The HDRI picture of %s is not in your DAZ library: %s" % (
+            os.path.splitext(os.path.basename(path))[0], light["picture"]))
+    return said
+
+
+def _light_with(light, path, context):
+    """Lights the scene with what dazlight.surroundings read. Returns what it did, "" when the picture is not there."""
+    from mathutils import Matrix
     name = os.path.splitext(os.path.basename(path))[0]
-    if light and light["sun"]:
+    if light["sun"]:
         _beside("core").set_world_sky(name, context, light["sun"], light["strength"], light["tint"])
         context.scene.render.film_transparent = light["show"] is False
         if light["sun"]["height"] < -1:
             return "%s is a night sky: the sun is below the horizon." % name
         return ("%s lights the scene now, with Blender's own sun and sky. To move the sun or make it brighter, "
                 "open the World's Sky Texture." % name)
-    if not light or not light["picture"]:
-        raise TransferError("This holds settings of DAZ Studio's own renderer or simulation. Blender can't use them.")
     file = _library_file(light["picture"])
     if not file:
-        raise TransferError("The HDRI picture of %s is not in your DAZ library: %s" % (name, light["picture"]))
+        return ""
     _beside("core").set_world_hdri({"primary": file, "name": name}, context, light["strength"],
                                    Matrix(light["turn"]).to_euler(), light["tint"])
     if light["show"] is not None:

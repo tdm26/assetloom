@@ -664,6 +664,31 @@ people = [o for o in bpy.data.objects if o.type == "ARMATURE"]
 assert len(people) == 1 and bpy.data.objects["Mini Shirt Mesh"].parent == people[0]
 assert "Imported" not in dt.send(shirt_path, C, wearer=P["figure_duf"])
 assert len([o for o in bpy.data.objects if o.type == "ARMATURE"]) == 1
+# a part that isn't there is no failure
+gone = "Some assets were not found. Check that all DAZ root paths have been set up correctly.        \n  /data/a b/gone.dsf#x\n"
+assert dt.REMARK.match(gone) and dt._not_there(gone) == ". One of its files is not in your DAZ libraries: gone.dsf"
+many = gone + "".join("  /data/%d.dsf\n" % i for i in range(9)) + "  ... and 5 more\nTriax approximation used for the following meshes:\n  X\n"
+assert dt._not_there(many) == ". 15 of its files are not in your DAZ libraries: gone.dsf, 0.dsf, 1.dsf and 12 more", dt._not_there(many)
+assert dt._not_there("Triax approximation used for the following meshes:\n  X\n") == "" and not dt.REMARK.match("KeyError: 1")
+# a scene that DAZ Studio's sun and sky light is not dark
+doc = json.load(open(second, encoding="utf-8"))
+def channel(name, value):
+    return {"channel": {"id": name, "type": "float", "name": name, "value": value, "current_value": value}}
+doc["node_library"] = doc.get("node_library", []) + [{"id": "Environment Options", "name": "Environment Options", "type": "node", "label": "Environment Options",
+    "extra": [{"type": "studio/node/environment"}, {"type": "studio_node_channels", "channels": [
+        channel("Environment Mode", 2), channel("Draw Dome", False), channel("SS Time", 43200)]}]}]
+doc["scene"]["nodes"].append({"id": "Environment Options-1", "url": "#Environment%20Options", "name": "Environment Options", "label": "Environment Options"})
+lit = os.path.join(os.path.dirname(second), "Lit Scene.duf")
+json.dump(doc, open(lit, "w"))
+C.scene.world = None
+msg = dt._import_complete(lit, C, [root], False)
+assert "sun and sky" in msg, msg
+assert any(n.type == "TEX_SKY" for n in C.scene.world.node_tree.nodes)
+mine = C.scene.world = bpy.data.worlds.new("Mine")
+doc["node_library"][-1]["extra"][1]["channels"][0] = channel("Environment Mode", 3)
+json.dump(doc, open(lit, "w"))
+dt._import_complete(lit, C, [root], False)
+assert C.scene.world == mine
 # clothes over clothes: shorts and a swimsuit that weave through each other. The shorts end up on top, both outside of the skin
 import math
 rig = people[0]

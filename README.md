@@ -1,8 +1,13 @@
-# AssetLoom 0.12.56
+# AssetLoom 0.12.57
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.57
+
+- **Scenes keep their daylight in Blender.** Many DAZ scenes are lit by the sun and sky of DAZ Studio. They arrived in Blender in the dark, and now get the sun and sky of Blender, at the same time of day.
+- **A missing file no longer looks like a failure.** When one file of a prop, scene or light set is missing, everything else still arrives in Blender. AssetLoom now names the missing file instead of saying that the send failed.
 
 ## New in 0.12.56
 
@@ -1687,6 +1692,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.12.57: **Scenes keep their daylight in Blender**: scenes lit by DAZ Studio's sun and sky no longer arrive in the dark.
 - 0.12.55: **Layers of clothing in Blender** stay apart: underwear no longer comes through the clothes on top of it.
 - 0.12.54: **Feet that fit the high heels**: an outfit brings the foot pose of its shoes along. *The outfit bar*.
 - 0.12.53: **Genesis 9 clothing and hair on Genesis 8 characters in Blender**, fitted by themselves. *Send to Blender*.
