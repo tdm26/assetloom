@@ -809,6 +809,8 @@ def _send(path, context, dirs, joints, bases, person, on, slot, others, thing):
     if kind and _is_empty(path):
         raise TransferError("%s holds nothing to load: it is only a card in the library, such as a heading or a note."
                             % os.path.basename(path))
+    if not kind and _named_bones(path) and any(_bone(o, n) for o in [find_rig(context)] if o for n in _named_bones(path)):
+        kind = "wearable"                   # a staff that was saved as a scene, but for a hand
     bases, others = [b for b in bases if os.path.isfile(b)], [b for b in others if os.path.isfile(b)]
     if kind == "parts":
         return _send_parts(path, context, bases, person, others, dirs, joints, thing)
@@ -1118,7 +1120,7 @@ def apply_mod(mod, context, rig=None, value=None):
             if thing and wants and not any(_bone(rig, n) for n in wants):       # a sword, with a chair selected
                 other = find_rig(context)
                 rig = other if other is not None and any(_bone(other, n) for n in wants) else rig
-            worn = _hang(path, context, rig, new) if not thing or thing == "Accessory" and not rig.get(THING) \
+            worn = _hang(path, context, rig, new) if not thing or (thing == "Accessory" or wants) and not rig.get(THING) \
                 or any(_bone(rig, n) for n in wants) else None
             worn = worn or wear(context, rig, new)
         except (TransferError, RuntimeError, ReferenceError) as e:
@@ -1995,10 +1997,104 @@ def _figure_name(rig):
     return re.sub(r"[ _]|\.dsf$|(?<=genesis8)[_.]1", "", os.path.basename(_figure_file(rig)))
 
 
+_NEWER = {"necklower": "neck1", "neckupper": "neck2", "neck": "neck1", "abdomenlower": "spine1", "abdomenupper": "spine2",
+          "abdomen": "spine1", "abdomen2": "spine2", "chestlower": "spine3", "chestupper": "spine4", "chest": "spine3",
+          "collar": "shoulder", "shldr": "upperarm", "shldrbend": "upperarm", "shldrtwist": "upperarmtwist1",
+          "forearmbend": "forearm", "forearmtwist": "forearmtwist1", "thighbend": "thigh", "thightwist": "thightwist1", "toe": "toes"}
+
+
+def _joint(name):
+    """The same word for a joint in all figures: Genesis 8 writes lHand and lShldrBend for l_hand and l_upperarm."""
+    plain = re.sub(r"[_ ]", "", name).lower()
+    side, rest = (plain[0], plain[1:]) if plain[:1] in "lr" and plain[1:] in _NEWER else ("", plain)
+    return side + _NEWER.get(rest, rest)
+
+
 def _bone(rig, name):
-    """The character's bone of this name; Genesis 8 writes lHand for what is l_hand in Genesis 9."""
+    """The character's bone of this name, also when the name is that of another figure."""
     plain = {re.sub(r"[_ ]", "", b.name).lower(): b.name for b in rig.data.bones}
-    return plain.get(re.sub(r"[_ ]", "", name).lower(), "")
+    return plain.get(re.sub(r"[_ ]", "", name).lower()) or \
+        next((b.name for b in rig.data.bones if _joint(b.name) == _joint(name)), "")
+
+
+_FIGURES = ("Genesis/Base/Genesis", "Genesis 2/Female/Genesis2Female", "Genesis 2/Male/Genesis2Male",
+            "Genesis 3/Female/Genesis3Female", "Genesis 3/Male/Genesis3Male", "Genesis 8/Female/Genesis8Female",
+            "Genesis 8/Male/Genesis8Male", "Genesis 9/Base/Genesis9")
+
+
+@functools.lru_cache(maxsize=16)
+def _joints(file, _changed):
+    """{joint: its place} of a figure that nobody turned, and {bone name: joint}."""
+    from mathutils import Vector
+    d2b, places, names = sys.modules[diffeo().__name__ + ".utils"].d2b, {}, {}
+    for n in _nodes(file, _changed):
+        try:
+            at = {c["id"]: c.get("value", 0) for c in n["center_point"]}
+            places[_joint(n["id"])] = Vector(d2b([at["x"], at["y"], at["z"]]))
+            names[n["id"]] = _joint(n["id"])
+        except (KeyError, TypeError):
+            continue
+    return places, names
+
+
+def _joints_of(file):
+    try:
+        return _joints(file, os.path.getmtime(file)) if file else ({}, {})
+    except (OSError, EOFError, ValueError, AttributeError):
+        return {}, {}
+
+
+def _axes(places, joint):
+    """How a hand, or an arm or leg, points in this figure; None when that says nothing about turning."""
+    from mathutils import Matrix
+    side = joint[:1]
+    if re.match(r"[lr](hand|thumb|index|mid|ring|pinky)", joint):
+        one, two, three = (places.get(side + k) for k in ("hand", "index1", "pinky1"))
+    else:
+        after = {"upperarm": "forearm", "upperarmtwist1": "forearm", "forearm": "hand", "forearmtwist1": "hand", "shoulder": "upperarm",
+                 "thigh": "shin", "thightwist1": "shin", "shin": "foot"}.get(joint[1:])
+        one, two, three = places.get(joint), places.get(side + after) if after else None, None
+        if one is not None and two is not None:
+            return (two - one).normalized()
+    if one is None or two is None or three is None:
+        return None
+    x = ((two + three) / 2 - one).normalized()
+    z = x.cross(two - three).normalized()
+    return Matrix((x, z.cross(x), z)).transposed()
+
+
+def _said_figure(path):
+    """The figure that a folder or file name gives last: "genesis8female" for "Genesis 8 Female", "G8F" or "G8.1F"."""
+    found = ""
+    for number, sex in re.findall(r"(?<![A-Za-z0-9])(?:Genesis ?|G)([2389])(?:[._ ]?1)?[ _]?(Female|Male|F|M)?(?![A-Za-z0-9])", path, re.I):
+        if number == "9" or sex:
+            found = "genesis9" if number == "9" else "genesis%s%s" % (number, "female" if sex[0] in "fF" else "male")
+    return found
+
+
+def _from_figure(rig, name, bone, places, said=""):
+    """The move from the hand (or another bone, ``name``) of the figure a prop was placed on to the same ``bone`` of this
+    character: Genesis 3 holds its arms out, Genesis 9 lets them hang. None when it is the character's own figure.
+    ``places``: some points of the prop. ``said``: the figure its file or folder names; else the nearest hand tells."""
+    from mathutils import Matrix, Vector
+    best, own = None, re.sub(r"base$", "", _figure_name(rig))
+    for f in _FIGURES:
+        file = _library_file("data/DAZ 3D/%s.dsf" % f)
+        there, names = _joints_of(file)
+        if name in names:
+            far = min((Vector(p) - there[names[name]]).length for p in places)
+            called = f.rsplit("/", 1)[1].lower()
+            far -= there["head"].length * (.06 if called == said else .03 if called == own else 0) if "head" in there else 0
+            if best is None or far < best[0]:
+                best = far, called, there
+    if best is None or best[1] == own:
+        return None
+    joint, there = _joint(name), best[2]
+    here = _joints_of(_library_file(_daz_file(rig)))[0]
+    a, b, turn = _axes(there, joint), _axes(here, joint), Matrix()
+    if a is not None and b is not None:
+        turn = (b @ a.transposed() if isinstance(a, Matrix) else a.rotation_difference(b).to_matrix()).to_4x4()
+    return Matrix.Translation(rig.data.bones[bone].head_local) @ turn @ Matrix.Translation(-there[joint])
 
 
 def _is_empty(path):
@@ -2013,20 +2109,20 @@ def _is_empty(path):
 
 def _named_bones(path):
     """The bones a ring, bag or sword is to go on, as its file says it."""
-    from urllib.parse import unquote
     try:
-        nodes = (_read_duf(path).get("scene") or {}).get("nodes") or ()
+        return _bones_of((_read_duf(path).get("scene") or {}).get("nodes") or ())
     except (OSError, EOFError, ValueError, AttributeError):
         return []
+
+
+def _bones_of(nodes):
+    from urllib.parse import unquote
     return [m.group(1) for n in nodes for m in [re.search(r"@selection/([^/:]+):", unquote(str(n.get("parent"))))] if m]
 
 
 def _hang(path, context, rig, new):
     """A flower, clip or earring that doesn't bend: it goes on the bone its file names, or on the one the skin next to it
     has. Returns what wear() returns, None when this is something to wear, or nothing for a person at all."""
-    from urllib.parse import unquote
-    import numpy as np
-    from mathutils import Matrix, Vector
     try:
         nodes = (_read_duf(path).get("scene") or {}).get("nodes") or ()
     except (OSError, EOFError, ValueError, AttributeError):
@@ -2038,13 +2134,37 @@ def _hang(path, context, rig, new):
     have = {b.name for b in rig.data.bones}
     if body is None or not meshes or any(o.type == "ARMATURE" and len(have & {b.name for b in o.data.bones}) > 2 for o in new):
         return None
-    named = {_bone(rig, m.group(1)) for n in tops for m in [re.search(r"@selection/([^/:]+):", unquote(str(n.get("parent"))))] if m}
-    bone = named.pop() if len(named) == 1 else ""
+    wants = [(n.get("label") or n.get("name") or "", b) for n in tops for b in _bones_of([n]) if _bone(rig, b)]
+    roots = [o for o in new if o.parent not in new]
+    if len({b for _label, b in wants}) > 1:                     # one for each hand
+        pairs = [(o, next((b for label, b in wants if label and re.sub(r"\.\d+$", "", o.name).startswith(label)), ""))
+                 for o in roots if any(x in meshes for x in (o, *o.children_recursive))]
+        done = [_hang_on(context, rig, body, [o, *o.children_recursive], b, path) for o, b in pairs]
+    else:
+        done = [_hang_on(context, rig, body, new, wants[0][1] if wants else "", path)]
+    if not all(done):
+        return None
+    on = " and the ".join(dict.fromkeys(re.sub(r"^(l|r)_?(?=[A-Z]|(?<=_))", lambda m: "left " if m.group(1) == "l" else "right ", b)
+                                        .replace("_", " ").lower() for b in (re.sub(r"(twist|bend|lower|upper)?\d*$", "", x, flags=re.I) for x in done)))
+    names = [o.name for o in meshes]
+    return {"worn": True, "meshes": names, "keys": 0, "message": "%s is on the %s of %s and follows its poses." % (
+        re.sub(r" Mesh$", "", names[0]) if len(names) == 1 else os.path.splitext(os.path.basename(path))[0], on, rig.name)}
+
+
+def _hang_on(context, rig, body, new, name, path):
+    """Puts these objects on the bone of this name, or without one on the bone of the skin next to them. The bone, or ""."""
+    import numpy as np
+    from mathutils import Matrix, Vector
+    bone = _bone(rig, name) if name else ""
+    meshes, have = [o for o in new if o.type == "MESH" and o.data.vertices], {b.name for b in rig.data.bones}
+    if not meshes:
+        return ""
     keys = body.data.shape_keys
     now = np.array([v.co[:] for v in (keys.reference_key.data if keys else body.data.vertices)])
     figure = _made_for([o for o in new if o.type in ("MESH", "ARMATURE")])[0].lower()
+    figure = "genesis" if figure == "genesisbase" else figure
     own = _figure_name(rig)
-    was = _original_shape(body, len(now)) if not figure or own.startswith(figure) or figure.startswith(own) else \
+    was = _original_shape(body, len(now)) if not figure or figure != "genesis" and own.startswith(figure) or figure.startswith(own) else \
         _clone_shape(rig, len(now), re.sub(r"Base$", "", _made_for(new)[0]))
     was = now if was is None else np.array([v[:] for v in was])
     context.view_layer.update()
@@ -2060,7 +2180,7 @@ def _hang(path, context, rig, new):
     tall = was[:, 2].max() - was[:, 2].min()
     if not bone:
         if far[near[0]] ** .5 > .03 * tall or was[near, 2].min() < .04 * tall:
-            return None                                         # it stands on the floor, or somewhere in the room
+            return ""                                           # it stands on the floor, or somewhere in the room
         weight = {}
         for i in near:
             for g in body.data.vertices[int(i)].groups:
@@ -2071,8 +2191,8 @@ def _hang(path, context, rig, new):
         up = rig.data.bones.get(bone)
         bone = next((b.name for b in up.parent_recursive if b.name.lower() == "head"), bone) if up else ""       # not on an ear
     if not bone:
-        return None
-    move = Matrix.Translation(Vector((now[near] - was[near]).mean(0)))
+        return ""
+    move = (_from_figure(rig, name, bone, places, _said_figure(path) or figure) if name else None) or Matrix.Translation(Vector((now[near] - was[near]).mean(0)))
     b, pb = rig.data.bones[bone], rig.pose.bones[bone]
     turn = rig.matrix_world @ pb.matrix @ b.matrix_local.inverted() @ move @ back
     for o in [o for o in new if o.parent not in new]:
@@ -2081,11 +2201,7 @@ def _hang(path, context, rig, new):
         context.view_layer.update()
         o.matrix_world = place
     context.view_layer.update()
-    names = [o.name for o in meshes]
-    return {"worn": True, "meshes": names, "keys": 0, "message": "%s is on the %s of %s and follows its poses." % (
-        re.sub(r" Mesh$", "", names[0]) if len(names) == 1 else os.path.splitext(os.path.basename(path))[0],
-        re.sub(r"^(l|r)_?(?=[A-Z]|(?<=_))", lambda m: "left " if m.group(1) == "l" else "right ", bone).replace("_", " ").lower(),
-        rig.name)}
+    return bone
 
 
 def _lighten(meshes):
