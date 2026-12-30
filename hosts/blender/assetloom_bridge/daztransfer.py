@@ -1173,7 +1173,7 @@ def _keep_skin_in(rig, body, meshes, shape):
         if shape and (near & (high < CLEAR * tall)).any():
             edges = np.array([e.vertices[:] for e in ob.data.edges], dtype=int).reshape(-1, 2)
             gap = np.where(near, CLEAR * tall, 0)
-            move = _keep_outside(tree, base, gap, edges, tall) - base
+            move = _keep_outside(tree, base, gap, _around(edges, len(base)), tall) - base
             for block in (okeys.key_blocks if okeys else ()):
                 for v, m in zip(block.data, move):
                     v.co = v.co + type(v.co)(m)
@@ -1194,9 +1194,10 @@ def _keep_skin_in(rig, body, meshes, shape):
 
 
 @functools.lru_cache(maxsize=64)
-def _about(file, _changed):
-    """What the first item in a library file says of itself. Kept: the file of a dense hair takes seconds to read."""
-    return next(iter(_read_duf(file).get("node_library") or ()), {}).get("presentation") or {}
+def _nodes(file, _changed):
+    """The items and bones in a library file. Kept: the file of a dense hair takes seconds to read."""
+    doc = _read_duf(file)
+    return doc.get("nodes") or doc.get("node_library") or []
 
 
 def _made_for(items):
@@ -1206,7 +1207,7 @@ def _made_for(items):
     for ob in items:
         try:
             file = _library_file(_daz_file(ob))
-            for about in [_about(file, os.path.getmtime(file))] if file else ():
+            for about in [next(iter(_nodes(file, os.path.getmtime(file))), {}).get("presentation") or {}] if file else ():
                 base = about.get("preferred_base") or ""                     # /Genesis 8/Female
                 found = found or base.replace("/", "").replace(" ", "")
                 if "/hair" in (about.get("type") or "").lower():
@@ -1292,28 +1293,46 @@ def _turn_joints(ob, own, base, turned):
     return [type(base[0])(m) for m in moved]
 
 
-def _smooth(values, edges, loose, rounds):
-    """Evens out ``values`` (one row for each vertex) along the edges, the more the looser the cloth hangs there."""
+def _around(edges, n):
+    """The neighbours of ``n`` points along the ``edges``, laid out so that evening out goes fast (_smooth): the points
+    with the most of them first, and then the first neighbour of each, the second one, and so on."""
     import numpy as np
-    if not len(edges):
+    count = np.bincount(edges.ravel(), minlength=n)
+    order = np.argsort(-count, kind="stable")
+    place = np.empty_like(order)
+    place[order] = np.arange(n)
+    ends, other = place[edges.T.ravel()], place[edges[:, ::-1].T.ravel()]
+    other, held = other[np.argsort(ends, kind="stable")], count[order]
+    first = np.cumsum(held) - held
+    return order, place, held, [other[first[:np.searchsorted(-held, -k)] + k] for k in range(held[0] if n else 0)]
+
+
+def _smooth(values, around, loose, rounds):
+    """Evens out ``values`` (one row for each vertex) along the edges (see _around), the more the looser the cloth hangs
+    there."""
+    import numpy as np
+    order, place, held, others = around
+    if not others:
         return values
-    count = np.bincount(edges.ravel(), minlength=len(values))[:, None]
-    loose = np.where(count > 0, loose[:, None], 0).astype(values.dtype)
+    now, kind = values[order], values.dtype
+    pull = np.where(held > 0, loose[order], 0).astype(kind)[:, None]
+    held = np.maximum(held, 1).astype(kind)[:, None]
     for _ in range(rounds):
-        total = np.stack([np.bincount(edges[:, 0], c[edges[:, 1]], len(values)) +
-                          np.bincount(edges[:, 1], c[edges[:, 0]], len(values)) for c in values.T], axis=1)
-        values = values + loose * (total / np.maximum(count, 1) - values)
-    return values
+        total = np.zeros_like(now)
+        for near in others:
+            total[:len(near)] += now[near]
+        now = now + pull * (total / held - now)
+    return now[place]
 
 
-def _keep_outside(tree, places, gap, edges, near):
+def _keep_outside(tree, places, gap, around, near):
     """Moves cloth that ended up under the skin back out. ``gap``: how far each point was outside of the body before."""
     import numpy as np
     from mathutils import Vector
-    places, want = places.copy(), np.minimum(gap, near * 0.15)
+    places, want, look = places.copy(), np.minimum(gap, near * 0.15), gap > 0
     for last in (False, False, True):
         push = np.zeros_like(places)
-        for i in np.flatnonzero(gap > 0):
+        for i in np.flatnonzero(look):
             co = Vector(places[i])
             at, normal, _tri, _far = tree.find_nearest(co)
             lack = want[i] - (co - at).dot(normal)
@@ -1321,13 +1340,14 @@ def _keep_outside(tree, places, gap, edges, near):
                 push[i] = normal * lack
         if not push.any():
             break
-        if not last and len(edges):                          # the cloth around it comes along
+        if not last and around[3]:                          # the cloth around it comes along
             size = np.linalg.norm(push, axis=1)
             for _ in range(6):
-                spread = _smooth(push, edges, np.ones(len(push)), 1)
+                spread = _smooth(push, around, np.ones(len(push)), 1)
                 push = np.where((np.linalg.norm(spread, axis=1) > size)[:, None], spread, push)
                 size = np.linalg.norm(push, axis=1)
         places += push
+        look &= push.any(1)                 # the others are where they were
     return places
 
 
@@ -1439,13 +1459,14 @@ def _refit(context, rig, body, rigs, meshes):
         long = np.bincount(edges.ravel(), np.repeat(steps, 2), len(base)) / np.maximum(np.bincount(edges.ravel(), minlength=len(base)), 1)
         # evens out over a few centimeters, not over a number of edges: a belt can have very long ones
         loose = np.clip(far / near, 0.05, 1) * np.clip(((near + far) / np.maximum(long, 1e-6)) ** 2 / 30, 0, 1)
-        move = _smooth((shift[corner] * part[:, :, None]).sum(1), edges, loose, 30)
+        around = _around(edges, len(base))
+        move = _smooth((shift[corner] * part[:, :, None]).sum(1), around, loose, 30)
         move += np.array([v[:] for v in posed], dtype=np.float32).reshape(-1, 3) - spots
-        move = _keep_outside(skin_tree, spots + move, gap, edges, near) - spots
+        move = _keep_outside(skin_tree, spots + move, gap, around, near) - spots
         used = np.flatnonzero(skin[np.unique(corner)].any(0))
         if hair & {ob.name, own.name if own else ""} and head[used].any():          # the others are left out below: no need to
             used = used[head[used]]                                                 # work them out for a million points
-        weight = _smooth((skin[:, used][corner] * part[:, :, None]).sum(1), edges, loose, 20)
+        weight = _smooth((skin[:, used][corner] * part[:, :, None]).sum(1), around, loose, 20)
         for block in (okeys.key_blocks if okeys else ()):
             for v, m in zip(block.data, move):
                 v.co = v.co + type(v.co)(m)
@@ -1489,8 +1510,7 @@ def _joints(file):
     from mathutils import Euler, Vector
     found = {}
     try:
-        doc = _read_duf(file) if file else {}
-        for n in doc.get("nodes") or doc.get("node_library") or ():
+        for n in _nodes(file, os.path.getmtime(file)) if file else ():
             both = [[v.get("value", 0) if isinstance(v, dict) else v for v in n.get(k) or ()]
                     for k in ("center_point", "orientation")]
             if all(len(v) == 3 for v in both):
@@ -1705,9 +1725,9 @@ def _layers(rig, meshes):
                 push = np.zeros((len(at[top.name]), 3))
                 for v, d in by.items():
                     push[v] = d
-                edges = np.array([e.vertices[:] for e in top.data.edges])
+                around = _around(np.array([e.vertices[:] for e in top.data.edges], dtype=int).reshape(-1, 2), len(push))
                 for _round in range(8):                             # the cloth around it comes along
-                    spread = _smooth(push, edges, np.ones(len(push)), 1)
+                    spread = _smooth(push, around, np.ones(len(push)), 1)
                     push = np.where((np.linalg.norm(spread, axis=1) > np.linalg.norm(push, axis=1))[:, None], spread, push)
                 shift(top, {int(v): Vector(push[v]) for v in np.flatnonzero(np.linalg.norm(push, axis=1) > 0.02 * mm)})
     done = []
@@ -1761,10 +1781,10 @@ def _bend_along(top, low, under):
         return out
     points = np.array(sorted(under))
     corners, shares = np.array([under[i][0] for i in points]), np.array([under[i][1] for i in points])[:, :, None]
-    edges = np.array([e.vertices[:] for e in low.data.edges])
+    around = _around(np.array([e.vertices[:] for e in low.data.edges], dtype=int).reshape(-1, 2), n)
     much = np.zeros((n, 1))
     much[points] = 1
-    much = np.minimum(much, _smooth(much, edges, np.ones(n), 6))
+    much = np.minimum(much, _smooth(much, around, np.ones(n), 6))
     own, new = weights(low), np.zeros((n, len(names)))
     new[points] = (weights(top)[corners] * shares).sum(1)
     new = own + much * (new - own)
