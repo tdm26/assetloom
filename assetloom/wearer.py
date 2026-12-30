@@ -414,7 +414,7 @@ class _Reader:
         self.doc = upgrade_skin.settled(doc)
         self.pics = upgrade_skin.Pictures(self.doc, self.roots)
         self.saved: dict = {}
-        self._skin, self._maps = None, {}
+        self._skin, self._maps, self._shells = None, {}, None
         self.home = {}
         for n in self.doc["scene"]["nodes"]:
             for g in n.get("geometries") or ():
@@ -752,8 +752,9 @@ class _Reader:
     def coats(self, node) -> list:
         """Tattoos, cuts, blood and paint that lie on a part as a shell: [{surface: its material}], the lowest first."""
         out = []
-        for n in self.doc["scene"]["nodes"]:
-            shell = shells.of(n, self.doc, self.roots)
+        if self._shells is None:                                # looked for once: every node that has to be asked reads a file
+            self._shells = [(n, shells.of(n, self.doc, self.roots)) for n in self.doc["scene"]["nodes"]]
+        for n, shell in self._shells:
             if shell is None or not shell.seen() or BARE.search("%s %s" % (n.get("url"), n.get("label"))):
                 continue
             if (self.body[0] if shell.on_selected() else self._node(shell.on)) is not node:
@@ -1049,7 +1050,7 @@ class _Reader:
 
     def _worn(self, node, g, doc, gid) -> Thing | None:
         """Clothes, shoes, jewelry and other things that are on the figure."""
-        if shells.of(node, self.doc, self.roots) is not None:       # never a mesh of its own: it is painted on what it lies on
+        if any(n is node and x is not None for n, x in self._shells or ()):       # never a mesh of its own: it is painted on what it lies on
             return None
         geo = None
         if doc is None:
