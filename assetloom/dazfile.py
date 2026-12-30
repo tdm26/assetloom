@@ -71,9 +71,10 @@ def read_text(path: str, limit: int | None = None) -> tuple[str, bool]:
 
 def load_json(path: str) -> dict | None:
     try:
-        return json.loads(read_text(path)[0])
+        doc = json.loads(read_text(path)[0])
     except (OSError, ValueError, EOFError, zlib.error):
         return None
+    return doc if isinstance(doc, dict) else None       # a damaged file can hold anything
 
 
 _PICTURE = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8")
