@@ -159,3 +159,21 @@ def test_what_went_wrong_is_said_next_to_the_cards(tab, monkeypatch):
     tab._card = "Run"
     tab._not_made("The importer is missing.")
     assert "Run could not be opened. The importer is missing." == tab.message.text()
+
+
+def test_another_character_can_play_the_animations(tab, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(tab.maker, "start", lambda _exe, _resources, job: jobs.append(job))
+    tab.cards.cast.click()
+    assert names(tab) == ["Genesis 8 Basic Male", "Genesis 9"] and not tab.cards.plain.isHidden()
+    grid = tab.cards.grid
+    grid.activated.emit(grid.model().index(0))
+    assert names(tab) == ["Run", "Walk G8M"] and tab.cards.cast.text() == "Played by: Genesis 8 Basic Male"
+    grid.activated.emit(grid.model().index(0))
+    assert jobs[-1]["character"].endswith("Genesis 8 Basic Male.duf") and jobs[-1]["animation"].endswith("Run.duf")
+    tab.show_cards()
+    tab.cards.cast.click()
+    tab.cards.plain.click()
+    assert tab.cards.actor() is None
+    grid.activated.emit(grid.model().index(0))
+    assert jobs[-1]["character"].endswith("Genesis 9.duf")
