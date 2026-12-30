@@ -99,7 +99,7 @@ def look(item: str, roots, doc: dict | None = None) -> Plan:
         worn = upgrade_save.pieces(doc, roots)
         if worn:
             p.kind = "wear"
-            p.source = next((f for w in worn if (f := _made_for(w))), "") or shelf(item)
+            p.source = next((f for w in worn if (f := _made_for(w))), "") or shelf(item) or _said(item, worn) or _nearest(worn, roots)
     if not p.kind:
         p.text = p.text or _why_not(item, doc, roots)
         return p
@@ -173,6 +173,49 @@ def _made_for(piece) -> str:
             if f:
                 return f
     return ""
+
+
+_SAID = re.compile(r"(?<![a-z0-9])(?:genesis ?|g)([2389])((?:[._ ]?1)?)[ _]?(female|male|f|m)?(?![a-z0-9])", re.I)
+
+
+def _has(figure: str, piece) -> bool:
+    """Does the figure have the bone this thing hangs on? Genesis 9 writes l_hand, the older ones lHand."""
+    return "_" not in piece.bone if figure != "Genesis 9" else not re.match(r"[lr][A-Z]", piece.bone)
+
+
+def _said(item: str, worn) -> str:
+    """The figure in the name of the file ("Bow G8F"), or else of the closest folder that names one. Two of them there say nothing."""
+    for part in reversed(re.split(r"[\\/]", os.path.splitext(item)[0])):
+        found = set()
+        for number, point, sex in _SAID.findall(part):
+            if number == "9":
+                found.add("Genesis 9")
+            elif sex:
+                found.add("Genesis %s%s %s" % (number, ".1" if point and number == "8" else "", "Female" if sex[0] in "fF" else "Male"))
+        if found:
+            f = found.pop()
+            return f if not found and f in upgrade.FIGURES and all(_has(f, w) for w in worn) else ""
+    return ""
+
+
+def _nearest(worn, roots) -> str:
+    """A thing that is not fitted lies where the hand (or other bone) of its own figure is."""
+    best = None
+    held = [w for w in worn if not w.worn and w.bone]
+    for f in installed(roots) if held else ():
+        try:
+            bones = tailor._bones(dazfile.load_json(meshview.find("/data/DAZ 3D/" + tailor.FIGURES[f], roots)))
+        except (AttributeError, TypeError, OSError, ValueError):
+            continue
+        if any(w.bone not in bones for w in held):
+            continue
+        far = 0.0
+        for w in held:
+            v = np.array((w.geo.get("vertices") or {}).get("values") or [[0, 0, 0]], float)
+            far = max(far, float(np.linalg.norm(upgrade_save.standing(w, v) - bones[w.bone][0], axis=1).min()))
+        if best is None or far < best[0] - .5:          # Genesis 8 and 8.1 have the same hands: the first one is as good
+            best = far, f
+    return best[1] if best and best[0] < 15 else ""
 
 
 def _of_keys(doc, kind, item) -> tuple[str, str]:
