@@ -391,7 +391,7 @@ class AnimationPage(QWidget):
         others = has_take and bool(self.take.others)
         self.together.setEnabled(editable and not missing and others)
         self.together.setToolTip(self._not_a_doll() if missing else
-                                 "Shake hands, hug or high five with another character. They walk up to each other." if others else
+                                 "Shake hands, hug, high five or push another character. They walk up to each other." if others else
                                  "For two characters. Press Add a character… first.")
         self._show_ground(editable and not missing)
         self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
@@ -1257,9 +1257,10 @@ class AnimationPage(QWidget):
                 self._status(f"AssetLoom does not know enough bones of {partner} for this.")
             self._refresh_frame()
             return
-        live = {"act": wanted["act"], "with": partner, "place": result["place"], "line": result["line"]}
+        live = {"act": wanted["act"], "with": partner, "place": result["place"], "line": result["line"],
+                **({"fall": True} if wanted.get("fall") else {})}
         name = f"{wanted['name']} · {partner}"
-        cue = motion.Cue("meet", self.position, wanted["duration"], name, live=live)
+        cue = motion.Cue("meet", self.position, wanted["duration"], name, amount=wanted.get("amount", 1.0), live=live)
         if script is not None:
             cue.sequence, cue.beat = script["sequence"], script["beat"]
             again, script["begun"] = script.get("begun", False), True
@@ -1388,6 +1389,8 @@ class AnimationPage(QWidget):
                     if recordings[key] is None:
                         return
                 step.duration = recordings[key].duration
+        if not self.take.others:
+            steps = animation_words.alone(steps)
         if any(step.kind == "meet" for step in steps) and not self.take.others:
             self._status("There is nobody else in the scene. Add a character first.")
             return
@@ -1448,7 +1451,7 @@ class AnimationPage(QWidget):
                 self.cue_editor.add_many(cues, again=script.get("begun", False))
                 script["begun"] = True
             self._want_meet = {"act": step.live["act"], "with": self._partner(step.live["said"]), "name": step.name,
-                               "duration": step.duration}
+                               "duration": step.duration, "amount": step.amount, "fall": bool(step.live.get("fall"))}
             self.position = at
             self._refresh_frame()
             return

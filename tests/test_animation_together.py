@@ -22,13 +22,14 @@ class Actor:
         self.track, self.take = track, SimpleNamespace(cues=list(cues))
         self.preview = SimpleNamespace(height=1.7)
         self.girth = lambda: (0.085, 0.065, 0.065)
-        self.meetings, self.pauses = {}, {}
+        self.meetings, self.pauses, self.shoves = {}, {}, {}
         self.build()
 
     def build(self):
         self.doll = doll.Doll(self.track, [
             {"id": c.id, "kind": "meet", "start": c.start, "amount": 1.0, "pause": self.pauses.get(c.id, c.duration),
-             "place": together.spot(c.live, 1.7), "face": c.live["line"]} for c in self.take.cues])
+             "place": together.spot(c.live, 1.7), "face": c.live["line"]} for c in self.take.cues]
+            + [{"id": key + ":shove", "kind": "push", **shove} for key, shove in self.shoves.items()])
 
     @property
     def duration(self):
@@ -47,12 +48,13 @@ class Actor:
         return self.doll.pose(time, acts=meeting.body(time), look=meeting.look(time), hands=hands)[1]
 
 
-def pair(act, start=0.5, seconds=2.0, other=4.0, aside=1.2):
+def pair(act, start=0.5, seconds=2.0, other=4.0, aside=1.2, **more):
     one, two = Actor(runner()), Actor(runner(other), aside=aside)
     place, line = together.suggest(one, two, start)
     for me, name, way in ((one, "b", line), (two, "a", line + np.pi)):
-        me.take.cues.append(SimpleNamespace(id="m", kind="meet", enabled=True, start=start, duration=seconds,
-                                            live={"act": act, "with": name, "place": place, "line": way}))
+        part = {"part": "other"} if act == "push" and me is two else {}
+        me.take.cues.append(SimpleNamespace(id="m", kind="meet", enabled=True, start=start, duration=seconds, amount=1.0,
+                                            live={"act": act, "with": name, "place": place, "line": way, **part, **more}))
     together.settle({"a": one, "b": two})
     return one, two
 
@@ -131,3 +133,19 @@ def test_the_taller_one_hugs_over_the_shoulders_and_the_smaller_one_the_waist():
         meeting.smaller = smaller
         hands = meeting.hands(one, time)
         assert tuple(bool(hands[side][0][2] > chest) for side in "rl") == over
+
+
+@pytest.mark.parametrize("fall", [False, True])
+def test_one_pushes_and_the_other_one_stumbles_or_falls(fall):
+    one, two = pair("push", **({"fall": True} if fall else {}))
+    meeting = one.meetings["m"]
+    hit = meeting.begin + together.SHOVE
+    assert not one.shoves and two.shoves["m"]["start"] == pytest.approx(hit)
+    assert set(meeting.hands(one, hit)) == {"r", "l"} and not two.meetings["m"].hands(two, hit)
+    hips = doll.INDEX["pelvis"]
+    before, after = (two.body(at)[0].joints[hips] for at in (hit - 0.05, hit + 0.8))
+    away = np.array((np.cos(one.take.cues[0].live["line"]), np.sin(one.take.cues[0].live["line"]), 0.0))
+    assert (after - before) @ away > 0.15                       # away from the one that pushed
+    assert np.linalg.norm((one.body(hit + 0.8)[0].joints[hips] - one.body(hit - 0.05)[0].joints[hips])[:2]) < 0.05
+    low = min(two.body(hit + k * 0.25)[0].joints[hips][2] for k in range(1, 14))
+    assert (low < 0.5 * before[2]) == fall

@@ -183,7 +183,7 @@ class Performance:
         self.track = self.doll = self.take = None
         self._read = self._happened = self._hand = self._ground = None
         self.missing = missing(preview)
-        self.meetings, self.pauses = {}, {}     # what it does with somebody else, see animation_together
+        self.meetings, self.pauses, self.shoves = {}, {}, {}        # what it does with somebody else, see animation_together
         self._poses = {}
         self._digits = self._girth = None
 
@@ -219,6 +219,9 @@ class Performance:
             if event["kind"] == "meet":
                 front = self.girth()[0] if event["act"] == "hug" else None
                 event.update(place=together.spot(event, self.preview.height, front).tolist(), face=event["line"])
+                if event["act"] == "push" and event.get("part") != "other":     # the other one is in the way afterwards
+                    event["clear"] = 0.55
+        events += [{"id": f"{ident}:shove", "kind": "push", **shove} for ident, shove in self.shoves.items()]
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
