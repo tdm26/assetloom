@@ -702,7 +702,7 @@ class AnimationPage(QWidget):
         if not self.take.physics:               # without it the thing would not move
             self.physics.setChecked(True)
         if aim is not None:
-            self._tell("go", 0.001, f"Kicks {name} to {towards}", place=to, **via)
+            self._tell("go", 0.001, f"Kicks {name} to {towards}", place=to, kick={"thing": name, "at": towards}, **via)
             self._status(f"It goes behind {name} and kicks it to {towards}. Physics is on, so that the ball flies and rolls.")
             return
         self._tell("go", 0.001, f"Kicks {name}", place=to)

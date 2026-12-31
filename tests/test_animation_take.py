@@ -260,6 +260,6 @@ def test_a_seat_it_walks_to_is_saved_with_the_gesture():
 def test_places_it_goes_by_are_saved_with_where_it_is_sent():
     from assetloom import animation_take as motion
     take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
-    live = {"place": [1.0, 2.0, 0.0], "via": [[0.0, 1.0, 0.0], [0.5, 1.5, 0.0]]}
+    live = {"place": [1.0, 2.0, 0.0], "via": [[0.0, 1.0, 0.0], [0.5, 1.5, 0.0]], "kick": {"thing": "Ball", "at": "Friend"}}
     take.cues.append(motion.Cue("go", 0.3, 0.001, "Kicks Ball to Friend", live={**live}))
     assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
