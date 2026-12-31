@@ -124,6 +124,33 @@ class BlenderAnimationTests(unittest.TestCase):
                     self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), signature)
 
+    def test_a_part_that_is_cut_out_goes_over_softly_also_in_the_saved_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, destination, buffer = Path(directory, "Scene.blend"), Path(directory, "Cut.blend"), Path(directory, "frame.bin")
+            with buffer.open("wb") as file:
+                file.truncate(64 * 1024 * 1024)
+            self.fixture(source)
+            take = Take(str(source), "Scene", "Actor", 1, 33, 24)
+            plain = to_dict(take)
+            take.cuts = [{"from": 0.25, "to": 0.75, "on": True}]
+            frame = {"command": "frame"}
+            packets = self.worker(source, buffer,
+                                  {**frame, "serial": 2, "time": 0.75, "take": plain},
+                                  {**frame, "serial": 3, "time": 0.25 - 1 / 24, "take": to_dict(take)},
+                                  {**frame, "serial": 4, "time": 0.25},
+                                  {**frame, "serial": 5, "time": 0.625},
+                                  {"command": "export", "serial": 6, "path": str(destination), "take": to_dict(take)})
+
+            def head(packet):
+                return [a - b for a, b in zip(packet["handles"]["head"], packet["handles"]["pelvis"])]
+            hard = math.dist(head(packets[2]), head(packets[3]))        # what the cut alone would do to the pose
+            self.assertGreater(hard, 0.01)
+            self.assertLess(math.dist(head(packets[4]), head(packets[3])), 0.35 * hard)
+            reopened = self.worker(destination, buffer, {**frame, "serial": 2, "frame": 7}, {**frame, "serial": 3, "frame": 16})
+            for live, saved in ((4, 2), (5, 3)):
+                for role, place in reopened[saved]["handles"].items():
+                    self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
+
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             source, both = Path(directory, "Scene.blend"), Path(directory, "Both.blend")
