@@ -127,5 +127,8 @@ if "NLA" in options:
 if "LARGE" in options:
     bpy.ops.mesh.primitive_grid_add(x_subdivisions=680, y_subdivisions=680, size=8.0)
     bpy.context.object.name = "Detailed walkway"
+    # It moves (a modifier), so it has to share the room of what is read again every frame. What stands still has
+    # room of its own, for a whole street of DAZ.
+    bpy.context.object.modifiers.new("Sway", "DISPLACE").strength = 0.0
 scene.frame_set(1)
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])

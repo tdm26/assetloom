@@ -20,6 +20,14 @@ _STAGE = np.array(((1, 0, 0), (0, 0, -1), (0, 1, 0)), dtype=np.float32)
 _LARGE = 60_000         # vertices of a mesh whose shading is not renewed in every frame
 _PREVIEW_VERTEX_LIMIT = 450_000
 _PREVIEW_LOOP_LIMIT = 2_700_000
+# What stands still (a street, a house) is read once and then only drawn, so much more of it fits: a whole set of DAZ.
+_STILL_VERTEX_LIMIT = 1_600_000
+_STILL_LOOP_LIMIT = 9_600_000
+
+
+def _room():
+    """How much still fits into the picture, of what moves and of what stands still: [vertices, corners] for each."""
+    return {True: [_PREVIEW_VERTEX_LIMIT, _PREVIEW_LOOP_LIMIT], False: [_STILL_VERTEX_LIMIT, _STILL_LOOP_LIMIT]}
 _CHANGING_TOPOLOGY = {"ARRAY", "BOOLEAN", "BUILD", "DECIMATE", "FLUID", "MASK", "MIRROR", "NODES",
                       "PARTICLE_SYSTEM", "REMESH", "SKIN", "SOLIDIFY", "TRIANGULATE", "WELD"}
 _MAX_TURN = math.radians(62)
@@ -154,6 +162,9 @@ class PreviewMesh:
             first_material = next((slot.material for slot in evaluated.material_slots if slot.material), None)
             color = list(first_material.diffuse_color[:3]) if first_material else (
                 [0.55, 0.64, 0.67] if self.character else [0.32, 0.37, 0.39])
+            painted = self.obj.get("assetloom_colour")          # see animation_colours: what its textures look like
+            if painted is not None and len(painted) == 3:
+                color = [float(value) for value in painted]
             descriptor = {"name": self.obj.name, "character": self.character,
                           "index_count": len(indices), "color": color}
         else:
@@ -474,18 +485,33 @@ class ScenePreview:
             moving = character or bool(dependencies) or bool(obj.data.shape_keys) or any(
                 item.animation_data or item.constraints or item.modifiers for item in lineage)
             objects.append((character, moving, obj))
-        vertices, loops = _PREVIEW_VERTEX_LIMIT, _PREVIEW_LOOP_LIMIT
-        for character, moving, obj in sorted(objects, key=lambda part: (not part[0], part[2].name)):
+        room = _room()
+        # When not everything fits: the characters first, then small things (a chair, a ball) before a whole world,
+        # and of a world its big parts (the ground, the houses) before its small ones.
+        heavy, home = {}, {}
+        for _character, _moving, obj in objects:
+            root = next((item for item in (obj, *_parents(obj)) if "assetloom_thing" in item), None)
+            home[obj.name] = root.name if root else ""
+            if root:
+                heavy[root.name] = heavy.get(root.name, 0) + len(obj.data.vertices)
+
+        def order(part):
+            obj = part[2]
+            wide = max(obj.dimensions) ** 2 / max(1, len(obj.data.vertices))      # much to see for what it costs
+            return (not part[0], heavy.get(home[obj.name], 0), -round(wide, 6), obj.name)
+
+        for character, moving, obj in sorted(objects, key=order):
             mesh = obj.evaluated_get(depsgraph).data
             size, corners = len(mesh.vertices), len(mesh.loops)
-            if self._responsive and (size == 0 or size > vertices or corners > loops):
+            left = room[bool(character or moving)]
+            if self._responsive and (size == 0 or size > left[0] or corners > left[1]):
                 self.skipped.append(obj.name)
                 if size > 0 and self._responsive and obj.is_editable and not obj.animation_data:
                     self._hidden.append(obj)
                 continue
             self.meshes.append(PreviewMesh(obj, character, moving))
-            vertices -= size
-            loops -= corners
+            left[0] -= size
+            left[1] -= corners
 
     def capture(self, focus_bone=""):
         evaluated = self.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
@@ -507,13 +533,14 @@ class ScenePreview:
                 self._choose_meshes(depsgraph)
                 self.configure_preview(True)
             skipped.extend(self.skipped)
-            vertices, loops = _PREVIEW_VERTEX_LIMIT, _PREVIEW_LOOP_LIMIT
+            room = _room()
             for index, preview in enumerate(self.meshes):
                 evaluated = preview.obj.evaluated_get(depsgraph)
                 mesh = evaluated.data
                 count, corners = len(mesh.vertices), len(mesh.loops)
                 visible = preview.obj.visible_get(view_layer=self.layer)
-                fits = not self._responsive or (count <= vertices and corners <= loops)
+                left = room[bool(preview.character or preview.moving)]
+                fits = not self._responsive or (count <= left[0] and corners <= left[1])
                 if not visible or not fits or not count:
                     if preview.present:
                         removed.append(index)
@@ -522,8 +549,8 @@ class ScenePreview:
                     if visible and not fits:
                         skipped.append(preview.obj.name)
                     continue
-                vertices -= count
-                loops -= corners
+                left[0] -= count
+                left[1] -= corners
                 if preview.moving or not preview.present or preview.dirty:
                     preview.dirty = False
                     topology, count, data = preview.read(evaluated, not preview.present)
