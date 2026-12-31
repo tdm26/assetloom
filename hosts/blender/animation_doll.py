@@ -997,13 +997,13 @@ class Doll:
                 plan["square"] = True           # it is there, and turns to the other one on the spot
                 angle = math.remainder(goal["face"] - s.heading, math.tau)
                 s.body = s.body + to * STEP / 0.25
-                if abs(angle) > 0.05:
+                if abs(angle) > 0.05 or far > 0.012 * self.H:
                     far = 0.0
                 else:
                     s.done = (*s.done, (goal["id"], time))
                     s.speed = s.speed * 0.0
                     self._halt_here(plan, s, goal["pause"], goal["id"])
-                    plan["met"] = True
+                    plan["met"] = goal.get("clear", 0.22)      # how far it steps aside before it goes on, of its height
                     return
             elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2)):
                 if "id" in goal:
@@ -1554,7 +1554,7 @@ class Doll:
                 # the source motion walks or runs on: past the one that stands there
                 ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
                 self._set_off(s, self._source(s)[0])
-                self.plan.update(tau=plan["tau"], escape=flat(s.body) - np.cross(UP, ahead) * 0.22 * self.H, aside=-np.cross(UP, ahead))
+                self.plan.update(tau=plan["tau"], escape=flat(s.body) - np.cross(UP, ahead) * plan["met"] * self.H, aside=-np.cross(UP, ahead))
             elif (told := self._told(s, time, "go", "meet")) and (told["kind"] == "meet" or self._stands(plan["tau"])):
                 self._set_off(s, self._source(s)[0])
                 self.plan["tau"] = plan["tau"]

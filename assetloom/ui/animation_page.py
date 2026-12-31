@@ -20,6 +20,7 @@ from .. import animation_words
 from .animation_cards import AnimationCards, SceneMaker
 from .animation_connection import BlenderSession, blender_executable
 from .animation_cues import CueEditor
+from .animation_shelf import AnimationShelf
 from .animation_viewport import AnimationViewport
 
 
@@ -54,6 +55,7 @@ class AnimationPage(QWidget):
         self._note = ""             # what could not be put on the character for it
         self._start_playing = False
         self._known = None          # rigs that were there before somebody came in
+        self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
         self._cast_end = 0.0        # when the last of the other characters is done
         self.source_watcher = QFileSystemWatcher(self)
@@ -100,6 +102,8 @@ class AnimationPage(QWidget):
         self.library = QPushButton("‹ All animations", clicked=self.show_cards)
         self.add = QPushButton("Add a character…", clicked=self.add_character)
         self.add.setToolTip("Choose an animation. Another character comes into this scene with it, and all of them play together.")
+        self.shelf_button = QPushButton(clicked=self._toggle_shelf)
+        self.shelf_button.setToolTip("The animations of your library next to the scene, to drag in. Those from the same set come first.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
         self.open_take = QPushButton("Open take…", clicked=self.open_performance)
         self.save = QToolButton()
@@ -114,7 +118,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.library, self.add, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.shelf_button, self.add, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -137,6 +141,9 @@ class AnimationPage(QWidget):
         stage_box = QVBoxLayout(stage)
         stage_box.setContentsMargins(0, 0, 0, 0)
         stage_box.setSpacing(8)
+        self.shelf = AnimationShelf(self.window)
+        self.shelf.chosen.connect(self._drop)
+        splitter.addWidget(self.shelf)
         splitter.addWidget(stage)
         self.stage = QStackedWidget()
         self.viewport = AnimationViewport()
@@ -146,6 +153,8 @@ class AnimationPage(QWidget):
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
         self.viewport.actor_chosen.connect(self._change_rig)
+        self.viewport.animation_dropped.connect(
+            lambda ident, on: [self._drop(row, on) for row in self.window.index.get_many([ident])])
         self.viewport.status.connect(self._status)
         self.empty = QLabel("Open a saved Blender scene with an animated character.")
         self.empty.setWordWrap(True)
@@ -192,8 +201,8 @@ class AnimationPage(QWidget):
         side.setContentsMargins(10, 0, 0, 0)
         side.setSpacing(9)
         splitter.addWidget(panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setSizes([930, 305])
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([230, 760, 305])
         side.addWidget(self._heading("Direct the character"))
         self.mode = QComboBox()
         self.mode.addItem("Grab like a doll", "grab")
@@ -360,6 +369,10 @@ class AnimationPage(QWidget):
         self.library.setToolTip("Leave the scene as it is." if choosing else "Go back to the cards of your animations.")
         self.library.setEnabled(not self._job)
         self.add.setVisible(not choosing and has_take)
+        shown = bool(self.window.settings.get("animation_shelf", True))
+        self.shelf.setVisible(shown)
+        self.shelf_button.setVisible(not choosing)
+        self.shelf_button.setText("Hide animations" if shown else "Show animations")
         self.add.setEnabled(ready)
         self.play.setText("Pause" if self.playing else "Play")
         self.open.setEnabled(not self._job)
@@ -391,7 +404,7 @@ class AnimationPage(QWidget):
         others = has_take and bool(self.take.others)
         self.together.setEnabled(editable and not missing and others)
         self.together.setToolTip(self._not_a_doll() if missing else
-                                 "Shake hands, hug or high five with another character. They walk up to each other." if others else
+                                 "Shake hands, hug, high five or push another character. They walk up to each other." if others else
                                  "For two characters. Press Add a character… first.")
         self._show_ground(editable and not missing)
         self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
@@ -430,6 +443,61 @@ class AnimationPage(QWidget):
         decision = QMessageBox.question(self, "Save performance take?", "Keep your Animation cues before leaving?",
                                         QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         return decision == QMessageBox.Discard or (decision == QMessageBox.Save and self.save_performance())
+
+    def _toggle_shelf(self):
+        self.window.settings["animation_shelf"] = not self.window.settings.get("animation_shelf", True)
+        self._update_controls()
+
+    def _drop(self, row, on=""):
+        """An animation from the menu next to the scene. Dropped on a character, that one goes on with it. Anywhere else
+        another character comes in with it."""
+        if self._job or self.take is None or not self.source or not self._selected:
+            self._status("Wait until the animation is open, then drag this one in again.")
+            return
+        self.pause()
+        if on:
+            self._go_on_with(row, self.take.rig if on == "." else on)
+        else:
+            self._bring(row)
+
+    def _go_on_with(self, row, rig):
+        try:
+            job = library.job(self.window.index, row)
+            job = library.onto(job, self.source, self.take.scene, rig, row.name)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._job = True, "add"
+        self._next_clip = {"rig": rig, "name": row.name}
+        self._making(f"{rig} gets {row.name}…")
+        self._update_controls()
+
+    def _take_next_clip(self):
+        """The scene is open again, with the animation that a character goes on with: it follows what that one does now."""
+        wanted = self._next_clip
+        if wanted is None:
+            return
+        if wanted["rig"] != self.take.rig:
+            if "asked" in wanted or all(other.rig != wanted["rig"] for other in self.take.others):
+                self._next_clip = None
+            else:
+                wanted["asked"] = True
+                QTimer.singleShot(0, lambda: self._next_clip is wanted and self._direct(wanted["rig"]))
+            return
+        self._next_clip = None
+        reference = next((self.clip.itemData(i) for i in range(self.clip.count())
+                          if self.clip.itemData(i).action == wanted.get("action")), None)
+        if reference is None:
+            self._note = f"{wanted['name']} could not be read for {self.take.rig}."
+            return
+        clips = [cue for cue in self.take.cues if cue.enabled and cue.kind == "clip"]
+        end = max([self.take.source_duration, *(cue.start + cue.duration for cue in clips)])
+        cue = motion.Cue("clip", max(0.0, end - 0.25), (reference.last - reference.first) / self.take.fps, reference.action,
+                         clip=reference)
+        self.cue_editor.add(cue)
+        self.dirty = True
+        self._note = f"{self.take.rig} goes on with {wanted['name']}. It is in the list below, where you can move or remove it"
 
     def add_character(self):
         """The cards once more, and the scene stays open behind them."""
@@ -472,6 +540,7 @@ class AnimationPage(QWidget):
         try:
             job = library.job(self.window.index, row, self.cards.actor(), self.cards.worn())
             self._card = row.name
+            self.shelf.show_for(row)
             if Path(job["scene"]).is_file():
                 self.maker.note = ""
                 self._made(job["scene"])
@@ -505,6 +574,8 @@ class AnimationPage(QWidget):
     def _brought(self, scene):
         """The same scene with one more character. What the others do stays."""
         self._job, self._adding = "", False
+        if self._next_clip is not None:
+            self._next_clip["action"] = self.maker.action
         note, card, take = self.maker.note, self._card, self.take
         known = {take.rig, *(other.rig for other in take.others)}
         for one in (take, *take.others):
@@ -568,7 +639,9 @@ class AnimationPage(QWidget):
         if self._adding:
             self._job, self._adding = "", False
             self._update_controls()
-            self._status(f"The character could not be brought in. {error}")
+            going_on, self._next_clip = self._next_clip, None
+            self._status(f"{going_on['rig']} can't go on with {going_on['name']}. {error}" if going_on else
+                         f"The character could not be brought in. {error}")
             self._refresh_frame()
             return
         self._choose()
@@ -580,6 +653,7 @@ class AnimationPage(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Open Blender scene", str(Path(self.source).parent),
                                               "Blender scenes (*.blend)")
         if path:
+            self.shelf.show_for(None)
             self.open_source(path)
 
     def open_performance(self):
@@ -781,6 +855,7 @@ class AnimationPage(QWidget):
             self.clip.setCurrentIndex(active)
         self._fill_together()
         self.cue_editor.use_take(self.take)
+        self._take_next_clip()
         self._selected = True
         self._mode_changed()
         self._update_controls()
@@ -1257,9 +1332,10 @@ class AnimationPage(QWidget):
                 self._status(f"AssetLoom does not know enough bones of {partner} for this.")
             self._refresh_frame()
             return
-        live = {"act": wanted["act"], "with": partner, "place": result["place"], "line": result["line"]}
+        live = {"act": wanted["act"], "with": partner, "place": result["place"], "line": result["line"],
+                **({"fall": True} if wanted.get("fall") else {})}
         name = f"{wanted['name']} · {partner}"
-        cue = motion.Cue("meet", self.position, wanted["duration"], name, live=live)
+        cue = motion.Cue("meet", self.position, wanted["duration"], name, amount=wanted.get("amount", 1.0), live=live)
         if script is not None:
             cue.sequence, cue.beat = script["sequence"], script["beat"]
             again, script["begun"] = script.get("begun", False), True
@@ -1388,6 +1464,8 @@ class AnimationPage(QWidget):
                     if recordings[key] is None:
                         return
                 step.duration = recordings[key].duration
+        if not self.take.others:
+            steps = animation_words.alone(steps)
         if any(step.kind == "meet" for step in steps) and not self.take.others:
             self._status("There is nobody else in the scene. Add a character first.")
             return
@@ -1448,7 +1526,7 @@ class AnimationPage(QWidget):
                 self.cue_editor.add_many(cues, again=script.get("begun", False))
                 script["begun"] = True
             self._want_meet = {"act": step.live["act"], "with": self._partner(step.live["said"]), "name": step.name,
-                               "duration": step.duration}
+                               "duration": step.duration, "amount": step.amount, "fall": bool(step.live.get("fall"))}
             self.position = at
             self._refresh_frame()
             return

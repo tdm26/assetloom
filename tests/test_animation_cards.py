@@ -217,3 +217,72 @@ def test_clothes_and_hair_are_put_on_and_taken_off(tab, monkeypatch):
     assert [r.name for r in cards.worn()] == ["Skirt"]
     cards.bare.click()
     assert cards.worn() == [] and cards.bare.isHidden()
+
+
+def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
+    from assetloom.ui import animation_shelf
+    index = tab.window.index
+    run = card(index, "Run")
+    extra = [("Run Turn", "People/Genesis 9/Animations", 0), ("Jog", "People/Genesis 9/Animations", 0), ("Aardvark", "People/Genesis 8/Animations", 0)]
+    for i, (name, folder, adult) in enumerate(extra, 100):
+        path = os.path.normpath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(run.dir))), folder, name + ".duf"))
+        index.conn.execute("INSERT INTO assets (id, library_id, name, type, subtype, primary_path, meta, adult, dir, size, mtime)"
+                           " VALUES (?,?,?,'daz','Animation',?,?,?,?,1,1)",
+                           (f"{i:032x}", run.library_id, name, path, json.dumps({"figure": "Genesis 9"}), adult, os.path.dirname(path)))
+        index.conn.execute("INSERT INTO assets_fts (id, name) VALUES (?,?)", (f"{i:032x}", name))
+    index.conn.commit()
+    ids, same = animation_shelf.order(index, run, adult="hide")
+    assert [r.name for r in index.get_many(ids)] == ["Jog", "Run Turn", "Aardvark", "Walk G8M"] and same == 2
+    assert animation_shelf.order(index, None, adult="hide")[1] == 0
+    assert [r.name for r in index.get_many(animation_shelf.order(index, run, "walk", adult="hide")[0])] == ["Walk G8M"]
+
+    brought = []
+    monkeypatch.setattr(tab, "_bring", brought.append)
+    tab.pages.setCurrentWidget(tab.work)
+    tab.shelf.show_for(run)
+    tab._update_controls()
+    QApplication.processEvents()
+    assert not tab.shelf.isHidden() and tab.shelf_button.text() == "Hide animations"
+    assert [r.name for r in tab.shelf.grid.model().rows[:]] == ["Jog", "Run Turn", "Aardvark", "Walk G8M"]
+    assert "first 2 are from the same set as Run" in tab.shelf.note.text()
+    assert tab.shelf.grid.dragEnabled()
+    # nothing is open yet: it says so
+    tab.viewport.animation_dropped.emit(ids[0], "")
+    assert brought == [] and "Wait" in tab.message.text()
+    tab.take, tab.source, tab._selected = animation_page.motion.Take("a.blend", "Scene", "Actor", 1, 40, 30), "a.blend", True
+    tab.viewport.animation_dropped.emit(ids[0], "")
+    tab.shelf.chosen.emit(index.get_many([ids[1]])[0])
+    assert [r.name for r in brought] == ["Jog", "Run Turn"]
+    # on a character: that one goes on with it
+    onto = []
+    monkeypatch.setattr(tab, "_go_on_with", lambda row, rig: onto.append((row.name, rig)))
+    tab.viewport.animation_dropped.emit(ids[0], ".")
+    tab.viewport.animation_dropped.emit(ids[1], "Friend")
+    assert onto == [("Jog", "Actor"), ("Run Turn", "Friend")] and len(brought) == 2
+    tab.take, tab._selected = None, False
+    tab.shelf_button.click()
+    assert tab.shelf.isHidden() and tab.shelf_button.text() == "Show animations" and tab.window.settings["animation_shelf"] is False
+    tab.shelf_button.click()
+    assert not tab.shelf.isHidden()
+
+
+def test_a_character_goes_on_with_a_dropped_animation(tab, monkeypatch):
+    index = tab.window.index
+    job = library.onto(library.job(index, card(index, "Run")), os.path.join(library.FOLDER, "Walk 0123456789.blend"), "Scene", "Actor", "Run: fast")
+    assert job["rig"] == "Actor" and job["action"] == "Run_ fast" and job["together"] != job["base"]
+    assert os.path.basename(job["together"]).startswith("Walk ") and job["animation"].endswith("Run.duf")
+    # the scene is open again with the new Action: it follows what the character does now
+    motion = animation_page.motion
+    tab.take = motion.Take("a.blend", "Scene", "Actor", 1, 61, 30)
+    tab.cue_editor.use_take(tab.take)
+    for action, last in (("Walk", 61.0), ("Run_ fast", 31.0)):
+        tab.clip.addItem(action, motion.MotionClip(action, "OBActor", 1.0, last))
+    tab._next_clip = {"rig": "Actor", "name": "Run: fast", "action": "Run_ fast"}
+    tab._take_next_clip()
+    cue, = tab.take.cues
+    assert (cue.kind, cue.name, cue.start, cue.duration) == ("clip", "Run_ fast", 1.75, 1.0) and tab._next_clip is None
+    tab._next_clip = {"rig": "Actor", "name": "Jog", "action": "Jog"}
+    tab._take_next_clip()
+    assert len(tab.take.cues) == 1 and "could not be read" in tab._note
+    tab.take = None
+    tab.cue_editor.use_take(None)

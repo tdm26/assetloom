@@ -40,7 +40,7 @@ def figure_file(index, figure: str, _cache: dict = {}) -> str:
     """The plain figure that loads ``figure`` ("Genesis 8 Female" -> its Basic Female .duf)."""
     if not figure:
         return ""
-    key = (id(index), figure.lower())
+    key = (getattr(index, "path", None) or id(index), figure.lower())      # not id() alone: a later index can get the same one
     if key in _cache:
         return _cache[key]
     want = figure.lower()

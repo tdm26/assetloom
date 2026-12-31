@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QObject, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QDrag, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView,
                                QPushButton, QVBoxLayout, QWidget)
 
@@ -34,6 +35,7 @@ class SceneMaker(QObject):
         self._stderr = b""
         self._ready = False
         self.note = ""
+        self.action = ""        # the Action that was made for a character that goes on with another animation
 
     def start(self, configured, resources, job):
         self.stop()
@@ -87,7 +89,7 @@ class SceneMaker(QObject):
                 self._error = said["message"]
             elif said["kind"] == "done":
                 self._scene = said.get("scene", self._scene)
-                self._ready, self.note = True, said["message"]
+                self._ready, self.note, self.action = True, said["message"], said.get("action", "")
 
     def _errors(self):
         self._stderr = (self._stderr + bytes(self.process.readAllStandardError()))[-4096:]
@@ -108,8 +110,9 @@ class SceneMaker(QObject):
             self.failed.emit(self._error or (lines[-1] if lines else f"Blender stopped (exit {code})."))
 
 
-def _grid(window):
-    """The grid of the Local tab, without what belongs to that tab: its details, its keys and dragging."""
+def _grid(window, mime=None):
+    """The grid of the Local tab, without what belongs to that tab: its details, its keys and dragging.
+    With ``mime`` a card can be dragged: what is dropped is the id of its item, in that format."""
     from .main_window import AssetModel, AssetView, CardDelegate, visible_rows
 
     class Model(AssetModel):
@@ -118,6 +121,20 @@ def _grid(window):
     class Grid(AssetView):
         def keyPressEvent(self, event):
             QListView.keyPressEvent(self, event)
+
+        def startDrag(self, actions):
+            index = self.currentIndex()
+            row = index.data(Qt.UserRole) if index.isValid() else None
+            if mime is None or row is None:
+                return
+            data = QMimeData()
+            data.setData(mime, row.id.encode())
+            drag = QDrag(self)
+            drag.setMimeData(data)
+            icon = index.data(Qt.DecorationRole)
+            if isinstance(icon, QIcon):
+                drag.setPixmap(icon.pixmap(96, 96))
+            drag.exec(Qt.CopyAction)
 
         def resizeEvent(self, event):
             QListView.resizeEvent(self, event)
@@ -145,7 +162,7 @@ def _grid(window):
     grid.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     grid.setSpacing(2)
     grid.setSelectionMode(QAbstractItemView.SingleSelection)
-    grid.setDragEnabled(False)
+    grid.setDragEnabled(mime is not None)
     grid.setLayoutMode(QListView.Batched)
     grid.setBatchSize(200)
     grid.setAccessibleName("Animations")

@@ -1,8 +1,25 @@
-# AssetLoom 0.12.83
+# AssetLoom 0.12.87
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.87
+
+- **A character goes on with another animation.** Drag an animation from the menu next to the scene onto a character, and that character continues with it when their own animation ends, from the place where they are then. Dropped anywhere else in the scene, it still brings in another character. The new part is in the list of cues, where you can move or remove it.
+
+## New in 0.12.86
+
+- **Animations next to the scene.** After you open an animation, a menu on the left shows the other animations of the same set first and all your other animations after them. Drag one into the scene, or double-click it, and another character comes in with it. **Hide animations** in the bar above closes the menu and **Show animations** brings it back; AssetLoom remembers which you chose.
+
+## New in 0.12.85
+
+- **One character pushes another.** Choose **Push** under **Together…**, or write "pushes Genesis 9" or "shoves her over". The first one walks up and pushes with both hands, and the other one stumbles back, catches themself and takes a moment, or falls and gets up again. *Falls down*, *Strength* and *Pause after* in the list change how it ends.
+
+## New in 0.12.84
+
+- **Hugs that fit the two bodies.** AssetLoom measures chest and back of both characters, clothes included, so that they really touch and the hands lie on the back. With different heights the taller one hugs over the shoulders and the smaller one around the waist.
+- **Both get to their place.** Somebody who already looked the right way stopped a little too early in a handshake, hug or high five.
 
 ## New in 0.12.83
 

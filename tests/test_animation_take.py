@@ -163,3 +163,20 @@ def test_the_moods_of_the_take_are_the_ones_blender_knows():
     from assetloom import animation_take
     assert set(animation_take.MOODS) == set(animation_doll.MOODS)
     assert set(animation_take.ACTS) == set(animation_doll.GESTURES)
+
+
+def test_a_push_is_done_by_one_and_happens_to_the_other():
+    from dataclasses import replace
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.others = [motion.Take("a.blend", "Scene", "Friend", 1, 40, 30)]
+    take.cues.append(motion.Cue("meet", 0.5, 1.5, "Pushes · Friend",
+                                live={"act": "push", "with": "Friend", "place": [0.0, 0.0, 0.0], "line": 0.0, "fall": True}))
+    take.pair()
+    its, = take.others[0].cues
+    assert its.live["part"] == "other" and its.live["fall"] and its.name == "Is pushed by · Actor"
+    assert motion.from_dict(motion.to_dict(take)) == take
+    # seen from the other one, the same cue comes back as it was
+    friend = replace(take.others[0], others=[motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)])
+    friend.pair()
+    assert "part" not in friend.others[0].cues[0].live and friend.others[0].cues[0].name == "Pushes · Friend"

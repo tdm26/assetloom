@@ -64,6 +64,8 @@ TOGETHER = (
     ("shake hands", "Shakes hands", 2.0, r"\b(shak\w* (?:\w+ ){0,2}?hands?\b(?! on)|handshake)"),
     ("high five", "High five", 1.2, r"\bhigh[- ]?fiv\w*"),
     ("hug", "Hug", 2.5, r"\b(hug\w*|embrac\w*|cuddl\w*)\b"),
+    # somebody else gets it: "is pushed" and "a push from behind" happen to the character itself
+    ("push", "Pushes", 1.5, r"(?<!\ba )(?<!\bis )(?<!\bgets )\b(?:push(?:es|ing)?|shov(?:es?|ing)|knocks?)\b(?! from)"),
 )
 SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
@@ -107,7 +109,10 @@ def _clause(text):
     down = {"fall": True} if falls else {}
     for act, name, seconds, words in TOGETHER:
         if has(words):                          # who it is with, the scene knows
-            found.append(Step("meet", name, _seconds(text, seconds), live={"act": act, "said": text}))
+            shove = act == "push"
+            over = shove and (falls or has(r"\b(over|down|to the (?:ground|floor))\b")) and not caught
+            found.append(Step("meet", name, _seconds(text, seconds), hard if shove else 1.0,
+                              {"act": act, "said": text, **({"fall": True} if over else {})}))
             return found
     if has(r"\bslip\w*|\bslid\w*|\bbanana\b|\bice\b"):
         found.append(Step("rock", "Slippery spot", pause, hard, {"slick": True, **down}))
@@ -159,6 +164,13 @@ def _clause(text):
             found.append(Step("mood", mood.capitalize(), 1.0, live={"mood": mood}))
             break
     return found
+
+
+def alone(steps):
+    """With nobody else in the scene, a push is one that the character gets itself."""
+    return [Step("push", "Falls down" if step.live.get("fall") else "Push from behind", step.duration, step.amount,
+                 {"push": [2.6, 0.0, 0.0], "own": True, **({"fall": True} if step.live.get("fall") else {})}, step.after, step.together)
+            if step.kind == "meet" and step.live["act"] == "push" else step for step in steps]
 
 
 def read(text):

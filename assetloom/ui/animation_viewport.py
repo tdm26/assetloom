@@ -91,6 +91,9 @@ class HandleOverlay(QWidget):
             painter.drawLine(end, end + QPointF(way.x() * c - way.y() * s, way.x() * s + way.y() * c))
 
 
+ANIMATION_MIME = "application/x-assetloom-animation"         # the id of an animation of the library, dragged in
+
+
 class AnimationViewport(GLView):
     gesture_started = Signal(str, str)
     gesture_moved = Signal(tuple)
@@ -98,11 +101,13 @@ class AnimationViewport(GLView):
     toggle_play = Signal()
     pointed = Signal(tuple)                     # a place on the ground was clicked
     actor_chosen = Signal(str)                  # the name over another character was clicked
+    animation_dropped = Signal(str, str)        # the id of an animation of the library; on whom, see dropped_on
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
         self.overlay = HandleOverlay(self)
         self.handles = {}
         self.pins = {}
@@ -330,6 +335,41 @@ class AnimationViewport(GLView):
                 if size < distance:
                     closest, distance = role, size
         return closest
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(ANIMATION_MIME):
+            event.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        if event.mimeData().hasFormat(ANIMATION_MIME):
+            event.acceptProposedAction()
+            self.animation_dropped.emit(bytes(event.mimeData().data(ANIMATION_MIME)).decode(), self.dropped_on(event.position()))
+
+    def dropped_on(self, position):
+        """"." for the character in front, the name of another one, "" where nobody is."""
+        proj, view, _eye = self._matrices()
+        vp = proj @ view
+
+        def screen(point):
+            x, y, _z, depth = vp @ np.append(np.asarray(point, np.float32), np.float32(1.0))
+            return (self.width() * (x / depth + 1.0) * 0.5, self.height() * (1.0 - y / depth) * 0.5) if depth > 0 else None
+
+        own = [spot for role, point in self.handles.items() if role in ROLE_LABELS and (spot := screen(point))]
+        if own:
+            xs, ys = zip(*own)
+            if min(xs) - 24 <= position.x() <= max(xs) + 24 and min(ys) - 30 <= position.y() <= max(ys) + 24:
+                return "."
+        for role, point in self.handles.items():
+            if not role.startswith(ACTOR_PREFIX):
+                continue
+            head, feet = screen(point), screen(point * (1, 0, 1))
+            if head and feet:
+                tall = abs(feet[1] - head[1])
+                if abs(position.x() - (head[0] + feet[0]) / 2) < 0.22 * tall + 12 and head[1] - 0.12 * tall <= position.y() <= feet[1] + 10:
+                    return role[len(ACTOR_PREFIX):]
+        return ""
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)

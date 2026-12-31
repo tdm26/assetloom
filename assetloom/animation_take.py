@@ -25,7 +25,7 @@ MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", 
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
             "check the time", "duck", "bow", "crouch", "pick something up",
             "sit", "sit on the ground")      # GESTURES there
-TOGETHER = ("shake hands", "hug", "high five")         # with somebody else, see hosts/blender/animation_together.py
+TOGETHER = ("shake hands", "hug", "high five", "push")         # with somebody else, see hosts/blender/animation_together.py
 LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
@@ -152,7 +152,11 @@ class Take:
             other.cues = [cue for cue in other.cues if cue.kind != "meet" or cue.live["with"] != self.rig]
             for cue in shared.values():
                 live = {**cue.live, "with": self.rig, "line": math.remainder(cue.live["line"] + math.pi, math.tau)}
+                if cue.live["act"] == "push":      # one does it, and it happens to the other
+                    live = {key: value for key, value in live.items() if key != "part"} | ({} if cue.live.get("part") else {"part": "other"})
                 name = f"{cue.name.split(' · ')[0]} · {self.rig}"
+                if cue.live["act"] == "push":
+                    name = f"{'Is pushed by' if 'part' in live else 'Pushes'} · {self.rig}"
                 other.cues.append(replace(cue, name=name, live=live, sequence="", beat=0))
 
     def retime_pause(self, cue: Cue, seconds: float):
@@ -350,7 +354,9 @@ def _live(kind, raw, version):
         if raw["act"] not in TOGETHER or not raw["with"]:
             raise ValueError("Unknown thing to do together.")
         result.update({"act": raw["act"], "with": str(raw["with"]), "line": _number(raw["line"], -100, 100)})
-    if raw.get("fall") and kind in ("rock", "push"):
+        if raw["act"] == "push" and raw.get("part") == "other":
+            result["part"] = "other"
+    if raw.get("fall") and (kind in ("rock", "push") or (kind == "meet" and raw["act"] == "push")):
         result["fall"] = True
     return result
 

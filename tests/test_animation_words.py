@@ -81,3 +81,14 @@ def test_what_two_do_together():
     assert not unknown and [s.live.get("act", s.kind) for s in steps] == ["gesture", "shake hands", "hug", "high five"]
     assert steps[2].duration == 4.0 and "Genesis 9" in steps[1].live["said"]
     assert [s.live["gesture"] for s in read("shakes the head")[0]] == ["shake the head"]
+
+
+def test_a_push_for_somebody_else_and_one_for_the_character_itself():
+    from assetloom.animation_words import alone
+    steps, unknown = read("walks up and pushes Genesis 9 over, then waves")
+    assert not unknown and steps[0].live == {"act": "push", "said": steps[0].live["said"], "fall": True}
+    assert read("shoves her hard")[0][0].amount == 1.4 and "fall" not in read("shoves her")[0][0].live
+    for text in ("is pushed from the left", "gets a push from behind"):
+        assert [s.kind for s in read(text)[0]] == ["push"]
+    lonely = alone(steps)
+    assert lonely[0].kind == "push" and lonely[0].live["fall"] and lonely[1] is steps[1]

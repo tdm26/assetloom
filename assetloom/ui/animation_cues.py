@@ -118,7 +118,8 @@ class CueEditor(QWidget):
         self._repeat_state()
         self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend", "ground"))
         self.duration.setEnabled(selected and cue.kind not in ("jump", "pace", "mood", "ground"))
-        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait", "meet"))
+        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait")
+                               and not (cue.kind == "meet" and cue.live["act"] != "push"))
         self.start.setToolTip("The pause is anchored to the stance found on the walking surface."
                               if cue and cue.kind == "recovery" else
                               "It happens when a foot reaches the rock. Drag the rock to change that."
@@ -126,12 +127,13 @@ class CueEditor(QWidget):
         self.properties.setRowVisible(self.size, cue is not None and cue.kind == "rock")
         self.size.setEnabled(selected)
         kind = cue.kind if cue else ""
-        self.properties.labelForField(self.duration).setText({"rock": "Pause after", "push": "Pause after", "go": "Waits there", "meet": "Together for"}
+        self.properties.labelForField(self.duration).setText({"rock": "Pause after", "push": "Pause after", "go": "Waits there",
+                                                              "meet": "Pause after" if cue and cue.live.get("act") == "push" else "Together for"}
                                                              .get(kind, "Duration"))
         self.properties.labelForField(self.amount).setText({"pace": "Speed", "jump": "Height"}.get(kind, "Strength"))
         self.latch.setVisible(cue is not None and cue.kind in PULLS)
         self.latch.setEnabled(selected)
-        self.fall.setVisible(cue is not None and cue.kind in ("rock", "push"))
+        self.fall.setVisible(cue is not None and (cue.kind in ("rock", "push") or (cue.kind == "meet" and cue.live["act"] == "push")))
         self.fall.setEnabled(selected)
         self.hop.setVisible(cue is not None and cue.kind == "rock" and not cue.live.get("slick"))
         self.hop.setEnabled(selected)
@@ -293,7 +295,7 @@ class CueEditor(QWidget):
             self._changed(cue.id)
 
     def _fall_toggled(self, checked):
-        self._mark("fall", ("rock", "push"), checked)
+        self._mark("fall", ("rock", "push", "meet"), checked)
 
     def _hop_toggled(self, checked):
         self._mark("hop", ("rock",), checked)
