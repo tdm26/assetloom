@@ -143,10 +143,50 @@ class Take:
     place: dict | None = None       # the whole character starts elsewhere: from and to, spots on the ground, and turn, an angle
     others: list[Take] = field(default_factory=list)    # what the other characters of the scene do
     still: bool = False             # it stays in place: what its animation does is done on the spot
+    cuts: list[dict] = field(default_factory=list)      # parts of its animation that don't play: "from" and "to" in seconds
+                                                        # of the whole animation, and "on". One that is off plays again.
+
+    @property
+    def whole_duration(self) -> float:
+        """How long its animation is with every part of it."""
+        return (self.last - self.first) / self.fps
+
+    def left_out(self) -> list[tuple[float, float]]:
+        """The parts that don't play, in the time of the whole animation, in order and not over each other.
+        At least a fifth of a second of the animation always plays."""
+        whole, found = self.whole_duration, []
+        for a, b in sorted((float(cut["from"]), float(cut["to"])) for cut in self.cuts if cut.get("on", True)):
+            a, b = max(0.0, a), min(whole, b)
+            if b - a < 1e-6:
+                continue
+            if found and a <= found[-1][1]:
+                found[-1] = found[-1][0], max(found[-1][1], b)
+            else:
+                found.append((a, b))
+        while found and whole - sum(b - a for a, b in found) < min(0.2, whole):
+            found.pop()
+        return found
 
     @property
     def source_duration(self) -> float:
-        return (self.last - self.first) / self.fps
+        """How long what plays of its animation is."""
+        return self.whole_duration - sum(b - a for a, b in self.left_out())
+
+    def uncut(self, time: float) -> float:
+        """The moment of the whole animation that plays at this moment of what is left of it."""
+        whole = self.whole_duration
+        for a, b in self.left_out():
+            if time >= a and b < whole - 1e-6:      # after a missing end nothing plays
+                time += b - a
+        return time
+
+    def seams(self) -> list[float]:
+        """The moments, in what is left of the animation, where a part is missing."""
+        found, gone = [], 0.0
+        for a, b in self.left_out():
+            found.append(a - gone)
+            gone += b - a
+        return [at for at in found if 0.0 < at < self.source_duration - 1e-6]
 
     def pair(self):
         """What this character does together with another one is in the other one's performance too."""
@@ -225,7 +265,7 @@ class Take:
 
     @property
     def is_live(self) -> bool:
-        return any(cue.enabled and cue.kind in LIVE for cue in self.cues)
+        return any(cue.enabled and cue.kind in LIVE for cue in self.cues) or self.still or bool(self.left_out())
 
     @property
     def duration(self) -> float:
@@ -242,8 +282,8 @@ class Take:
     def sample(self, time: float, *, original: bool = False) -> tuple[float, dict]:
         """Return the source frame and additive control instructions at the playhead."""
         if original:
-            return self.first + min(max(time, 0.0), self.source_duration) * self.fps, {}
-        frame = min(self.last, self.first + max(0.0, time - self._delay(time)) * self.fps)
+            return self.first + self.uncut(min(max(time, 0.0), self.source_duration)) * self.fps, {}
+        frame = min(self.last, self.first + self.uncut(min(self.source_duration, max(0.0, time - self._delay(time)))) * self.fps)
         controls: dict = {}
 
         def add(role, channel, value, amount):
@@ -437,6 +477,9 @@ def from_dict(data: dict) -> Take:
         if len(take.place["from"]) != 2 or len(take.place["to"]) != 2:
             raise ValueError("Invalid place of a character.")
     take.still = data.get("still") is True
+    take.cuts = [{"from": float(cut["from"]), "to": float(cut["to"]), "on": cut.get("on", True) is not False}
+                 for cut in data.get("cuts") or () if isinstance(cut, dict) and math.isfinite(float(cut["from"]))
+                 and math.isfinite(float(cut["to"])) and float(cut["to"]) > float(cut["from"]) >= 0.0]
     names = {take.rig}
     for other in data.get("others") or ():
         guest = from_dict(other)

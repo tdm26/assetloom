@@ -538,3 +538,29 @@ def test_the_whole_character_is_dragged_over_the_ground(page):
     view.mouseMoveEvent(mouse(QEvent.MouseMove, start + QPointF(60, 0), Qt.LeftButton))
     view.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, start + QPointF(60, 0), Qt.NoButton))
     assert len(far) == 2
+
+
+def test_a_part_of_the_animation_is_cut_out_brought_back_and_the_cut_removed(page):
+    from PySide6.QtCore import Qt
+    select(page)
+    whole = page.take.whole_duration
+    page._end_cut()
+    assert page.take.cuts == []                         # no start yet
+    page.position = 0.5
+    page._mark_cut()
+    page.position = 1.5
+    page._end_cut()
+    assert page.take.cuts == [{"from": 0.5, "to": 1.5, "on": True}] and page.take.source_duration == whole - 1.0
+    assert page.cuts.count() == 1 and not page.cuts.isHidden() and page.dirty
+    page.cuts.item(0).setCheckState(Qt.Unchecked)       # that part plays again
+    assert page.take.cuts[0]["on"] is False and page.take.source_duration == whole
+    page.cuts.item(0).setCheckState(Qt.Checked)
+    assert page.take.source_duration == whole - 1.0
+    page.position = 0.0
+    page._mark_cut()
+    page.position = page.take.source_duration
+    page._end_cut()                                     # nothing would be left
+    assert len(page.take.cuts) == 1
+    page.cuts.setCurrentRow(0)
+    page._remove_cut()
+    assert page.take.cuts == [] and page.cuts.isHidden() and page.take.source_duration == whole
