@@ -232,3 +232,37 @@ def test_what_is_thrown_stops_at_whoever_it_meets_and_pushes_them(aim):
     calm = Actor(runner(4.0), aside=1.6)
     hips = doll.INDEX["pelvis"]
     assert two.body(when + 0.5)[0].joints[hips][0] - calm.body(when + 0.5)[0].joints[hips][0] > 0.03
+
+
+class Catcher(Actor):
+    """One that something can be thrown to: it can be told where to stand and turn."""
+
+    def __init__(self, track, aside=0.0):
+        self.faces, self._poses = {}, {}
+        super().__init__(track, aside=aside)
+        self.take.rig = "b"
+
+    def build(self):
+        super().build()
+        events = [{"id": key + ":faces", "kind": "meet", "amount": 1.0, "clear": 0.0, **stand} for key, stand in self.faces.items()]
+        if events:
+            self.doll = self.plain = doll.Doll(self.track, events)
+
+
+def test_what_is_thrown_to_somebody_is_caught_by_them_and_they_stand_and_turn_for_it():
+    hips = doll.INDEX["pelvis"]
+    two = Catcher(runner(4.0), aside=1.6)
+    chest = two.body(1.4)[0].joints[doll.INDEX["chest"]]
+    one = Thrower(runner(), chest)
+    throw = SimpleNamespace(id="t", enabled=True, kind="gesture", start=0.5, duration=1.3, live={"gesture": "throw", "at": "b", "catch": True})
+    one.build = lambda: None                    # it has nothing but the throw to do
+    one.take.cues = [throw]
+    together.settle({"a": one, "b": two})
+    when, where = one.stops["r"]
+    assert one.caught["r"] is two and "r:hit" not in two.shoves     # caught, not hit
+    caught, at, way, size = two.catches["r"]
+    assert caught == when and size == 0.12 and way[0] > 0.5         # it came from the one that threw it
+    stand = two.faces["r"]
+    assert stand["start"] < when - 1.0 and abs(abs(stand["face"]) - np.pi) < 0.6      # it looks back to where it came from
+    still = [two.body(t)[0].joints[hips][:2] for t in (when - 0.3, when, when + 0.5)]
+    assert max(np.linalg.norm(p - still[0]) for p in still) < 0.12    # it stands there for it

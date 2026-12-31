@@ -263,3 +263,12 @@ def test_places_it_goes_by_are_saved_with_where_it_is_sent():
     live = {"place": [1.0, 2.0, 0.0], "via": [[0.0, 1.0, 0.0], [0.5, 1.5, 0.0]], "kick": {"thing": "Ball", "at": "Friend"}}
     take.cues.append(motion.Cue("go", 0.3, 0.001, "Kicks Ball to Friend", live={**live}))
     assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
+
+
+def test_that_somebody_catches_what_is_thrown_to_them_is_saved_with_the_take():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.cues.append(motion.Cue("gesture", 1.0, 1.3, "Throw to · Friend", live={"gesture": "throw", "at": "Friend", "catch": True}))
+    take.cues.append(motion.Cue("gesture", 2.0, 1.3, "Throw", live={"gesture": "throw", "catch": True}))
+    again = motion.from_dict(motion.to_dict(take))
+    assert again.cues[0].live == {"gesture": "throw", "at": "Friend", "catch": True} and again.cues[1].live == {"gesture": "throw"}

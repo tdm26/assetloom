@@ -386,6 +386,8 @@ def _live(kind, raw, version):
         if raw["gesture"] not in ACTS or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
         at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
+        if at and raw.get("catch") is True:     # that one catches it
+            at["catch"] = True
         if raw["gesture"] == "sit" and "seat" in raw:      # it walks to this place first, and turns its back to the seat
             if len(raw["seat"]) != 3 or ("via" in raw and len(raw["via"]) != 3):
                 raise ValueError("Invalid live reaction.")

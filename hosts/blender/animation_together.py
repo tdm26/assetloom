@@ -203,35 +203,64 @@ def _give_way(performances):
         one.avoid(near)
 
 
+HIT = tuple((role, 0.105) for role in ("head", "chest", "spine_low", "pelvis"))
+CATCH = (("chest", 0.20), ("head", 0.08), ("spine_low", 0.105), ("pelvis", 0.105))
+
+
+def _flight(performances, one, cue, gone, catchers):
+    """(when, where, who, which part, which way it came) a thing that is thrown meets somebody, or None."""
+    size, when = float(cue.live["size"]), gone[0]
+    before = one._flies(gone, when, size)
+    for step in range(1, 181):
+        time = when + step / 60.0
+        at = one._flies(gone, time, size)
+        if step > 3 and abs(at[2] - before[2]) < 1e-6:      # it is on the ground
+            return None
+        struck = next(((other, role) for other in performances.values() if other is not one
+                       for role, near in (CATCH if getattr(other.take, "rig", None) in catchers else HIT)        # caught in front of the chest
+                       if np.linalg.norm(other.body(time)[0].joints[INDEX[role]] - at) < near * other.preview.height + 0.5 * size), None)
+        if struck is not None:
+            way = flat(at - before)
+            return time, at, struck[0], struck[1], way / max(1e-6, float(np.linalg.norm(way)))
+        before = at
+    return None
+
+
 def _hits(performances):
-    """A thing that is thrown and meets somebody on its way stops there, and who is hit is pushed by it.
-    Returns whether anybody was hit."""
+    """A thing that is thrown and meets somebody on its way stops there, and who is hit is pushed by it. One it was
+    thrown to turns to it and catches it. Returns whether anybody was hit."""
     found = False
     for one in performances.values():
         for cue, gone in getattr(one, "thrown", lambda: ())():
-            size, when = float(cue.live["size"]), gone[0]
-            before = one._flies(gone, when, size)
-            for step in range(1, 181):
-                time = when + step / 60.0
-                at = one._flies(gone, time, size)
-                if step > 3 and abs(at[2] - before[2]) < 1e-6:      # it is on the ground
-                    break
-                struck = next(((other, role) for other in performances.values() if other is not one
-                               for role in ("head", "chest", "spine_low", "pelvis")
-                               if np.linalg.norm(other.body(time)[0].joints[INDEX[role]] - at)
-                               < 0.105 * other.preview.height + 0.5 * size), None)
-                if struck is not None:
-                    other, role = struck
-                    way = flat(at - before)
-                    way = way / max(1e-6, float(np.linalg.norm(way)))
-                    other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
-                                                     "role": "head" if role == "head" else "chest", "pause": 0.6,
-                                                     "late": True}       # also after what it does is over: it stands there
-                    one.stops[cue.id] = time, at
-                    other.build()
-                    found = True
-                    break
-                before = at
+            catchers = {told.live.get("at") for told in one.take.cues if told.enabled and told.kind == "gesture"
+                        and told.live.get("gesture") == "throw" and told.live.get("catch")}
+            met = _flight(performances, one, cue, gone, catchers)
+            if met is None:
+                continue
+            time, at, other, role, way = met
+            found = True
+            if getattr(other.take, "rig", None) in catchers:      # it stands and turns to who throws, a moment before
+                begin = max(0.0, time - 1.7)
+                stands = other.body(begin)[0].joints[INDEX["pelvis"]]
+                other.faces[cue.id] = {"start": begin, "pause": time - begin + 1.0, "face": math.atan2(-way[1], -way[0]),
+                                       "place": [float(stands[0]), float(stands[1]), float(other.track.floor)]}
+                other.build()
+                again = next((new for same, new in one.thrown() if same.id == cue.id), None)      # aimed at where it stands now
+                if again is not None:
+                    gone = again
+                    met = _flight(performances, one, cue, gone, catchers) or met
+                    time, at, other, role, way = met
+                one.stops[cue.id] = time, at
+                if getattr(other.take, "rig", None) in catchers:
+                    one.caught[cue.id] = other
+                    other.catches[cue.id] = time, at, way, float(cue.live["size"])
+                    other._poses.clear()
+                    continue
+            other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
+                                             "role": "head" if role == "head" else "chest", "pause": 0.6,
+                                             "late": True}       # also after what it does is over: it stands there
+            one.stops[cue.id] = time, at
+            other.build()
     return found
 
 
@@ -248,6 +277,7 @@ def settle(performances):
                 pairs.append((cue.start, cue, one, same, other))
     for one in performances.values():
         one.meetings, one.pauses, one.shoves, one.stops, one.cast = {}, {}, {}, {}, performances
+        one.caught, one.catches, one.faces = {}, {}, {}
         one.build()
     _give_way(performances)
     for _, cue, one, same, other in sorted(pairs, key=lambda pair: pair[0]):
