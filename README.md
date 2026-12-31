@@ -1,8 +1,14 @@
-# AssetLoom 0.13.29
+# AssetLoom 0.13.30
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.30
+
+- **Switch the model inside the animation view.** The new **Model…** button next to the scene lists your own models that fit the animation, and the plain character. Choose one and it takes over, without going back to the cards: the cues, the cuts and the place you gave the character stay. It works while the animation is alone in its scene, before another character, a thing or a world is added.
+- **A Textures switch.** **Textures** next to it shows the characters with their skin, hair and clothes textures, as the Design tab does, and takes them off again.
+- **Full mesh opens again.** With **Full mesh**, a character whose mesh is divided finer for the picture (most Genesis models) failed to open with an error. It opens now.
 
 ## New in 0.13.29
 

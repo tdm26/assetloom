@@ -216,6 +216,7 @@ class BlenderAnimationTests(unittest.TestCase):
         self.assertEqual(cube["bytes"], [cube["count"] * 12, cube["count"] * 12, cube["index"] * 4, cube["count"] * 8])
         self.assertEqual(cube["again"], [True, cube["count"], [cube["count"] * 12, cube["count"] * 12, 0, 0]])
         self.assertFalse(plain["uv"])
+        self.assertGreater(found["shown"]["fine"]["faces"], found["shown"]["fine"]["has"] * 8)
         self.assertEqual(plain["bytes"][3], 0)
 
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):

@@ -79,6 +79,12 @@ for obj in (cube, objects[3]):
                        "bytes": [len(piece) for piece in data]}
     again = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), False)
     shown[obj.name]["again"] = [again[0] is None, again[1], [len(piece) for piece in again[2]]]
+# a mesh a modifier divides: it is shown with more faces than it has, and each of them still knows its texture
+fine = plane("fine", shared, 0.0, 1.0)
+fine.modifiers.new("Divide", "SUBSURF").levels = 2
+part = animation_scene.PreviewMesh(fine, False, False)
+about, count, _data = part.read(fine.evaluated_get(bpy.context.evaluated_depsgraph_get()), True)
+shown["fine"] = {"count": count, "faces": sum(one["count"] for one in about["groups"]) // 3, "has": len(fine.data.polygons)}
 tints = {obj.name: (animation_colours.pictures(obj) or (None, []))[1] for obj in objects}
 print("COLOURS " + json.dumps({"tints": tints, "done": done, "pictures": pictures, "shown": shown, "sheet": str(folder / "sheet.png"), **{obj.name: list(obj.get(animation_colours.KEY, ())) for obj in objects},
                                 "images": len(bpy.data.images)}))

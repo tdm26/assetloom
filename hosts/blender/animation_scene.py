@@ -174,7 +174,7 @@ class PreviewMesh:
         places, groups = None, []
         if topology:
             self.split = None
-            painted = _pictures(self.obj)
+            painted = _pictures(evaluated)      # as it is shown: with more faces when a modifier divides them
             if painted:                         # with its textures: a point for each place it has in a texture
                 corners = len(mesh.loops)
                 of = np.empty(corners, np.int64)
