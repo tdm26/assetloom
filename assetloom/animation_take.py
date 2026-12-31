@@ -339,7 +339,8 @@ def _live(kind, raw, version):
     if kind == "gesture":
         if raw["gesture"] not in ACTS or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
-        return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {})}
+        at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
+        return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {}), **at}     # at: thrown at this one
     if vector is None:
         return {}
     if kind in ("go", "look") and "own" in raw:   # seen from the character: metres ahead, left and up

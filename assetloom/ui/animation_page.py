@@ -1315,6 +1315,9 @@ class AnimationPage(QWidget):
         self.together.setCurrentIndex(0)
         if chosen:
             act, partner = chosen
+            if act == "throw":
+                self._tell("gesture", animation_words.SECONDS["throw"], f"Throw at · {partner}", gesture="throw", at=partner)
+                return
             self.pause()
             self._want_meet = {"act": act, "with": partner, "name": _TOGETHER[act][0], "duration": _TOGETHER[act][1]}
             self._refresh_frame()
@@ -1340,6 +1343,8 @@ class AnimationPage(QWidget):
                 label = (f"Give what it carries to {name}" if act == "give" else f"{act.capitalize()} with {name}") if len(others) > 1 else (
                     "Give what it carries" if act == "give" else act.capitalize())
                 self.together.addItem(label, (act, name))
+        for name in others:
+            self.together.addItem(f"Throw what it carries at {name}" if len(others) > 1 else "Throw what it carries at them", ("throw", name))
 
     def _partner(self, said):
         """The other character that a sentence means."""
@@ -1563,8 +1568,13 @@ class AnimationPage(QWidget):
             again, script["begun"] = script.get("begun", False), True
             self.cue_editor.add_many([*cues, *group], again=again)
             return
+        live = dict(step.live)
+        said = live.pop("said", None) if step.kind == "gesture" else None
+        if said is not None and self.take.others:           # thrown at one of the others
+            live["at"] = self._partner(said)
+            step.name = f"Throw at · {live['at']}"
         cue = motion.Cue(step.kind, at, step.duration, step.name, role="chest" if step.kind == "push" else "",
-                         amount=step.amount, live=dict(step.live), sequence=script["sequence"], beat=script["beat"])
+                         amount=step.amount, live=live, sequence=script["sequence"], beat=script["beat"])
         again, script["begun"] = script.get("begun", False), True
         script["last"].append((cue.id, step.name))
         if step.obstacle:

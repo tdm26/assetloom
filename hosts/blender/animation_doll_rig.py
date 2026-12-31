@@ -206,6 +206,7 @@ class Performance:
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = None                       # the last thing that left a hand, see _let_go
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
+        self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
 
     # ------------------------------------------------------------ reading
@@ -351,12 +352,26 @@ class Performance:
         if found is None:
             return None
         when, one = found
-        key = cue.id, one.id, round(when * 1000), self.doll.serial
+        aimed = self.cast.get(one.live.get("at"))
+        key = cue.id, one.id, round(when * 1000), self.doll.serial, aimed.doll.serial if aimed is not None else None
         if self._gone is None or self._gone[0] != key:
             pose, then = self.body(when)
-            self._gone = key, (when, one.live["gesture"], self._in_hand(pose, float(cue.live["size"])),
-                               np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount), cue.id)
+            start = self._in_hand(pose, float(cue.live["size"]))
+            self._gone = key, (when, one.live["gesture"], start,
+                               np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount), cue.id,
+                               self._aim(one, when, start))
         return self._gone[1]
+
+    def _aim(self, one, when, start):
+        """How fast a thing must leave the hand to get to the chest of the one it is thrown at, or None."""
+        other = self.cast.get(one.live.get("at")) if one.live["gesture"] == "throw" else None
+        if other is None or other is self:
+            return None
+        chest, g = doll.INDEX["chest"], self.track.gravity
+        far = float(np.linalg.norm(doll.flat(other.body(when)[0].joints[chest] - start)))
+        time = min(1.1, max(0.25, far / (5.5 * max(0.4, min(1.0, one.amount)) * self.preview.height / 1.7)))
+        way = other.body(when + time)[0].joints[chest] - start     # where that one is by then
+        return doll.flat(way) / time + doll.UP * (way[2] / time + 0.5 * g * time)
 
     def thrown(self):
         """(the thing, what _let_go says of it) for each thing this one throws: its own, or one it was given."""
@@ -386,7 +401,7 @@ class Performance:
 
     def _flies(self, gone, time, size):
         """Where a thing is that left the hand: laid down, fallen, or thrown. It stays where it lands."""
-        when, how, start, ahead, hard, thing = gone
+        when, how, start, ahead, hard, thing, aim = gone
         t, floor, g = time - when, self.track.floor + 0.5 * size, self.track.gravity
         stop = self.stops.get(thing)
         if stop is not None and time > stop[0]:     # it hit somebody: it falls down there
@@ -396,6 +411,9 @@ class Performance:
         if how == "put it down":
             return start + (0.0, 0.0, (floor - start[2]) * doll.ease(t / 0.18))
         speed = (ahead * 5.5 * hard + doll.UP * 2.4 * hard) * self.preview.height / 1.7 if how == "throw" else np.zeros(3)
+        if aim is not None:
+            speed = aim
+            ahead = doll.flat(aim) / max(1e-6, float(np.linalg.norm(doll.flat(aim))))
         high = start[2] - floor
         land = (speed[2] + math.sqrt(speed[2] ** 2 + 2.0 * g * max(0.0, high))) / g
         if t < land:
@@ -640,6 +658,14 @@ class Performance:
         for meeting in self.meetings.values():
             acts += meeting.body(time)
             look = meeting.look(time) or look
+        for cue in self.take.cues:              # it looks at the one it throws something at
+            other = self.cast.get(cue.live.get("at")) if cue.enabled and cue.kind == "gesture" else None
+            if other is not None and other is not self:
+                begun = dict(self.body(time)[1].acts).get(cue.id)
+                if begun is not None:
+                    w = doll.ease((time - begun + 0.1) / 0.3) * doll.ease((begun + 1.6 - time) / 0.5)
+                    if w > 0.0:
+                        look = other.body(time)[0].joints[doll.INDEX["head"]], 0.9 * w
         return acts, look
 
     def body(self, time):

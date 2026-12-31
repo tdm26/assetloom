@@ -247,7 +247,7 @@ def settle(performances):
             if same is not None:
                 pairs.append((cue.start, cue, one, same, other))
     for one in performances.values():
-        one.meetings, one.pauses, one.shoves, one.stops = {}, {}, {}, {}
+        one.meetings, one.pauses, one.shoves, one.stops, one.cast = {}, {}, {}, {}, performances
         one.build()
     _give_way(performances)
     for _, cue, one, same, other in sorted(pairs, key=lambda pair: pair[0]):

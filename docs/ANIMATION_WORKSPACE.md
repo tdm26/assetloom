@@ -126,3 +126,5 @@ The gestures in `RELEASE` of animation_doll.py ("put it down", "drop it", "throw
 ## A thrown thing that hits somebody
 
 At the end of `together.settle`, `_hits` follows each thrown thing (`Performance.thrown`, `_flies`) until it lands. Where it comes within a body's width of the head, chest, waist or hips of somebody else, it stops (`Performance.stops`, read by `_flies`) and that one gets a push in `shoves` that is marked `late`: the doll goes on for it also after its own animation is over.
+
+A throw gesture with `"at": rig` in its `live` is aimed: `Performance._aim` works out how fast the thing must leave the hand to get to that one's chest (`Performance.cast`, set by `settle`), and `_company` lets the head look there. For the export every character gets a doll as soon as somebody else in the scene is live (`_ready(..., company)`), or nobody could be hit there.

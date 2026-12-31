@@ -210,3 +210,12 @@ def test_keeping_a_character_in_place_is_saved_with_the_take():
     assert motion.from_dict(motion.to_dict(take)).still is True
     old = {key: value for key, value in motion.to_dict(take).items() if key != "still"}      # a take of an older version
     assert motion.from_dict(old).still is False
+
+
+def test_whom_something_is_thrown_at_is_saved_with_the_take():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.cues.append(motion.Cue("gesture", 1.0, 1.3, "Throw at · Friend", live={"gesture": "throw", "at": "Friend"}))
+    take.cues.append(motion.Cue("gesture", 2.0, 1.4, "Nod", live={"gesture": "nod", "at": "Friend"}))
+    again = motion.from_dict(motion.to_dict(take))
+    assert again.cues[0].live == {"gesture": "throw", "at": "Friend"} and again.cues[1].live == {"gesture": "nod"}

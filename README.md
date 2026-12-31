@@ -1,8 +1,13 @@
-# AssetLoom 0.12.96
+# AssetLoom 0.12.97
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.97
+
+- **Throw it at somebody.** Write "picks up a rock, then throws it at Genesis 9", or choose **Throw what it carries at…** under **Together…**. The character looks at the other one and the rock flies there, also when the other one is walking.
+- **Fixed:** in the saved Blender copy, a character that only played its animation was not hit by a thrown rock. It is now, as in the tab.
 
 ## New in 0.12.96
 
