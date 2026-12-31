@@ -1315,7 +1315,9 @@ class AnimationPage(QWidget):
         self.together.addItem("Together…", None)
         for act in motion.TOGETHER:
             for name in others:
-                self.together.addItem(f"{act.capitalize()} with {name}" if len(others) > 1 else act.capitalize(), (act, name))
+                label = (f"Give what it carries to {name}" if act == "give" else f"{act.capitalize()} with {name}") if len(others) > 1 else (
+                    "Give what it carries" if act == "give" else act.capitalize())
+                self.together.addItem(label, (act, name))
 
     def _partner(self, said):
         """The other character that a sentence means."""

@@ -7,10 +7,11 @@ import numpy as np
 
 from animation_doll import INDEX, UP, ease, flat
 
-APART = {"shake hands": 0.345, "hug": 0.19, "high five": 0.42, "push": 0.40}      # between their hips, of a character's height
-ASIDE = {"hug": 0.044, "shake hands": 0.055, "high five": 0.055}  # so that heads, or right hands, are across from each other
+APART = {"shake hands": 0.345, "hug": 0.19, "high five": 0.42, "push": 0.40, "give": 0.37}      # between their hips, of a character's height
+ASIDE = {"hug": 0.044, "shake hands": 0.055, "high five": 0.055, "give": 0.055}  # so that heads, or right hands, are across from each other
 LEAN = 0.0                                                          # the chest compared with the hips in a hug
 PALM = 0.012                                                        # half of a hand, so that it lies on the back
+HAND_OVER = 0.75                            # seconds after two are together: the thing changes hands
 SHOVE = 0.42                                                        # after both stand, the hands hit the other one's chest
 WAIT = 0.12                                                         # both stand before anything begins
 
@@ -82,6 +83,9 @@ class Meeting:
         if w <= 0:
             return {}
         closed = ease((time - self.begin - 0.32) / 0.22) * ease((self.end - 0.30 - time) / 0.22) if self.act == "shake hands" else 0.0
+        if self.act == "give":                  # one hand lets go when the other one has it
+            taken = ease((time - self.begin - HAND_OVER + 0.10) / 0.20)
+            closed = 0.45 * (taken if self.gets else 1.0 - taken)
         return {"r": (closed, w)}
 
     def hands(self, me, time):
@@ -118,6 +122,9 @@ class Meeting:
             hips = INDEX["pelvis"]
             middle = (pose.joints[hips] + theirs.joints[hips]) / 2.0
             t = time - self.begin - 0.40
+            if self.act == "give":              # palm up under it, and the other hand comes from above
+                middle[2] = me.track.floor + (0.335 if self.gets else 0.325) * (height + tall)
+                return {"r": (middle + ahead * 0.030 * height, ahead - UP * 0.05, -UP if not self.gets else UP, -UP - left * 0.35, w)}
             if self.act == "shake hands":
                 middle[2] = me.track.floor + 0.325 * (height + tall)
                 shaken = max(0.0, min(1.0, t / 0.15)) * ease((self.end - 0.40 - time) / 0.3)

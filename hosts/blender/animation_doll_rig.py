@@ -284,14 +284,32 @@ class Performance:
         begun = dict(state.acts).get(f"{cue.id}{PICKS}")
         if begun is None or time < begun + GRASP:
             return np.zeros(3)
-        hands = self._reaches(time)
-        if hands:
-            pose = self.doll.pose(time, acts=self._company(time)[0], hands=hands)[1]
         size, place = float(cue.live["size"]), np.asarray(cue.live["place"], float)
         gone = self._let_go(cue, begun + GRASP + 0.3, state)
+        given = min((meeting for meeting in self.meetings.values() if meeting.act == "give" and not meeting.gets
+                     and meeting.begin > begun + GRASP), key=lambda meeting: meeting.begin, default=None)
+        if given is not None and (gone is None or given.begin + together.HAND_OVER < gone[0]):
+            share = doll.ease((time - given.begin - together.HAND_OVER + 0.10) / 0.20)
+            if share > 0.0:                     # somebody else has it now
+                mine = self._in_hand(self.posed(time), size) if share < 1.0 else 0.0
+                return mine * (1.0 - share) + self._in_hand(given.partner.posed(time), size) * share - place
         if gone is not None and time > gone[0]:
             return self._flies(gone, time, size) - place
+        if time < self.duration:
+            pose = self.posed(time)
         return (self._in_hand(pose, size) - place) * doll.ease((time - begun - GRASP) / 0.22)
+
+    def posed(self, time):
+        """The pose with the hands where they reach for something or somebody: where a thing in the hand is."""
+        time = min(time, self.duration)
+        hands = {}
+        for meeting in self.meetings.values():
+            hands.update(meeting.hands(self, time))
+        hands.update(self._reaches(time))
+        if not hands:
+            return self.body(time)[0]
+        acts, look = self._company(time)
+        return self.doll.pose(time, acts=acts, look=look, hands=hands)[1]
 
     @staticmethod
     def _in_hand(pose, size):

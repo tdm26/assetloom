@@ -66,6 +66,7 @@ _GESTURES = (
 TOGETHER = (
     ("shake hands", "Shakes hands", 2.0, r"\b(shak\w* (?:\w+ ){0,2}?hands?\b(?! on)|handshake)"),
     ("high five", "High five", 1.2, r"\bhigh[- ]?fiv\w*"),
+    ("give", "Gives it to", 1.6, r"\b(?:gives?|hands|pass(?:es)?) (?:\w+ ){1,3}?to\b|\bhands? (?:\w+ ){0,2}?over\b"),
     ("hug", "Hug", 2.5, r"\b(hug\w*|embrac\w*|cuddl\w*)\b"),
     # somebody else gets it: "is pushed" and "a push from behind" happen to the character itself
     ("push", "Pushes", 1.5, r"(?<!\ba )(?<!\bis )(?<!\bgets )\b(?:push(?:es|ing)?|shov(?:es?|ing)|knocks?)\b(?! from)"),
