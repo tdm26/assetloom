@@ -384,7 +384,7 @@ def _link(href: str, base: str) -> str:
 
 def _name(s: str) -> str:
     s = " ".join(html.unescape(s).split())
-    return "" if len(s) < 3 or _HTTP.fullmatch(s) or _BUTTONS.fullmatch(s) or re.fullmatch(r"[\W\d]+", s) else s[:160]
+    return "" if len(s) < 3 or s[0] in "\u2713\u2714\u2605" or _HTTP.fullmatch(s) or _BUTTONS.fullmatch(s) or re.fullmatch(r"[\W\d]+", s) else s[:160]
 
 
 def _said(root: _Page, base: str) -> tuple[list[dict], bool]:
