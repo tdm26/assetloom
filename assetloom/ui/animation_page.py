@@ -56,6 +56,7 @@ class AnimationPage(QWidget):
         self._note = ""             # what could not be put on the character for it
         self._start_playing = False
         self._known = None          # rigs that were there before somebody came in
+        self._thing_name = ""       # the thing of the library that is being put into the scene
         self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
         self._cast_end = 0.0        # when the last of the other characters is done
@@ -103,6 +104,9 @@ class AnimationPage(QWidget):
         self.library = QPushButton("‹ All animations", clicked=self.show_cards)
         self.add = QPushButton("Add a character…", clicked=self.add_character)
         self.add.setToolTip("Choose an animation. Another character comes into this scene with it, and all of them play together.")
+        self.add_thing_button = QPushButton("Add a thing…", clicked=self.add_thing)
+        self.add_thing_button.setToolTip("Put something of your library into this scene: a chair, a ball, a car, a house. "
+                                         "Drag it by its ring to where it belongs.")
         self.shelf_button = QPushButton(clicked=self._toggle_shelf)
         self.shelf_button.setToolTip("The animations of your library next to the scene, to drag in. Those from the same set come first.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
@@ -119,7 +123,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.library, self.shelf_button, self.add, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.shelf_button, self.add, self.add_thing_button, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -134,6 +138,8 @@ class AnimationPage(QWidget):
         self.pages = QStackedWidget()
         self.cards = AnimationCards(self.window)
         self.cards.chosen.connect(self.open_card)
+        self.cards.thing_chosen.connect(self._bring_thing)
+        self.cards.back.connect(self.show_cards)
         self.pages.addWidget(self.cards)
         self.pages.addWidget(splitter)
         self.work = splitter
@@ -154,6 +160,7 @@ class AnimationPage(QWidget):
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
         self.viewport.carried.connect(self._carry)
+        self.viewport.thing_moved.connect(self._move_thing)
         self.viewport.actor_chosen.connect(self._change_rig)
         self.viewport.animation_dropped.connect(
             lambda ident, on: [self._drop(row, on) for row in self.window.index.get_many([ident])])
@@ -248,6 +255,11 @@ class AnimationPage(QWidget):
         self.cut_remove.hide()
         side.addWidget(self.cuts)
         side.addWidget(self.cut_remove)
+        self.things = QComboBox()
+        self.things.setToolTip("The things you put into the scene. Drag one by its ring in the picture to move it.")
+        self.things.activated.connect(self._do_thing)
+        self.things.hide()
+        side.addWidget(self.things)
         self.rig_control = QPushButton("Choose a rig control…", clicked=self._pick_control)
         self.rig_control.setToolTip("Expose an individual Blender bone, including detail controls such as fingers.")
         side.addWidget(self.rig_control)
@@ -401,6 +413,8 @@ class AnimationPage(QWidget):
         self.library.setToolTip("Leave the scene as it is." if choosing else "Go back to the cards of your animations.")
         self.library.setEnabled(not self._job)
         self.add.setVisible(not choosing and has_take)
+        self.add_thing_button.setVisible(not choosing and has_take)
+        self.add_thing_button.setEnabled(ready)
         shown = bool(self.window.settings.get("animation_shelf", True))
         self.shelf.setVisible(shown)
         self.shelf_button.setVisible(not choosing)
@@ -460,7 +474,7 @@ class AnimationPage(QWidget):
         """Blender works out the whole performance, and the page only says which moment to show."""
         if self.take is None or self.original.isChecked() or self.metadata.get("missing", True):
             return False
-        return (self.take.is_live or self.take.place or any(other.cues or other.place or other.left_out() for other in self.take.others) or self._want_rock or self._want_meet or (self._draft is not None and self._draft["kind"] in ("grab", "pin"))
+        return (self.take.is_live or self.take.place or bool(self.take.things) or any(other.cues or other.place or other.left_out() for other in self.take.others) or self._want_rock or self._want_meet or (self._draft is not None and self._draft["kind"] in ("grab", "pin"))
                 or self.take.last - self.take.first <= _READ_AT_ONCE)
 
     def unsaved(self) -> bool:
@@ -540,10 +554,73 @@ class AnimationPage(QWidget):
         self._choose()
         self._status("Choose who plays it with Played by, then double-click the animation.")
 
+    def add_thing(self):
+        """The cards of the things of the library, and the scene stays open behind them."""
+        self.pause()
+        self.cards.adding = True
+        self.cards.things(True)
+        self._choose()
+        self._status("Double-click what you want in the scene: a chair, a ball, a car, a house.")
+
+    def _bring_thing(self, row):
+        hips = self.viewport.handles.get("pelvis")
+        at = None
+        if hips is not None:                    # beside the character, to be dragged from there
+            at = [float(hips[0]) + 0.6 * self.viewport.character_height, -float(hips[2])]
+        try:
+            job = library.thing(row, self.source, self.take.scene, at)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._thing_name = True, row.name
+        self.cards.adding = False
+        self.cards.things(False)
+        self._job = "add"
+        self.pages.setCurrentWidget(self.work)
+        self._making(f"Loading {row.name}. Blender reads it in the background…")
+        self._update_controls()
+
+    def _move_thing(self, name, spot):
+        if self.take is None:
+            return
+        self.take.things.setdefault(name, {})["to"] = [round(spot[0], 4), round(spot[1], 4)]
+        self.dirty = self._take_news = True
+        self._refresh_frame()
+
+    def _fill_things(self):
+        here = [one["name"] for one in self.metadata.get("things", ())
+                if self.take and not self.take.things.get(one["name"], {}).get("gone")]
+        self.things.clear()
+        self.things.addItem("Things in the scene…", None)
+        for name in here:
+            self.things.addItem(f"Turn {name} a quarter", ("turn", name))
+        for name in here:
+            self.things.addItem(f"Take {name} out", ("gone", name))
+        self.things.setVisible(bool(here))
+
+    def _do_thing(self, index):
+        chosen = self.things.itemData(index)
+        self.things.setCurrentIndex(0)
+        if not chosen or self.take is None:
+            return
+        what, name = chosen
+        thing = self.take.things.setdefault(name, {})
+        if what == "turn":
+            thing["turn"] = round(math.remainder(thing.get("turn", 0.0) + math.pi / 2, math.tau), 6)
+            self._status(f"{name} is turned a quarter. Drag it by its ring to move it.")
+        else:
+            thing["gone"] = True
+            self._status(f"{name} is out of the scene. Add it again with Add a thing…")
+        self.dirty = self._take_news = True
+        self._fill_things()
+        self._refresh_frame()
+
     def show_cards(self):
         """Back to the cards. The animation that was open is closed."""
         if self.cards.adding:
             self.cards.adding = False
+            self.cards.things(False)
             self.pages.setCurrentWidget(self.work)
             self._update_controls()
             self._refresh_frame()
@@ -617,6 +694,9 @@ class AnimationPage(QWidget):
         self.open_source(scene, take, self.take_path, preserve=True)
         self.dirty = True
         self._card, self._note, self._known = card, note, known
+        if self._thing_name:
+            self._note = f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs"
+            self._thing_name = ""
         self._start_playing = self.session.process.state() != QProcess.NotRunning
 
     def _join(self, result):
@@ -674,7 +754,9 @@ class AnimationPage(QWidget):
             self._job, self._adding = "", False
             self._update_controls()
             going_on, self._next_clip = self._next_clip, None
+            thing, self._thing_name = self._thing_name, ""
             self._status(f"{going_on['rig']} can't go on with {going_on['name']}. {error}" if going_on else
+                         f"{thing} could not be put into the scene. {error}" if thing else
                          f"The character could not be brought in. {error}")
             self._refresh_frame()
             return
@@ -1423,6 +1505,7 @@ class AnimationPage(QWidget):
     def _fill_together(self):
         """What the character can do with each of the others."""
         self._fill_cuts()
+        self._fill_things()
         self.still.blockSignals(True)           # of the character that is directed now
         self.still.setChecked(bool(self.take and self.take.still))
         self.still.blockSignals(False)

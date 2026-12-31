@@ -132,3 +132,7 @@ A throw gesture with `"at": rig` in its `live` is aimed: `Performance._aim` work
 ## Parts of the animation that are left out
 
 `Take.cuts` holds parts in seconds of the whole animation (`from`, `to`, `on`). `Take.left_out()` is what does not play, `source_duration` is what is left, and `uncut()` maps a moment of what is left to the whole animation: `sample()` goes through it, so the doll is baked from the cut animation. Where a part is missing (`seams()`), `Performance.use` takes the jump of the hips out of the track (`_jumps`) and `evaluate` takes it back from the rig, so the character goes on from where it was. The pose itself changes at once there. A take with cuts or `still` is live.
+
+## Things of the library in the scene
+
+`animation_library.thing()` is the job that loads a prop, environment or scene into the open scene file (`_thing` in hosts/blender/animation_library.py, through the bridge's `send`). What was loaded hangs under an empty object with `assetloom_thing` (and `assetloom_home`, where it was put first). `hosts/blender/animation_things.py` moves, turns and hides these for a take (`Take.things`: name -> `to`, `turn`, `gone`; they belong to the take of the one in front) and gives each a `thing:` handle, which the viewport lets the user drag over the ground. The meshes of a thing are sent again when it was moved (`PreviewMesh.dirty`).

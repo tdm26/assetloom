@@ -47,6 +47,7 @@ ROCK_PREFIX = "rock:"
 PLACE_PREFIX = "place:"
 PIN_PREFIX = "pin:"
 ACTOR_PREFIX = "actor:"
+THING_PREFIX = "thing:"                     # a thing of the library that was put into the scene, see animation_things
 
 
 def role_label(role: str) -> str:
@@ -54,6 +55,8 @@ def role_label(role: str) -> str:
         return "Hand hold"
     if role.startswith(ACTOR_PREFIX):
         return role[len(ACTOR_PREFIX):]
+    if role.startswith(THING_PREFIX):
+        return role[len(THING_PREFIX):]
     if role.startswith(ROCK_PREFIX):
         return "Rock"
     if role.startswith(PLACE_PREFIX):
@@ -143,6 +146,8 @@ class Take:
     place: dict | None = None       # the whole character starts elsewhere: from and to, spots on the ground, and turn, an angle
     others: list[Take] = field(default_factory=list)    # what the other characters of the scene do
     still: bool = False             # it stays in place: what its animation does is done on the spot
+    things: dict = field(default_factory=dict)          # the things that were put into the scene: name -> "to" (where on
+                                                        # the ground), "turn" (an angle), "gone". Of the one in front.
     cuts: list[dict] = field(default_factory=list)      # parts of its animation that don't play: "from" and "to" in seconds
                                                         # of the whole animation, and "on". One that is off plays again.
 
@@ -477,6 +482,16 @@ def from_dict(data: dict) -> Take:
         if len(take.place["from"]) != 2 or len(take.place["to"]) != 2:
             raise ValueError("Invalid place of a character.")
     take.still = data.get("still") is True
+    for name, thing in (data.get("things") or {}).items():
+        if isinstance(name, str) and isinstance(thing, dict):
+            to = thing.get("to")
+            kept = {"to": [_number(to[0], -100000, 100000), _number(to[1], -100000, 100000)]} if to else {}
+            if thing.get("turn"):
+                kept["turn"] = _number(thing["turn"], -1000, 1000)
+            if thing.get("gone") is True:
+                kept["gone"] = True
+            if kept:
+                take.things[name] = kept
     take.cuts = [{"from": float(cut["from"]), "to": float(cut["to"]), "on": cut.get("on", True) is not False}
                  for cut in data.get("cuts") or () if isinstance(cut, dict) and math.isfinite(float(cut["from"]))
                  and math.isfinite(float(cut["to"])) and float(cut["to"]) > float(cut["from"]) >= 0.0]
@@ -503,6 +518,7 @@ def directing(take: Take, rig: str) -> Take:
     chosen = next(other for other in take.others if other.rig == rig)
     chosen.others = [take, *(other for other in take.others if other is not chosen)]
     take.others = []
+    chosen.things, take.things = take.things, {}
     chosen.others.sort(key=lambda other: other.rig)
     return chosen
 

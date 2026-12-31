@@ -107,7 +107,48 @@ def _go_on(job):
     return new.name
 
 
+def _thing(job):
+    """A thing of the library comes into the scene that is open in AssetLoom: under an object of its own, to move it by."""
+    daz = _transfer()
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=True)
+    daz.set_content_dirs(job["dirs"])
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    say("progress", f"Loading {job['name']}…")
+    frames = scene.frame_start, scene.frame_end, scene.frame_current
+    before = set(bpy.data.objects)
+    for other in bpy.context.view_layer.objects:
+        other.select_set(False)
+    daz.send(job["thing"], bpy.context, job["dirs"], thing=True)
+    new = [obj for obj in bpy.data.objects if obj not in before]
+    loose = [obj for obj in new if obj.parent is None]
+    if not any(obj.type == "MESH" for obj in new):
+        raise RuntimeError("Nothing of it could be loaded.")
+    if not loose:
+        raise RuntimeError("It belongs on a character. Put it on with Wears in the cards.")
+    taken = {obj.name for obj in bpy.data.objects}
+    name, number = job["name"], 2
+    while name in taken:
+        name, number = f"{job['name']} {number}", number + 1
+    root = bpy.data.objects.new(name, None)
+    root.empty_display_size = 0.1
+    root["assetloom_thing"] = job["name"]
+    scene.collection.objects.link(root)
+    if job.get("at"):
+        root.location.x, root.location.y = job["at"]
+    bpy.context.view_layer.update()
+    for obj in loose:
+        obj.parent = root           # as it was loaded, around where the thing is put
+    scene.frame_start, scene.frame_end = frames[:2]
+    scene.frame_set(frames[2])
+    job["scene"] = job["together"]
+    _save(job["scene"])
+
+
 def make(job):
+    if job.get("thing"):
+        _thing(job)
+        return ""
     if job.get("rig"):
         job["action"] = _go_on(job)
         return ""
