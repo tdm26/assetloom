@@ -359,6 +359,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     cue = tab.take.cues[-1]
     assert cue.kind == "rock" and cue.live == {"place": [1.5, 1.0, 0.0], "size": 0.22, "carry": True, "thing": "Ball"}
     assert motion.from_dict(motion.to_dict(tab.take)).cues[-1].live["thing"] == "Ball"
+    # the words know the things of the scene by their names
+    assert tab._named_thing("picks up the ball", "loose", ("ball",)) == "Ball"
+    assert tab._named_thing("sits down on the chair", "seat", ("chair",)) == "Chair"
+    assert tab._named_thing("picks up a rock", "loose", ("ball",)) is None
+    tab.take.still, tab.take.place = False, None
+    tab.words.setText("sits on the chair")
+    tab._act_out()
+    assert tab.take.still and tab.take.place["to"] == pytest.approx([2.0 + far, -1.0], abs=1e-4)
     tab._do_thing(offered.index("Pick up Ball"))
     assert sum(cue.kind == "rock" for cue in tab.take.cues) == 1 and "already picks up Ball" in tab.message.text()
     tab.take = None
