@@ -110,7 +110,10 @@ def colour(obj, seen):
         weight += area[here].sum()
     if not weight:
         return None
-    return [float(value) for value in np.clip(summed / weight, 0.0, 1.0)]
+    mean = np.clip(summed / weight, 0.0, 1.0)
+    # AssetLoom's picture takes a colour as a screen shows it, not as light adds up
+    mean = np.where(mean <= 0.0031308, mean * 12.92, 1.055 * mean ** (1 / 2.4) - 0.055)
+    return [float(value) for value in mean]
 
 
 def paint(objects, seconds=25.0):

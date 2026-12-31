@@ -162,6 +162,7 @@ class AnimationPage(QWidget):
         splitter.addWidget(stage)
         self.stage = QStackedWidget()
         self.viewport = AnimationViewport()
+        self.viewport.cutaway = bool(self.window.settings.get("animation_cutaway", False))
         self.viewport.gesture_started.connect(self._begin_gesture)
         self.viewport.gesture_moved.connect(self._move_gesture)
         self.viewport.gesture_ended.connect(self._end_gesture)
@@ -624,6 +625,20 @@ class AnimationPage(QWidget):
             menu.addAction(f"Build: {label}", lambda key=key: self._bring_world(key))
         menu.addSeparator()
         menu.addAction("From your library: environments and scenes…", lambda: self.add_thing("Environment"))
+        menu.addSeparator()
+        look = menu.addAction("Look through what is in front of the character")
+        look.setCheckable(True)
+        look.setChecked(self.viewport.cutaway)
+        look.setToolTip("Walls, roofs and trees between you and the character are left out of the picture, "
+                        "so you can look into a room. They stay in the scene and in the saved copy.")
+        look.triggered.connect(self._look_through)
+
+    def _look_through(self, on):
+        self.viewport.cutaway = bool(on)
+        self.window.settings["animation_cutaway"] = bool(on)
+        self.viewport.update()
+        self._status("What is in front of the character is left out of the picture. It is still in the scene."
+                     if on else "Everything is drawn again.")
 
     def _switch_world(self, name, on):
         if self.take is None:

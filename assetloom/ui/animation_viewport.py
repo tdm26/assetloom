@@ -123,6 +123,7 @@ class AnimationViewport(GLView):
         self.pins = {}
         self.show_handles = True
         self.follow = True
+        self.cutaway = False                    # walls, roofs and trees between the view and the character are left out
         self.editable = False
         self.reach_roles = set()
         self.character_height = 1.0
@@ -233,6 +234,27 @@ class AnimationViewport(GLView):
         self.radius = max(self.character_height * 0.62, 0.005, float(np.linalg.norm(np.ptp(bounds, axis=0)[[0, 2]])) * 0.55)
         self.dist = self.radius * 3.25
         self.yaw, self.pitch = 0.65, 0.17
+
+    def cut_for(self, part, eye):
+        """With `cutaway`: of the big things (a house, a tree, not a chair) what is in front of the character and
+        higher than its shins is not drawn, so a room can be looked into."""
+        if not self.cutaway or getattr(part, "character", True):
+            return None
+        tall = self.character_height or 1.7
+        wide = getattr(part, "wide", None)
+        if wide is None:
+            wide = part.wide = float(np.ptp(part.pos, axis=0).max()) if len(part.pos) else 0.0
+        if wide < 2.5 * tall:
+            return None
+        middle = np.asarray(self.handles.get("pelvis", self.target), float)
+        way = middle - np.asarray(eye, float)
+        far = float(np.linalg.norm(way))
+        if far < 1e-6:
+            return None
+        way /= far
+        feet = [float(point[1]) for role, point in self.handles.items() if role.startswith("foot_")]
+        floor = min(feet) if feet else float(middle[1]) - 0.55 * tall
+        return (*way, max(1e-4, far - 0.45 * tall), floor + 0.25 * tall)
 
     def paintGL(self):
         if self.ready:

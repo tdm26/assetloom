@@ -321,6 +321,25 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     grid.activated.emit(grid.model().index(0))
     assert started.pop()["at"] == [1.0, 2.0]
     tab._not_made("No file.")
+    # looking through what is in front: only the big things, only above the shins, only before the character
+    import numpy as np
+    view = tab.viewport
+    view.character_height = 1.7
+    view.handles = {"pelvis": np.array((0.0, 0.95, 0.0), np.float32), "foot_l": np.array((0.1, 0.05, 0.0), np.float32)}
+    house = SimpleNamespace(character=False, pos=np.array(((-5.0, 0.0, -5.0), (5.0, 3.0, 5.0)), np.float32))
+    chair = SimpleNamespace(character=False, pos=np.array(((0.0, 0.0, 0.0), (0.5, 1.0, 0.5)), np.float32))
+    body = SimpleNamespace(character=True, pos=house.pos)
+    eye = np.array((0.0, 0.95, 10.0))
+    assert view.cut_for(house, eye) is None
+    look = next(action for action in (tab._fill_worlds() or tab.world_menu.actions()) if action.text().startswith("Look through"))
+    assert look.isCheckable() and not look.isChecked()
+    look.trigger()
+    assert view.cutaway and tab.window.settings["animation_cutaway"] is True
+    cut = view.cut_for(house, eye)
+    assert np.allclose(cut[:3], (0.0, 0.0, -1.0)) and abs(cut[3] - (10.0 - 0.45 * 1.7)) < 1e-6 and abs(cut[4] - (0.05 + 0.25 * 1.7)) < 1e-6
+    assert view.cut_for(chair, eye) is None and view.cut_for(body, eye) is None
+    tab._look_through(False)
+    assert view.cut_for(house, eye) is None and tab.window.settings["animation_cutaway"] is False
     tab.viewport.handles = {}
     tab.add_thing()
     tab.cards.thing_kind.setCurrentIndex(0)
@@ -351,14 +370,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     tab.metadata["things"].append({"name": "Villa", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "size": [14.0, 9.0]})
     assert tab._worlds_here() == ["City street", "Villa"]
     tab._fill_worlds()
-    shown = [(action.text(), action.isChecked()) for action in tab.world_menu.actions() if action.isCheckable()]
+    shown = [(action.text(), action.isChecked()) for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith("Look through")]
     assert shown == [("City street", True), ("Villa", True)]
     assert [action.text() for action in tab.world_menu.actions() if action.text().startswith("Build: ")] == [
         "Build: City street", "Build: Park", "Build: Living room", "Build: Basketball court"]
     tab._switch_world("City street", False)
     assert tab.take.things["City street"] == {"gone": True}
     tab._fill_worlds()
-    assert [action.isChecked() for action in tab.world_menu.actions() if action.isCheckable()] == [False, True]
+    assert [action.isChecked() for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith("Look through")] == [False, True]
     tab._switch_world("City street", True)
     assert tab.take.things["City street"] == {}
     tab.metadata["things"] = tab.metadata["things"][:1]
