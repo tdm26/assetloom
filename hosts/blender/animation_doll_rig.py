@@ -186,6 +186,7 @@ class Performance:
         self.meetings, self.pauses, self.shoves = {}, {}, {}        # what it does with somebody else, see animation_together
         self._poses = {}
         self._digits = self._girth = None
+        self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -229,9 +230,25 @@ class Performance:
             progress("Reading the ground")
             self._ground = Ground(self.preview)
         if (events, real) != self._happened or self.doll is None:
-            self.doll = doll.Doll(self.track, events, self._ground if real else None)
+            self.doll = self.plain = doll.Doll(self.track, events, self._ground if real else None)
+            self._seen = ()
             self._happened, self._hand = (events, real), None
             self._poses.clear()
+
+    def avoid(self, others):
+        """`others`: (what they do when nobody is in their way, where they are at a time, how wide they are, the side)."""
+        seen = tuple(plain.serial for plain, *_ in others)
+        if seen == self._seen:
+            return
+        self._seen = seen
+        if others:
+            events, real = self._happened
+            self.doll = doll.Doll(self.track, events, self._ground if real else None)
+            self.doll.company = [one[1:] for one in others]
+        else:
+            self.doll = self.plain
+        self._hand = None
+        self._poses.clear()
 
     def finish(self):
         """After everybody's doll is ready: when each cue happens."""

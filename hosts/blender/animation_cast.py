@@ -178,6 +178,8 @@ class Cast:
         for member in here:
             meets = member.performance is not None and member.performance.meetings
             company = [(name, repr(one.take)) for name, one in acting.items()] if meets else []
+            if member.performance is not None:  # and those it goes around
+                company.append(member.performance._seen)
             member.bake(company, progress, cancelled)
 
     def suggest(self, main, name, time):
