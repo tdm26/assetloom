@@ -1574,6 +1574,9 @@ class AnimationPage(QWidget):
             if act == "throw":
                 self._tell("gesture", animation_words.SECONDS["throw"], f"Throw at · {partner}", gesture="throw", at=partner)
                 return
+            if act == "throw to":
+                self._tell("gesture", animation_words.SECONDS["throw"], f"Throw to · {partner}", gesture="throw", at=partner, catch=True)
+                return
             self.pause()
             self._want_meet = {"act": act, "with": partner, "name": _TOGETHER[act][0], "duration": _TOGETHER[act][1]}
             self._refresh_frame()
@@ -1681,6 +1684,8 @@ class AnimationPage(QWidget):
                 self.together.addItem(label, (act, name))
         for name in others:
             self.together.addItem(f"Throw what it carries at {name}" if len(others) > 1 else "Throw what it carries at them", ("throw", name))
+            self.together.addItem(f"Throw what it carries to {name}, who catches it" if len(others) > 1
+                                  else "Throw what it carries to them, who catch it", ("throw to", name))
 
     def _partner(self, said):
         """The other character that a sentence means."""
@@ -1942,6 +1947,9 @@ class AnimationPage(QWidget):
         if said is not None and self.take.others:           # thrown at one of the others
             live["at"] = self._partner(said)
             step.name = f"Throw at · {live['at']}"
+            if re.search(r"\bto\b", said, re.I) and not re.search(r"\bat\b", said, re.I):      # thrown to somebody: that one catches it
+                live["catch"] = True
+                step.name = f"Throw to · {live['at']}"
         cue = motion.Cue(step.kind, at, step.duration, step.name, role="chest" if step.kind == "push" else "",
                          amount=step.amount, live=live, sequence=script["sequence"], beat=script["beat"])
         again, script["begun"] = script.get("begun", False), True

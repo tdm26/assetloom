@@ -483,7 +483,7 @@ def test_what_two_do_together_is_in_both_performances(page):
     page._received({"kind": "ready", "serial": 0})
     scene(page)
     answer(page)
-    assert page.together.count() == 2 + len(motion.TOGETHER) and page.together.isEnabled()
+    assert page.together.count() == 3 + len(motion.TOGETHER) and page.together.isEnabled()        # and throw at, throw to
     page.words.setText("hugs friend")
     page.act.click()
     while page.asked[-1][0] != "meet":

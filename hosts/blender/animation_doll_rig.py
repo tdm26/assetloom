@@ -207,6 +207,9 @@ class Performance:
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = None                       # the last thing that left a hand, see _let_go
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
+        self.caught = {}                        # thing -> who caught what this one threw
+        self.faces = {}                         # thing -> where it stands and turns to, to catch it
+        self.catches = {}                       # thing -> (when, where, which way it came, its size) this one catches it
         self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
         self._jumps = []
@@ -318,6 +321,7 @@ class Performance:
                 if event["act"] == "push" and event.get("part") != "other":     # the other one is in the way afterwards
                     event["clear"] = 0.55
         events += [{"id": f"{ident}:shove", "kind": "push", **shove} for ident, shove in self.shoves.items()]
+        events += [{"id": f"{ident}:faces", "kind": "meet", "amount": 1.0, "clear": 0.0, **stand} for ident, stand in self.faces.items()]
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         if getattr(take, "physics", False):
@@ -366,6 +370,26 @@ class Performance:
                 found["r"] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
         return found
 
+    def _catching(self, time):
+        """Both hands go to where a thing comes in that was thrown to this one: `hands` for the doll. Also after what it
+        does is over."""
+        found = {}
+        for when, at, way, size in self.catches.values():
+            weight = doll.ease((time - when + 0.45) / 0.35) * doll.ease((when + 0.55 - time) / 0.35)
+            if weight <= 0.0:
+                continue
+            ahead = -np.asarray(way, float)
+            right = np.array((ahead[1], -ahead[0], 0.0))
+            pose = self.body(min(time, self.duration))[0]
+            for side, out in (("r", right), ("l", -right)):
+                place = np.asarray(at, float) + out * (0.5 * size + 0.02 * self.preview.height)
+                shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
+                far = float(np.linalg.norm(place - shoulder))
+                if far > 0.40 * self.preview.height:
+                    place = shoulder + (place - shoulder) * 0.40 * self.preview.height / far
+                found[side] = place, ahead * 0.7 + doll.UP * 0.6, out, out - doll.UP * 0.5, weight
+        return found
+
     def picked(self, cue, time):
         """Where a thing that is carried is at this moment, as a way from its place: in the hand once it was picked up."""
         time = min(time, self.duration)
@@ -394,11 +418,13 @@ class Performance:
 
     def posed(self, time):
         """The pose with the hands where they reach for something or somebody: where a thing in the hand is."""
+        catching = self._catching(time)
         time = min(time, self.duration)
         hands = {}
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
         hands.update(self._reaches(time))
+        hands.update(catching)
         if not hands:
             return self.body(time)[0]
         acts, look = self._company(time)
@@ -473,6 +499,10 @@ class Performance:
         stop = self.stops.get(thing)
         if stop is not None and time > stop[0]:     # it hit somebody: it falls down there
             t = time - stop[0]
+            catcher = self.caught.get(thing)
+            if catcher is not None:             # or it was caught: from the two hands into the one that carries it
+                share = doll.ease((t - 0.25) / 0.35)
+                return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size) * share
             back = ahead * 0.22 * self.preview.height / 1.7 * (1.0 - math.exp(-4.0 * t))
             return stop[1] - back - doll.UP * min(stop[1][2] - floor, 0.5 * g * t * t)
         if how == "put it down":
@@ -778,6 +808,7 @@ class Performance:
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
         hands.update(self._reaches(min(time, self.duration)))
+        hands.update(self._catching(time))
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
         inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins, acts, look, hands)
