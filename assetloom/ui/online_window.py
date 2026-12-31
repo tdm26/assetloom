@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
                                QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
                                QSplitter, QVBoxLayout, QWidget)
 
-from .. import bravecards, config, online, sites, sitewindow
+from .. import bravecards, config, missing, online, shoppages, sites, sitewindow
 from .media import fitted
 from .savedcards import SavedCards
 
@@ -24,6 +24,7 @@ class _Sig(QObject):
     thumb = Signal(str, str)               # key, path
     progress = Signal(int, int)
     downloaded = Signal(str, object)       # folder or "", error
+    shop = Signal(str, object)             # card, the page that sells it or None
 
 
 class _Task(QRunnable):
@@ -97,6 +98,7 @@ class OnlineWindow(QDialog):
         self.sig.thumb.connect(self._thumb)
         self.sig.progress.connect(self._progress)
         self.sig.downloaded.connect(self._downloaded)
+        self.sig.shop.connect(self._shop_found)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(6)
         self.token = 0
@@ -152,7 +154,7 @@ class OnlineWindow(QDialog):
         self.grid.setMovement(QListWidget.Static)
         self.grid.setWordWrap(True)
         self.grid.currentItemChanged.connect(self._select)
-        self.grid.itemDoubleClicked.connect(lambda _: self.open_page() if self._site() else self.download(""))
+        self.grid.itemDoubleClicked.connect(lambda _: self.open_seller() if self._site() else self.download(""))
 
         side = QWidget()
         side.setMinimumWidth(300)
@@ -175,13 +177,19 @@ class OnlineWindow(QDialog):
         self.dl_d.clicked.connect(lambda: self.download("daz"))
         self.page = QPushButton("Open web page")
         self.page.clicked.connect(self.open_page)
+        self.sells = QPushButton()
+        self.sells.clicked.connect(self.open_shop)
+        self.shops: dict[str, dict | None] = {}      # card: the page that sells it, None when no shop has the name
+        self.want_shop = ""                          # opened as soon as it is found
+        self.ask_shop = QTimer(self, singleShot=True, interval=400)   # not for every card on the way with the arrow keys
+        self.ask_shop.timeout.connect(self._ask_shop)
         self.mine = QPushButton("Find in my library")
         self.mine.clicked.connect(lambda: self.current and self.find.emit(bravecards.library_words(self.current.name)))
         self.res_label = QLabel("Resolution")
         self.bar = QProgressBar()
         self.bar.setVisible(False)
         for w in (self.big, self.name, self.meta, self.res_label, self.res, self.dl, self.dl_b,
-                  self.dl_d, self.page, self.mine, self.bar):
+                  self.dl_d, self.sells, self.page, self.mine, self.bar):
             s.addWidget(w)
         s.addStretch(1)
         self.credit = QLabel()
@@ -279,6 +287,66 @@ class OnlineWindow(QDialog):
     def open_page(self):
         if self.current and self.current.page_url.startswith(("http://", "https://")):
             QDesktopServices.openUrl(QUrl(self.current.page_url))
+
+    # a card of a website that isn't a shop leads to the shop that sells the item
+    def _elsewhere(self, a) -> bool:
+        return a is not None and a.type == "site" and not bravecards.is_shop(a.page_url)
+
+    def _show_shop(self):
+        a = self.current
+        self.sells.setVisible(self._elsewhere(a))
+        if not self._elsewhere(a):
+            return
+        if a.id not in self.shops:
+            self.sells.setText("Looking for the shop page...")
+            self.sells.setToolTip("")
+            self.ask_shop.start()
+            return
+        got = self.shops[a.id]
+        self.sells.setText("Open at %s%s" % (got["shop"], "  (%s)" % got["price"] if got["price"] else "") if got
+                           else "Search the shops")
+        self.sells.setToolTip(got["url"] if got else "No shop page with exactly this name was found.\n"
+                              "This looks for it in all the shops of your settings.")
+
+    def _ask_shop(self):
+        a = self.current
+        if not self._elsewhere(a) or a.id in self.shops:
+            return
+
+        def work():
+            try:
+                got = shoppages.find(a.name)
+            except Exception:                # whatever goes wrong, the search is still there
+                got = None
+            self.sig.shop.emit(a.id, got)
+        self.pool.start(_Task(work))
+
+    def _shop_found(self, card: str, got):
+        self.shops[card] = got
+        if self.current is not None and self.current.id == card:
+            self._show_shop()
+            if self.want_shop == card:
+                self.open_shop()
+        if self.want_shop == card:
+            self.want_shop = ""
+
+    def open_shop(self):
+        a = self.current
+        if not self._elsewhere(a):
+            return
+        if a.id not in self.shops:
+            self.want_shop = a.id
+            return
+        got = self.shops[a.id]
+        QDesktopServices.openUrl(QUrl(got["url"] if got else missing.search_all_url(
+            missing.stores(self.settings), shoppages.plain(a.name), a.extra["by"])))
+
+    def open_seller(self):
+        """Double click: the page that sells the item. A website that names a price sells it itself."""
+        if self._elsewhere(self.current) and not self.current.extra["price"]:
+            self.open_shop()
+        else:
+            self.open_page()
 
     def show_more(self):
         if self.more:
@@ -531,6 +599,7 @@ class OnlineWindow(QDialog):
     def _select(self, cur, _prev):
         a = cur.data(Qt.UserRole) if cur else None
         self.current = a
+        self._show_shop()
         for w in (self.dl, self.dl_b, self.dl_d, self.page, self.mine, self.res):
             w.setEnabled(a is not None and not self.busy)
         if a is None:

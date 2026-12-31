@@ -304,3 +304,52 @@ def test_adding(web, tab):
     d.url.setText("example.com")
     d.accept()
     assert d.site == sites.all_sites()[0]
+
+
+def test_the_page_that_sells_it(web, tmp_path, monkeypatch):
+    from assetloom import shoppages
+    monkeypatch.setattr(shoppages, "PATH", str(tmp_path / "shops.json"))
+    asked = []
+
+    def page(url):
+        asked.append(url)
+        product = lambda n: '<script type="application/ld+json">{"@type":"Product","name":"%s","offers":{"price":16.99,"priceCurrency":"USD"}}</script>' % n
+        if url.endswith("/xx-velvet-dress-for-genesis-9"):
+            return url, "text/html", product("XX Velvet Dress for Genesis 9")
+        if url.endswith("/xx-other"):
+            return url, "text/html", product("Something else")
+        raise online.OnlineError("daz3d.com: %s" % ("HTTP Error 404" if "broken" not in url else "timed out"))
+    monkeypatch.setattr(sites, "page", page)
+    monkeypatch.setattr(sites, "read", lambda s, q: ([sites.card("shop", "https://www.renderhub.com/a/x", "RKS Gina XX for Genesis 9"),
+                                                      sites.card("shop", "https://www.renderhub.com/a/g", "Gina XX for Genesis 9", price="$9")], "", ""))
+    assert shoppages.find("XX Velvet Dress for Genesis 9 (Repost)") == {"url": "https://www.daz3d.com/xx-velvet-dress-for-genesis-9",
+                                                                        "shop": "DAZ 3D", "price": "16.99 USD"}
+    assert shoppages.find("Gina XX for Genesis 9")["url"] == "https://www.renderhub.com/a/g"
+    assert shoppages.find("XX Other") is None and shoppages.find("XX broken") is None
+    n = len(asked)
+    assert shoppages.find("xx velvet dress for genesis 9")["shop"] == "DAZ 3D" and shoppages.find("XX Other") is None
+    assert len(asked) == n                               # both are remembered
+    shoppages.find("XX broken")
+    assert len(asked) == n + 1                           # no answer is asked for again
+
+
+def test_a_card_leads_to_the_shop(web, tab, monkeypatch):
+    from assetloom.ui import online_window
+    make, until = tab
+    s = web("feed")                                      # its items have no price
+    opened = []
+    monkeypatch.setattr(online_window.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
+    monkeypatch.setattr(online_window.shoppages, "find", lambda n: {"url": "https://www.daz3d.com/velvet-dress", "shop": "DAZ 3D",
+                                                                    "price": "$5"} if n == "Velvet Dress" else None)
+    w = make({"source": s["id"]})
+    until(lambda: len(shown(w)) == 2)
+    w.grid.setCurrentRow(0)
+    w.open_seller()                                      # pressed before the answer is there
+    until(lambda: opened == ["https://www.daz3d.com/velvet-dress"])
+    assert w.sells.text() == "Open at DAZ 3D  ($5)" and w.sells.isVisible()
+    w.grid.setCurrentRow(1)
+    until(lambda: w.sells.text() == "Search the shops")
+    w.open_shop()
+    assert "duckduckgo.com" in opened[1] and "daz3d.com" in opened[1]
+    w.open_page()
+    assert opened[2].endswith("/2")
