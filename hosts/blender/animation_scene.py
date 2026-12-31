@@ -122,6 +122,18 @@ def _rotation(vector):
     return Quaternion(vector.normalized(), vector.length) if vector.length > 1e-8 else Quaternion()
 
 
+def _most(obj):
+    """The material most of a mesh is made of: a body is skin, not the nails its first material is for."""
+    slots = [slot.material for slot in obj.material_slots]
+    if len(slots) > 1 and len(obj.data.polygons):
+        used = np.empty(len(obj.data.polygons), np.int32)
+        obj.data.polygons.foreach_get("material_index", used)
+        for index in np.argsort(-np.bincount(used, minlength=len(slots))):
+            if index < len(slots) and slots[index] is not None:
+                return slots[index]
+    return next((material for material in slots if material), None)
+
+
 class PreviewMesh:
     def __init__(self, obj, character, moving):
         self.obj = obj
@@ -189,7 +201,7 @@ class PreviewMesh:
             self.indices = indices
             if self.split is not None:
                 indices = shown
-            first_material = next((slot.material for slot in evaluated.material_slots if slot.material), None)
+            first_material = _most(evaluated)
             color = list(first_material.diffuse_color[:3]) if first_material else (
                 [0.55, 0.64, 0.67] if self.character else [0.32, 0.37, 0.39])
             painted = self.obj.get("assetloom_colour")          # see animation_colours: what its textures look like

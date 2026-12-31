@@ -78,7 +78,32 @@ def models(settings: dict) -> list:
     """The files of your own models, as the Design tab knows them, newest first."""
     known = [*(settings.get("animation_models") or {}).values(), *(settings.get("models_known") or []),
              *(settings.get("models") or {}).values()]
-    return [path for path in dict.fromkeys(known) if path and path.lower().endswith(".duf") and os.path.isfile(path)]
+    known = [path for path in dict.fromkeys(known) if path and path.lower().endswith(".duf") and os.path.isfile(path)]
+    found, seen = [], set()
+    for path in [*known, *_beside(known)]:          # the same model saved twice, or reached by two spellings, is shown once
+        try:
+            same = (os.path.basename(path).lower(), os.path.getsize(path))
+        except OSError:
+            continue
+        if same not in seen and os.path.normcase(path) not in {os.path.normcase(one) for one in found}:
+            seen.add(same)
+            found.append(path)
+    return found
+
+
+def _beside(known) -> list:
+    """The other characters in the folders your models are in: every folder of them, each file once."""
+    more = []
+    for folder in dict.fromkeys(os.path.dirname(path) for path in known):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names[:200]:
+            path = os.path.join(folder, name)
+            if name.lower().endswith(".duf") and path not in known and model_about(path)[0]:
+                more.append(path)
+    return more
 
 
 def model_sex(settings: dict, path: str) -> str:
