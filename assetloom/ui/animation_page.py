@@ -59,6 +59,7 @@ class AnimationPage(QWidget):
         self._known = None          # rigs that were there before somebody came in
         self._thing_name = ""       # the thing of the library that is being put into the scene
         self._world_name = ""       # or the world that AssetLoom builds around the character
+        self._walks_on = False      # what is being added is a world: the feet follow its ground from the start
         self._seat_pick = None      # (the world, the way of directing before): the next click says which of its seats
         self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
@@ -591,6 +592,7 @@ class AnimationPage(QWidget):
             at = [float(hips[0]) + 0.6 * self.viewport.character_height, -float(hips[2])]
             if getattr(row, "subtype", "") in ("Environment", "Scene"):         # a world: around the character
                 at = [float(hips[0]), -float(hips[2])]
+        self._walks_on = getattr(row, "subtype", "") in ("Environment", "Scene")
         try:
             job = library.thing(row, self.source, self.take.scene, at)
             self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
@@ -680,6 +682,7 @@ class AnimationPage(QWidget):
             self._status(str(exc))
             return
         self._adding, self._thing_name, self._world_name = True, job["name"], job["name"]
+        self._walks_on = True
         self._job = "add"
         self.pages.setCurrentWidget(self.work)
         self._making(f"Building {job['name']} at the character's size…")
@@ -946,9 +949,12 @@ class AnimationPage(QWidget):
         self.open_source(scene, take, self.take_path, preserve=True)
         self.dirty = True
         self._card, self._note, self._known = card, note, known
+        walks_on, self._walks_on = self._walks_on, False
+        if walks_on and self._thing_name and not any(cue.kind == "ground" for cue in self.take.cues):
+            self._use_ground()              # kerbs, steps and floors of the world are walked on without asking
         if self._thing_name:
-            self._note = (f"{self._thing_name} is around the character, at its size. Switch it off and on under World…, drag it by the "
-                          "ring under the character, and press Use the ground so the feet follow it"
+            self._note = (f"{self._thing_name} is around the character, at its size, and the feet follow its ground. Switch it off "
+                          "and on under World…, and drag it by the ring under the character"
                           if self._world_name else f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs")
             self._thing_name = self._world_name = ""
         self._start_playing = self.session.process.state() != QProcess.NotRunning
