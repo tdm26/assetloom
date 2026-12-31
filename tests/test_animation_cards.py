@@ -300,6 +300,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     with pytest.raises(ValueError):
         library.thing(SimpleNamespace(name="Mesh", type="model", primary_path="a.obj"), "a.blend", "Scene")
     tab.source = os.path.join(library.FOLDER, "Walk 0123456789.blend")
+    motion = animation_page.motion
     tab.take = motion.Take(tab.source, "Scene", "Actor", 1, 61, 30)
     tab.pages.setCurrentWidget(tab.work)
     started = []
@@ -581,3 +582,38 @@ def test_the_models_of_all_your_folders_are_offered_each_once(tmp_path):
     assert found == ["b/Eve.duf", "a/April-v1.duf", "a/April-v2.duf"]       # not the pose, and the copy of April-v1 only once
     row = SimpleNamespace(name="Run", type="daz", meta={"figure": "Genesis 9"}, primary_path="/lib/a.duf")
     assert library.model_for(settings, row).endswith("Eve.duf")             # the one you used last comes first
+
+
+def test_the_model_is_switched_inside_the_scene_and_what_was_directed_stays(tab, monkeypatch, tmp_path):
+    jobs = []
+    monkeypatch.setattr(tab.maker, "start", lambda _exe, _resources, job: jobs.append(job))
+    monkeypatch.setattr(animation_cards.config, "save", lambda settings: None)
+    own = tmp_path / "mine" / "April-v1.duf"
+    own.parent.mkdir()
+    own.write_text('{"url": "/data/DAZ 3D/Genesis 9/Base/Genesis9.dsf", "shape": "Feminine"}')
+    tab.window.settings["models"] = {"Genesis 9": str(own)}
+    run = card(tab.window.index, "Run")
+    tab.open_card(run, None)                                    # the plain character plays it
+    assert jobs[-1]["character"].endswith("Genesis 9.duf") and tab._row is run
+    tab.source = tab._row_scene                                 # as when Blender has made and opened it
+    motion = animation_page.motion
+    tab.take = motion.Take(tab.source, "Scene", "Genesis 9", 1.0, 31.0, 30.0)
+    tab.take.cues.append(motion.Cue("stumble", 0.5, 1.0, "Stumble & catch"))
+    tab.take.still, tab._selected = True, True
+    assert tab._own_scene()
+    tab._fill_models()
+    assert [action.text() for action in tab.model_menu.actions() if action.text()] == ["April-v1", "Plain Genesis 9"]
+    tab._switch_model(str(own))
+    assert jobs[-1]["character"] == str(own) and tab._kept["still"] and [cue.kind for cue in tab._kept["cues"]] == ["stumble"]
+    assert tab.window.settings["animation_models"] == {"female": str(own)}
+    # with somebody else in the scene it is not switched: that scene is not the card's own any more
+    tab.source, tab.take = tab._row_scene, motion.Take(tab._row_scene, "Scene", "April", 1.0, 31.0, 30.0)
+    tab.take.things["Chair"] = {}
+    before = len(jobs)
+    tab._switch_model("")
+    assert len(jobs) == before and not tab._own_scene()
+    # the switch for the textures of the characters
+    assert not tab.viewport.skins
+    tab.skins_button.click()
+    assert tab.viewport.skins and tab.window.settings["animation_skins"] is True
+    tab.dirty = False

@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
+from types import SimpleNamespace
+
 from .. import animation_library as library
 from .. import animation_take as motion
 from .. import animation_words
@@ -36,6 +38,9 @@ _PUSH = 6.0                 # metres a second for a drag as long as the characte
 _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "looking": "Looking what happened",
           "going on": "Going on", "falling": "Falling and getting up",
           "jumping": "Jumping", "stopping": "Coming to a stop", "waiting": "Waiting", "walking": "Walking there"}
+
+
+_FITTING = object()          # who plays a card: the one that fits by itself
 
 
 class AnimationPage(QWidget):
@@ -59,6 +64,9 @@ class AnimationPage(QWidget):
         self._known = None          # rigs that were there before somebody came in
         self._thing_name = ""       # the thing of the library that is being put into the scene
         self._world_name = ""       # or the world that AssetLoom builds around the character
+        self._row = None            # the card that is open, and the scene that was made of it
+        self._row_scene = ""
+        self._kept = None           # what was directed, for the model that takes over
         self._walks_on = False      # what is being added is a world: the feet follow its ground from the start
         self._seat_pick = None      # (the world, the way of directing before): the next click says which of its seats
         self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
@@ -117,6 +125,17 @@ class AnimationPage(QWidget):
         self.world_menu = QMenu(self.world_button)
         self.world_menu.aboutToShow.connect(self._fill_worlds)
         self.world_button.setMenu(self.world_menu)
+        self.model_button = QPushButton("Model…")
+        self.model_button.setToolTip("Switch who plays this animation, without going back to the cards: one of your own models "
+                                     "or the plain character. What you directed stays.")
+        self.model_menu = QMenu(self.model_button)
+        self.model_menu.aboutToShow.connect(self._fill_models)
+        self.model_button.setMenu(self.model_menu)
+        self.skins_button = QPushButton("Textures")
+        self.skins_button.setCheckable(True)
+        self.skins_button.setToolTip("Show the characters with their skin, hair and clothes textures, as the Design tab does. "
+                                     "Off, they have one colour, which is a little faster.")
+        self.skins_button.clicked.connect(self._show_skins)
         self.shelf_button = QPushButton(clicked=self._toggle_shelf)
         self.shelf_button.setToolTip("The animations of your library next to the scene, to drag in. Those from the same set come first.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
@@ -133,7 +152,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.library, self.shelf_button, self.add, self.add_thing_button, self.world_button, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.shelf_button, self.model_button, self.skins_button, self.add, self.add_thing_button, self.world_button, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -436,6 +455,14 @@ class AnimationPage(QWidget):
         self.add_thing_button.setEnabled(ready)
         self.world_button.setVisible(not choosing and has_take)
         self.world_button.setEnabled(ready)
+        self.model_button.setVisible(not choosing and has_take and self._row is not None)
+        self.model_button.setEnabled(ready and self._own_scene())
+        self.model_button.setToolTip("Switch who plays this animation, without going back to the cards: one of your own models "
+                                     "or the plain character. What you directed stays." if self._own_scene() else
+                                     "The model can be switched while the animation is alone in its scene: before another "
+                                     "character, a thing or a world is added.")
+        self.skins_button.setVisible(not choosing and has_take)
+        self.skins_button.setChecked(self.viewport.skins)
         shown = bool(self.window.settings.get("animation_shelf", True))
         self.shelf.setVisible(shown)
         self.shelf_button.setVisible(not choosing)
@@ -893,19 +920,65 @@ class AnimationPage(QWidget):
         self.pages.setCurrentWidget(self.cards)
         self._update_controls()
 
-    def open_card(self, row):
-        """Put an animation of the library on its character and play it. The cards make way for it."""
+    def _own_scene(self):
+        """The scene is the one that was made of the open card, with nobody and nothing added."""
+        return bool(self._row is not None and self.source and self.source == self._row_scene and self.take is not None
+                    and not self.take.others and not self.take.things)
+
+    def _fill_models(self):
+        """Who can play the animation that is open: your own models that fit it, and the plain character."""
+        menu, row = self.model_menu, self._row
+        menu.clear()
+        if row is None:
+            return
+        family = library.family_of(library.figure_of(row))
+        for path in library.models(self.window.settings):
+            if library.model_about(path)[0] != family:
+                continue
+            name = os.path.splitext(os.path.basename(path))[0]
+            action = menu.addAction(name, lambda path=path: self._switch_model(path))
+            action.setToolTip(path)
+        if not menu.actions():
+            menu.addAction(f"None of your models is {family or 'for this animation'}").setEnabled(False)
+        menu.addSeparator()
+        menu.addAction(f"Plain {library.figure_of(row)}", lambda: self._switch_model(""))
+        menu.setToolTipsVisible(True)
+
+    def _switch_model(self, path):
+        """Another model plays the animation that is open. The cues, cuts and the place stay with it."""
+        row, take = self._row, self.take
+        if row is None or take is None or self._job or not self._own_scene():
+            return
+        self.pause()
+        carry = {"cues": deepcopy(take.cues), "cuts": deepcopy(take.cuts), "place": deepcopy(take.place),
+                 "still": take.still, "physics": take.physics, "dirty": self.dirty}
+        actor = None
+        if path:
+            actor = SimpleNamespace(id="", name=os.path.splitext(os.path.basename(path))[0], primary_path=path)
+            sex = library.sex_of(row) or library.model_sex(self.window.settings, path) or "female"
+            said = {key: value for key, value in (self.window.settings.get("animation_models") or {}).items() if value != path}
+            self.window.settings["animation_models"] = {**said, sex: path}      # from now on it plays the likes of this
+        self.dirty = False
+        self.open_card(row, actor)
+        if self.pages.currentWidget() is self.work:         # it is being made or opened: what was directed goes with it
+            self._kept = carry
+
+    def open_card(self, row, actor=_FITTING):
+        """Put an animation of the library on its character and play it. The cards make way for it.
+        `actor`: who plays it, in place of the one that fits by itself; None for the plain character."""
         if self.cards.adding:
             self._bring(row)
             return
         if not self.may_leave():
             return
+        self._kept = None
         self.close_session()
         self.take, self.take_path, self.source, self.dirty = None, "", "", False
         self.metadata = {}
         try:
-            job = library.job(self.window.index, row, self.cards.actor_for(row), self.cards.worn())
+            job = library.job(self.window.index, row, self.cards.actor_for(row) if actor is _FITTING else actor, self.cards.worn())
             self._card = row.name
+            self._row, self._row_scene = row, str(Path(job["scene"]).resolve())
             self.shelf.show_for(row)
             if Path(job["scene"]).is_file():
                 self.maker.note = ""
@@ -1212,6 +1285,13 @@ class AnimationPage(QWidget):
         else:
             self.take = self._pending_take
         self._pending_take = None
+        carry, self._kept = self._kept, None
+        if carry is not None and self.source == self._row_scene:        # the model was switched: it does what the other did
+            self.take.cues, self.take.cuts, self.take.place = carry["cues"], carry["cuts"], carry["place"]
+            self.take.still, self.take.physics = carry["still"], carry["physics"]
+            self.dirty = carry["dirty"]
+            self.cue_editor.use_take(self.take)
+            self._note = f"{self.take.rig} plays it now. What you directed is kept"
         self._cast_end = 0.0
         self._join(result)
         self.rigs.blockSignals(True)
