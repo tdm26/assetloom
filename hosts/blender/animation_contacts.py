@@ -25,8 +25,11 @@ def find_contact(preview, take, request, publish, model):
     if not feet:
         raise ValueError("The selected rig has no mapped feet.")
     start = max(0.0, float(request["start"]))
-    finish = min(take.duration, start + 12.0)
-    steps = min(480, max(1, math.ceil((finish - start) * take.fps)))
+    finish = take.duration
+    if start > finish:
+        return None
+    steps = math.ceil((finish - start) * take.fps)
+    report_every = max(1, round(take.fps))
     scene = preview.scene
     original = scene.frame_current + scene.frame_subframe
     previous = {}
@@ -38,10 +41,10 @@ def find_contact(preview, take, request, publish, model):
         for i in range(steps + 1):
             if cancel_file.exists():
                 raise ValueError("Contact search cancelled.")
-            if i % max(1, steps // 20) == 0:
+            if i % report_every == 0:
                 publish("progress", {"message": f"Checking feet against {obstacle.name} · {i} / {steps}"},
                         serial=request["serial"])
-            seconds = start + (finish - start) * i / steps
+            seconds = min(finish, start + i / take.fps)
             frame, edits = take.sample(seconds)
             preview.evaluate(frame, edits, take.clip_plan(seconds), take.playback_time(seconds))
             depsgraph = bpy.context.evaluated_depsgraph_get()

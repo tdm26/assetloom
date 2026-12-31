@@ -85,7 +85,8 @@ class SceneMaker(QObject):
                 self.progress.emit(said["message"])
             elif said["kind"] == "error":
                 self._error = said["message"]
-            else:
+            elif said["kind"] == "done":
+                self._scene = said.get("scene", self._scene)
                 self._ready, self.note = True, said["message"]
 
     def _errors(self):

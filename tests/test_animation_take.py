@@ -4,12 +4,28 @@ import tempfile
 import unittest
 
 from assetloom.animation_take import (Cue, HOLD_RAMP, LIVE_VERSION, MotionClip, Reaction, REACTION_VERSION,
-                                      Recovery, RECOVERY_VERSION, Take, VERSION, from_dict, load, save, to_dict)
+                                      Recovery, RECOVERY_VERSION, Take, VERSION, from_dict, load, portable_move, save, to_dict)
 
 
 class AnimationTakeTests(unittest.TestCase):
     def setUp(self):
         self.take = Take("source.blend", "Scene", "Actor", 1, 121, 24)
+
+    def test_a_move_carries_the_recording_and_spacing_without_the_source_scene(self):
+        grab = Cue("grab", 2.5, 0.6, "Chest", "chest", points=[(0.0, (0, 0, 0)), (0.2, (0.12, 0, 0.05))])
+        wave = Cue("gesture", 3.0, 1.8, "Wave", live={"gesture": "wave"})
+        group = portable_move([wave, grab])
+        self.assertEqual([item.start for item in group.cues], [0.0, 0.5])
+        self.assertEqual((group.source, group.scene, group.rig), ("", "", ""))
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "Chest pull.almove")
+            save(group, file)
+            self.assertEqual(group, load(file))
+        group.cues[0].points.clear()
+        self.assertTrue(grab.points)
+        self.assertEqual(grab.start, 2.5)
+        with self.assertRaises(ValueError):
+            portable_move([grab, Cue("look", 2.5, 1.0, "Camera", live={"place": [1, 2, 3]})])
 
     def test_live_cues_are_saved_and_leave_the_old_clock_alone(self):
         take = self.take

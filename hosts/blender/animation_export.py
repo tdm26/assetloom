@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 import json
 import math
 import os
+import shutil
 import sys
 from pathlib import Path
 import tempfile
@@ -16,7 +17,22 @@ from animation_doll_rig import Performance, rock_mesh, rocks
 from animation_clips import ROTATION_PROPERTY, action_curves, restore_transform, transform_state
 
 
-_BATCH_LIMIT = 24000
+_SAMPLE_RAM = 128 * 1024 * 1024
+
+
+@contextmanager
+def _sample_buffer(rows, columns, folder):
+    """Use scratch space beside the output for long performances and rigs with many channels."""
+    shape = (rows, columns)
+    size = rows * columns * np.dtype(np.float32).itemsize
+    if size <= _SAMPLE_RAM:
+        yield np.empty(shape, np.float32)
+        return
+    if shutil.disk_usage(folder).free < size:
+        raise ValueError(f"Blender needs {math.ceil(size / 1024**2):,} MiB of temporary space beside the export.")
+    with tempfile.TemporaryFile(dir=folder) as scratch:
+        samples = np.memmap(scratch, mode="w+", dtype=np.float32, shape=shape)
+        yield samples
 
 
 def _strips(strips):
@@ -240,9 +256,11 @@ def export_take(preview, take, source, request, publish):
     length = live.duration if live else take.duration
     steps = math.ceil(length * take.fps - 1e-8)
     first, last = math.ceil(take.first), math.ceil(take.first) + steps
-    if steps < 0 or steps + 1 > _BATCH_LIMIT or last > 1048574:
-        raise ValueError(f"This take is too long for a single export ({_BATCH_LIMIT:,} frames maximum).")
     scene = preview.scene
+    frame_range = scene.bl_rna.properties["frame_end"]
+    if steps < 0 or first < frame_range.hard_min or last > frame_range.hard_max:
+        raise ValueError(f"Frames {first:,} to {last:,} exceed Blender's scene range "
+                         f"({frame_range.hard_min:,} to {frame_range.hard_max:,}).")
     original = scene.frame_current + scene.frame_subframe
     extra = []
     for cue in take.cues:
@@ -257,41 +275,18 @@ def export_take(preview, take, source, request, publish):
     if any(preview.rig.pose.bones.get(name) is None for name in extra_controls):
         raise ValueError("A recorded rig control is missing from this Blender scene.")
     channels = tuple(_channels(preview, extra, extra_controls))
-    if (steps + 1) * len(channels) > 80_000_000:
-        raise ValueError("This take has too many animated channels for one export. Use a shorter preview range in Blender.")
-    samples = np.empty((steps + 1, len(channels)), np.float32)
     frames = range(first, last + 1)
     action = None
-    released = 0
     try:
         preview.configure_preview(False)
-        with live.light() if live else nullcontext():
-            for index in range(steps + 1):
-                if cancelled():
-                    raise ValueError("Blender export cancelled.")
-                if index % max(1, (steps + 1) // 100) == 0:
-                    publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
-                seconds = min(length, index / take.fps)
-                if live:
-                    live.evaluate(seconds)
-                    controls = {}
-                else:
-                    frame, controls = take.sample(seconds)
-                    preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
-                if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
-                    released += 1
-                rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
-                previous = ""
-                for column, (path, component, scalar, _discrete) in enumerate(channels):
-                    if path != previous:
-                        value = rig.path_resolve(path)
-                        previous = path
-                    samples[index, column] = float(value if scalar else value[component])
-        preview.restore()
-        publish("progress", {"message": "Writing the new Blender Action and performance copy…"}, serial=serial)
-        action, slot, action_curves = _new_action(preview.rig, f"{destination.stem} | AssetLoom Performance")
-        _continuous_rotations(samples, channels)
-        _fill(action_curves, frames, samples, channels, cancelled)
+        with _sample_buffer(steps + 1, len(channels), destination.parent) as samples:
+            released = _sample_motion(preview, take, live, frames, channels, samples, cancelled, publish, serial, length)
+            preview.restore()
+            publish("progress", {"message": "Writing the new Blender Action and performance copy…"}, serial=serial)
+            action, slot, action_curves = _new_action(preview.rig, f"{destination.stem} | AssetLoom Performance")
+            _continuous_rotations(samples, channels)
+            _fill(action_curves, frames, samples, channels, cancelled)
+        del samples
         action.use_frame_range = True
         action.frame_start, action.frame_end = first, last
         with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)), \
@@ -302,4 +297,32 @@ def export_take(preview, take, source, request, publish):
             bpy.data.actions.remove(action)
         preview.configure_preview(True)
         preview.evaluate(original, {})
+    return released
+
+
+def _sample_motion(preview, take, live, frames, channels, samples, cancelled, publish, serial, length):
+    released = 0
+    steps = len(frames) - 1
+    with live.light() if live else nullcontext():
+        for index in range(steps + 1):
+            if cancelled():
+                raise ValueError("Blender export cancelled.")
+            if index % max(1, (steps + 1) // 100) == 0:
+                publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
+            seconds = min(length, index / take.fps)
+            if live:
+                live.evaluate(seconds)
+                controls = {}
+            else:
+                frame, controls = take.sample(seconds)
+                preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+            if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
+                released += 1
+            rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            previous = ""
+            for column, (path, component, scalar, _discrete) in enumerate(channels):
+                if path != previous:
+                    value = rig.path_resolve(path)
+                    previous = path
+                samples[index, column] = float(value if scalar else value[component])
     return released

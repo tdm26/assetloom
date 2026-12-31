@@ -5,12 +5,12 @@ import hashlib
 import os
 import re
 
-from . import config, dazmeta, picrender
+from . import classify, config, dazmeta, picrender
 
 FOLDER = os.path.join(config.HOME, "animation")
 KEEP_CHARACTERS = 6
 KEEP = 12                   # scenes of animations; one a take was saved for stays as well
-_REV = "1"                  # another one when the scenes have to be made again
+_REV = "2"                  # rebuild scenes that may have omitted garments from the outer library
 _MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
 
 
@@ -56,9 +56,15 @@ def job(index, row, actor=None, wears=()) -> dict:
     if not character:
         raise ValueError(f"This animation is for {figure}, and the plain {figure} character is not in your library.")
     worn = [r.primary_path for r in wears if os.path.isfile(r.primary_path)]
+    files = (row.primary_path, character, *worn)
+    # Some products add their own data and Runtime below People. Resolve the
+    # containing library first, retaining nested roots for those products.
+    roots = [classify.daz_library_root(path) for path in files]
+    nested = picrender.content_dirs([{"figure": path} for path in files])
+    dirs = list(dict.fromkeys(root.replace("\\", "/") for root in [*roots, *nested] if root))
     stand = lambda *files: os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(*files)}.blend")   # noqa: E731
     return {"figure": figure, "character": character, "animation": row.primary_path, "wears": worn,
-            "dirs": picrender.content_dirs([{"figure": f} for f in (row.primary_path, character, *worn)]),
+            "dirs": dirs,
             "plain": stand(character), "stand": stand(character, *worn),
             "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character, *worn)}.blend")}
 

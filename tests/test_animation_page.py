@@ -19,6 +19,7 @@ class Window(QWidget):
 def page():
     app = QApplication.instance() or QApplication([])
     window = Window()
+    window.settings = {}
     page = AnimationPage(window, "")
     page.asked = []
 
@@ -86,6 +87,40 @@ def test_dragging_a_rock_is_one_step_back(page):
     assert page.take.cues[0].live["place"] == [0.0, -1.0, 0.0]
 
 
+def test_a_hand_can_be_held_at_a_stage_position(page):
+    import numpy as np
+    select(page)
+    answer(page)
+    page.mode.setCurrentIndex(page.mode.findData("pin"))
+    answer(page)
+    view = page.viewport
+    view.handles["hand_l"] = np.array([1.0, 2.0, -3.0])
+    assert view.can_drag("hand_l") and not view.can_drag("chest")
+    page.keep.setChecked(True)
+    page._begin_gesture("hand_l", "pin")
+    page._move_gesture((0.10, -0.05, 0.04))
+    answer(page)
+    goal = [1 + 0.1 * view.character_height, 3 - 0.05 * view.character_height, 2 + 0.04 * view.character_height]
+    assert page.asked[-1][1]["draft"]["place"] == goal
+    page._end_gesture()
+    answer(page)
+    pin, = page.take.cues
+    assert pin.kind == "pin" and pin.role == "hand_l" and pin.live["place"] == goal
+    assert motion.from_dict(motion.to_dict(page.take)) == page.take
+    key = motion.PIN_PREFIX + pin.id
+    assert view.pins[key] == "hand_l" and view.can_drag(key)
+    page._begin_gesture(key, "adjust_pin")
+    page._move_gesture((0.0, 0.0, 0.05))
+    page._end_gesture()
+    answer(page)
+    assert pin.live["place"][2] > goal[2]
+    page.cue_editor.undo.click()
+    answer(page)
+    assert page.take.cues[0].live["place"] == goal
+    page.cue_editor.undo.click()
+    assert not page.take.cues
+
+
 def test_pull_and_push_become_cues(page):
     select(page)
     answer(page)
@@ -102,6 +137,133 @@ def test_pull_and_push_become_cues(page):
     assert [cue.kind for cue in page.take.cues] == ["grab", "push"]
     assert page.take.cues[1].live["push"][0] == pytest.approx(1.8)
     assert motion.from_dict(motion.to_dict(page.take)).cues == page.take.cues
+
+
+def test_repeat_here_keeps_the_gesture_spacing_and_undoes_as_one_edit(page):
+    select(page)
+    answer(page)
+    editor = page.cue_editor
+    pull = motion.Cue("grab", 0.1, 0.5, "Chest", "chest", points=[(0.0, motion.ZERO), (0.2, (0.1, 0.0, 0.0))])
+    wave = motion.Cue("gesture", 0.4, 1.2, "Wave", live={"gesture": "wave"})
+    editor.add_many([pull, wave])
+    answer(page)
+    editor.list.selectAll()
+    page.seek(1.5)
+    answer(page)
+    editor.repeat.click()
+    page.pause()
+    first, second, extra = page.take.cues[2:]
+    assert first.start == 1.5 and second.start == 1.8 and extra.kind == "extend"
+    assert first.points == pull.points and first.points is not pull.points
+    assert first.id != pull.id and second.id != wave.id and second.live is not wave.live
+    assert motion.from_dict(motion.to_dict(page.take)) == page.take
+    answer(page, duration=7.0)
+    editor.undo.click()
+    assert page.take.cues == [pull, wave]
+
+
+def test_repeat_a_recorded_hand_on_the_source_clock_during_slow_motion(page):
+    select(page)
+    answer(page)
+    editor = page.cue_editor
+    slow = motion.Cue("pace", 0.0, 1.0, "Slow", amount=0.5)
+    hand = motion.Cue("reach", 0.1, 0.5, "Hand", "hand_l", points=[(0.0, motion.ZERO), (0.2, (0.1, 0.0, 0.0))])
+    editor.add_many([hand, slow])
+    page.seek(1.6)
+    answer(page, duration=4.0, clock=0.8)
+    editor.list.selectAll()
+    assert not editor.repeat.isEnabled()
+    editor.list.clearSelection()
+    editor.list.item(1).setSelected(True)
+    editor.repeat.click()
+    page.pause()
+    assert page.take.cues[-1].kind == "reach" and page.take.cues[-1].start == 0.8
+
+
+def test_use_saved_move_in_another_take(page):
+    from pathlib import Path
+    import tempfile
+    from unittest.mock import patch
+    from PySide6.QtWidgets import QFileDialog
+
+    select(page)
+    answer(page)
+    pull = motion.Cue("grab", 0.2, 0.5, "Chest", "chest", points=[(0.0, motion.ZERO), (0.2, (0.1, 0.0, 0.0))])
+    page.cue_editor.add(pull)
+    answer(page)
+    with tempfile.TemporaryDirectory() as folder:
+        file = str(Path(folder, "Chest pull.almove"))
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(file, "")):
+            page.gesture.activated.emit(page.gesture.findData("save_move"))
+        assert motion.load(file).source == ""
+        page.take = motion.Take("Other.blend", "Street", "Walker", 1, 301, 60.0)
+        page.cue_editor.use_take(page.take)
+        page.seek(0.5)
+        answer(page, duration=5.0)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(file, "")):
+            page.gesture.activated.emit(page.gesture.findData("load_move"))
+    page.pause()
+    copy, = page.take.cues
+    assert copy.start == 0.5 and copy.id != pull.id and copy.points == pull.points
+    assert page.take.rig == "Walker" and page.take.fps == 60.0
+    page.cue_editor.undo.click()
+    assert not page.take.cues
+
+
+def test_saved_move_names_survive_a_restart_and_never_replace_another_recording(page):
+    import json
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    from PySide6.QtWidgets import QInputDialog
+
+    with tempfile.TemporaryDirectory() as folder:
+        first, second = [Path(folder, actor, "Signal.almove") for actor in ("Walk", "Run")]
+        for file, gesture in ((first, "wave"), (second, "nod")):
+            file.parent.mkdir()
+            motion.save(motion.portable_move([motion.Cue("gesture", 1.0, 1.5, gesture, live={"gesture": gesture})]), file)
+            page._remember_move(file)
+        assert page.window.settings["animation_moves"] == {"Signal": str(first), "Signal (2)": str(second)}
+        with patch.object(QInputDialog, "getItem", return_value=("Signal", True)):
+            page._forget_move()
+        assert first.is_file() and second.is_file()
+        other = Window()
+        other.settings = json.loads(json.dumps(page.window.settings))
+        with patch.object(motion, "load", side_effect=AssertionError("loading before a choice")):
+            reopened = AnimationPage(other, "")
+        assert reopened.gesture.findData("move:signal") == -1
+        assert reopened._read_move("move:signal (2)").cues[0].live["gesture"] == "nod"
+        second.rename(second.with_suffix(".moved"))
+        assert reopened._read_move("move:signal (2)") is None
+        assert "Signal.almove" in reopened.message.text()
+        reopened.close_session()
+        other.deleteLater()
+
+
+def test_a_recorded_move_inside_a_direction_keeps_the_original_points(page):
+    select(page)
+    answer(page)
+    pull = motion.Cue("grab", 0.2, 0.7, "Chest", "chest", points=[(0.0, motion.ZERO), (0.2, (0.1, 0.0, 0.0))])
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "Turn and pull.almove")
+        motion.save(motion.portable_move([pull]), path)
+        page._remember_move(path)
+        page.words.setText('use "turn and pull", then wave')
+        page.act.click()
+    recorded = page.take.cues[-1]
+    assert recorded.start == 0.0 and recorded.id != pull.id and recorded.points == pull.points
+    answer_once(page, 8.0, times={recorded.id: 0.0}, over={recorded.id: 0.7})
+    wave = page.take.cues[-1]
+    assert wave.kind == "gesture" and wave.start == 0.7 and wave.sequence == recorded.sequence
+    answer_once(page, 8.0, over={wave.id: 2.5})
+    page.pause()
+    page.cue_editor.undo.click()
+    assert not page.take.cues
+    page.words.setText('jump, then use "never recorded"')
+    page.act.click()
+    assert not page.take.cues and "never recorded" in page.message.text()
 
 
 def test_a_character_without_known_bones_keeps_the_other_tools(page):
@@ -179,6 +341,61 @@ def test_the_scene_ground_is_offered_once_and_only_when_there_is_one(page):
     page.ground.click()
     assert [cue.kind for cue in page.take.cues] == ["ground"] and not page.ground.isEnabled()
     assert motion.from_dict(motion.to_dict(page.take)).is_live
+
+
+def test_jump_over_a_rock_places_the_rock_and_continues_after_landing(page):
+    select(page)
+    answer(page)
+    page.words.setText("jump over a rock, then wave")
+    page.act.click()
+    while page.asked[-1][0] != "spot":
+        answer_once(page)
+    jump = next(cue for cue in page.take.cues if cue.kind == "jump")
+    assert page.asked[-1][1]["jump"] == jump.id
+    page._received({"kind": "spot", "serial": page._request, "place": [0, -1, 0], "size": 0.12})
+    rock = page.take.cues[-1]
+    assert rock.kind == "rock" and rock.live["place"] == [0, -1, 0]
+    answer_once(page, 8.0, times={jump.id: 0.0, rock.id: None}, over={jump.id: 0.8})
+    wave = page.take.cues[-1]
+    assert wave.kind == "gesture" and wave.start == 0.8
+    answer_once(page, 8.0, over={wave.id: 2.6})
+    assert page._script is None
+    page.pause()
+    page.cue_editor.undo.click()
+    assert not page.take.cues
+
+
+def test_live_choice_times_the_recovery_from_the_displayed_stance(page):
+    select(page)
+    answer(page)
+    pause = motion.Cue("wait", 0.4, 3.0, "Wait", sequence="a", beat=1)
+    together = motion.Cue("mood", 0.4, 1.0, "Proud", live={"mood": "proud"}, sequence="a", beat=1)
+    wave = motion.Cue("gesture", 4.6, 1.2, "Wave", live={"gesture": "wave"}, sequence="a", beat=2)
+    separate = motion.Cue("jump", 5.0, 0.8, "Jump")
+    page.cue_editor.add_many([pause, together, wave, separate])
+    answer(page, duration=8.0)
+    page.seek(2.2)
+
+    def standing():
+        page._received({"kind": "frame", "serial": page._request, "handles": {}, "parts": [], "removed": [],
+                        "duration": 8.0, "clock": 0.5, "times": {}, "floor": 0.0, "doing": "waiting",
+                        "waiting": [pause.id, 1.5]})
+
+    standing()
+    assert not page.wait_more.isHidden()
+    page.wait_more.click()
+    assert pause.duration == 4.0 and wave.start == 5.6
+    page.pause()
+    standing()
+    page.resume_now.click()
+    page.pause()
+    assert abs(pause.duration - 0.7) < 1e-6 and abs(wave.start - 2.3) < 1e-6
+    assert together.start == 0.4 and separate.start == 5.0
+    assert motion.from_dict(motion.to_dict(page.take)) == page.take
+    page.cue_editor.undo.click()
+    page.cue_editor.undo.click()
+    assert [cue.start for cue in page.take.cues] == [0.4, 0.4, 4.6, 5.0]
+    assert page.take.cues[0].duration == 3.0
 
 
 def test_what_is_written_happens_step_by_step_and_is_one_undo(page):

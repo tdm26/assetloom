@@ -210,6 +210,7 @@ class Performance:
         self.times = self._when(take)
         self.over = {cue.id: self.doll.over(cue.id, cue.kind, self.times.get(cue.id), cue.duration) for cue in take.cues
                      if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)}
+        self.over.update({cue.id: cue.start + cue.duration for cue in take.cues if cue.enabled and cue.kind == "grab"})
 
     def _when(self, take):
         """When each cue happens in the performance. A rock that nobody hits has no time."""
@@ -350,11 +351,14 @@ class Performance:
         inside, state = self.evaluate(time, draft)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
         return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "over": self.over, "floor": self.track.floor,
-                "level": state.level,
+                "level": state.level, "waiting": state.waiting,
                 "doing": "jumping" if state.leap else (_TOLD if state.calm else _HAPPENED)[state.mode]}
 
-    def spot(self, time, size, slick=False):
+    def spot(self, time, size, slick=False, jump=None):
         """Where a rock has to lie to be hit soon after this moment."""
+        if jump:
+            place = self.doll.under_jump(jump)
+            return {"place": place.tolist() if place is not None else None, "size": size * self.preview.height}
         place = self.doll.in_the_way(time, size * self.preview.height, slick=slick)
         hit = place is not None
         if not hit:                             # nobody walks here: in front of the feet
@@ -395,9 +399,17 @@ class Performance:
         """Puts the scene and the rig into the pose of this moment. Returns (clock of the older cues, state)."""
         preview, take = self.preview, self.source
         actor = self._held(time, draft) if draft and draft["kind"] == "grab" else None
-        inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft))
+        pins = {}
+        for cue in self.take.cues:
+            if cue.enabled and cue.kind == "pin" and cue.amount and cue.start < time < cue.start + cue.duration:
+                ramp = min(0.15, cue.duration / 3.0)
+                weight = doll.ease(min(time - cue.start, cue.start + cue.duration - time) / ramp)
+                pins[cue.role] = np.asarray(cue.live["place"], float), weight * cue.amount
+        if draft and draft["kind"] == "pin":
+            pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
+        inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins)
         frame, controls = take.sample(inside)
-        if draft and draft["kind"] != "grab":           # one limb, moved with the mouse
+        if draft and draft["kind"] not in ("grab", "pin"):           # one limb, moved with the mouse
             channels = controls.setdefault(draft["role"], {})
             channels[draft["kind"]] = tuple(a + b for a, b in zip(channels.get(draft["kind"], (0, 0, 0)), draft["value"]))
         preview.evaluate(frame, controls, take.clip_plan(inside), take.playback_time(inside))

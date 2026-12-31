@@ -34,7 +34,7 @@ def run():
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
     if transport:
         with open(transport[0], "r+b") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_WRITE) as shared:
-            _serve(source, take_module, shared)
+            _serve(source, take_module, shared, Path(transport[0]).with_suffix(".extra"))
     else:
         _serve(source, take_module, None)
 
@@ -60,7 +60,7 @@ def _performance(preview, request, model, publish_progress):
     return live
 
 
-def _serve(source, take_module, shared):
+def _serve(source, take_module, shared, overflow=None):
     preview = None
     publish("ready", {"blender": bpy.app.version_string})
     for line in sys.stdin:
@@ -96,14 +96,19 @@ def _serve(source, take_module, shared):
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:
-                    if len(data) > len(shared):
-                        raise ValueError("This Blender mesh exceeds the live preview buffer.")
-                    shared[:len(data)] = data
+                    # Windows cannot grow a mapped file while Qt has a view
+                    # of it. Finish large frames beside it before notification.
+                    head = min(len(data), len(shared))
+                    shared[:head] = memoryview(data)[:head]
+                    if len(data) > head:
+                        with overflow.open("wb") as rest:
+                            rest.write(memoryview(data)[head:])
                     publish("frame", {**payload, "bytes": len(data)}, serial=serial)
             elif command == "spot":
                 live = _performance(preview, request, _take_loader(take_module),
                                     lambda text: publish("progress", {"message": text}, serial=serial))
-                publish("spot", live.spot(float(request["time"]), float(request["size"]), bool(request.get("slick"))), serial=serial)
+                result = live.spot(float(request["time"]), float(request["size"]), bool(request.get("slick")), request.get("jump"))
+                publish("spot", result, serial=serial)
             elif command == "export":
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])

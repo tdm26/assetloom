@@ -7,12 +7,13 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
-from ..animation_take import HOLD_RAMP, MIN_RECOVERY_DURATION, PULLS
+from ..animation_take import DIRECTIONS, GESTURES, HOLD_RAMP, MIN_RECOVERY_DURATION, PULLS
 
 
 class CueEditor(QWidget):
     changed = Signal()
     seek_requested = Signal(float)
+    repeat_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -31,6 +32,7 @@ class CueEditor(QWidget):
         self.list.setAlternatingRowColors(True)
         self.list.setAccessibleName("Performance cues")
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.itemSelectionChanged.connect(self._repeat_state)
         self.list.currentItemChanged.connect(self._select)
         self.list.itemChanged.connect(self._toggled)
         self.list.itemDoubleClicked.connect(self._jump_to)
@@ -79,6 +81,9 @@ class CueEditor(QWidget):
         self.keep_travel.toggled.connect(self._reaction_options)
         layout.addWidget(self.keep_travel)
 
+        self.repeat = QPushButton("Repeat here")
+        self.repeat.clicked.connect(self.repeat_requested.emit)
+        layout.addWidget(self.repeat)
         history = QHBoxLayout()
         self.undo = QPushButton("Undo", clicked=lambda: self._history(self._undo, self._redo))
         self.redo = QPushButton("Redo", clicked=lambda: self._history(self._redo, self._undo))
@@ -110,6 +115,7 @@ class CueEditor(QWidget):
         self.undo.setEnabled(enabled and bool(self._undo))
         self.redo.setEnabled(enabled and bool(self._redo))
         self.remove.setEnabled(selected)
+        self._repeat_state()
         self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend", "ground"))
         self.duration.setEnabled(selected and cue.kind not in ("jump", "pace", "mood", "ground"))
         self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait"))
@@ -134,6 +140,17 @@ class CueEditor(QWidget):
             option.setEnabled(selected)
         if cue and cue.reaction is not None and cue.reaction.upper_body:
             self.keep_travel.setEnabled(False)
+
+    def _repeat_state(self):
+        if self._refreshing:
+            return
+        cues = self.selected() if self.take else []
+        live = all(cue.kind in (*DIRECTIONS, "grab", "push") for cue in cues)
+        source = all(cue.kind in GESTURES or cue.kind in ("hold", "stumble", "clip", "reaction") for cue in cues)
+        available = bool(cues) and (live or source)
+        self.repeat.setEnabled(self._editable and available)
+        self.repeat.setToolTip("Replay the selection now, keeping the spacing between actions. Ctrl-click to group them."
+                               if available else "Select live actions together or select source gestures and clips together.")
 
     def add(self, cue):
         self.add_many([cue])
@@ -312,7 +329,8 @@ class CueEditor(QWidget):
         self._remember()
         if cue.points and duration != cue.duration:
             cue.points = [(time * duration / cue.duration, value) for time, value in cue.points]
-        cue.start, cue.duration, cue.amount = start, duration, amount
+        self.take.retime_pause(cue, duration)
+        cue.start, cue.amount = start, amount
         self._changed(cue.id)
 
     def _remove(self):

@@ -560,7 +560,15 @@ def _stiff(q, q2, isle, big, whole) -> np.ndarray:
     todo = np.flatnonzero((big < SMALL) | whole)
     if not len(todo):
         return q2
-    o, s = _runs(isle)
+    moved = np.zeros(len(big), bool)            # a piece that nothing moved stays as it is
+    moved[isle[(q != q2).any(1)]] = True
+    todo = todo[moved[todo]]
+    if not len(todo):
+        return q2
+    new = np.full(len(big), -1)
+    new[todo] = np.arange(len(todo))
+    at = np.flatnonzero(new[isle] >= 0)
+    q, whole_q2, q2, isle = q[at], q2, q2[at], new[isle[at]]
     n = np.bincount(isle)
     # all at once: the turn of each piece from the sums over its points
     c1 = np.stack([np.bincount(isle, q[:, k]) for k in range(3)], 1) / n[:, None]
@@ -570,9 +578,8 @@ def _stiff(q, q2, isle, big, whole) -> np.ndarray:
     flat = np.linalg.svd(h, compute_uv=False)
     r = nearest_turn(h)
     r[(n < 3) | (flat[:, 1] < 1e-9)] = np.eye(3)            # a line or a point says nothing about its turn
-    on = np.isin(isle, todo)
-    out = q2.copy()
-    out[on] = np.einsum("nij,nj->ni", r[isle[on]], x[on]) + c2[isle[on]]
+    out = whole_q2.copy()
+    out[at] = np.einsum("nij,nj->ni", r[isle], x) + c2[isle]
     return out
 
 
@@ -638,11 +645,16 @@ def _outside(w, a, b, pos, edges, isle, big, far):
     on = np.flatnonzero(far < NEAR + 1)
     if not len(on):
         return pos, 0.0
-    ia = _above(a, w.pos[on])
-    want = np.maximum(np.minimum(ia, .35), .02)
-    first = None
+    up, nrm = _above(b, pos[on], True)
+    ia, known = np.full(len(on), np.inf), np.zeros(len(on), bool)
+    first = moved = None
     for last in (False, False, True):
-        up, nrm = _above(b, pos[on], True)
+        if moved is not None:                       # the others are where they were
+            up[moved], nrm[moved] = _above(b, pos[on[moved]], True)
+        ask = np.flatnonzero((up < .36) & ~known)   # further out than any point has to be: how far it was does not matter
+        if len(ask):
+            ia[ask], known[ask] = _above(a, w.pos[on[ask]]), True
+        want = np.maximum(np.minimum(ia, .35), .02)
         lack = np.where((ia > -.05) & (up > -4), want - up, 0)
         lack = np.where(lack > .01, lack, 0)
         if first is None:
@@ -658,7 +670,9 @@ def _outside(w, a, b, pos, edges, isle, big, far):
                 push = np.where((np.linalg.norm(s, axis=1) > size)[:, None], s, push)
                 size = np.linalg.norm(push, axis=1)
         new = pos + push
-        pos = _stiff(pos, new, isle, big, False) if (big < SMALL).any() else new
+        new = _stiff(pos, new, isle, big, False) if (big < SMALL).any() else new
+        moved = np.flatnonzero((new[on] != pos[on]).any(1))
+        pos = new
     return pos, first or 0.0
 
 

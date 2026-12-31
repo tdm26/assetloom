@@ -83,6 +83,35 @@ def test_a_rock_trips_the_runner_who_stops_and_runs_on():
         assert joints[:, 2].min() > track.floor - 0.06
 
 
+def test_a_long_recovery_does_not_lose_the_rest_of_the_run():
+    track = runner()
+    actor = doll.Doll(track, [rock(track, pause=55.0)])
+    assert actor.duration > 55.0 + track.length
+    assert actor.states[-1].mode == doll.FREE
+    assert actor.states[-1].tau >= track.duration - doll.STEP
+
+
+def test_the_runner_can_look_elsewhere_after_catching_itself():
+    track = runner()
+    event = rock(track, pause=3.0)
+    plain = doll.Doll(track, [event])
+    assert plain.duration
+    start = next(i for i, state in enumerate(plain.states) if state.mode == doll.THINK) * doll.STEP
+    at = start + 0.8
+    spot = np.array(event["place"]) + plain.rock_at("r", at)
+    np.testing.assert_allclose(plain.pose(at)[3].look, spot, atol=1e-4)
+    focus = hips(plain, at) + (3.0, -1.0, 0.6)
+    directed = doll.Doll(track, [event, told("look", at - 0.4, place=focus, pause=1.0)])
+    assert directed.duration == plain.duration
+    _, seen, _, state = directed.pose(at)
+    np.testing.assert_allclose(state.look, focus)
+    assert np.linalg.norm(seen.turns["head"] - plain.pose(at)[1].turns["head"]) > 0.2
+    for role in ("pelvis", "foot_l", "foot_r"):
+        np.testing.assert_allclose(seen.joints[doll.INDEX[role]], plain.pose(at)[1].joints[doll.INDEX[role]], atol=1e-6)
+    np.testing.assert_allclose(directed.pose(at + 1)[3].look, plain.pose(at + 1)[3].look)
+    np.testing.assert_allclose(directed.pose(at)[3].look, focus)
+
+
 def test_the_same_take_gives_the_same_performance_in_any_order():
     track = runner()
     event = rock(track)
@@ -91,6 +120,18 @@ def test_the_same_take_gives_the_same_performance_in_any_order():
     for time in np.arange(0, 3.0, 0.1):
         one.pose(time)
     np.testing.assert_array_equal(one.pose(3.0)[1].joints, late)
+
+
+def test_the_palm_stays_in_the_world_and_releases_beyond_reach():
+    actor = doll.Doll(runner(speed=0.6))
+    hand = doll.TIPS.index("hand_l")
+    place = actor.pose(1.0)[1].tips[hand] + np.array((0.08, -0.16, 0.18))
+    pins = {"hand_l": (place, 1.0)}
+    for moment in (1.0, 1.15, 1.35, 1.05):
+        held = actor.pose(moment, pins=pins)[1]
+        assert np.linalg.norm(held.tips[hand] - place) < 0.01
+    far = actor.pose(3.8, pins=pins)[1]
+    np.testing.assert_allclose(far.joints, actor.pose(3.8)[1].joints, atol=1e-6)
 
 
 def test_a_push_moves_the_character_that_way():
@@ -198,6 +239,19 @@ def test_waiting_adds_the_pause_and_a_slower_pace_the_time():
     assert max(np.linalg.norm(state.lean) for state in waits.states) < 0.35
     slow = doll.Doll(track, [told("pace", amount=0.5)])
     assert slow.duration == pytest.approx(1.0 + (track.length - 1.0) * 2, abs=0.25)
+
+
+def test_the_rock_goes_under_the_chosen_jump():
+    track = runner()
+    jumps = [told("jump", 0.5, id="first"), told("jump", 2.0, id="second")]
+    actor = doll.Doll(track, jumps)
+    assert actor.duration
+    first, second = actor.under_jump("first"), actor.under_jump("second")
+    assert second[1] < first[1] - 3.0 and second[2] == track.floor
+    assert actor.under_jump("absent") is None
+    obstacle = {**rock(track), "place": second}
+    performed = doll.Doll(track, [*jumps, obstacle])
+    assert performed.duration and "r" not in performed.met
 
 
 def test_a_jump_clears_the_rock_that_trips_the_runner_otherwise():
