@@ -124,5 +124,8 @@ if "NLA" in options:
     track.name = "Fixture Original NLA"
     strip = track.strips.new("Original motion", 1, source)
     strip.action_slot = source_slot
+if "LARGE" in options:
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=680, y_subdivisions=680, size=8.0)
+    bpy.context.object.name = "Detailed walkway"
 scene.frame_set(1)
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])

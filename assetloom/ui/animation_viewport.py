@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..animation_take import BONE_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
+from ..animation_take import BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
 from .viewer import GL, GLView, Part
 
 
@@ -45,6 +45,14 @@ class HandleOverlay(QWidget):
         if view.mode == "push" and view.drag_role in ROLE_LABELS and view.drag_role in points:
             self._arrow(painter, points[view.drag_role], QPointF(view.last))
         for role, point in points.items():
+            if role.startswith(PIN_PREFIX):
+                hand = points.get(view.pins[role])
+                painter.setPen(QPen(QColor("#65d9cc"), 2.0))
+                painter.setBrush(Qt.NoBrush)
+                if hand is not None:
+                    painter.drawLine(hand, point)
+                painter.drawEllipse(point, 10.0, 10.0)
+                continue
             if role.startswith(PLACE_PREFIX):
                 painter.setPen(QPen(QColor("#fcaa60"), 2.0))
                 painter.setBrush(Qt.NoBrush)
@@ -91,6 +99,7 @@ class AnimationViewport(GLView):
         self.setMouseTracking(True)
         self.overlay = HandleOverlay(self)
         self.handles = {}
+        self.pins = {}
         self.show_handles = True
         self.follow = True
         self.editable = False
@@ -122,6 +131,7 @@ class AnimationViewport(GLView):
     def clear_scene(self):
         self.cancel_drag()
         self.handles.clear()
+        self.pins.clear()
         self.floor, self._level = None, 0.0
         self.highlight = ""
         self._retired.extend(self.parts)
@@ -239,6 +249,21 @@ class AnimationViewport(GLView):
         lines[:, 2, 0], lines[:, 3, 0] = x - far, x + far
         self._send_grid(lines.reshape(-1))
 
+    def show_pins(self, cues, time):
+        """A ring stays where the palm was placed, even if the character has walked on."""
+        for key in self.pins:
+            self.handles.pop(key, None)
+        self.pins.clear()
+        active = {}
+        for cue in cues:
+            if cue.kind == "pin" and cue.enabled and cue.amount and cue.start <= time < cue.start + cue.duration:
+                active[cue.role] = cue
+        for cue in active.values():
+            key = PIN_PREFIX + cue.id
+            x, y, z = cue.live["place"]
+            self.handles[key] = np.array((x, z, -y), dtype=np.float32)
+            self.pins[key] = cue.role
+
     def projected(self):
         if not self.handles:
             return {}
@@ -266,13 +291,16 @@ class AnimationViewport(GLView):
         return spot if np.linalg.norm(spot - middle) < 12.0 * self.character_height else None
 
     def can_drag(self, role):
+        if role.startswith(PIN_PREFIX):
+            return self.editable and self.mode == "pin"
         if role.startswith(_ON_GROUND):
             return self.editable
         if self.focused_control and self.mode == "rotate":
             return self.editable and role == self.focused_control
         if role.startswith(BONE_PREFIX):
             return False
-        return self.editable and (self.mode in ("rotate", "grab", "push") or (self.mode == "translate" and role == "pelvis")
+        return self.editable and (self.mode in ("rotate", "grab", "push") or (self.mode == "pin" and role in ("hand_l", "hand_r"))
+                                  or (self.mode == "translate" and role == "pelvis")
                                   or (self.mode == "reach" and role in self.reach_roles))
 
     def _at(self, position, *, available=False):
@@ -282,6 +310,8 @@ class AnimationViewport(GLView):
                 if available and not self.can_drag(role):
                     continue
                 size = math.hypot(position.x() - point.x(), position.y() - point.y())
+                if self.mode == "pin" and role.startswith(PIN_PREFIX) and size < 12.0:
+                    return role
                 if size < distance:
                     closest, distance = role, size
         return closest
@@ -293,7 +323,12 @@ class AnimationViewport(GLView):
             if self.drag_role:
                 self.drag_total[:] = 0.0
                 self._ground = self.handles[self.drag_role][1]
-                self.gesture_started.emit(self.drag_role, "rock" if self.drag_role.startswith(_ON_GROUND) else self.mode)
+                operation = self.mode
+                if self.drag_role.startswith(_ON_GROUND):
+                    operation = "rock"
+                elif self.drag_role.startswith(PIN_PREFIX):
+                    operation = "adjust_pin"
+                self.gesture_started.emit(self.drag_role, operation)
             elif self.editable and self.mode in _POINTING:
                 self._pressed = event.position()
 
@@ -320,16 +355,30 @@ class AnimationViewport(GLView):
             else:
                 metre_per_pixel = 2.0 * self.dist * math.tan(math.radians(20)) / max(1, self.height())
                 self.drag_total += (right * delta.x() - up * delta.y()) * metre_per_pixel / self.character_height
-                maximum = {"translate": 0.44, "grab": 0.60}.get(self.mode, 0.22)
-            length = np.linalg.norm(self.drag_total)
-            if length > maximum:
-                self.drag_total *= maximum / length
-            x, y, z = self.drag_total
-            self.gesture_moved.emit((float(x), float(-z), float(y)))
-            self.overlay.update()
+                maximum = {"translate": 0.44, "grab": 0.60, "pin": 0.60}.get(self.mode, 0.22)
+            self._send_drag(maximum)
             return
         self.highlight = self._at(event.position()) if not event.buttons() else ""
         super().mouseMoveEvent(event)
+
+    def _send_drag(self, maximum):
+        length = np.linalg.norm(self.drag_total)
+        if length > maximum:
+            self.drag_total *= maximum / length
+        x, y, z = self.drag_total
+        self.gesture_moved.emit((float(x), float(-z), float(y)))
+        self.overlay.update()
+
+    def wheelEvent(self, event):
+        if self.drag_role and self.mode in ("pin", "grab") and not self.drag_role.startswith(_ON_GROUND):
+            # Depth travels along the viewing ray. Orbit and zoom stay independent
+            # of a recorded gesture, including in a side view.
+            _, view, _ = self._matrices()
+            self.drag_total += view[2, :3] * (event.angleDelta().y() / 120.0) * 0.025
+            self._send_drag(0.60)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:

@@ -22,7 +22,7 @@ def test_the_runner_who_trips_and_runs_on():
     ("stops for two seconds", [("wait", "Stop and wait")]),
     ("runs faster", [("pace", "Speed 135%")]),
     ("jumps", [("jump", "Jump")]),
-    ("jumps over a rock and waves", [("rock", "Rock to jump over"), ("gesture", "Wave")]),
+    ("jumps over a rock and waves", [("jump", "Jump"), ("gesture", "Wave")]),
     ("recovers", [("mood", "Normal")]),
     ("waves with the left hand", [("gesture", "Wave")]),
     ("picks up a coin, then shakes his head", [("gesture", "Pick something up"), ("gesture", "Shake the head")]),
@@ -46,6 +46,19 @@ def test_a_time_with_a_decimal_point_is_one_time():
     steps, unknown = read("sits down for 3.5 seconds. waves")
     assert [step.kind for step in steps] == ["gesture", "gesture"] and not unknown
     assert steps[0].duration == 3.5
+
+
+def test_jump_over_a_rock_keeps_the_next_direction_after_landing():
+    steps, unknown = read("jumps over a pebble, then waves before continuing the run")
+    assert not unknown and [s.kind for s in steps] == ["jump", "gesture"]
+    assert steps[0].obstacle and not read("jumps")[0][0].obstacle
+
+
+def test_user_move_names_can_include_verbs_and_punctuation():
+    steps, unknown = read('after two seconds use "jump and duck, again" while happy, then perform “My move”')
+    assert not unknown and [step.kind for step in steps] == ["move", "mood", "move"]
+    assert steps[0].name == "jump and duck, again" and steps[0].after == 2.0
+    assert steps[1].together and steps[2].name == "My move"
 
 
 def test_it_says_what_it_does_not_know():

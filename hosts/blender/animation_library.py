@@ -13,8 +13,8 @@ import bpy
 _PREFIX = "ASSETLOOM_ANIMATION "
 
 
-def say(kind, message=""):
-    print(_PREFIX + json.dumps({"kind": kind, "message": message}), flush=True)
+def say(kind, message="", **extra):
+    print(_PREFIX + json.dumps({"kind": kind, "message": message, **extra}), flush=True)
 
 
 def _transfer():
@@ -83,6 +83,10 @@ def make(job):
     done = daz.apply_mod({"kind": "animation", "path": job["animation"], "dirs": job["dirs"]}, bpy.context, rig)
     if not done["ok"]:
         raise RuntimeError(done["message"])
+    if left:
+        # A partial outfit can still be previewed or saved in a take, but must
+        # never satisfy the next request for the complete outfit.
+        job["scene"] = str(Path(job["scene"]).with_suffix(f".partial-{os.getpid()}.blend"))
     _save(job["scene"])
     return "Could not be put on: " + ", ".join(left) if left else ""
 
@@ -100,7 +104,9 @@ def _load(daz, job):
 
 if __name__ == "__main__":
     try:
-        say("done", make(json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text("utf-8"))))
+        job = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text("utf-8"))
+        note = make(job)
+        say("done", note, scene=job["scene"])
     except Exception as exc:
         traceback.print_exc()
         say("error", str(exc) or repr(exc))

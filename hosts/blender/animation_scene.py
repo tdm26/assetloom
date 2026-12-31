@@ -436,7 +436,7 @@ class ScenePreview:
         for character, moving, obj in sorted(objects, key=lambda part: (not part[0], part[2].name)):
             mesh = obj.evaluated_get(depsgraph).data
             size, corners = len(mesh.vertices), len(mesh.loops)
-            if size == 0 or size > vertices or corners > loops:
+            if self._responsive and (size == 0 or size > vertices or corners > loops):
                 self.skipped.append(obj.name)
                 if size > 0 and self._responsive and obj.is_editable and not obj.animation_data:
                     self._hidden.append(obj)
@@ -458,19 +458,20 @@ class ScenePreview:
             midpoint = focused.head.lerp(focused.tail, 0.5)
             handles[f"bone:{focus_bone}"] = _stage_point(matrix @ midpoint)
         parts, arrays, removed = [], [], []
-        skipped = list(self.skipped)
+        skipped = []
         if self._mesh:
             depsgraph = bpy.context.evaluated_depsgraph_get()
             if self._first:
                 self._choose_meshes(depsgraph)
                 self.configure_preview(True)
+            skipped.extend(self.skipped)
             vertices, loops = _PREVIEW_VERTEX_LIMIT, _PREVIEW_LOOP_LIMIT
             for index, preview in enumerate(self.meshes):
                 evaluated = preview.obj.evaluated_get(depsgraph)
                 mesh = evaluated.data
                 count, corners = len(mesh.vertices), len(mesh.loops)
                 visible = preview.obj.visible_get(view_layer=self.layer)
-                fits = count <= vertices and corners <= loops
+                fits = not self._responsive or (count <= vertices and corners <= loops)
                 if not visible or not fits or not count:
                     if preview.present:
                         removed.append(index)

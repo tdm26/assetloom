@@ -15,6 +15,7 @@ VERSION = 1
 RECOVERY_VERSION = 2
 REACTION_VERSION = 3
 LIVE_VERSION = 4
+PIN_VERSION = 5
 GESTURES = {"rotate", "reach", "translate"}
 PULLS = GESTURES | {"grab"}                 # recorded with the mouse
 DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood", "gesture")     # what the character is told to do
@@ -23,7 +24,7 @@ MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", 
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
             "check the time", "duck", "bow", "crouch", "pick something up",
             "sit", "sit on the ground")      # GESTURES there
-LIVE = ("grab", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
+LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
 MIN_RECOVERY_DURATION = 0.55
@@ -40,9 +41,12 @@ ZERO: Vec = (0.0, 0.0, 0.0)
 BONE_PREFIX = "bone:"
 ROCK_PREFIX = "rock:"
 PLACE_PREFIX = "place:"
+PIN_PREFIX = "pin:"
 
 
 def role_label(role: str) -> str:
+    if role.startswith(PIN_PREFIX):
+        return "Hand hold"
     if role.startswith(ROCK_PREFIX):
         return "Rock"
     if role.startswith(PLACE_PREFIX):
@@ -99,6 +103,8 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
+    sequence: str = ""          # directions given in the same sentence, in groups that happen together
+    beat: int = 0
     live: dict = field(default_factory=dict)    # rock: place, size, slick, hop (jumps over it); go, look: place; push: push (metres a second); both: fall; mood: mood; gesture: gesture, side; own: seen from the character
 
     def value(self, time: float) -> Vec:
@@ -131,6 +137,15 @@ class Take:
     @property
     def source_duration(self) -> float:
         return (self.last - self.first) / self.fps
+
+    def retime_pause(self, cue: Cue, seconds: float):
+        """Later steps in this instruction follow the recovery. Independently placed actions keep their own time."""
+        delta = seconds - cue.duration
+        if cue.sequence and cue.kind in ("rock", "push", "go", "wait") and not cue.live.get("fall"):
+            for later in self.cues:
+                if later.sequence == cue.sequence and later.beat > cue.beat and later.kind in LIVE and later.kind != "rock":
+                    later.start = max(0.0, later.start + delta)
+        cue.duration = seconds
 
     @staticmethod
     def recovery_span(stance: float, duration: float) -> tuple[float, float]:
@@ -290,7 +305,7 @@ def _number(value, lower, upper):
 def _live(kind, raw, version):
     if version < LIVE_VERSION:
         raise ValueError("Live reactions require a newer take format.")
-    vector = {"rock": "place", "push": "push", "go": "place", "look": "place"}.get(kind)
+    vector = {"rock": "place", "pin": "place", "push": "push", "go": "place", "look": "place"}.get(kind)
     if kind == "mood":
         if raw["mood"] not in MOODS:
             raise ValueError("Unknown mood.")
@@ -301,7 +316,7 @@ def _live(kind, raw, version):
         return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {})}
     if vector is None:
         return {}
-    if vector == "place" and kind != "rock" and "own" in raw:   # seen from the character: metres ahead, left and up
+    if kind in ("go", "look") and "own" in raw:   # seen from the character: metres ahead, left and up
         vector = "own"
     if len(raw[vector]) != 3:
         raise ValueError("Invalid live reaction.")
@@ -320,7 +335,7 @@ def _live(kind, raw, version):
 
 
 def from_dict(data: dict) -> Take:
-    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION, LIVE_VERSION):
+    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION, LIVE_VERSION, PIN_VERSION):
         raise ValueError("Unsupported AssetLoom take format.")
     first = _number(data["first"], -1048574, 1048574)
     take = Take(str(data["source"]), str(data["scene"]), str(data["rig"]), first,
@@ -336,6 +351,10 @@ def from_dict(data: dict) -> Take:
                 or (cue.kind in PULLS and cue.role not in ROLE_LABELS and not has_bone)):
             raise ValueError("Invalid or duplicate performance cue.")
         ids.add(cue.id)
+        if cue.kind == "pin" and (data["version"] < PIN_VERSION or cue.role not in ("hand_l", "hand_r")):
+            raise ValueError("A hand hold needs a left or right hand and a compatible take.")
+        cue.sequence = str(item.get("sequence", ""))
+        cue.beat = int(_number(item.get("beat", 0), 0, 2**31 - 1))
         cue.contact_side = str(item.get("contact_side", ""))
         cue.latch = cue.kind in PULLS and bool(item.get("latch", False))
         if cue.contact_side not in ("", "l", "r"):
@@ -381,6 +400,7 @@ def from_dict(data: dict) -> Take:
 
 def to_dict(take: Take) -> dict:
     formats = {"recovery": RECOVERY_VERSION, "reaction": REACTION_VERSION, **{kind: LIVE_VERSION for kind in LIVE}}
+    formats["pin"] = PIN_VERSION
     version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
     return {"version": version, **asdict(take)}
 
@@ -391,6 +411,23 @@ def load(path: str | Path) -> Take:
             return from_dict(json.load(file))
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError("This file does not contain a valid AssetLoom take.") from exc
+
+
+def portable_move(cues: list[Cue]) -> Take:
+    """A move is a take of relative actions with no dependency on the originating scene."""
+    import copy
+
+    selected = sorted(cues, key=lambda cue: cue.start)
+    if not selected or any(cue.kind not in (*DIRECTIONS, "push", "grab") or "place" in cue.live for cue in selected):
+        raise ValueError("Select grabs, pushes or acted directions. Places in the original scene cannot travel with the move.")
+    recorded = copy.deepcopy(selected)
+    for cue in recorded:
+        cue.start -= selected[0].start
+        cue.enabled = True
+        cue.detail = ""
+    # Positions and intervals are in performed seconds, independent of scene FPS.
+    end = max(cue.start + cue.duration for cue in recorded)
+    return Take("", "", "", 0, end, 1.0, recorded)
 
 
 def save(take: Take, path: str | Path) -> None:

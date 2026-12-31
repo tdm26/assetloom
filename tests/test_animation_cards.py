@@ -1,6 +1,7 @@
 """Choosing an animation of the library in the Animation tab."""
 import json
 import os
+from pathlib import Path
 import sys
 
 import pytest
@@ -59,6 +60,16 @@ def test_the_character_comes_from_the_card_or_the_names(shelf):
     assert run["stand"] != walk["stand"] and os.path.dirname(run["scene"]) == library.FOLDER
     os.utime(card(shelf, "Run").primary_path, (5, 5))           # another version of it needs another scene
     assert library.job(shelf, card(shelf, "Run"))["scene"] != run["scene"]
+
+
+def test_an_accidental_library_under_people_does_not_hide_clothes(shelf):
+    skirt = card(shelf, "Skirt")
+    people = Path(skirt.primary_path).parents[2]
+    for folder in (people, people.parent):
+        for child in ("data", "Runtime"):
+            (folder / child).mkdir(exist_ok=True)
+    job = library.job(shelf, card(shelf, "Run"), wears=[skirt])
+    assert job["dirs"][:2] == [people.parent.as_posix(), people.as_posix()]
 
 
 def test_a_missing_character_is_named(shelf):

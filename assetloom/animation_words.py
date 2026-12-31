@@ -18,6 +18,7 @@ class Step:
     live: dict = field(default_factory=dict)
     after: float = 0.0              # seconds after the step before is over
     together: bool = False          # at the same time as the step before
+    obstacle: bool = False          # place a rock under this jump once the actual arc is known
 
 
 _NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
@@ -61,7 +62,7 @@ _GESTURES = (
 )
 SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
-                    r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continues?|running|run|runs|walk|walks|walking|"
+                    r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continu(?:es?|ing)|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
 
 
@@ -109,9 +110,7 @@ def _clause(text):
         found.append(Step("push", name, pause, hard, {"push": list(way), "own": True, **down}))
     elif falls:
         found.append(Step("push", "Falls down", pause, 1.0, {"push": [1.2, 0.0, 0.0], "own": True, "fall": True}))
-    if has(r"\b(?:jump\w*|hops?|leaps?)\b.*\bover\b.*\b(?:rocks?|stones?|pebbles?|it|something)\b"):
-        found.append(Step("rock", "Rock to jump over", 1.5, 1.0, {"hop": True}))
-    elif has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
+    if has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
         found.append(Step("jump", "Jump", 0.8, hard))
     gesture = next((name for name, words in _GESTURES if has(words)), "")
     if gesture:
@@ -156,6 +155,14 @@ def _clause(text):
 def read(text):
     """(steps, parts that were not understood)"""
     steps, unknown = [], []
+    # Save quoted names before splitting: a user can call a move "duck and turn".
+    names = []
+
+    def named(match):
+        names.append(match[1].strip())
+        return f"@{len(names)}@"
+
+    text = re.sub(r'\b(?:use|perform|do)\s+["“]([^"”\n]+)["”]', named, text, flags=re.I)
     joints = [match[0] for match in _SPLIT.finditer(text)]
     for i, clause in enumerate(_SPLIT.split(text)):
         clause = clause.strip()
@@ -165,7 +172,11 @@ def read(text):
         after = _number(wait[1]) if wait else 0.0
         if wait:
             clause = clause.replace(wait[0], " ")
-        found = _clause(clause)
+        label = re.fullmatch(r"@(\d+)@", clause.strip())
+        if label and 1 <= int(label[1]) <= len(names):
+            found = [Step("move", names[int(label[1]) - 1])]
+        else:
+            found = _clause(clause)
         before = steps[-1] if steps else None
         if before and before.kind in ("rock", "push") and not before.live.get("hop") and not after:      # more about the same accident
             if re.search(r"\b(almost|nearly|catch\w*|caught|figur\w+|think\w*|thinks|realiz\w+|confused)\b", clause, re.I):
@@ -174,6 +185,10 @@ def read(text):
             if len(found) == 1 and found[0].name == "Falls down":
                 before.live["fall"], before.duration = True, _seconds(clause, before.duration)
                 continue
+        if re.search(r"\bover (?:the |a |an )?(?:rock|stone|pebble)\b", clause, re.I):
+            for step in found:
+                if step.kind == "jump":
+                    step.obstacle = True
         if after and not found and not _EXTRA.sub("", clause):      # "after 2 seconds, ..."
             steps.append(Step("", "", after=after))
             continue

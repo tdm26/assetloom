@@ -60,9 +60,20 @@ class BlenderSession(QObject):
         return Path(self._folder.name, "cancel-export")
 
     def frame_data(self, size):
-        if self._buffer is None or not 0 <= size <= len(self._buffer):
+        if self._buffer is None or not isinstance(size, int) or size < 0:
             raise ValueError("Blender returned an invalid frame buffer length.")
-        return self._buffer[:size]
+        if size <= len(self._buffer):
+            return self._buffer[:size]
+        # Each request waits until Qt consumes the previous frame. The overflow
+        # file lives in the same private, temporary folder as the map.
+        try:
+            with Path(self._folder.name, "preview.extra").open("rb") as rest:
+                if rest.seek(0, 2) != size - len(self._buffer):
+                    raise ValueError("Blender returned an incomplete full-detail frame.")
+                rest.seek(0)
+                return self._buffer[:] + rest.read()
+        except OSError as exc:
+            raise ValueError(f"Cannot read the full-detail preview. {exc}") from exc
 
     def send(self, command, **payload):
         if self.process.state() != QProcess.Running:

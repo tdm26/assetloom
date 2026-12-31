@@ -95,6 +95,7 @@ class BlenderAnimationTests(unittest.TestCase):
             plain = to_dict(take)
             rock = Cue("rock", 0.0, 0.6, "Rock", live={"place": [-0.4, -0.1, 0.0], "size": 0.26})
             take.cues += [rock, Cue("hold", 0.2, 0.3, "Wait"), Cue("extend", 0.0, 2.0, "Keep going"),
+                          Cue("pin", 0.1, 0.8, "Brace", "hand_r", live={"place": [0.35, -0.1, 1.15]}),
                           Cue("grab", 0.25, 0.4, "Pull", "hand_l", points=[(0.0, (0, 0, 0)), (0.2, (0.05, -0.05, 0.12))])]
             frame = {"command": "frame"}
             pull = {"role": "head", "kind": "grab", "value": [0.1, 0, 0]}
@@ -122,6 +123,40 @@ class BlenderAnimationTests(unittest.TestCase):
                 for role, place in reopened[saved]["handles"].items():
                     self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), signature)
+
+    def test_full_mesh_shows_the_walkway_even_with_a_small_shared_buffer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "Detailed scene.blend")
+            self.fixture(source, "LARGE")
+            buffer = Path(folder, "preview.bin")
+            buffer.write_bytes(bytes(512))
+            frame = {"command": "frame", "frame": 1}
+            result = self.worker(source, buffer, {**frame, "serial": 2},
+                                 {"command": "select", "serial": 3, "responsive": False}, {**frame, "serial": 4})
+            self.assertIn("Detailed walkway", result[2]["skipped"])
+            self.assertNotIn("Detailed walkway", result[4]["skipped"])
+            parts = result[4]["parts"]
+            self.assertGreater(max(part["count"] for part in parts), 450_000)
+            expected = sum(24 * part["count"] + 4 * part["topology"]["index_count"] for part in parts)
+            self.assertEqual(result[4]["bytes"], expected)
+            self.assertEqual(buffer.with_suffix(".extra").stat().st_size + buffer.stat().st_size, expected)
+
+    def test_a_take_can_export_more_than_24000_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "Run.blend")
+            destination = Path(folder, "Long performance.blend")
+            buffer = Path(folder, "preview.bin")
+            with buffer.open("wb") as file:
+                file.truncate(64 * 1024 * 1024)
+            self.fixture(source)
+            take = Take(str(source), "Scene", "Actor", 1, 33, 24)
+            take.cues.append(Cue("hold", 0.5, 1000.0, "Long pause"))
+            self.worker(source, buffer, {"command": "export", "serial": 2,
+                                         "path": str(destination), "take": to_dict(take)})
+            reopened = self.worker(destination, buffer)
+            self.assertGreater(reopened[1]["last"], 24000)
+            self.assertEqual(reopened[1]["last"], 1 + math.ceil(take.duration * take.fps))
+            self.assertIn("Performance", reopened[1]["action"])
 
     def test_live_reach_contact_and_saved_blender_copy(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -188,8 +223,13 @@ class BlenderAnimationTests(unittest.TestCase):
             take = Take(str(source), "Scene", "Actor", 1, 57, 24)
             search = {"command": "contact", "serial": 2, "obstacle": "Pebble", "ground": "Walkway",
                       "start": 0, "cancel": str(cancel), "take": to_dict(take)}
-            hits = self.worker(source, buffer, search, {**search, "serial": 3, "ground": "Lower floor"})
+            delayed = Take(str(source), "Scene", "Actor", 1, 57, 24)
+            delayed.cues.append(Cue("hold", 0.0, 21.0, "Wait before walking"))
+            hits = self.worker(source, buffer, search, {**search, "serial": 3, "ground": "Lower floor"},
+                               {**search, "serial": 4, "take": to_dict(delayed)})
             hit = hits[2]["contact"]
+            self.assertGreater(hits[4]["contact"]["time"], 21.0)
+            self.assertAlmostEqual(hits[4]["contact"]["frame"], hit["frame"], delta=1.0)
             self.assertTrue(hit["moving"])
             plan = hit["recovery"]
             self.assertIsNotNone(plan, hit)
