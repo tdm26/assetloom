@@ -652,9 +652,12 @@ class AnimationPage(QWidget):
         moved = self.take.things.get(name, {})
         turn = thing["turn"] + moved.get("turn", 0.0)
         at = moved.get("to") or thing["at"]
-        return {"place": [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
-                          at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)],
-                "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}
+        place = [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
+                 at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)]
+        shown = self.viewport.handles.get(f"thing:{name}")      # x, up, -y: where it is now, if something has moved it
+        if shown is not None and thing.get("loose"):
+            place[:2] = [float(shown[0]), -float(shown[2])]
+        return {"place": place, "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}
 
     def _pick_up(self, name):
         """The character that is directed goes to this small thing, picks it up and carries it, like a rock."""
@@ -666,7 +669,9 @@ class AnimationPage(QWidget):
                 self._status(f"{take.rig} already picks up {name}. Remove that from its cues first.")
                 return
         self._more_room()
-        self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live=self._thing_to_carry(name)))
+        carry = self._thing_to_carry(name)
+        self._walk_there(carry["place"])
+        self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live=carry))
         self._status(f"It goes to {name} and picks it up. Then choose Put it down, Drop it or Throw among the gestures, "
                      "or Give what it carries under Together…")
         if not self.playing:
@@ -701,6 +706,7 @@ class AnimationPage(QWidget):
                                         place[1] + ahead[0] * side * 1.3 * on - ahead[1] * 0.4 * on, place[2]], behind]}
         if not self.take.physics:               # without it the thing would not move
             self.physics.setChecked(True)
+        self._walk_there(via["via"][0] if via else to)
         if aim is not None:
             self._tell("go", 0.001, f"Kicks {name} to {towards}", place=to, kick={"thing": name, "at": towards}, **via)
             self._status(f"It goes behind {name} and kicks it to {towards}. Physics is on, so that the ball flies and rolls.")
@@ -735,6 +741,8 @@ class AnimationPage(QWidget):
         if not any(cue.kind == "ground" for cue in self.take.cues):
             self._use_ground()
         self.dirty = self._take_news = True
+        self._walk_there(seat)
+        self._room_for(animation_words.SECONDS["sit"] + 8.0)
         self._tell("gesture", animation_words.SECONDS["sit"], f"Sit · {name}", gesture="sit", seat=seat, face=front, **via)
         self._status(f"It walks to {name}, sits down on it, and gets up again. Make the cue longer to keep it sitting.")
 
@@ -1501,6 +1509,24 @@ class AnimationPage(QWidget):
         """A clip that is nearly over goes on, or there would be no time left for what was just added."""
         if self._extent() - self._cue_time() < _ROOM and not any(cue.kind == "extend" and cue.enabled for cue in self.take.cues):
             self._go_further()
+
+    def _room_for(self, seconds):
+        """What is told now takes this long, a walk to somewhere for one: the take goes on for at least that."""
+        short = seconds - (self._extent() - self._cue_time())
+        if short <= 0.0:
+            return
+        room = next((cue for cue in self.take.cues if cue.kind == "extend" and cue.enabled), None)
+        if room is None:
+            self.cue_editor.add(motion.Cue("extend", 0.0, max(5.0, float(math.ceil(short))), "Keep going"))
+        else:
+            room.duration += float(math.ceil(short))
+            self.dirty = self._take_news = True
+
+    def _walk_there(self, place):
+        """Room for a walk from where the character is to this place, and for what it does there."""
+        hips = self.viewport.handles.get("pelvis")
+        far = math.hypot(place[0] - float(hips[0]), place[1] + float(hips[2])) if hips is not None else 3.0
+        self._room_for(far / (0.6 * self.viewport.character_height) + 5.0)
 
     def _repeat_here(self):
         """Keep the timing of a group on its own clock, including during a slowdown or pause."""
