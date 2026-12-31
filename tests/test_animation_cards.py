@@ -515,3 +515,55 @@ def test_a_world_of_assetloom_is_built_into_the_scene_that_is_open(tmp_path, mon
     assert os.path.basename(job["scene"]).startswith("Walk ") and job["scene"].endswith(".blend")
     with pytest.raises(ValueError):
         library.world("moon", str(tmp_path / "Walk.blend"), "Scene")
+
+
+def test_a_model_of_your_own_plays_the_animations_that_fit_it(tab, monkeypatch, tmp_path):
+    """As the Design tab knows it: a female Genesis 9 model plays the Genesis 9 animations, not those for men or Genesis 8."""
+    jobs = []
+    monkeypatch.setattr(tab.maker, "start", lambda _exe, _resources, job: jobs.append(job))
+    monkeypatch.setattr(animation_cards.config, "save", lambda settings: None)
+    own = tmp_path / "mine" / "April-v1.duf"
+    own.parent.mkdir()
+    own.write_text('{"scene": {"nodes": [{"url": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf#Genesis9"}], '
+                   '"modifiers": ["body_bs_Feminine", "BaseFeminine"]}}')
+    him = tmp_path / "mine" / "Max.duf"
+    him.write_text('{"scene": {"nodes": [{"url": "/data/DAZ%203D/Genesis%208/Male/Genesis8Male.dsf"}]}}')
+    assert library.model_about(str(own)) == ("Genesis 9", "female") and library.model_about(str(him)) == ("Genesis 8", "male")
+    assert library.model_about(str(tmp_path / "none.duf")) == ("", "")
+    index = tab.window.index
+    assert library.sex_of(card(index, "Walk G8M")) == "male" and library.sex_of(card(index, "Run")) == ""
+    tab.window.settings["models"] = {"Genesis 9": str(own)}
+    tab.cards.refresh()
+    assert tab.cards.cast.text() == "Played by: your models"
+    assert tab.cards.actor_for(card(index, "Run")).primary_path == str(own)
+    assert tab.cards.actor_for(card(index, "Walk G8M")) is None                 # for a man of Genesis 8: the plain one
+    grid = tab.cards.grid
+    grid.activated.emit(grid.model().index(0))
+    assert jobs[-1]["character"] == str(own) and jobs[-1]["figure"] == "April-v1" and jobs[-1]["animation"].endswith("Run.duf")
+    tab.show_cards()
+    tab.window.settings["models_known"] = [str(him)]
+    assert tab.cards.actor_for(card(index, "Walk G8M")).name == "Max"
+    # an animation that is said to be for men does not get the female model, until you say she plays those
+    walk = SimpleNamespace(name="Masculine Walk", type="daz", meta={"figure": "Genesis 9"}, primary_path=card(index, "Run").primary_path)
+    assert library.sex_of(walk) == "male" and library.model_for(tab.window.settings, walk) == ""
+    tab.cards._fill_models()
+    said = sorted(action.text() for action in tab.cards.own.menu().actions() if action.isChecked())
+    assert said == ["April-v1 plays the Genesis 9 animations for women", "Max plays the Genesis 8 animations for men"]
+    tab.cards._model_plays(str(own), "male", True)
+    assert library.model_for(tab.window.settings, walk) == str(own) and library.model_sex(tab.window.settings, str(own)) == "male"
+    # the plain character again, for everything
+    tab.cards.cast.click()
+    assert not tab.cards.own.isHidden()
+    tab.cards.plain.click()
+    assert tab.cards.actor_for(card(index, "Run")) is None and tab.cards.cast.text() == "Played by: plain character"
+
+
+def test_a_model_whose_file_does_not_say_plays_what_nobody_else_does(tmp_path):
+    own = tmp_path / "Sam.duf"
+    own.write_text('{"url": "/data/DAZ 3D/Genesis 9/Base/Genesis9.dsf"}')
+    settings = {"models_known": [str(own)]}
+    for name in ("Run", "Masculine Run", "Feminine Run"):
+        row = SimpleNamespace(name=name, type="daz", meta={"figure": "Genesis 9"}, primary_path="/lib/People/Genesis 9/a.duf")
+        assert library.model_for(settings, row) == str(own)
+    eight = SimpleNamespace(name="Run", type="daz", meta={"figure": "Genesis 8 Female"}, primary_path="/lib/a.duf")
+    assert library.model_for(settings, eight) == ""
