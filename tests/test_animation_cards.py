@@ -330,6 +330,8 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     chair = SimpleNamespace(character=False, pos=np.array(((0.0, 0.0, 0.0), (0.5, 1.0, 0.5)), np.float32))
     body = SimpleNamespace(character=True, pos=house.pos)
     eye = np.array((0.0, 0.95, 10.0))
+    assert view.cutaway                         # as it starts: a room can be looked into
+    view.cutaway = False
     assert view.cut_for(house, eye) is None
     look = next(action for action in (tab._fill_worlds() or tab.world_menu.actions()) if action.text().startswith("Look through"))
     assert look.isCheckable() and not look.isChecked()

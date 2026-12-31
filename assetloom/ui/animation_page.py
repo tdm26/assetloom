@@ -163,7 +163,7 @@ class AnimationPage(QWidget):
         splitter.addWidget(stage)
         self.stage = QStackedWidget()
         self.viewport = AnimationViewport()
-        self.viewport.cutaway = bool(self.window.settings.get("animation_cutaway", False))
+        self.viewport.cutaway = bool(self.window.settings.get("animation_cutaway", True))
         self.viewport.gesture_started.connect(self._begin_gesture)
         self.viewport.gesture_moved.connect(self._move_gesture)
         self.viewport.gesture_ended.connect(self._end_gesture)
