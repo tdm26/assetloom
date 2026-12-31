@@ -290,7 +290,11 @@ class Performance:
                      and meeting.begin > begun + GRASP), key=lambda meeting: meeting.begin, default=None)
         if given is not None and (gone is None or given.begin + together.HAND_OVER < gone[0]):
             share = doll.ease((time - given.begin - together.HAND_OVER + 0.10) / 0.20)
-            if share > 0.0:                     # somebody else has it now
+            if share > 0.0:                     # somebody else has it now, and can let go of it like anybody
+                partner = given.partner
+                theirs = partner._let_go(cue, given.begin + together.HAND_OVER, partner.body(time)[1])
+                if theirs is not None and time > theirs[0]:
+                    return partner._flies(theirs, time, size) - place
                 mine = self._in_hand(self.posed(time), size) if share < 1.0 else 0.0
                 return mine * (1.0 - share) + self._in_hand(given.partner.posed(time), size) * share - place
         if gone is not None and time > gone[0]:

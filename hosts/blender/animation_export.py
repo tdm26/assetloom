@@ -220,7 +220,12 @@ def _rocks(preview, take, live=None, first=0, count=0):
             obj.location = cue.live["place"]
             preview.scene.collection.objects.link(obj)
             hit = live.doll.met.get(cue.id) if live else None
-            if hit is not None and not cue.live.get("slick"):       # it rolls away
+            taken = live.times.get(cue.id) if live and cue.live.get("carry") else None
+            if taken is not None:               # it is carried, handed on, thrown: wherever that takes it
+                for index in range(max(0, int(taken * take.fps)), count + 1):
+                    obj.location = [a + float(b) for a, b in zip(cue.live["place"], live.rolled(cue, index / take.fps))]
+                    obj.keyframe_insert("location", frame=first + index)
+            elif hit is not None and not cue.live.get("slick"):       # it rolls away
                 begin = max(0, int(hit * take.fps))
                 for index in range(begin, min(count, begin + int(2.0 * take.fps)) + 1):
                     obj.location = [a + float(b) for a, b in zip(cue.live["place"], live.rolled(cue, index / take.fps))]
