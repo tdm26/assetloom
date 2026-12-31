@@ -7,8 +7,8 @@ import numpy as np
 
 from animation_doll import INDEX, UP, ease, flat
 
-APART = {"shake hands": 0.40, "hug": 0.25, "high five": 0.42}      # between their hips, of a character's height
-ASIDE = {"hug": 0.032}                                              # so that the heads go past each other
+APART = {"shake hands": 0.345, "hug": 0.225, "high five": 0.42}      # between their hips, of a character's height
+ASIDE = {"hug": 0.032, "shake hands": 0.055, "high five": 0.055}  # so that heads, or right hands, are across from each other
 WAIT = 0.12                                                         # both stand before anything begins
 
 
@@ -61,6 +61,17 @@ class Meeting:
         pose, _ = self.partner.body(time)
         return pose.joints[INDEX["head"]] + UP * 0.05 * self.partner.preview.height, w * 0.9
 
+    def fingers(self, time):
+        """side -> (how far the fingers are closed, how much of their own motion that replaces)."""
+        if self.act == "hug":
+            w = self._weight(time, 0.6, 0.6)
+            return {"r": (0.18, w), "l": (0.18, w)} if w > 0 else {}
+        w = self._weight(time, 0.35, 0.35)
+        if w <= 0:
+            return {}
+        closed = ease((time - self.begin - 0.32) / 0.22) * ease((self.end - 0.30 - time) / 0.22) if self.act == "shake hands" else 0.0
+        return {"r": (closed, w)}
+
     def hands(self, me, time):
         """side -> (place of the fingertips, where they point, where the back of the hand looks, the elbow, how much)."""
         height = me.preview.height
@@ -77,10 +88,10 @@ class Meeting:
             middle = (pose.joints[hips] + theirs.joints[hips]) / 2.0
             t = time - self.begin - 0.40
             if self.act == "shake hands":
-                middle[2] = me.track.floor + 0.312 * (height + tall)
+                middle[2] = me.track.floor + 0.325 * (height + tall)
                 shaken = max(0.0, min(1.0, t / 0.15)) * ease((self.end - 0.40 - time) / 0.3)
                 middle = middle + UP * 0.020 * height * math.sin(max(0.0, t) * math.tau * 2.0) * shaken
-                return {"r": (middle + ahead * 0.022 * height - left * 0.008 * height, ahead + UP * 0.12, -left, -UP - left * 0.5, w)}
+                return {"r": (middle + ahead * 0.022 * height - left * 0.008 * height, ahead - UP * 0.10, -left, -UP - left * 0.35, w)}
             middle[2] = me.track.floor + 0.460 * (height + tall)
             hit = ease(1.0 - abs(t) / 0.28) if t < 0 else 1.0       # back a little, then clap
             return {"r": (middle - ahead * height * (0.010 + 0.10 * (1.0 - hit)), UP + ahead * 0.15, -ahead, -UP - left * 0.6, w)}
@@ -91,16 +102,16 @@ class Meeting:
         side = np.cross(UP, front)
         chest = theirs.joints[INDEX["chest"]]
         found = {}
-        for hand, sign, high in (("r", 1.0, 0.055), ("l", -1.0, -0.060)):       # one arm above theirs, one below
+        for hand, sign, high in (("r", 1.0, 0.075), ("l", -1.0, -0.060)):       # one arm above theirs, one below
             shoulder = pose.joints[INDEX[f"upper_arm_{hand}"]]
             out = -left * sign
             wide = shoulder + ahead * 0.22 * height + out * 0.12 * height - UP * 0.08 * height
-            past = chest + side * sign * 0.150 * tall + UP * high * tall - front * 0.03 * tall
-            back = chest + side * sign * 0.020 * tall + UP * high * tall - front * 0.092 * tall
+            past = chest + side * sign * 0.150 * tall + UP * (high + 0.055 * (sign > 0)) * tall - front * 0.03 * tall
+            back = chest + side * sign * 0.020 * tall + UP * high * tall - front * 0.080 * tall
             first = ease((time - self.begin) / 0.45) * ease((self.end - time) / 0.40)
             then = ease((time - self.begin - 0.35) / 0.45) * ease((self.end - 0.30 - time) / 0.40)
             place = wide + (past - wide) * first
-            along = ahead * (1.0 - then) - side * sign * (0.3 * first + 0.7 * then) + UP * 0.1 * sign
+            along = ahead * (1.0 - then) - side * sign * (0.3 * first + 0.7 * then) - UP * 0.45 * then * (sign > 0)
             found[hand] = place + (back - place) * then, along, out * (1.0 - then) - front * then, out + UP * 0.35 * sign, w
         return found
 

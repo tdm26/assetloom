@@ -96,3 +96,12 @@ def test_somebody_who_is_gone_leaves_no_meeting():
     two.take.cues[0].enabled = False
     together.settle({"a": one, "b": two})
     assert not one.meetings and not two.meetings
+
+
+def test_the_fingers_close_only_while_the_hands_hold_each_other():
+    meeting = pair("shake hands")[0].meetings["m"]
+    middle = (meeting.begin + meeting.end) / 2
+    assert meeting.fingers(middle)["r"] == pytest.approx((1.0, 1.0))
+    assert meeting.fingers(meeting.begin + 0.3)["r"][0] < 0.05          # open on the way there
+    assert not meeting.fingers(meeting.begin - 0.1) and not meeting.fingers(meeting.end + 0.1)
+    assert pair("high five")[0].meetings["m"].fingers(middle)["r"][0] == 0.0
