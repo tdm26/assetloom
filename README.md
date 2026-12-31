@@ -1,8 +1,12 @@
-# AssetLoom 0.13.27
+# AssetLoom 0.13.28
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.28
+
+- **Your own models play the animations.** The models the Design tab knows, like April, now play the animations of the Animation tab by default: a female model plays those for women, a male model those for men, each for its own Genesis generation. An animation nobody of yours fits still plays on the plain character. **Played by** shows **Your models** next to **Plain character**: its menu says who plays what, lets you change it, and adds another character you saved from DAZ Studio.
 
 ## New in 0.13.27
 

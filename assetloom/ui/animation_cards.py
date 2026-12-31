@@ -8,10 +8,12 @@ from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QMimeData, QObject, QProcess, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QDrag, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListView,
+                               QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from .animation_connection import blender_executable
+from .. import animation_library as library, config
+from types import SimpleNamespace
 
 _PREFIX = b"ASSETLOOM_ANIMATION "
 _ICONS = 400            # pictures kept in memory, next to those of the Local tab
@@ -209,6 +211,11 @@ class AnimationCards(QWidget):
         self.thing_kind.currentIndexChanged.connect(lambda _index: self.refresh())
         self.plain = QPushButton("Plain character", clicked=lambda: self._play_by(None))
         self.plain.setToolTip("Each animation plays on the plain character it is made for.")
+        self.own = QPushButton("Your models")
+        self.own.setToolTip("The models of your own, as the Design tab knows them, play the animations that fit them: a female "
+                            "model those for women, a male model those for men. The others play on the plain character.")
+        self.own.setMenu(QMenu(self.own))
+        self.own.menu().aboutToShow.connect(self._fill_models)
         self.wear = QPushButton(clicked=lambda: self._show("wear"))
         self.bare = QPushButton("Take all off", clicked=lambda: self._put_on([]))
         self.part = QComboBox()
@@ -216,7 +223,7 @@ class AnimationCards(QWidget):
         for label, subtype in _WORN:
             self.part.addItem(label, subtype)
         self.part.currentIndexChanged.connect(lambda _index: self.refresh())
-        for widget in (self.cast, self.plain, self.wear, self.bare, self.part, self.thing_kind):
+        for widget in (self.cast, self.plain, self.own, self.wear, self.bare, self.part, self.thing_kind):
             bar.addWidget(widget)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.figure)
@@ -237,6 +244,48 @@ class AnimationCards(QWidget):
         chosen = self.window.settings.get("animation_actor")
         row = self.window.index.get_many([chosen])[0] if chosen else None
         return row if row is not None and row.primary_path else None
+
+    def actor_for(self, row):
+        """Who plays this animation: the character you chose, else the model of your own that fits it (a female model for
+        an animation for women), else None for the plain character."""
+        actor = self.actor()
+        if actor is not None or self.window.settings.get("animation_actor") == "plain":
+            return actor
+        path = library.model_for(self.window.settings, row)
+        return SimpleNamespace(id="", name=os.path.splitext(os.path.basename(path))[0], primary_path=path) if path else None
+
+    def _fill_models(self):
+        """Your own models, and whether each plays the animations for women or those for men."""
+        menu, settings = self.own.menu(), self.window.settings
+        menu.clear()
+        for path in library.models(settings):
+            name, sex = os.path.splitext(os.path.basename(path))[0], library.model_sex(settings, path)
+            family = library.model_about(path)[0]
+            for wanted, label in (("female", "women"), ("male", "men")):
+                action = menu.addAction(f"{name} plays the {family or 'DAZ'} animations for {label}")
+                action.setCheckable(True)
+                action.setChecked(sex == wanted)
+                action.triggered.connect(lambda on, path=path, wanted=wanted: self._model_plays(path, wanted, on))
+            menu.addSeparator()
+        menu.addAction("Add a model of your own…", self._add_model)
+
+    def _model_plays(self, path, sex, on):
+        said = {key: value for key, value in (self.window.settings.get("animation_models") or {}).items() if value != path}
+        if on:
+            said[sex] = path
+        self.window.settings["animation_models"] = said
+        config.save(self.window.settings)
+        self._play_by(None, "")
+
+    def _add_model(self):
+        path, _kind = QFileDialog.getOpenFileName(self, "A character you saved from DAZ Studio", "", "DAZ files (*.duf)")
+        if not path:
+            return
+        path = os.path.normpath(path)
+        known = [one for one in self.window.settings.get("models_known") or [] if one != path]
+        self.window.settings["models_known"] = [path, *known[:7]]
+        config.save(self.window.settings)
+        self._play_by(None, "")
 
     def worn(self):
         """The clothes and hair that are put on whoever plays."""
@@ -262,8 +311,10 @@ class AnimationCards(QWidget):
         self._mode = "" if self._mode else mode
         self._new_list()
 
-    def _play_by(self, row):
-        self.window.settings["animation_actor"] = row.id if row is not None else ""
+    def _play_by(self, row, plain="plain"):
+        """A character of the library plays everything; or, with no row, the plain characters do, or your own models
+        where one fits (`plain` "")."""
+        self.window.settings["animation_actor"] = row.id if row is not None else plain
         self._mode = ""
         self._new_list()
 
@@ -290,11 +341,12 @@ class AnimationCards(QWidget):
         worn = self.worn()
         mode = self._mode
         self.cast.setText("‹ Back to the scene" if mode == "thing" else "‹ Back to the animations" if mode else
-                          "Played by: " + (actor.name if actor else "plain character"))
+                          "Played by: " + (actor.name if actor else "plain character" if window.settings.get("animation_actor") == "plain"
+                                           or not library.models(window.settings) else "your models"))
         self.cast.setToolTip("" if mode else "Choose which character of your library plays the animations.")
         self.wear.setText("Wears: " + (worn[0].name if len(worn) == 1 else f"{len(worn)} items" if worn else "nothing"))
         self.wear.setToolTip("Choose clothes and hair for the character." + "".join(f"\n{row.name}" for row in worn))
-        for widget, shown in ((self.plain, mode == "actor"), (self.wear, not mode), (self.bare, mode == "wear" and bool(worn)),
+        for widget, shown in ((self.plain, mode == "actor"), (self.own, mode == "actor"), (self.wear, not mode), (self.bare, mode == "wear" and bool(worn)),
                               (self.part, mode == "wear"), (self.length, not mode), (self.thing_kind, mode == "thing"),
                               (self.figure, mode != "thing")):
             widget.setVisible(shown)

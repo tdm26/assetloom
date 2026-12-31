@@ -904,7 +904,7 @@ class AnimationPage(QWidget):
         self.take, self.take_path, self.source, self.dirty = None, "", "", False
         self.metadata = {}
         try:
-            job = library.job(self.window.index, row, self.cards.actor(), self.cards.worn())
+            job = library.job(self.window.index, row, self.cards.actor_for(row), self.cards.worn())
             self._card = row.name
             self.shelf.show_for(row)
             if Path(job["scene"]).is_file():
@@ -924,7 +924,7 @@ class AnimationPage(QWidget):
 
     def _bring(self, row):
         try:
-            job = library.job(self.window.index, row, self.cards.actor(), self.cards.worn())
+            job = library.job(self.window.index, row, self.cards.actor_for(row), self.cards.worn())
             job = library.together(job, self.source, self.take.scene, 1 + len(self.take.others))
             self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
         except (OSError, ValueError) as exc:

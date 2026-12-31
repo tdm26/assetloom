@@ -24,6 +24,90 @@ def figure_of(row) -> str:
     return figure
 
 
+_FEMALE = re.compile(r"(?<![a-z])(?:female|feminine|woman|g8(?:\.?1)?f|g3f)(?![a-z])", re.I)
+_ABOUT = {}                 # file of a model -> (when it was changed, (family, sex))
+_FAMILIES = (("genesis 9/", "Genesis 9", ""), ("genesis 8/female", "Genesis 8", "female"), ("genesis 8/male", "Genesis 8", "male"),
+             ("genesis 3/female", "Genesis 3", "female"), ("genesis 3/male", "Genesis 3", "male"))
+
+
+def sex_of(row) -> str:
+    """"female", "male", or "" when nothing says whom an animation is for."""
+    figure = figure_of(row)
+    if figure.endswith(" Male"):
+        return "male"
+    if figure.endswith(" Female"):
+        return "female"
+    said = f"{row.primary_path} {row.name or ''}".replace("\\", "/")
+    return "male" if _MALE.search(said) else "female" if _FEMALE.search(said) else ""
+
+
+def family_of(figure: str) -> str:
+    """Genesis 8.1 Female -> Genesis 8: who can play whose animations."""
+    return re.sub(r"\s+(Female|Male)$", "", figure.replace("8.1", "8"))
+
+
+def model_about(path: str) -> tuple:
+    """(family, sex) of a model of your own, a character saved from DAZ Studio as a .duf: read from what it is built of.
+    ("", "") when the file can't be read or nothing in it says."""
+    try:
+        changed = os.stat(path).st_mtime
+        if _ABOUT.get(path, (None,))[0] == changed:
+            return _ABOUT[path][1]
+        with open(path, "rb") as file:
+            raw = file.read()
+        if raw[:2] == b"\x1f\x8b":
+            import gzip
+            raw = gzip.decompress(raw)
+    except (OSError, EOFError, ValueError):
+        return "", ""
+    text = raw.decode("utf-8", "replace").replace("%20", " ").lower()
+    found = ("", "")
+    counts = [(text.count("/data/daz 3d/" + part), family, sex) for part, family, sex in _FAMILIES]
+    most = max(counts)
+    if most[0]:
+        family, sex = most[1], most[2]
+        if not sex:                 # Genesis 9 is one figure for both: its shape says which
+            she, he = text.count("feminine"), text.count("masculine")
+            sex = "female" if she > he else "male" if he > she else ""
+        found = (family, sex)
+    _ABOUT[path] = (changed, found)
+    return found
+
+
+def models(settings: dict) -> list:
+    """The files of your own models, as the Design tab knows them, newest first."""
+    known = [*(settings.get("animation_models") or {}).values(), *(settings.get("models_known") or []),
+             *(settings.get("models") or {}).values()]
+    return [path for path in dict.fromkeys(known) if path and path.lower().endswith(".duf") and os.path.isfile(path)]
+
+
+def model_sex(settings: dict, path: str) -> str:
+    """Whom a model of your own plays: what you said, else what its file says."""
+    said = settings.get("animation_models") or {}
+    for sex in ("female", "male"):
+        if said.get(sex) == path:
+            return sex
+    return model_about(path)[1]
+
+
+def model_for(settings: dict, row) -> str:
+    """The model of your own that plays this animation by default: one of the same family and the same sex. "" for none."""
+    family, sex = family_of(figure_of(row)), sex_of(row)
+    if not family:
+        return ""
+    said = settings.get("animation_models") or {}
+    fitting = [path for path in models(settings) if model_about(path)[0] == family]
+    for wanted in ([sex] if sex else ["female", "male"]):
+        if said.get(wanted) in fitting:
+            return said[wanted]
+        taken = set(said.values())
+        for path in fitting:
+            if path not in taken and model_about(path)[1] == wanted:
+                return path
+    taken = set(said.values())          # a model whose file does not say: it plays what nobody else does
+    return next((path for path in fitting if path not in taken and not model_about(path)[1]), "")
+
+
 def character_for(index, figure: str) -> str:
     """The file of the plain character. A Genesis 8.1 animation also moves Genesis 8, and the other way round."""
     other = figure.replace("8.1", "8") if "8.1" in figure else figure.replace("Genesis 8", "Genesis 8.1")
