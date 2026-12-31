@@ -341,6 +341,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert np.allclose(cut[:3], (0.0, 0.0, -1.0)) and abs(cut[3] - (10.0 - 0.45 * 1.7)) < 1e-6 and abs(cut[4] - (0.05 + 0.25 * 1.7)) < 1e-6
     assert view.cut_for(chair, eye) is None and view.cut_for(body, eye) is None
     tab._look_through(False)
+    # a thing that comes with its texture: the places in the texture follow the points, and the file is kept for the picture
+    points = np.array(((0, 0, 0), (1, 0, 0), (0, 1, 0)), "<f4")
+    data = points.tobytes() + points.tobytes() + np.array((0, 1, 2), "<u4").tobytes() + np.array(((0, 0), (1, 0), (0, 1)), "<f4").tobytes()
+    view.receive({"removed": [], "handles": {}, "parts": [{"id": 7, "count": 3, "topology": {
+        "name": "Wall", "character": False, "index_count": 3, "color": [0.5, 0.5, 0.5], "uv": True, "picture": "wall.jpg", "gaps": ""}}]}, data)
+    wall = view.meshes.pop(7)
+    assert wall.picture == ("wall.jpg", "") and wall.uv.tolist() == [[0, 0], [1, 0], [0, 1]] and wall.count == 3
+    assert view._picture(("no such file.jpg", "")) is None          # it can't be read: the thing keeps its colour
     # a world with seats in it: the character goes to the nearest one
     told = []
     with monkeypatch.context() as patch:

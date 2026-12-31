@@ -13,6 +13,7 @@ from mathutils import Matrix, Quaternion, Vector
 import numpy as np
 
 from animation_clips import ClipPlayer, restore_transform, transform_state
+from animation_colours import picture as _picture
 from animation_recovery import apply_recovery
 
 
@@ -131,6 +132,7 @@ class PreviewMesh:
         self.present = False
         self.shading, self.age = None, 0        # the normals sent last, and for how many frames
         self.dirty = False                      # it was put somewhere else: sent once more, see animation_things
+        self.split = None                       # of what is shown with its texture: the point of the mesh each shown point is
         self.verify_topology = any(modifier.type in _CHANGING_TOPOLOGY for modifier in obj.modifiers)
 
     def read(self, evaluated, topology):
@@ -157,8 +159,27 @@ class PreviewMesh:
             indices = np.empty(len(mesh.loop_triangles) * 3, np.uint32)
             mesh.loop_triangles.foreach_get("vertices", indices)
             topology = topology or not np.array_equal(indices, self.indices)
+        places = None
+        if topology:
+            self.split = None
+            picture = None if self.character or self.moving else _picture(self.obj)
+            if picture:                         # with its texture: a point for each place it has in the texture
+                corners = len(mesh.loops)
+                of = np.empty(corners, np.int64)
+                mesh.loops.foreach_get("vertex_index", of)
+                uv = np.empty(corners * 2, np.float32)
+                mesh.uv_layers.active.data.foreach_get("uv", uv)
+                uv = uv.reshape(-1, 2)
+                fine = np.clip(np.round(uv.astype(np.float64) * 8192.0), -(2 ** 20), 2 ** 20 - 1).astype(np.int64) + 2 ** 20
+                _same, first, which = np.unique(of * 2 ** 42 + fine[:, 0] * 2 ** 21 + fine[:, 1], return_index=True, return_inverse=True)
+                self.split, places = of[first], uv[first]
+                corner = np.empty(len(mesh.loop_triangles) * 3, np.int64)
+                mesh.loop_triangles.foreach_get("loops", corner)
+                shown = which.reshape(-1)[corner].astype(np.uint32)
         if topology:
             self.indices = indices
+            if self.split is not None:
+                indices = shown
             first_material = next((slot.material for slot in evaluated.material_slots if slot.material), None)
             color = list(first_material.diffuse_color[:3]) if first_material else (
                 [0.55, 0.64, 0.67] if self.character else [0.32, 0.37, 0.39])
@@ -167,10 +188,15 @@ class PreviewMesh:
                 color = [float(value) for value in painted]
             descriptor = {"name": self.obj.name, "character": self.character,
                           "index_count": len(indices), "color": color}
+            if places is not None:
+                descriptor.update(uv=True, picture=picture[0], gaps=picture[1])
         else:
             indices = np.empty(0, np.uint32)
         self.present = True
-        return descriptor, count, (position.tobytes(), normal.tobytes(), indices.tobytes())
+        if self.split is not None:
+            position, normal, count = position[self.split], normal[self.split], len(self.split)
+        return descriptor, count, (position.tobytes(), normal.tobytes(), indices.tobytes(),
+                                   places.astype(np.float32).tobytes() if places is not None else b"")
 
 
 class ScenePreview:

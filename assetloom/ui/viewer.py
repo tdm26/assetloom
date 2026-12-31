@@ -156,6 +156,7 @@ uniform sampler2D tMetal; uniform sampler2D tAO; uniform sampler2D tEnv;
 uniform int hasBase, hasNormal, hasRough, hasMetal, hasAO, hasEnv;
 uniform vec3 uColor; uniform vec3 uCam; uniform float uRough, uMetal, uEnvRot, uExposure;
 uniform int uWire;
+uniform float uAlphaClip;                       // with a texture: what is more see-through than this is left out
 uniform vec4 uCut; uniform float uCutAbove;     // what is nearer than uCut.w along uCut.xyz and higher than uCutAbove is left out
 out vec4 frag;
 const float PI = 3.14159265;
@@ -166,6 +167,7 @@ vec3 studio(vec3 d, float r){ float t = d.y*0.5+0.5; vec3 c = mix(vec3(0.18,0.17
 vec3 env(vec3 d, float r){ if(hasEnv==1){ return textureLod(tEnv, eq(d), r*7.0).rgb; } return studio(d, r); }
 void main(){
   if(uCut.w > 0.0 && vPos.y > uCutAbove && dot(vPos - uCam, uCut.xyz) < uCut.w) discard;
+  if(uAlphaClip > 0.0 && hasBase==1 && texture(tBase, vUV).a < uAlphaClip) discard;
   if(uWire==1){ frag = vec4(0.95,0.6,0.2,1); return; }
   vec3 N = normalize(vNor);
   if(!gl_FrontFacing) N = -N;
@@ -599,6 +601,7 @@ class GLView(QOpenGLWidget):
                 GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                 GL.glUniform1i(GL.glGetUniformLocation(p, flag), 1 if tex else 0)
             GL.glUniform3f(GL.glGetUniformLocation(p, "uColor"), *part.color)
+            GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), getattr(part, "clip", 0.0))
             cut = self.cut_for(part, eye)
             GL.glUniform4f(GL.glGetUniformLocation(p, "uCut"), *(cut[:4] if cut else (0.0, 0.0, 0.0, 0.0)))
             GL.glUniform1f(GL.glGetUniformLocation(p, "uCutAbove"), cut[4] if cut else 0.0)

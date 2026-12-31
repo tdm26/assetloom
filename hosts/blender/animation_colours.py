@@ -3,6 +3,7 @@
 The picture in the Animation tab has no textures, one colour for each mesh. A set of DAZ often has one texture for
 many things (a bench, a hoop and the ground on one sheet), so the colour of the material says nothing. This reads the
 texture at the places the mesh uses and keeps the average on the object, as `assetloom_colour`."""
+import os
 import time
 
 import bpy
@@ -40,6 +41,50 @@ def _base(material):
                     tint = tint * np.array(item.default_value[:3], float)
         socket = linked[0]
     return plain, None
+
+
+def _file(image):
+    """The file of a texture, or "" when there is none to read."""
+    if image is None or image.source != "FILE":
+        return ""
+    path = bpy.path.abspath(image.filepath, library=image.library)
+    return path if os.path.isfile(path) else ""
+
+
+def _see_through(material):
+    """The file of the picture that says where a surface is not there (the gaps between leaves), or ""."""
+    tree = material.node_tree if material.use_nodes else None
+    shader = next((node for node in tree.nodes if node.type == "BSDF_PRINCIPLED"), None) if tree else None
+    socket = shader.inputs.get("Alpha") if shader else None
+    for _step in range(4):
+        if socket is None or not socket.is_linked:
+            return ""
+        node = socket.links[0].from_node
+        if node.type == "TEX_IMAGE":
+            return _file(node.image)
+        socket = next((item for item in node.inputs if item.is_linked), None)
+    return ""
+
+
+def picture(obj):
+    """(file of the texture, file of its gaps or "") when the whole mesh is painted from one texture, else None."""
+    mesh = obj.data
+    if not len(mesh.polygons) or mesh.uv_layers.active is None:
+        return None
+    used = np.empty(len(mesh.polygons), np.int32)
+    mesh.polygons.foreach_get("material_index", used)
+    slots = [slot.material for slot in obj.material_slots]
+    found = set()
+    for index in np.unique(used):
+        material = slots[index] if 0 <= index < len(slots) else None
+        if material is None:
+            return None
+        _tint, image = _base(material)
+        found.add((_file(image), _see_through(material)))
+        if len(found) > 1:
+            return None
+    file, gaps = found.pop()
+    return (file, gaps) if file else None
 
 
 def _small(image, seen):

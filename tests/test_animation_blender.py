@@ -201,6 +201,17 @@ class BlenderAnimationTests(unittest.TestCase):
         self.assertTrue(near("dark", (0.735, 0, 0)), found)               # a texture under a tint
         self.assertTrue(near("lost", (0.485, 0.584, 0.665)), found)           # no file: the colour of the material
         self.assertEqual(found["images"], 2)                            # nothing is left behind in the file
+        # what is painted from one texture is shown with it: a point for each place it has in the texture
+        self.assertEqual(found["pictures"]["left"], [found["sheet"], ""])
+        self.assertIsNone(found["pictures"]["plain"])
+        self.assertIsNone(found["pictures"]["lost"])
+        cube, plain = found["shown"]["Cube"], found["shown"]["plain"]
+        self.assertTrue(cube["uv"] and cube["picture"] == found["sheet"])
+        self.assertGreater(cube["count"], 8)                            # the 8 corners, once for each side they are on
+        self.assertEqual(cube["bytes"], [cube["count"] * 12, cube["count"] * 12, cube["index"] * 4, cube["count"] * 8])
+        self.assertEqual(cube["again"], [True, cube["count"], [cube["count"] * 12, cube["count"] * 12, 0, 0]])
+        self.assertFalse(plain["uv"])
+        self.assertEqual(plain["bytes"][3], 0)
 
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):
         with tempfile.TemporaryDirectory() as directory:
