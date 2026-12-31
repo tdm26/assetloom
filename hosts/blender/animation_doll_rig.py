@@ -208,11 +208,12 @@ class Performance:
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
+        self._jumps = []
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
         old = [repr(cue) for cue in take.cues if cue.enabled and cue.kind not in self.live_kinds]
-        return take.first, take.last, take.fps, repr(take.place), tuple(old)
+        return take.first, take.last, take.fps, repr(take.place), tuple(old), tuple(take.left_out())
 
     def use(self, take, model, progress=lambda text: None, cancelled=lambda: False):
         if self.missing:
@@ -230,6 +231,17 @@ class Performance:
         if self.track is None or self.track.wanted != extra or still != self._still:
             joints, tips, turns, rest, rest_tips, forward = self._samples
             self._still, self._travel = still, np.zeros((len(joints), 3))
+            self._jumps = []                    # where a part of the animation is missing, it goes on from where it was
+            hips = joints[:, doll.INDEX["pelvis"]]
+            for seam in take.seams():
+                i = math.ceil(seam * take.fps - 1e-9)
+                if 2 <= i < len(joints):
+                    self._jumps.append((i, doll.flat(hips[i] - hips[i - 1]) - doll.flat(hips[i - 1] - hips[i - 2]), seam))
+            if self._jumps:
+                joints, tips = joints.copy(), tips.copy()
+                for i, jump, _ in self._jumps:
+                    joints[i:] -= jump
+                    tips[i:] -= jump
             if still:                           # on the spot: without the way the animation takes it along the ground
                 self._travel = _travel(joints[:, doll.INDEX["pelvis"]], take.fps)
                 joints, tips = joints - self._travel[:, None, :], tips - self._travel[:, None, :]
@@ -726,6 +738,9 @@ class Performance:
             low = int(at)
             high = min(low + 1, len(self._travel) - 1)
             move = move - doll.yaw(angle) @ (self._travel[low] + (self._travel[high] - self._travel[low]) * (at - low))
+        for _, jump, seam in self._jumps:       # the rig is where the whole animation has it: taken back as well
+            if inside >= seam - 1e-9:
+                move = move - doll.yaw(angle) @ jump
         self._put(pose, angle, move, (actor or self.doll).source(state),
                   {side: hand[-1] for side, hand in hands.items() if self._wrist(side)})
         for meeting in self.meetings.values():

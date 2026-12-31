@@ -9,9 +9,10 @@ import time
 from uuid import uuid4
 
 from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import animation_library as library
@@ -227,6 +228,26 @@ class AnimationPage(QWidget):
         whole.addWidget(self.move_all)
         whole.addWidget(self.still)
         side.addLayout(whole)
+        cutting = QHBoxLayout()
+        self.cut_from = QPushButton("Cut starts here", clicked=self._mark_cut)
+        self.cut_from.setToolTip("Leaves a part of the animation out. Go to where that part begins and press this, "
+                                 "then go to where it ends and press Cut ends here.")
+        self.cut_to = QPushButton("Cut ends here", clicked=self._end_cut)
+        self.cut_to.setToolTip("The part between the two moments does not play any more. It is kept: untick it below to bring it back.")
+        cutting.addWidget(self.cut_from)
+        cutting.addWidget(self.cut_to)
+        side.addLayout(cutting)
+        self.cuts = QListWidget()
+        self.cuts.setMaximumHeight(84)
+        self.cuts.setToolTip("The parts that are cut out. Untick one to let it play again. Select one and press Delete to remove the cut.")
+        self.cuts.itemChanged.connect(self._cut_ticked)
+        self.cuts.hide()
+        self._cut_mark, self._say = None, ""
+        QShortcut(QKeySequence(Qt.Key_Delete), self.cuts, self._remove_cut, context=Qt.WidgetShortcut)
+        self.cut_remove = QPushButton("Remove this cut", clicked=self._remove_cut)
+        self.cut_remove.hide()
+        side.addWidget(self.cuts)
+        side.addWidget(self.cut_remove)
         self.rig_control = QPushButton("Choose a rig control…", clicked=self._pick_control)
         self.rig_control.setToolTip("Expose an individual Blender bone, including detail controls such as fingers.")
         side.addWidget(self.rig_control)
@@ -413,6 +434,8 @@ class AnimationPage(QWidget):
             widget.setEnabled(editable and not missing)
             widget.setToolTip(text if not missing else self._not_a_doll())
         others = has_take and bool(self.take.others)
+        for widget in (self.cut_from, self.cut_to, self.cuts, self.cut_remove):
+            widget.setEnabled(editable and not missing)
         self.together.setEnabled(editable and not missing and others)
         self.together.setToolTip(self._not_a_doll() if missing else
                                  "Shake hands, hug, high five or push another character. They walk up to each other." if others else
@@ -437,7 +460,7 @@ class AnimationPage(QWidget):
         """Blender works out the whole performance, and the page only says which moment to show."""
         if self.take is None or self.original.isChecked() or self.metadata.get("missing", True):
             return False
-        return (self.take.is_live or self.take.place or any(other.cues or other.place for other in self.take.others) or self._want_rock or self._want_meet or (self._draft is not None and self._draft["kind"] in ("grab", "pin"))
+        return (self.take.is_live or self.take.place or any(other.cues or other.place or other.left_out() for other in self.take.others) or self._want_rock or self._want_meet or (self._draft is not None and self._draft["kind"] in ("grab", "pin"))
                 or self.take.last - self.take.first <= _READ_AT_ONCE)
 
     def unsaved(self) -> bool:
@@ -950,6 +973,9 @@ class AnimationPage(QWidget):
             missing += " · Source file updated on disk"
         self._status(f"{self._card or Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}"
                      + (f"  ·  {self._note}" if self._note else ""))
+        if self._say:                           # what was just done, said once the motion is read again
+            self._status(self._say)
+            self._say = ""
 
     def _change_rig(self, name):
         if not self._selected or not name or name == self.take.rig or self._job:
@@ -1322,6 +1348,70 @@ class AnimationPage(QWidget):
             self._want_meet = {"act": act, "with": partner, "name": _TOGETHER[act][0], "duration": _TOGETHER[act][1]}
             self._refresh_frame()
 
+    # ------------------------------------------------------------ parts of the animation that are left out
+    def _whole_time(self):
+        """The moment of the whole animation that is shown now."""
+        return min(self.take.whole_duration, max(0.0, self.take.uncut(self._source_time())))
+
+    def _mark_cut(self):
+        if self.take is None:
+            return
+        self.pause()
+        self._cut_mark = self._whole_time()
+        self._status("The cut starts here. Go to where the part ends, and press Cut ends here.")
+
+    def _end_cut(self):
+        if self.take is None:
+            return
+        self.pause()
+        if self._cut_mark is None:
+            self._status("Go to where the part begins and press Cut starts here first.")
+            return
+        a, b = sorted((self._cut_mark, self._whole_time()))
+        if b - a < 0.05:
+            self._status("Go further on in the animation before you press Cut ends here.")
+            return
+        before = self.take.source_duration
+        self.take.cuts.append({"from": round(a, 4), "to": round(b, 4), "on": True})
+        if self.take.source_duration >= before - 1e-6:     # nothing would be left
+            self.take.cuts.pop()
+            self._status("Some of the animation has to stay. Cut a shorter part.")
+            return
+        self._cut_mark = None
+        self._cuts_changed(f"{b - a:.1f} s are cut out. Untick the cut in the list to bring that part back.")
+
+    def _cuts_changed(self, text):
+        self.dirty = self._take_news = True
+        self._fill_cuts()
+        self._set_position(min(self.position, self.take.duration))
+        self._say = text
+        self._status(text)
+
+    def _fill_cuts(self):
+        self.cuts.blockSignals(True)
+        self.cuts.clear()
+        for cut in (self.take.cuts if self.take else ()):
+            item = QListWidgetItem(f"{cut['from']:.1f} s to {cut['to']:.1f} s  ·  {cut['to'] - cut['from']:.1f} s cut out")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if cut.get("on", True) else Qt.Unchecked)
+            self.cuts.addItem(item)
+        self.cuts.blockSignals(False)
+        shown = self.cuts.count() > 0
+        self.cuts.setVisible(shown)
+        self.cut_remove.setVisible(shown)
+
+    def _cut_ticked(self, item):
+        cut = self.take.cuts[self.cuts.row(item)]
+        cut["on"] = item.checkState() == Qt.Checked
+        self._cuts_changed("That part is cut out again." if cut["on"] else "That part plays again. Tick it to cut it out again.")
+
+    def _remove_cut(self):
+        row = self.cuts.currentRow() if self.cuts.currentRow() >= 0 else self.cuts.count() - 1
+        if self.take is None or row < 0:
+            return
+        del self.take.cuts[row]
+        self._cuts_changed("The cut is removed. That part plays again.")
+
     def _keep_in_place(self, on):
         if self.take is None or self.take.still == on:
             return
@@ -1332,6 +1422,7 @@ class AnimationPage(QWidget):
 
     def _fill_together(self):
         """What the character can do with each of the others."""
+        self._fill_cuts()
         self.still.blockSignals(True)           # of the character that is directed now
         self.still.setChecked(bool(self.take and self.take.still))
         self.still.blockSignals(False)
