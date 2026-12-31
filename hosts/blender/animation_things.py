@@ -122,6 +122,7 @@ class Things:
             self.preview.layer.update()
 
     STEP = 1.0 / 60.0
+    BODY = ("pelvis", "chest", "head", "shin_l", "shin_r", "foot_l", "foot_r")      # what a ball bounces off
 
     def paths(self, performers):
         """How far each thing that moves is from its place at every step of the performance. With physics a small thing
@@ -137,7 +138,15 @@ class Things:
                 if cue.enabled and cue.kind == "rock" and cue.live.get("thing") in here:
                     taken.setdefault(cue.live["thing"], (one, cue))
         loose = [name for name in here if (physics and self.shapes[name]["loose"]) or name in taken]
-        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose), physics,
+        aimed = {}                              # name -> who it is kicked to
+        for one in performers:
+            for cue in one.take.cues:
+                kick = cue.live.get("kick") if cue.enabled and cue.kind == "go" else None
+                if kick and kick["thing"] in here:
+                    at = next((n for n, other in enumerate(performers) if other.take.rig == kick["at"]), None)
+                    if at is not None:
+                        aimed.setdefault(kick["thing"], at)
+        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose), physics, tuple(sorted(aimed.items())),
                tuple((name, cue.id, repr(cue.live)) for name, (_, cue) in sorted(taken.items())))
         if key == self._key:
             return self._paths
@@ -157,11 +166,11 @@ class Things:
         reach = 0.05 * first.preview.height
         boxes, bodies = [], None
         if physics:
-            bodies = np.empty((steps, len(performers) * 3, 3))
+            bodies = np.empty((steps, len(performers) * len(self.BODY), 3))     # the legs too: most balls come along the ground
             for index in range(steps):
                 for n, one in enumerate(performers):
                     joints = one.body(index * self.STEP)[0].joints
-                    bodies[index, n * 3:n * 3 + 3] = [joints[one.doll.index[role]] for role in ("pelvis", "chest", "head")]
+                    bodies[index, n * len(self.BODY):(n + 1) * len(self.BODY)] = [joints[one.doll.index[role]] for role in self.BODY]
             for name in here:                   # the big things that stand around
                 if not self.shapes[name]["loose"] and name not in taken:
                     boxes.append((self.preview.scene.objects[name].matrix_world.inverted(), self.shapes[name]))
@@ -183,7 +192,8 @@ class Things:
             self._arm[name] = Vector(start) - self.placed[name]
             radius = max(0.02, form["radius"])
             path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP, high if boxes else None, bodies,
-                                         0.085 * first.preview.height) if physics and form["loose"] else np.zeros((steps, 3)))
+                                         0.085 * first.preview.height, bodies[:, aimed[name] * len(self.BODY)] if name in aimed else None)
+                    if physics and form["loose"] else np.zeros((steps, 3)))
             until = None
             if name in taken:
                 who, cue = taken[name]

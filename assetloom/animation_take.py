@@ -404,6 +404,9 @@ def _live(kind, raw, version):
         if len(raw["via"]) > 4 or any(len(point) != 3 for point in raw["via"]):
             raise ValueError("Invalid live reaction.")
         result["via"] = [[_number(axis, -1e9, 1e9) for axis in point] for point in raw["via"]]
+    if kind == "go" and isinstance(raw.get("kick"), dict) and all(isinstance(raw["kick"].get(key), str) and raw["kick"][key]
+                                                                 for key in ("thing", "at")):
+        result["kick"] = {"thing": raw["kick"]["thing"], "at": raw["kick"]["at"]}     # it kicks this thing to that character
     if kind == "rock":
         result["size"] = _number(raw["size"], 1e-6, 1e6)
         if raw.get("slick"):

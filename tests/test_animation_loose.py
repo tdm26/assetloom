@@ -72,3 +72,13 @@ def test_a_ball_that_rolls_one_way_and_then_another_turns_like_a_real_one():
     # what was on top goes ahead along y first; the turn along x then leaves it there, pointing along y
     top = np.array((2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)))
     assert np.allclose(top, (0.0, 1.0, 0.0), atol=1e-6)
+
+
+def test_a_ball_that_is_kicked_to_somebody_goes_their_way():
+    feet = np.zeros((360, 1, 3))
+    feet[:, 0, 1] = -3.0 + 2.0 * np.arange(360) * STEP      # the foot goes along y
+    feet[:, 0, 2] = 0.05
+    aim = np.tile((4.0, 3.0, 0.9), (360, 1))                # the other one stands off to the side
+    way = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, feet, 0.08, STEP, aim=aim)
+    gone = way[-1, :2]
+    assert np.linalg.norm(gone) > 1.0 and abs(gone[1] / gone[0] - 0.75) < 0.1      # along the line to them, not along the foot's way

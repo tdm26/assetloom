@@ -397,6 +397,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     (kind, name, live), = told
     on = 0.7 * tab.viewport.character_height
     assert (kind, name) == ("go", "Kicks Ball to Friend") and live["place"] == pytest.approx([1.5, 1.0 - on, 0.0], abs=1e-4)
+    assert live["kick"] == {"thing": "Ball", "at": "Friend"}
     assert len(live["via"]) == 2 and live["via"][1] == pytest.approx([1.5, 1.0 + 1.3 * on, 0.0], abs=1e-4)
     assert abs(live["via"][0][0] - 1.5) == pytest.approx(1.3 * on, abs=1e-4)
     tab.take.others = []
