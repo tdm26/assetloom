@@ -1,8 +1,13 @@
-# AssetLoom 0.13.17
+# AssetLoom 0.13.18
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.18
+
+- **Worlds around the character, at its size.** The new **World…** button in the Animation tab builds a city street, a park, a living room or a basketball court around the character: a door is 2.03 m high for somebody of 1.72 m, a seat 0.45 m, a kerb 0.15 m, a storey 3 m, a rim 3.05 m, and all of it is made as much bigger or smaller as your character is. **From your library…** takes one of your own environments or scenes, which come in at the character's size because both use DAZ's measure. Every world in the scene is listed in the same menu with a tick: switch it off and on at any time, it stays in the scene. Drag a world by the ring under the character, and press **Use the ground** so the feet follow its kerbs and steps.
+- **Bring it back.** A thing that was taken out of the scene is listed under **Things in the scene…** as **Bring … back**.
 
 ## New in 0.13.17
 
