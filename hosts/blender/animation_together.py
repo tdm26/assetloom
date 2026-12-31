@@ -229,38 +229,46 @@ def _flight(performances, one, cue, gone, catchers):
 def _hits(performances):
     """A thing that is thrown and meets somebody on its way stops there, and who is hit is pushed by it. One it was
     thrown to turns to it and catches it. Returns whether anybody was hit."""
-    found = False
-    for one in performances.values():
-        for cue, gone in getattr(one, "thrown", lambda: ())():
-            catchers = {told.live.get("at") for told in one.take.cues if told.enabled and told.kind == "gesture"
-                        and told.live.get("gesture") == "throw" and told.live.get("catch")}
-            met = _flight(performances, one, cue, gone, catchers)
-            if met is None:
-                continue
-            time, at, other, role, way = met
-            found = True
-            if getattr(other.take, "rig", None) in catchers:      # it stands and turns to who throws, a moment before
-                begin = max(0.0, time - 1.7)
-                stands = other.body(begin)[0].joints[INDEX["pelvis"]]
-                other.faces[cue.id] = {"start": begin, "pause": time - begin + 1.0, "face": math.atan2(-way[1], -way[0]),
-                                       "place": [float(stands[0]), float(stands[1]), float(other.track.floor)]}
-                other.build()
-                again = next((new for same, new in one.thrown() if same.id == cue.id), None)      # aimed at where it stands now
-                if again is not None:
-                    gone = again
-                    met = _flight(performances, one, cue, gone, catchers) or met
-                    time, at, other, role, way = met
-                one.stops[cue.id] = time, at
-                if getattr(other.take, "rig", None) in catchers:
-                    one.caught[cue.id] = other
-                    other.catches[cue.id] = time, at, way, float(cue.live["size"])
-                    other._poses.clear()
+    found, seen = False, set()
+    for _ in range(3):                          # what is caught can be thrown on: that is found in the next round
+        news = False
+        for one in performances.values():
+            for cue, gone in getattr(one, "thrown", lambda: ())():
+                if (id(one), cue.id, round(gone[0] * 1000)) in seen:
                     continue
-            other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
-                                             "role": "head" if role == "head" else "chest", "pause": 0.6,
-                                             "late": True}       # also after what it does is over: it stands there
-            one.stops[cue.id] = time, at
-            other.build()
+                seen.add((id(one), cue.id, round(gone[0] * 1000)))
+                news = True
+                catchers = {told.live.get("at") for told in one.take.cues if told.enabled and told.kind == "gesture"
+                            and told.live.get("gesture") == "throw" and told.live.get("catch")}
+                met = _flight(performances, one, cue, gone, catchers)
+                if met is None:
+                    continue
+                time, at, other, role, way = met
+                found = True
+                if getattr(other.take, "rig", None) in catchers:      # it stands and turns to who throws, a moment before
+                    begin = max(0.0, time - 2.6)    # time to come to a stop and to turn around
+                    stands = other.body(begin)[0].joints[INDEX["pelvis"]]
+                    other.faces[cue.id] = {"start": begin, "pause": time - begin + 1.0, "face": math.atan2(-way[1], -way[0]),
+                                           "place": [float(stands[0]), float(stands[1]), float(other.track.floor)]}
+                    other.build()
+                    again = next((new for same, new in one.thrown() if same.id == cue.id), None)      # aimed at where it stands now
+                    if again is not None:
+                        gone = again
+                        met = _flight(performances, one, cue, gone, catchers) or met
+                        time, at, other, role, way = met
+                    one.stops[cue.id] = time, at
+                    if getattr(other.take, "rig", None) in catchers:
+                        one.caught[cue.id] = other
+                        other.catches[cue.id] = time, at, way, float(cue.live["size"]), cue
+                        other._poses.clear()
+                        continue
+                other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
+                                                 "role": "head" if role == "head" else "chest", "pause": 0.6,
+                                                 "late": True}       # also after what it does is over: it stands there
+                one.stops[cue.id] = time, at
+                other.build()
+        if not news:
+            break
     return found
 
 
