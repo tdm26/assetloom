@@ -75,6 +75,10 @@ def _both(upper, lower):
 # What a character does with its arms, head and trunk for a while. Each gives, for a time in seconds, changes as in STYLE
 # ("shake": the head turns) and "aim": for each arm the directions (ahead, out, up) of upper arm and forearm. "r" is the
 # arm that does it, and changes places with "l" for someone who uses the left one.
+def _between(a, b, w):
+    return tuple(x + (y - x) * w for x, y in zip(a, b))
+
+
 GESTURES = {
     "wave": lambda t: {"aim": {"r": ((0.15, 1.0, 0.25), (0.15, 0.20 + 0.55 * math.sin(9.0 * t), 1.0))}, "nod": -0.05},
     "point": lambda t: {"aim": {"r": ((1.0, 0.15, -0.08), (1.0, 0.0, 0.04))}},
@@ -92,12 +96,20 @@ GESTURES = {
     "crouch": lambda t: {"drop": 0.26, "bow": 0.42, "nod": -0.25, "aim": _both((0.70, 0.20, -0.75), (0.75, -0.25, -0.35))},
     "pick something up": lambda t: {"drop": 0.31 * ease(t / 0.7) * ease((2.1 - t) / 0.8), "bow": 0.95 * ease(t / 0.7) * ease((2.1 - t) / 0.8),
                                     "nod": 0.10, "aim": {"r": ((0.45, 0.05, -1.0), (0.35 + 0.65 * ease((t - 1.2) / 0.7), -0.10, -0.90 + 1.1 * ease((t - 1.2) / 0.7)))}},
+    # what it carries leaves the hand in these, see RELEASE
+    "put it down": lambda t: {"drop": 0.31 * ease(t / 0.7) * ease((2.1 - t) / 0.8), "bow": 0.95 * ease(t / 0.7) * ease((2.1 - t) / 0.8),
+                              "nod": 0.10, "aim": {"r": ((0.45, 0.05, -1.0), (0.35, -0.10, -0.90))}},
+    "drop it": lambda t: {"aim": {"r": ((0.30, 0.30, -0.90), (0.55, 0.05, -0.75))}, "nod": 0.12},
+    "throw": lambda t: {"aim": {"r": (_between((-0.45, 0.50, 0.45), (0.90, 0.20, 0.30), ease((t - 0.40) / 0.16)),
+                                      _between((-0.25, 0.15, 1.0), (1.0, 0.0, -0.05), ease((t - 0.40) / 0.16)))},
+                        "bow": 0.18 * ease((t - 0.40) / 0.2), "nod": -0.05},
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
     "sit": lambda t: {"bow": 0.10, "rise": 0.60, "aim": _both((0.55, 0.12, -0.85), (0.90, -0.10, -0.12))},
     "sit on the ground": lambda t: {"bow": -0.38, "nod": 0.15, "rise": 1.1, "settle": 1.0, "aim": _both((-0.80, 0.42, -0.66), (-0.62, 0.20, -0.80))},
 }
-STANDING = ("bow", "crouch", "pick something up", "sit", "sit on the ground")       # it stops for these
+STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground")       # it stops for these
+RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
 

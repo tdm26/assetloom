@@ -24,6 +24,7 @@ MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", 
          "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
             "check the time", "duck", "bow", "crouch", "pick something up",
+            "put it down", "drop it", "throw",
             "sit", "sit on the ground")      # GESTURES there
 TOGETHER = ("shake hands", "hug", "high five", "push")         # with somebody else, see hosts/blender/animation_together.py
 LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time

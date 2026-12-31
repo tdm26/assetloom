@@ -101,3 +101,12 @@ def test_a_thing_that_is_picked_up_is_a_rock_to_carry():
     assert kinds("grabs the ball, then waves") == [("rock", True), ("gesture", False)]
     assert kinds("picks up a coin") == [("gesture", False)]         # no such thing in the scene: only the motion
     assert kinds("trips on a rock") == [("rock", False)]
+
+
+def test_what_it_carries_can_be_put_down_dropped_or_thrown():
+    names = lambda text: [step.live.get("gesture", step.kind) for step in read(text)[0]]     # noqa: E731
+    assert names("picks up a rock, then throws it") == ["rock", "throw"]
+    assert names("picks up the stone and puts it down") == ["rock", "put it down"]
+    assert names("grabs the ball, then drops it") == ["rock", "drop it"]
+    assert names("puts hands on hips") == ["hands on hips"]
+    assert "drop it" not in names("drops to the ground")

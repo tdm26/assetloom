@@ -114,3 +114,5 @@ The body center and foot support measurements approximate mass distribution and 
 ## Picking a thing up
 
 A `rock` cue with `carry` in its live data is not an obstacle. `Performance.build` turns it into two directions for the doll: a `go` to a place just before the rock (`_beside`, `REACH`) that waits there, and the standing gesture "pick something up" with `after` set to that `go`. A direction with `after` is only followed once the other one is done, and it begins in the same stop. `_reaches` sends the right hand down to the rock through the doll's `hands`, and `picked` (used by `rolled`) puts the rock into the hand from `GRASP` seconds into the gesture, in the window and in the exported copy. The cue's time is the moment the gesture begins.
+
+The gestures in `RELEASE` of animation_doll.py ("put it down", "drop it", "throw") let go of what is carried: `Performance._let_go` finds the first one that begins after the thing was picked up, and `_flies` gives the thing's place from then on (laid on the ground, a fall, or a throw ahead that lands and stays).
