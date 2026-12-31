@@ -171,6 +171,9 @@ class Ground:
 _FINGER = re.compile(r"(?:([lr])_?(?:index|mid|ring|pinky)([123])|f_(?:index|middle|ring|pinky)\.0([123])\.([lr]))$", re.I)
 _CLOSED = (0.65, 0.85, 0.45)                    # radians for the three joints of a finger, around somebody's hand
 # what the character is doing, by the mode of the doll
+GOES, PICKS = ":to", ":pick"                # after a cue's id: it goes to the thing, and picks it up
+GRASP = 0.9                                 # seconds into picking up: the hand is down and closes around the thing
+REACH = (0.30, 0.09)                        # of its height: how far before the thing it stands, and how far to its left
 _HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling", "")
 _TOLD = ("", "stopping", "stopping", "waiting", "going on", "", "walking")
 
@@ -215,7 +218,14 @@ class Performance:
         take = self.take
         events = [{"id": cue.id, "kind": cue.kind, "start": 0.0 if cue.kind == "rock" else cue.start,
                    "amount": cue.amount, "pause": self.pauses.get(cue.id, cue.duration if cue.duration > 0.02 else 0.0),
-                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in self._happen]
+                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in self._happen
+                  and not cue.live.get("carry")]
+        for cue in take.cues:                   # a thing that is picked up: it goes there, bends down, and has it
+            if cue.enabled and cue.kind == "rock" and cue.live.get("carry"):
+                events += [{"id": f"{cue.id}{GOES}", "kind": "go", "start": cue.start, "amount": 1.0, "pause": 2.7,
+                            "place": self._beside(cue)},
+                           {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
+                            "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}"}]
         for event in events:
             if event["kind"] == "meet":
                 front = self.girth()[0] if event["act"] == "hug" else None
@@ -234,6 +244,52 @@ class Performance:
             self._seen = ()
             self._happened, self._hand = (events, real), None
             self._poses.clear()
+
+    def _beside(self, cue):
+        """Where it stands to pick a thing up: a little before it, with the thing in front of its right hand."""
+        at = np.asarray(cue.live["place"], float)
+        joints = self.track.at(min(cue.start, self.track.duration))[0]
+        to = doll.flat(at - joints[doll.INDEX["pelvis"]])
+        far = float(np.linalg.norm(to))
+        if far < 0.05 * self.preview.height:
+            return at.tolist()
+        ahead = to / far
+        right = np.array((ahead[1], -ahead[0], 0.0))
+        return (at - ahead * REACH[0] * self.preview.height - right * REACH[1] * self.preview.height).tolist()
+
+    def _reaches(self, time):
+        """The right hand goes down to the thing that is picked up: `hands` for the doll."""
+        found = {}
+        for cue in self.take.cues:
+            if cue.enabled and cue.kind == "rock" and cue.live.get("carry"):
+                pose, state = self.body(time)
+                begun = dict(state.acts).get(f"{cue.id}{PICKS}")
+                weight = 0.0 if begun is None else doll.ease((time - begun - 0.40) / 0.40) * doll.ease((begun + GRASP + 0.45 - time) / 0.35)
+                if weight <= 0.0:
+                    continue
+                ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
+                right = np.array((ahead[1], -ahead[0], 0.0))
+                top = np.asarray(cue.live["place"], float) + doll.UP * 0.75 * float(cue.live["size"])
+                shoulder = pose.joints[doll.INDEX["upper_arm_r"]]
+                if np.linalg.norm(top - shoulder) > 0.42 * self.preview.height:     # too far: it takes what it can reach
+                    top = shoulder + (top - shoulder) * 0.42 * self.preview.height / np.linalg.norm(top - shoulder)
+                found["r"] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
+        return found
+
+    def picked(self, cue, time):
+        """Where a thing that is carried is at this moment, as a way from its place: in the hand once it was picked up."""
+        time = min(time, self.duration)
+        pose, state = self.body(time)
+        begun = dict(state.acts).get(f"{cue.id}{PICKS}")
+        if begun is None or time < begun + GRASP:
+            return np.zeros(3)
+        hands = self._reaches(time)
+        if hands:
+            pose = self.doll.pose(time, acts=self._company(time)[0], hands=hands)[1]
+        hand, tip = pose.joints[doll.INDEX["hand_r"]], pose.tips[doll.TIPS.index("hand_r")]
+        size = float(cue.live["size"])
+        held = hand + (tip - hand) * 0.55 - doll.UP * 0.4 * size
+        return (held - np.asarray(cue.live["place"], float)) * doll.ease((time - begun - GRASP) / 0.22)
 
     def avoid(self, others):
         """`others`: (what they do when nobody is in their way, where they are at a time, how wide they are, the side)."""
@@ -264,7 +320,9 @@ class Performance:
         clock = [state.tau for state in self.doll.states]
         times = {}
         for cue in take.cues:
-            if cue.kind == "rock":
+            if cue.kind == "rock" and cue.live.get("carry"):
+                times[cue.id] = dict(self.doll.states[-1].acts).get(f"{cue.id}{PICKS}")
+            elif cue.kind == "rock":
                 times[cue.id] = self.doll.met.get(cue.id, self.doll.hopped().get(cue.id))
             elif cue.kind == "extend":
                 times[cue.id] = float(np.searchsorted(clock, self.track.length)) * doll.STEP
@@ -373,6 +431,8 @@ class Performance:
 
     def rolled(self, cue, time):
         """How far the rock of a cue has rolled since a foot hit it, also down or up to the ground that is there."""
+        if cue.live.get("carry"):
+            return self.picked(cue, time)
         way = self.doll.rock_at(cue.id, time)
         if self.doll.ground is not None and way.any():
             x, y, z = np.asarray(cue.live["place"], float) + way
@@ -512,6 +572,7 @@ class Performance:
         (acts, look), hands = self._company(time), {}
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
+        hands.update(self._reaches(min(time, self.duration)))
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
         inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins, acts, look, hands)

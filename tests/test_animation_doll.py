@@ -512,3 +512,18 @@ def test_a_rock_that_is_hit_rolls_ahead_and_comes_to_rest():
     assert not actor.rock_at("r", hit).any()
     soon, late, last = (actor.rock_at("r", hit + t) for t in (0.2, 2.0, 2.5))
     assert soon[1] < -0.05 and late[1] < soon[1] and abs(last[1] - late[1]) < 0.01 and abs(late[1]) < 1.0
+
+
+def test_what_it_goes_somewhere_for_begins_when_it_stands_there():
+    place = [0.3, -4.0, 0.0]
+    one = doll.Doll(runner(8.0, speed=1.3), [
+        {"id": "a:to", "kind": "go", "start": 0.5, "amount": 1.0, "pause": 2.7, "place": place},
+        {"id": "a:pick", "kind": "gesture", "gesture": "pick something up", "start": 0.5, "amount": 1.0, "pause": 2.6, "after": "a:to"}])
+    assert one.duration > 8.0
+    arrived, begun = dict(one.states[-1].done)["a:to"], dict(one.states[-1].acts)["a:pick"]
+    assert 2.0 < arrived < begun < arrived + 2.5            # not at 0.5, when it was told
+    _, pose, _, state = one.pose(begun + 0.9)
+    assert state.mode == doll.THINK
+    assert np.linalg.norm((pose.joints[doll.INDEX["pelvis"]] - place)[:2]) < 0.3
+    assert pose.joints[doll.INDEX["hand_r"]][2] < 0.45      # the hand is down
+    assert sum(1 for ident, _ in one.states[-1].done if ident == "a:pick") == 1        # one stop, not two

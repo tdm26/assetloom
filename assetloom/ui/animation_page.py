@@ -1598,7 +1598,7 @@ class AnimationPage(QWidget):
                                                  live={"place": spot["place"], "size": spot["size"]})], again=True)
             return
         if script is not None and (step := script.pop("rock", None)):
-            cue = motion.Cue("rock", 0.0, step.duration, step.name, amount=step.amount,
+            cue = motion.Cue("rock", self.position if step.live.get("carry") else 0.0, step.duration, step.name, amount=step.amount,
                              sequence=script["sequence"], beat=script["beat"],
                              live={"place": spot["place"], "size": spot["size"], **step.live})
             again, script["begun"] = script.get("begun", False), True
