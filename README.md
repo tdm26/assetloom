@@ -1,8 +1,13 @@
-# AssetLoom 0.13.19
+# AssetLoom 0.13.20
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.20
+
+- **Look through what is in front of the character.** A new tick under **World…** leaves walls, roofs and trees that are between you and the character out of the picture, so you can look into a room or past a tree from any side. Only big things are opened, only above the shins and only in front of the character: the floor, a chair and a bench stay. Everything is still in the scene and in the saved Blender copy.
+- **The colours of textures are as bright as they should be.** In 0.13.19 the colour a thing got from its texture was shown much too dark. Bricks are red-brown and leaves light green now. Add a thing again to give it the right colour.
 
 ## New in 0.13.19
 

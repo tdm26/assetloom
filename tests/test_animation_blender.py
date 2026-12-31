@@ -184,10 +184,10 @@ class BlenderAnimationTests(unittest.TestCase):
         near = lambda name, colour: all(abs(a - b) < 0.02 for a, b in zip(found[name], colour)) and len(found[name]) == 3
         self.assertEqual(found["done"], 6)                              # the empty has none
         self.assertTrue(near("left", (1, 0, 0)) and near("right", (0, 1, 0)), found)         # one sheet, two colours
-        self.assertTrue(near("both", (0.5, 0.5, 0)), found)
+        self.assertTrue(near("both", (0.735, 0.735, 0)), found)       # half of the light, as a screen shows it
         self.assertTrue(near("plain", (0, 0, 1)), found)                # no texture: the colour of the surface
-        self.assertTrue(near("dark", (0.5, 0, 0)), found)               # a texture under a tint
-        self.assertTrue(near("lost", (0.2, 0.3, 0.4)), found)           # no file: the colour of the material
+        self.assertTrue(near("dark", (0.735, 0, 0)), found)               # a texture under a tint
+        self.assertTrue(near("lost", (0.485, 0.584, 0.665)), found)           # no file: the colour of the material
         self.assertEqual(found["images"], 2)                            # nothing is left behind in the file
 
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):

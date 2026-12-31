@@ -156,6 +156,7 @@ uniform sampler2D tMetal; uniform sampler2D tAO; uniform sampler2D tEnv;
 uniform int hasBase, hasNormal, hasRough, hasMetal, hasAO, hasEnv;
 uniform vec3 uColor; uniform vec3 uCam; uniform float uRough, uMetal, uEnvRot, uExposure;
 uniform int uWire;
+uniform vec4 uCut; uniform float uCutAbove;     // what is nearer than uCut.w along uCut.xyz and higher than uCutAbove is left out
 out vec4 frag;
 const float PI = 3.14159265;
 vec2 eq(vec3 d){ float u = atan(d.x, -d.z)/(2.0*PI) + 0.5 + uEnvRot; float v = acos(clamp(d.y,-1.0,1.0))/PI;
@@ -164,6 +165,7 @@ vec3 studio(vec3 d, float r){ float t = d.y*0.5+0.5; vec3 c = mix(vec3(0.18,0.17
   c += vec3(2.0)*pow(max(dot(d, normalize(vec3(0.5,0.8,0.4))),0.0), mix(200.0, 4.0, r)); return c; }
 vec3 env(vec3 d, float r){ if(hasEnv==1){ return textureLod(tEnv, eq(d), r*7.0).rgb; } return studio(d, r); }
 void main(){
+  if(uCut.w > 0.0 && vPos.y > uCutAbove && dot(vPos - uCam, uCut.xyz) < uCut.w) discard;
   if(uWire==1){ frag = vec4(0.95,0.6,0.2,1); return; }
   vec3 N = normalize(vNor);
   if(!gl_FrontFacing) N = -N;
@@ -539,6 +541,11 @@ class GLView(QOpenGLWidget):
         view = _look_at(eye, self.target)
         return proj, view, eye
 
+    def cut_for(self, part, eye):
+        """(x, y, z of the way to look, how far, above which height) of what is left out of `part`, or None: all of it
+        is drawn. For a view that looks through a wall at what is behind it."""
+        return None
+
     def paintGL(self):
         if not self.ready:
             return
@@ -592,6 +599,9 @@ class GLView(QOpenGLWidget):
                 GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                 GL.glUniform1i(GL.glGetUniformLocation(p, flag), 1 if tex else 0)
             GL.glUniform3f(GL.glGetUniformLocation(p, "uColor"), *part.color)
+            cut = self.cut_for(part, eye)
+            GL.glUniform4f(GL.glGetUniformLocation(p, "uCut"), *(cut[:4] if cut else (0.0, 0.0, 0.0, 0.0)))
+            GL.glUniform1f(GL.glGetUniformLocation(p, "uCutAbove"), cut[4] if cut else 0.0)
             metal = getattr(part, "metal", None)
             GL.glUniform1f(GL.glGetUniformLocation(p, "uMetal"), 1.0 if metal else 0.0)
             GL.glUniform1f(GL.glGetUniformLocation(p, "uRough"), 0.05 if metal else 0.5)
