@@ -152,3 +152,5 @@ A `sit` gesture with `"seat"` (a place), `"face"` (an angle) and maybe `"via"` w
 `animation_loose.turns()` gives a small round thing a quaternion for every step, from how far it went sideways. `Things._put()` turns the root around the middle of the thing (`_arm`), not around the root, and `Things.turned` keeps how each thing stands when nothing moves it. In a hand it keeps how it was turned.
 
 After a seam of a cut, `Performance._soften()` turns every pose bone from how it was on the last frame before the cut (`_before`, read once for each seam with one more `preview.evaluate`) into where the animation and the doll have it, within `SOFT` seconds. Only turns: where the hips are is already taken care of by `_jumps`. The doll itself still works with the hard cut.
+
+A `go` cue can have `"via"`, up to four places it goes by first: `Performance.build()` puts a `go` event for each before the cue's own event (before it in the list, since `Doll._told` takes the last open one) and chains them with `"after"`. The page's `_kick(name, towards)` uses this to come at a ball from the side that is away from the one it is kicked to.

@@ -386,6 +386,20 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     (kind, name, live), = told
     assert (kind, name) == ("go", "Kicks Ball") and tab.take.physics
     assert live["place"] == pytest.approx([1.5, 1.0 + 0.7 * tab.viewport.character_height, 0.0], abs=1e-4)
-    del tab.viewport.handles["pelvis"]
+    # to somebody: it goes around the ball to the side that is away from them, and through it their way
+    tab.take.others = [motion.Take(tab.take.source, "Scene", "Friend", 1, 40, 30)]
+    tab.viewport.handles["actor:Friend"] = (1.5, 1.6, 3.0)      # at x 1.5, y -3: the same side of the ball as the character
+    tab._fill_things()
+    assert "Kick Ball to Friend" in [tab.things.itemText(i) for i in range(tab.things.count())]
+    told.clear()
+    tab.words.setText("kicks the ball to Friend")
+    tab._act_out()
+    (kind, name, live), = told
+    on = 0.7 * tab.viewport.character_height
+    assert (kind, name) == ("go", "Kicks Ball to Friend") and live["place"] == pytest.approx([1.5, 1.0 - on, 0.0], abs=1e-4)
+    assert len(live["via"]) == 2 and live["via"][1] == pytest.approx([1.5, 1.0 + 1.3 * on, 0.0], abs=1e-4)
+    assert abs(live["via"][0][0] - 1.5) == pytest.approx(1.3 * on, abs=1e-4)
+    tab.take.others = []
+    del tab.viewport.handles["pelvis"], tab.viewport.handles["actor:Friend"]
     tab.take = None
     tab.metadata = {}

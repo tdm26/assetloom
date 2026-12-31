@@ -400,6 +400,10 @@ def _live(kind, raw, version):
     if len(raw[vector]) != 3:
         raise ValueError("Invalid live reaction.")
     result = {vector: [_number(axis, -1e9, 1e9) for axis in raw[vector]]}
+    if kind == "go" and vector == "place" and raw.get("via"):   # it goes by these places first
+        if len(raw["via"]) > 4 or any(len(point) != 3 for point in raw["via"]):
+            raise ValueError("Invalid live reaction.")
+        result["via"] = [[_number(axis, -1e9, 1e9) for axis in point] for point in raw["via"]]
     if kind == "rock":
         result["size"] = _number(raw["size"], 1e-6, 1e6)
         if raw.get("slick"):

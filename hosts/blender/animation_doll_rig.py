@@ -285,6 +285,13 @@ class Performance:
                             "place": self._beside(cue)},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
                             "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}"}]
+        for event in list(events):              # a place it is sent to by another one
+            if event["kind"] == "go" and "via" in event:        # before it in the list: the last one that is open counts
+                for number, place in enumerate(event["via"]):
+                    events.insert(events.index(event), {
+                        "id": f"{event['id']}:via{number}", "kind": "go", "start": event["start"], "amount": 1.0, "pause": 0.0,
+                        "place": place, **({"after": f"{event['id']}:via{number - 1}"} if number else {})})
+                event["after"] = f"{event['id']}:via{len(event['via']) - 1}"
         for event in list(events):              # a seat it was sent to: it walks there and turns its back to it, then sits
             if event["kind"] == "gesture" and "seat" in event:
                 goes = f"{event['id']}{GOES}"

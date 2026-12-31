@@ -255,3 +255,11 @@ def test_a_seat_it_walks_to_is_saved_with_the_gesture():
     assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
     take.cues[0] = motion.Cue("gesture", 0.3, 2.0, "Wave", live={"gesture": "wave", "seat": [1.0, -2.4, 0.0], "face": 0.0})
     assert "seat" not in motion.from_dict(motion.to_dict(take)).cues[0].live       # only sitting has a seat
+
+
+def test_places_it_goes_by_are_saved_with_where_it_is_sent():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    live = {"place": [1.0, 2.0, 0.0], "via": [[0.0, 1.0, 0.0], [0.5, 1.5, 0.0]]}
+    take.cues.append(motion.Cue("go", 0.3, 0.001, "Kicks Ball to Friend", live={**live}))
+    assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
