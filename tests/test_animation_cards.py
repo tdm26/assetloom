@@ -225,7 +225,7 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
     run = card(index, "Run")
     extra = [("Run Turn", "People/Genesis 9/Animations", 0), ("Jog", "People/Genesis 9/Animations", 0), ("Aardvark", "People/Genesis 8/Animations", 0)]
     for i, (name, folder, adult) in enumerate(extra, 100):
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(run.dir))), folder, name + ".duf")
+        path = os.path.normpath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(run.dir))), folder, name + ".duf"))
         index.conn.execute("INSERT INTO assets (id, library_id, name, type, subtype, primary_path, meta, adult, dir, size, mtime)"
                            " VALUES (?,?,?,'daz','Animation',?,?,?,?,1,1)",
                            (f"{i:032x}", run.library_id, name, path, json.dumps({"figure": "Genesis 9"}), adult, os.path.dirname(path)))
