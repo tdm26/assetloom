@@ -25,7 +25,7 @@ _NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 
 _NUMBER = r"(\d+(?:\.\d+)?|half a|a|an|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of)"
 _SECONDS = _NUMBER + r"\s*(?:s|secs?|seconds?|moments?)\b"
 _FAR = _NUMBER + r"\s*(m|meters?|metres?|steps?|feet|ft)\b"
-_SPLIT = re.compile(r"\s*(?:[,;.!\n]+|\b(?:and then|after that|afterwards|then|and|but|before|while|as)\b)\s*", re.I)
+_SPLIT = re.compile(r"\s*(?:(?:[,;!\n]|\.(?!\d))+|\b(?:and then|after that|afterwards|then|and|but|before|while|as)\b)\s*", re.I)
 _MOODS = (
     ("limping", r"\b(limp\w*|hobbl\w+|hurts? (?:\w+ )?(?:left |right )?(?:leg|foot|knee|ankle)|injured|twist\w* (?:\w+ )?(?:left |right )?ankle)\b"),
     ("tired", r"\b(tired\w*|exhausted|worn out|out of breath|weary|wearily|sleepy)\b"),
@@ -54,10 +54,12 @@ _GESTURES = (
     ("check the time", r"\b(watch|(?:checks?|looks? at) the time)\b"),
     ("duck", r"\b(duck(?:s|ing)?|ducks? under)\b"),
     ("pick something up", r"\bpick(?:s|ing)? (?:\w+ ){0,3}?up\b|\bpick(?:s|ing)? up\b"),
+    ("sit on the ground", r"\b(?:sit\w*|sat|rests?|flops?)\b.*\b(?:ground|floor|grass|earth|sand)\b"),
+    ("sit", r"\b(sits?|sitting|sat|takes? a seat)\b"),
     ("crouch", r"\b(crouch\w*|squat\w*|kneel\w*)\b"),
     ("bow", r"\bbow(?:s|ing)?\b"),
 )
-SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2}     # how long a gesture takes
+SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continues?|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
@@ -115,7 +117,7 @@ def _clause(text):
     if gesture:
         found.append(Step("gesture", gesture.capitalize(), _seconds(text, SECONDS.get(gesture, 1.8)),
                           live={"gesture": gesture, **({"side": "l"} if side == "left" else {})}))
-    if gesture != "check the time" and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):
+    if gesture not in ("check the time", "sit on the ground") and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):
         seconds = _seconds(text, 1.2)
         if has(r"\baround\b|\babout\b|\bboth\b"):
             found += [Step("look", "Looks left", seconds, live={"own": [8.0, 20.0, 1.4]}),
