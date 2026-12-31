@@ -493,7 +493,7 @@ class AnimationPage(QWidget):
             return
         clips = [cue for cue in self.take.cues if cue.enabled and cue.kind == "clip"]
         end = max([self.take.source_duration, *(cue.start + cue.duration for cue in clips)])
-        cue = motion.Cue("clip", max(0.0, end - 0.25), (reference.last - reference.first) / self.take.fps, reference.action,
+        cue = motion.Cue("clip", max(0.0, end - 0.25), (reference.last - reference.first) / self.take.fps, wanted["name"],
                          clip=reference)
         self.cue_editor.add(cue)
         self.dirty = True

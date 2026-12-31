@@ -232,7 +232,7 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
         index.conn.execute("INSERT INTO assets_fts (id, name) VALUES (?,?)", (f"{i:032x}", name))
     index.conn.commit()
     ids, same = animation_shelf.order(index, run, adult="hide")
-    assert [r.name for r in index.get_many(ids)] == ["Jog", "Run Turn", "Aardvark", "Walk G8M"] and same == 2
+    assert [r.name for r in index.get_many(ids)] == ["Jog", "Run", "Run Turn", "Aardvark", "Walk G8M"] and same == 3
     assert animation_shelf.order(index, None, adult="hide")[1] == 0
     assert [r.name for r in index.get_many(animation_shelf.order(index, run, "walk", adult="hide")[0])] == ["Walk G8M"]
 
@@ -243,22 +243,22 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
     tab._update_controls()
     QApplication.processEvents()
     assert not tab.shelf.isHidden() and tab.shelf_button.text() == "Hide animations"
-    assert [r.name for r in tab.shelf.grid.model().rows[:]] == ["Jog", "Run Turn", "Aardvark", "Walk G8M"]
-    assert "first 2 are from the same set as Run" in tab.shelf.note.text()
+    assert [r.name for r in tab.shelf.grid.model().rows[:]] == ["Jog", "Run", "Run Turn", "Aardvark", "Walk G8M"]
+    assert "first 3 are from the same set as Run" in tab.shelf.note.text()
     assert tab.shelf.grid.dragEnabled()
     # nothing is open yet: it says so
     tab.viewport.animation_dropped.emit(ids[0], "")
     assert brought == [] and "Wait" in tab.message.text()
     tab.take, tab.source, tab._selected = animation_page.motion.Take("a.blend", "Scene", "Actor", 1, 40, 30), "a.blend", True
     tab.viewport.animation_dropped.emit(ids[0], "")
-    tab.shelf.chosen.emit(index.get_many([ids[1]])[0])
+    tab.shelf.chosen.emit(index.get_many([ids[2]])[0])
     assert [r.name for r in brought] == ["Jog", "Run Turn"]
     # on a character: that one goes on with it
     onto = []
     monkeypatch.setattr(tab, "_go_on_with", lambda row, rig: onto.append((row.name, rig)))
     tab.viewport.animation_dropped.emit(ids[0], ".")
     tab.viewport.animation_dropped.emit(ids[1], "Friend")
-    assert onto == [("Jog", "Actor"), ("Run Turn", "Friend")] and len(brought) == 2
+    assert onto == [("Jog", "Actor"), ("Run", "Friend")] and len(brought) == 2
     tab.take, tab._selected = None, False
     tab.shelf_button.click()
     assert tab.shelf.isHidden() and tab.shelf_button.text() == "Show animations" and tab.window.settings["animation_shelf"] is False
@@ -280,7 +280,7 @@ def test_a_character_goes_on_with_a_dropped_animation(tab, monkeypatch):
     tab._next_clip = {"rig": "Actor", "name": "Run: fast", "action": "Run_ fast"}
     tab._take_next_clip()
     cue, = tab.take.cues
-    assert (cue.kind, cue.name, cue.start, cue.duration) == ("clip", "Run_ fast", 1.75, 1.0) and tab._next_clip is None
+    assert (cue.kind, cue.name, cue.start, cue.duration) == ("clip", "Run: fast", 1.75, 1.0) and tab._next_clip is None
     tab._next_clip = {"rig": "Actor", "name": "Jog", "action": "Jog"}
     tab._take_next_clip()
     assert len(tab.take.cues) == 1 and "could not be read" in tab._note
