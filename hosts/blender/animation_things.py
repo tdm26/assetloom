@@ -38,7 +38,7 @@ def shape(root):
             points.append(own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3])
             faces.extend(tuple(start + v for v in face.vertices) for face in mesh.data.polygons)
     if not faces:
-        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0}
+        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0, "low": [0.0, 0.0], "size": [1.0, 1.0], "top": []}
     points = np.concatenate(points)
     low, high = points.min(0), points.max(0)
     size = np.maximum(high - low, 1e-6)
@@ -65,7 +65,9 @@ def shape(root):
     mid = (low + high) / 2
     return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
             "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
-            "middle": float(mid[2]), "radius": float(size[2] / 2)}
+            "middle": float(mid[2]), "radius": float(size[2] / 2),
+            "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
+            "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top]}
 
 
 class Things:
@@ -148,13 +150,34 @@ class Things:
                     joints = one.body(index * self.STEP)[0].joints
                     feet[index, n * 4:n * 4 + 4] = [joints[one.doll.index[role]] for role in ("foot_l", "foot_r", "toe_l", "toe_r")]
         reach = 0.05 * first.preview.height
+        boxes, bodies = [], None
+        if physics:
+            bodies = np.empty((steps, len(performers) * 3, 3))
+            for index in range(steps):
+                for n, one in enumerate(performers):
+                    joints = one.body(index * self.STEP)[0].joints
+                    bodies[index, n * 3:n * 3 + 3] = [joints[one.doll.index[role]] for role in ("pelvis", "chest", "head")]
+            for name in here:                   # the big things that stand around
+                if not self.shapes[name]["loose"] and name not in taken:
+                    boxes.append((self.preview.scene.objects[name].matrix_world.inverted(), self.shapes[name]))
+
+        def high(x, y):
+            best = None
+            for back, form in boxes:
+                own = back @ Vector((x, y, 0.0))
+                (lx, ly), (sx, sy), top = form["low"], form["size"], form["top"]
+                i, j = int((own.x - lx) / sx * len(top)), int((own.y - ly) / sy * len(top))
+                if 0 <= i < len(top) and 0 <= j < len(top) and top[i][j] is not None:
+                    there = top[i][j] - own.z           # the thing stands upright: its heights are the world's
+                    best = there if best is None else max(best, there)
+            return best
         for name in loose:
             form, root = self.shapes[name], self.preview.scene.objects[name]
             start = np.array(root.matrix_world @ Vector((form["mid"][0], form["mid"][1], form["middle"])))
             start = start - np.array(root.location) + np.array(self.placed[name])
             radius = max(0.02, form["radius"])
-            path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP) if physics and form["loose"]
-                    else np.zeros((steps, 3)))
+            path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP, high if boxes else None, bodies,
+                                         0.085 * first.preview.height) if physics and form["loose"] else np.zeros((steps, 3)))
             if name in taken:
                 who, cue = taken[name]
                 lies = np.asarray(cue.live["place"], float) - start     # what `rolled` gives is where its middle is from there

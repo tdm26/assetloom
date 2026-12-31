@@ -543,6 +543,8 @@ class Doll:
         return total
 
     DROP = 0.30         # let go from higher than this, in character heights, it does not land on its feet
+    # physics: how far up a part can be pulled before the whole body leaves the ground. An arm is stretched up first.
+    LIFT = {**{role: 0.5 * slack for role, slack in SLACK.items()}, "hand": 0.58, "forearm": 0.34, "upper_arm": 0.10}
 
     def _lifted(self, time):
         """Physics: how high the hands that hold it now have lifted the whole body. None when nobody holds it up."""
@@ -554,7 +556,7 @@ class Doll:
                 continue
             value = pull_at(points, pull["start"], 0.0, True, pull.get("amount", 1.0), time)
             if value is not None:
-                up = (float(value[2]) - 0.5 * self.SLACK[role]) * self.H
+                up = (float(value[2]) - self.LIFT[role]) * self.H
                 if up > 0.0:
                     high = max(high or 0.0, up)
         return high
@@ -1789,7 +1791,7 @@ class Doll:
             pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
         if self.physics and (pulls or s.hang > 0.0):
             # what a hand holds up now lifts the whole body, also while the animation is stopped
-            held = [float(offset[2]) - 0.5 * self.SLACK[role[:-2] if role[-2:] in ("_l", "_r") else role] * self.H
+            held = [float(offset[2]) - self.LIFT[role[:-2] if role[-2:] in ("_l", "_r") else role] * self.H
                     for role, offset in pulls if (role[:-2] if role[-2:] in ("_l", "_r") else role) in self.SLACK]
             hang = max([s.hang, *held])
             if hang > 0.0:
