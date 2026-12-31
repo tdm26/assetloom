@@ -87,6 +87,31 @@ def picture(obj):
     return (file, gaps) if file else None
 
 
+def pictures(obj):
+    """(for each face the number of its texture, [(file of the texture, file of its gaps), …]) of a mesh, ("", "") for
+    faces that have none. None when nothing of it has a texture that can be read."""
+    mesh = obj.data
+    if not len(mesh.polygons) or mesh.uv_layers.active is None:
+        return None
+    used = np.empty(len(mesh.polygons), np.int32)
+    mesh.polygons.foreach_get("material_index", used)
+    slots = [slot.material for slot in obj.material_slots]
+    keys, number = [], np.zeros(max(len(slots), int(used.max()) + 1), np.int32)
+    for index in np.unique(used):
+        material = slots[index] if 0 <= index < len(slots) else None
+        key = ("", "")
+        if material is not None:
+            _tint, image = _base(material)
+            file = _file(image)
+            key = (file, _see_through(material) if file else "")
+        if key not in keys:
+            keys.append(key)
+        number[index] = keys.index(key)
+    if not any(file for file, _gaps in keys):
+        return None
+    return number[used], keys
+
+
 def _small(image, seen):
     """The picture of a texture, small, as (rows, columns, 3) in the measure Blender's colours have. None: no file."""
     if image is None:

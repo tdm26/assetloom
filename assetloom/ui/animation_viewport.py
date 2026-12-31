@@ -128,7 +128,8 @@ class AnimationViewport(GLView):
         self.pins = {}
         self.show_handles = True
         self.follow = True
-        self.textured = True                    # things that stand still are shown with their textures
+        self.textured = True                    # things are shown with their textures
+        self.skins = False                      # and the characters, their hair and clothes too
         self._pictures = {}                     # (file, file of the gaps) -> (texture, whether it has gaps) or None
         self.cutaway = False                    # walls, roofs and trees between the view and the character are left out
         self.editable = False
@@ -178,6 +179,7 @@ class AnimationViewport(GLView):
         for part in self.meshes.values():
             part.vao = None
             part.tex = None
+            part.pending = bool(getattr(part, "groups", None))
         self._retired.clear()
         super().initializeGL()
 
@@ -207,7 +209,9 @@ class AnimationViewport(GLView):
                 if old is not None:
                     self._retired.append(old)
                 part = Part(position, normal, places, [], color=topology["color"])
-                part.picture = (topology["picture"], topology.get("gaps") or "") if places is not None and self.textured else None
+                part.groups = [(int(one["start"]), int(one["count"]), (one["picture"], one.get("gaps") or ""))
+                               for one in topology.get("groups", ())] if places is not None else []
+                part.pending = bool(part.groups)
                 part.idx, part.count = indices, len(indices)
                 part.character = topology["character"]
                 self.meshes[ident] = part
@@ -270,6 +274,13 @@ class AnimationViewport(GLView):
         floor = min(feet) if feet else float(middle[1]) - 0.55 * tall
         return (*way, max(1e-4, far - 0.45 * tall), floor + 0.25 * tall)
 
+    def show_skins(self, on):
+        """The characters are shown with their textures too, or in one colour again."""
+        self.skins = bool(on)
+        for part in self.meshes.values():
+            part.pending = bool(getattr(part, "groups", None))
+        self.update()
+
     def _picture(self, key):
         """The texture of a thing, small enough to have many of them; None when it can't be read or there are too many."""
         if key in self._pictures:
@@ -294,11 +305,13 @@ class AnimationViewport(GLView):
     def paintGL(self):
         if self.ready:
             for part in self.meshes.values():
-                if getattr(part, "picture", None) and part.tex is None:
-                    made = self._picture(part.picture)
-                    part.picture = None
-                    if made:
-                        part.tex, part.clip = made[0], 0.5 if made[1] else 0.0
+                if getattr(part, "pending", False):         # each stretch of it with its own texture
+                    part.pending = False
+                    wanted = self.textured and (self.skins or not part.character)
+                    part.ranges = []
+                    for first, many, key in part.groups:
+                        made = self._picture(key) if wanted and key[0] else None
+                        part.ranges.append((first, many, made[0] if made else None, 0.5 if made and made[1] else 0.0))
             for part in self._retired:
                 if part.vao is not None:
                     GL.glDeleteVertexArrays(1, [part.vao])

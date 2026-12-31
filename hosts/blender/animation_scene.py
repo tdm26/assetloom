@@ -13,7 +13,7 @@ from mathutils import Matrix, Quaternion, Vector
 import numpy as np
 
 from animation_clips import ClipPlayer, restore_transform, transform_state
-from animation_colours import picture as _picture
+from animation_colours import pictures as _pictures
 from animation_recovery import apply_recovery
 
 
@@ -159,11 +159,11 @@ class PreviewMesh:
             indices = np.empty(len(mesh.loop_triangles) * 3, np.uint32)
             mesh.loop_triangles.foreach_get("vertices", indices)
             topology = topology or not np.array_equal(indices, self.indices)
-        places = None
+        places, groups = None, []
         if topology:
             self.split = None
-            picture = None if self.character or self.moving else _picture(self.obj)
-            if picture:                         # with its texture: a point for each place it has in the texture
+            painted = _pictures(self.obj)
+            if painted:                         # with its textures: a point for each place it has in a texture
                 corners = len(mesh.loops)
                 of = np.empty(corners, np.int64)
                 mesh.loops.foreach_get("vertex_index", of)
@@ -175,7 +175,16 @@ class PreviewMesh:
                 self.split, places = of[first], uv[first]
                 corner = np.empty(len(mesh.loop_triangles) * 3, np.int64)
                 mesh.loop_triangles.foreach_get("loops", corner)
-                shown = which.reshape(-1)[corner].astype(np.uint32)
+                face = np.empty(len(mesh.loop_triangles), np.int32)
+                mesh.loop_triangles.foreach_get("polygon_index", face)
+                kind = painted[0][face]         # what is painted from one texture lies together, to be drawn at once
+                order = np.argsort(kind, kind="stable")
+                shown = which.reshape(-1)[corner].reshape(-1, 3)[order].reshape(-1).astype(np.uint32)
+                amount, begin = np.bincount(kind, minlength=len(painted[1])), 0
+                for (file, gaps), triangles in zip(painted[1], amount):
+                    if triangles:
+                        groups.append({"picture": file, "gaps": gaps, "start": int(begin) * 3, "count": int(triangles) * 3})
+                        begin += triangles
         if topology:
             self.indices = indices
             if self.split is not None:
@@ -189,7 +198,7 @@ class PreviewMesh:
             descriptor = {"name": self.obj.name, "character": self.character,
                           "index_count": len(indices), "color": color}
             if places is not None:
-                descriptor.update(uv=True, picture=picture[0], gaps=picture[1])
+                descriptor.update(uv=True, groups=groups)
         else:
             indices = np.empty(0, np.uint32)
         self.present = True

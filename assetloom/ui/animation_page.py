@@ -164,6 +164,7 @@ class AnimationPage(QWidget):
         self.stage = QStackedWidget()
         self.viewport = AnimationViewport()
         self.viewport.cutaway = bool(self.window.settings.get("animation_cutaway", True))
+        self.viewport.skins = bool(self.window.settings.get("animation_skins", False))
         self.viewport.gesture_started.connect(self._begin_gesture)
         self.viewport.gesture_moved.connect(self._move_gesture)
         self.viewport.gesture_ended.connect(self._end_gesture)
@@ -633,6 +634,17 @@ class AnimationPage(QWidget):
         look.setToolTip("Walls, roofs and trees between you and the character are left out of the picture, "
                         "so you can look into a room. They stay in the scene and in the saved copy.")
         look.triggered.connect(self._look_through)
+        skins = menu.addAction("Show the characters with their textures")
+        skins.setCheckable(True)
+        skins.setChecked(self.viewport.skins)
+        skins.setToolTip("Skin, hair and clothes are drawn with their textures, as the things of the scene are. "
+                         "Without the tick the characters have one colour, which is a little faster.")
+        skins.triggered.connect(self._show_skins)
+
+    def _show_skins(self, on):
+        self.viewport.show_skins(on)
+        self.window.settings["animation_skins"] = bool(on)
+        self._status("The characters are shown with their textures." if on else "The characters have one colour again.")
 
     def _look_through(self, on):
         self.viewport.cutaway = bool(on)

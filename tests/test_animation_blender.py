@@ -206,7 +206,10 @@ class BlenderAnimationTests(unittest.TestCase):
         self.assertIsNone(found["pictures"]["plain"])
         self.assertIsNone(found["pictures"]["lost"])
         cube, plain = found["shown"]["Cube"], found["shown"]["plain"]
-        self.assertTrue(cube["uv"] and cube["picture"] == found["sheet"])
+        # painted from more than one surface: each stretch of it comes with its own texture, the rest keeps its colour
+        self.assertTrue(cube["uv"])
+        self.assertEqual(sorted((one["picture"], one["count"]) for one in cube["groups"]), [("", 6), (found["sheet"], 30)])
+        self.assertEqual(sorted(one["start"] for one in cube["groups"]), sorted((0, min(one["count"] for one in cube["groups"]))) if cube["groups"][0]["picture"] == "" else [0, 30])
         self.assertGreater(cube["count"], 8)                            # the 8 corners, once for each side they are on
         self.assertEqual(cube["bytes"], [cube["count"] * 12, cube["count"] * 12, cube["index"] * 4, cube["count"] * 8])
         self.assertEqual(cube["again"], [True, cube["count"], [cube["count"] * 12, cube["count"] * 12, 0, 0]])

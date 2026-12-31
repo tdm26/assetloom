@@ -68,11 +68,14 @@ import animation_scene  # noqa: E402
 bpy.ops.mesh.primitive_cube_add(size=1.0)
 cube = bpy.context.object
 cube.data.materials.append(shared)
+cube.data.materials.append(bpy.data.materials["plain"])
+cube.data.polygons[0].material_index = 1            # one side of it has no texture
+cube.data.update()
 shown = {}
 for obj in (cube, objects[3]):
     part = animation_scene.PreviewMesh(obj, False, False)
     about, count, data = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), True)
-    shown[obj.name] = {"count": count, "uv": about.get("uv", False), "picture": about.get("picture", ""), "index": about["index_count"],
+    shown[obj.name] = {"count": count, "uv": about.get("uv", False), "groups": about.get("groups", []), "index": about["index_count"],
                        "bytes": [len(piece) for piece in data]}
     again = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), False)
     shown[obj.name]["again"] = [again[0] is None, again[1], [len(piece) for piece in again[2]]]
