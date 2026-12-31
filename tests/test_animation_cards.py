@@ -386,6 +386,10 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     (kind, name, live), = told
     assert (kind, name) == ("go", "Kicks Ball") and tab.take.physics
     assert live["place"] == pytest.approx([1.5, 1.0 + 0.7 * tab.viewport.character_height, 0.0], abs=1e-4)
+    # one that something has moved is kicked, or picked up, where it lies now
+    tab.viewport.handles["thing:Ball"] = (4.0, 0.0, -6.0)
+    assert tab._thing_to_carry("Ball")["place"] == pytest.approx([4.0, 6.0, 0.0])
+    del tab.viewport.handles["thing:Ball"]
     # to somebody: it goes around the ball to the side that is away from them, and through it their way
     tab.take.others = [motion.Take(tab.take.source, "Scene", "Friend", 1, 40, 30)]
     tab.viewport.handles["actor:Friend"] = (1.5, 1.6, 3.0)      # at x 1.5, y -3: the same side of the ball as the character
