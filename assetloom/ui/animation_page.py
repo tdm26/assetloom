@@ -5,6 +5,7 @@ from copy import deepcopy
 import math
 import os
 from pathlib import Path
+import re
 import time
 from uuid import uuid4
 
@@ -639,6 +640,16 @@ class AnimationPage(QWidget):
         self._fill_things()
         self._refresh_frame()
 
+    def _thing_to_carry(self, name):
+        """What a cue needs to pick up this thing in place of a rock."""
+        thing = next(one for one in self.metadata.get("things", ()) if one["name"] == name)
+        moved = self.take.things.get(name, {})
+        turn = thing["turn"] + moved.get("turn", 0.0)
+        at = moved.get("to") or thing["at"]
+        return {"place": [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
+                          at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)],
+                "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}
+
     def _pick_up(self, name):
         """The character that is directed goes to this small thing, picks it up and carries it, like a rock."""
         thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
@@ -648,14 +659,8 @@ class AnimationPage(QWidget):
             if any(cue.kind == "rock" and cue.live.get("thing") == name for cue in take.cues):
                 self._status(f"{take.rig} already picks up {name}. Remove that from its cues first.")
                 return
-        moved = self.take.things.get(name, {})
-        turn = thing["turn"] + moved.get("turn", 0.0)
-        at = moved.get("to") or thing["at"]
-        place = [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
-                 at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)]
         self._more_room()
-        self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live={
-            "place": place, "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}))
+        self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live=self._thing_to_carry(name)))
         self._status(f"It goes to {name} and picks it up. Then choose Put it down, Drop it or Throw among the gestures, "
                      "or Give what it carries under Together…")
         if not self.playing:
@@ -1739,8 +1744,32 @@ class AnimationPage(QWidget):
             self._status(f"Removed {name} from Gesture. You can open it again at any time.")
 
     # what was written happens step by step: each one begins when Blender knows how long the one before takes
+    def _named_thing(self, text, wanted, words):
+        """The thing of the scene that the sentence speaks of: by a word of its name, or by one of `words` when there
+        is only one that fits (`wanted`: "seat" or "loose")."""
+        fit = [one for one in self.metadata.get("things", ())
+               if (one.get("seat") is not None if wanted == "seat" else one.get("loose"))
+               and not self.take.things.get(one["name"], {}).get("gone")]
+        said = set(re.findall(r"[a-z]{4,}", text.casefold()))
+        for one in fit:
+            parts = re.findall(r"[a-z]{4,}", one["name"].casefold())
+            if any(part in said or any(word in part for word in said & set(words)) for part in parts):
+                return one["name"]
+        return fit[0]["name"] if len(fit) == 1 and said & set(words) else None
+
     def _act_out(self):
-        steps, unknown = animation_words.read(self.words.text())
+        text = self.words.text()
+        ball = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball"))
+        if ball:                                # its name reads as "ball" to the words
+            for part in sorted(re.findall(r"[A-Za-z]{4,}", ball), key=len, reverse=True):
+                text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
+            text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
+        steps, unknown = animation_words.read(text)
+        if len(steps) == 1 and steps[0].kind == "gesture" and steps[0].live.get("gesture") == "sit":
+            seat = self._named_thing(text, "seat", ("chair", "seat", "bench", "sofa", "couch", "stool", "throne", "armchair"))
+            if seat:                            # on the one that is in the scene
+                self._sit_on(seat)
+                return
         recordings = {}
         for step in steps:
             if step.kind == "move":
@@ -1763,7 +1792,7 @@ class AnimationPage(QWidget):
             self._status(not_known or "Write what the character does, for example: trips on a rock, looks around, then limps on.")
             return
         self.pause()
-        self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(),
+        self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(), "thing": ball,
                         "said": not_known, "missed": [], "sequence": uuid4().hex, "beat": 0, "moves": recordings}
         self._next_step()
 
@@ -1902,9 +1931,13 @@ class AnimationPage(QWidget):
                                                  live={"place": spot["place"], "size": spot["size"]})], again=True)
             return
         if script is not None and (step := script.pop("rock", None)):
-            cue = motion.Cue("rock", self.position if step.live.get("carry") else 0.0, step.duration, step.name, amount=step.amount,
-                             sequence=script["sequence"], beat=script["beat"],
-                             live={"place": spot["place"], "size": spot["size"], **step.live})
+            live, name = {"place": spot["place"], "size": spot["size"], **step.live}, step.name
+            taken = any(cue.kind == "rock" and cue.live.get("thing") == script.get("thing")
+                        for take in (self.take, *self.take.others) for cue in take.cues)
+            if step.live.get("carry") and script.get("thing") and not taken:       # the thing of the scene that was named
+                live, name = {**live, **self._thing_to_carry(script["thing"])}, f"Picks up {script['thing']}"
+            cue = motion.Cue("rock", self.position if step.live.get("carry") else 0.0, step.duration, name, amount=step.amount,
+                             sequence=script["sequence"], beat=script["beat"], live=live)
             again, script["begun"] = script.get("begun", False), True
             script["last"].append((cue.id, step.name))
             self.cue_editor.add_many([cue], again=again)
