@@ -404,7 +404,7 @@ class AnimationPage(QWidget):
         self.take, self.take_path, self.source, self.dirty = None, "", "", False
         self.metadata = {}
         try:
-            job = library.job(self.window.index, row)
+            job = library.job(self.window.index, row, self.cards.actor())
             self._card = row.name
             if Path(job["scene"]).is_file():
                 self._made(job["scene"])

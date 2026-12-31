@@ -7,8 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, QProcess, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from .animation_connection import blender_executable
 
@@ -154,6 +154,7 @@ class AnimationCards(QWidget):
     def __init__(self, window):
         super().__init__()
         self.window = window
+        self._casting = False           # the cards are characters now, to choose who plays the animations
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
@@ -175,6 +176,11 @@ class AnimationCards(QWidget):
             self.length.addItem(label, span)
         for choice in (self.figure, self.length):
             choice.currentIndexChanged.connect(lambda _index: self.refresh())
+        self.cast = QPushButton(clicked=self._cast)
+        self.plain = QPushButton("Plain character", clicked=lambda: self._play_by(None))
+        self.plain.setToolTip("Each animation plays on the plain character it is made for.")
+        bar.addWidget(self.cast)
+        bar.addWidget(self.plain)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.figure)
         bar.addWidget(self.length)
@@ -189,6 +195,28 @@ class AnimationCards(QWidget):
         super().showEvent(event)
         self.refresh()
 
+    def actor(self):
+        """The character that plays the animations, None for the plain one each is made for."""
+        chosen = self.window.settings.get("animation_actor")
+        row = self.window.index.get_many([chosen])[0] if chosen else None
+        return row if row is not None and row.primary_path else None
+
+    def _cast(self):
+        self._casting = not self._casting
+        self._new_list()
+
+    def _play_by(self, row):
+        self.window.settings["animation_actor"] = row.id if row is not None else ""
+        self._casting = False
+        self._new_list()
+
+    def _new_list(self):
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self._typed.stop()
+        self.refresh()
+
     def refresh(self):
         """Read again each time the cards come into view: the library can have changed meanwhile."""
         window = self.window
@@ -201,8 +229,16 @@ class AnimationCards(QWidget):
         self.grid.setIconSize(window.view.iconSize() if window.view.iconSize().width() >= 96 else QSize(160, 160))
         self.grid.fit_columns()
         adult = window.adult_combo.currentData()
-        rows = window.index.search(text=self.search.text().strip(), types=["daz"], subtype="Animation",
-                                   figure=self.figure.currentData(), length=self.length.currentData(), adult=adult,
+        actor = self.actor()
+        self.cast.setText("‹ Back to the animations" if self._casting else
+                          "Played by: " + (actor.name if actor else "plain character"))
+        self.cast.setToolTip("" if self._casting else "Choose which character of your library plays the animations.")
+        self.plain.setVisible(self._casting)
+        self.length.setVisible(not self._casting)
+        self.search.setPlaceholderText("Search your characters…" if self._casting else "Search your animations…")
+        rows = window.index.search(text=self.search.text().strip(), types=["daz"],
+                                   subtype="Character" if self._casting else "Animation", figure=self.figure.currentData(),
+                                   length=None if self._casting else self.length.currentData(), adult=adult,
                                    sort="name", lazy=True, hide_copies=bool(window.settings.get("hide_copies", True)))
         model = self.grid.model()
         blurred = window.index.adult_ids() if adult == "blur" else set()
@@ -210,6 +246,10 @@ class AnimationCards(QWidget):
         if not same:
             model.blur_ids = blurred
             model.set_rows(rows)
+        if self._casting:
+            self.count.setText("%s character%s · double-click the one that plays your animations"
+                               % (f"{len(rows):,}", "" if len(rows) == 1 else "s"))
+            return
         asked = self.search.text().strip() or self.figure.currentData() or self.length.currentData()
         self.count.setText("%s animation%s · double-click one to play it" % (f"{len(rows):,}", "" if len(rows) == 1 else "s")
                            if len(rows) else "No animation fits this search." if asked else
@@ -217,5 +257,9 @@ class AnimationCards(QWidget):
 
     def _activated(self, index):
         row = index.data(Qt.UserRole)
-        if row is not None:
+        if row is None:
+            return
+        if self._casting:
+            self._play_by(row)
+        else:
             self.chosen.emit(row)
