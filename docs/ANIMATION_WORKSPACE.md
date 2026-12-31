@@ -40,7 +40,7 @@ With that cue the character also looks where it is going (`_clear`, `_around`): 
 
 A `mood` cue changes the way the character moves from that moment on: `MOODS` holds for each mood how the trunk bends, how far the head hangs, how fast the source motion runs, how much the arms swing or where they go, and what comes and goes by itself (swaying, shivering, glancing around, wandering off the straight line). A limp follows the feet: the clock hurries while the bad leg carries the body, and the trunk leans over it. The feet of the source motion stay where they are. *Strength* sets how much of the mood is seen.
 
-A `gesture` cue (`GESTURES`) points arms and forearms in directions seen from the character, and bends trunk and head, for as long as it lasts. The legs go on meanwhile. For the ones in `STANDING` (bow, crouch, pick something up) the character stops first. Hands don't hold anything.
+A `gesture` cue (`GESTURES`) points arms and forearms in directions seen from the character, and bends trunk and head, for as long as it lasts. The legs go on meanwhile. For the ones in `STANDING` (bow, crouch, pick something up, sit) the character stops first. *Sit* uses what stands behind the character when its height suits (`_seat`), else a chair that is only thought of; *Sit on the ground* goes all the way down. Both lean forward on the way and tip the hips back at the end, because DAZ thighs fold only about 115°. Hands don't hold anything.
 
 A rock that a foot hits rolls ahead and comes to rest, less far the bigger it is; it is keyframed in the exported copy. Its handle stays where it was put.
 

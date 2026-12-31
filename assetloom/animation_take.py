@@ -21,7 +21,8 @@ DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood", "gesture")     # wha
 MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", "dizzy", "sneaking", "old", "limping left",
          "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
-            "check the time", "duck", "bow", "crouch", "pick something up")      # GESTURES there
+            "check the time", "duck", "bow", "crouch", "pick something up",
+            "sit", "sit on the ground")      # GESTURES there
 LIVE = ("grab", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18

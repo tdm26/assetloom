@@ -26,6 +26,8 @@ def test_the_runner_who_trips_and_runs_on():
     ("recovers", [("mood", "Normal")]),
     ("waves with the left hand", [("gesture", "Wave")]),
     ("picks up a coin, then shakes his head", [("gesture", "Pick something up"), ("gesture", "Shake the head")]),
+    ("sits down, then runs faster", [("gesture", "Sit"), ("pace", "Speed 135%")]),
+    ("sits on the ground", [("gesture", "Sit on the ground")]),
     ("checks the time", [("gesture", "Check the time")]),
 ])
 def test_what_it_knows(text, expected):
@@ -38,6 +40,12 @@ def test_times_and_things_that_happen_together():
     assert [step.after for step in steps] == [2.0, 0.0, 0.0, 0.0]
     assert [step.together for step in steps] == [False, False, False, True]
     assert read("slips and falls down")[0][0].live == {"slick": True, "fall": True}
+
+
+def test_a_time_with_a_decimal_point_is_one_time():
+    steps, unknown = read("sits down for 3.5 seconds. waves")
+    assert [step.kind for step in steps] == ["gesture", "gesture"] and not unknown
+    assert steps[0].duration == 3.5
 
 
 def test_it_says_what_it_does_not_know():

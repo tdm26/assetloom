@@ -90,8 +90,13 @@ GESTURES = {
     "crouch": lambda t: {"drop": 0.26, "bow": 0.42, "nod": -0.25, "aim": _both((0.70, 0.20, -0.75), (0.75, -0.25, -0.35))},
     "pick something up": lambda t: {"drop": 0.31 * ease(t / 0.7) * ease((2.1 - t) / 0.8), "bow": 0.95 * ease(t / 0.7) * ease((2.1 - t) / 0.8),
                                     "nod": 0.10, "aim": {"r": ((0.45, 0.05, -1.0), (0.35 + 0.65 * ease((t - 1.2) / 0.7), -0.10, -0.90 + 1.1 * ease((t - 1.2) / 0.7)))}},
+    # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
+    # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
+    "sit": lambda t: {"bow": 0.10, "rise": 0.60, "aim": _both((0.55, 0.12, -0.85), (0.90, -0.10, -0.12))},
+    "sit on the ground": lambda t: {"bow": -0.38, "nod": 0.15, "rise": 1.1, "settle": 1.0, "aim": _both((-0.80, 0.42, -0.66), (-0.62, 0.20, -0.80))},
 }
-STANDING = ("bow", "crouch", "pick something up")       # it stops for these
+STANDING = ("bow", "crouch", "pick something up", "sit", "sit on the ground")       # it stops for these
+COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
 
 
@@ -1562,10 +1567,10 @@ class Doll:
         style = s.style * (1.0 - s.lie) if s.style.any() or acting else None
         droop = s.nod
         if style is not None:
-            feel = dict(zip(STYLE, style.tolist()))
+            feel = dict(zip(STYLE, style.tolist()), back=0.0, settle=0.0, upright=0.0)
             shake, aims = 0.0, []
             for weight, act, left_handed in acting:
-                for name in ("bow", "nod", "drop"):
+                for name in ("bow", "nod", "drop", "back", "settle", "upright"):
                     feel[name] += act.get(name, 0.0) * weight
                 shake += act.get("shake", 0.0) * weight
                 for side, goal in act.get("aim", {}).items():
@@ -1575,7 +1580,8 @@ class Doll:
             droop = droop + feel["nod"] + 0.35 * bow * 0.4
             look += look_ * (1.0 - min(1.0, s.gaze)) + shake
 
-        shares = {"pelvis": (0.34, 0.10), "spine_low": (0.54, 0.22), "spine_mid": (0.76, 0.36), "chest": (1.0, 0.52),
+        settle, upright = (feel["settle"], feel["upright"]) if style is not None else (0.0, 0.0)
+        shares = {"pelvis": (0.34 + 0.76 * settle - 0.30 * upright, 0.10), "spine_low": (0.54 + 0.46 * settle, 0.22), "spine_mid": (0.76, 0.36), "chest": (1.0, 0.52),
                   "neck": (0.66, 0.76), "head": (0.40, 1.0)}
         for role, (bend, turned) in shares.items():
             i = INDEX[role]
@@ -1617,7 +1623,7 @@ class Doll:
             place = away if s.away >= 1.0 else joints[body] * (1 - s.away) + away * s.away
         place = place + UP * (s.level - s.drop)
         if style is not None:                   # the hips stay under a trunk that leans
-            place = place - UP * (feel["drop"] * self.H) - (ahead * bow - left * tip) * 0.07 * self.H
+            place = place - UP * (feel["drop"] * self.H) - (ahead * bow - left * tip) * 0.07 * self.H - ahead * (feel["back"] * self.H)
         pose.joints[body] = place
 
         feet = {}
@@ -1655,12 +1661,33 @@ class Doll:
                 continue
             t, long = s.clock - begun[one["id"]], max(0.3, one["pause"])
             if 0.0 < t < long:
-                come = min(0.35, long / 3)
+                name = one["gesture"]
+                come = min(COME.get(name, 0.35), long / 3)
                 weight = ease(t / come) * ease((long - t) / come) * (1.0 - s.lie) * min(1.0, one.get("amount", 1.0))
                 if one["gesture"] in STANDING:
                     weight *= s.stand
-                found.append((weight, GESTURES[one["gesture"]](t), one.get("side") == "l"))
+                act = GESTURES[name](t)
+                if name.startswith("sit"):
+                    act.update(self._seat(s, name == "sit"))
+                    act["bow"] += act["rise"] * 6.75 * (1.0 - weight) ** 2     # most at a third of the way
+                    act["upright"] = min(1.0, 4.0 * (1.0 - weight))
+                    act["back"] *= 1.0 + 1.3 * (1.0 - weight)       # first back and then down
+                    act["settle"] = act.get("settle", 0.0) * ease((weight - 0.35) / 0.35) / max(1e-6, weight)
+                found.append((weight, act, one.get("side") == "l"))
         return found
+
+    def _seat(self, s, chair):
+        """How far down and back the hips go to sit: on the thing of the scene that is behind the character, else on a
+        chair that is only thought of, or on the ground."""
+        high = 0.27 * self.H if chair else 0.0
+        if chair and self.ground is not None:
+            ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+            here, floor = flat(s.body) - ahead * 0.23 * self.H, self.track.floor + s.level
+            behind = self.ground(float(here[0]), float(here[1]), floor + 0.40 * self.H)
+            behind = (floor if behind is None else behind) - floor
+            if 0.12 * self.H < behind < 0.40 * self.H:
+                high = behind
+        return {"drop": (self.hips - high) / self.H - 0.065, "back": 0.23 if chair else 0.43}
 
     @staticmethod
     def _aim(G, joints, side, ahead, left, upper, lower, amount):

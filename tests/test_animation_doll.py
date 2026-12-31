@@ -419,6 +419,26 @@ def test_a_gesture_comes_and_goes(gesture):
         np.testing.assert_allclose(actor.pose(over + 0.1)[1].joints, plain.pose(over + 0.1)[1].joints, atol=1e-6)
 
 
+def seated(gesture, ground=None):
+    track = runner(speed=1.8, extra=4.0)
+    actor = doll.Doll(track, [{"id": "g", "kind": "gesture", "gesture": gesture, "start": 1.0, "amount": 1.0, "pause": 5.0}], ground=ground)
+    assert actor.duration
+    begun = dict(actor.states[-1].acts)["g"]
+    return track, actor.pose(begun + 2.5)[1].joints, actor.pose(begun + 0.0)[1].joints
+
+
+def test_sitting_down_reaches_the_ground_a_chair_or_the_bench_behind():
+    body, foot = doll.INDEX["pelvis"], doll.INDEX["foot_l"]
+    track, low, _ = seated("sit on the ground")
+    _, chair, _ = seated("sit")
+    assert low[body][2] - track.floor < 0.12 * doll.Doll(track).H
+    assert 0.2 < chair[body][2] - low[body][2] < 0.7
+    for joints in (low, chair):
+        assert abs(joints[foot][2] - track.floor) < 0.15 and joints[foot][1] < joints[body][1] - 0.2     # feet ahead, on the floor
+    _, bench, _ = seated("sit", lambda x, y, top: 0.60 if y > chair[body][1] - 0.15 and top >= 0.60 else track.floor)
+    assert bench[body][2] > chair[body][2] + 0.05
+
+
 def test_the_left_hand_can_wave():
     track = runner(speed=1.8)
     high = {}
