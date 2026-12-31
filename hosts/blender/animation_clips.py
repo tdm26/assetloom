@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import bpy
 from mathutils import Euler, Quaternion, Vector
@@ -9,6 +10,7 @@ from mathutils import Euler, Quaternion, Vector
 
 _TRANSFORMS = {"location", "scale", "rotation_euler", "rotation_quaternion", "rotation_axis_angle"}
 ROTATION_PROPERTY = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}
+TURN = "@turn"          # in the offsets of a continuation: ((location path, rotation path), turn around the vertical)
 
 
 def transform_state(owner):
@@ -59,10 +61,16 @@ class TransformChannel:
     carrier: bool
     upper_body: bool
 
-    def values(self, frame, base, offsets=()):
+    def values(self, frame, base, offsets=(), turn=None):
+        """`turn`: the clip is turned by this much around the vertical, where it goes on from somebody who faces another way."""
         values = list(base)
         for index, curve in self.curves.items():
-            values[index] = curve.evaluate(frame) + (offsets[index] if offsets else 0.0)
+            values[index] = curve.evaluate(frame)
+        if turn is not None and self.prop == "location" and len(self.curves) == 3:
+            values = list(turn @ Vector(values))
+        if offsets:
+            for index in self.curves:
+                values[index] += offsets[index]
         return values
 
     def orientation(self, value):
@@ -72,15 +80,17 @@ class TransformChannel:
             return Quaternion(value[1:], value[0])
         return Euler(value, self.owner.rotation_mode).to_quaternion()
 
-    def apply(self, frame, mix, offsets=(), relative_to=None):
+    def apply(self, frame, mix, offsets=(), relative_to=None, turn=None):
         base = getattr(self.owner, self.prop)
         initial, reference = relative_to if relative_to is not None else (None, base)
-        target = self.values(frame, reference, offsets)
+        target = self.values(frame, reference, offsets, turn)
         if not self.prop.startswith("rotation_"):
             setattr(self.owner, self.prop, [a + (b - a) * mix for a, b in zip(base, target)])
             return
         current = self.orientation(base)
         destination = self.orientation(target)
+        if turn is not None:
+            destination = turn @ destination
         if initial is not None:
             destination = current @ initial.inverted() @ destination
         value = current.slerp(destination, mix)
@@ -164,6 +174,51 @@ class ClipPlayer:
     def _key(spec):
         return tuple(spec[name] for name in ("id", "action", "slot", "first", "last", "clock_start", "duration", "anchor"))
 
+    @staticmethod
+    def _turn_of(offsets, path):
+        turned = offsets.get(TURN) if offsets else None
+        return turned[1] if turned and path in turned[0] else None
+
+    def _facing(self, source, spec, prepared):
+        """((location path, rotation path), turn): what moves the character over the ground in this clip, and by how much
+        the clip has to be turned around the vertical so that it goes on the way the character faces at that moment."""
+        best = None
+        for path, channel in source.channels.items():
+            if not channel.root_location or len(channel.curves) != 3:
+                continue
+            rotation = channel.owner.path_from_id(ROTATION_PROPERTY.get(channel.owner.rotation_mode, "rotation_euler"))
+            if rotation not in source.channels:
+                continue
+            zero = (0.0, 0.0, 0.0)
+            far = (Vector(channel.values(spec["last"], zero)) - Vector(channel.values(spec["first"], zero))).length
+            if best is None or far > best[0]:
+                best = far, path, rotation
+        if best is None:
+            return None
+        _, path, rotation = best
+        turning = source.channels[rotation]
+        base = tuple(getattr(turning.owner, turning.prop))
+        current = turning.orientation(base)
+        for previous, active, previous_offsets in prepared:
+            if rotation in active.channels:
+                frame, mix = _position(previous, spec["clock_start"])
+                channel = active.channels[rotation]
+                target = channel.orientation(channel.values(frame, base))
+                earlier = self._turn_of(previous_offsets, rotation)
+                current = current.slerp(earlier @ target if earlier is not None else target, mix)
+        first = turning.orientation(turning.values(spec["first"], base))
+        up = self._translation_space(turning.owner).inverted_safe() @ Vector((0.0, 0.0, 1.0))
+        if up.length_squared < 1e-12:
+            return None
+        up.normalize()
+        between = current @ first.inverted()
+        along = Vector(between[1:]).dot(up)
+        size = math.hypot(between.w, along)
+        if size < 1e-6:
+            return None
+        turn = Quaternion((between.w / size, *(up * (along / size))))
+        return ((path, rotation), turn) if abs(turn.angle) > 0.01 else None
+
     def _prepare_continuations(self, specifications, set_source_frame):
         prepared = []
         signature = []
@@ -176,6 +231,9 @@ class ClipPlayer:
             if identity not in self.anchors:
                 set_source_frame(spec["anchor"])
                 offsets = {}
+                facing = self._facing(source, spec, prepared)
+                if facing is not None:
+                    offsets[TURN] = facing
                 for path, channel in source.channels.items():
                     if not channel.root_location:
                         continue
@@ -183,9 +241,10 @@ class ClipPlayer:
                     for previous, active, previous_offsets in prepared:
                         if path in active.channels:
                             frame, mix = _position(previous, spec["clock_start"])
-                            target = active.channels[path].values(frame, base, previous_offsets.get(path, ()))
+                            target = active.channels[path].values(frame, base, previous_offsets.get(path, ()),
+                                                                  self._turn_of(previous_offsets, path))
                             base = [a + (b - a) * mix for a, b in zip(base, target)]
-                    offsets[path] = tuple(a - b for a, b in zip(base, channel.values(spec["first"], base)))
+                    offsets[path] = tuple(a - b for a, b in zip(base, channel.values(spec["first"], base, (), self._turn_of(offsets, path))))
                 if len(self.anchors) >= 256:
                     self.anchors.clear()
                 self.anchors[identity] = offsets
@@ -274,7 +333,7 @@ class ClipPlayer:
                 continue
             for path, channel in source.channels.items():
                 remember(channel.owner)
-                channel.apply(frame, mix, offsets.get(path, ()))
+                channel.apply(frame, mix, offsets.get(path, ()), turn=ClipPlayer._turn_of(offsets, path))
             changed = True
         return changed
 

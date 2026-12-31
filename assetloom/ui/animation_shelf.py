@@ -10,21 +10,21 @@ from .animation_viewport import ANIMATION_MIME
 
 
 def order(index, row, text="", **search):
-    """(ids, how many of the first are from the same set as ``row``): what is in its folder comes first."""
+    """(ids, how many of the first are from the same set as ``row``): what is in its folder comes first, the animation
+    itself too, since a character can go on with the same one."""
     rows = index.search(text=text, types=["daz"], subtype="Animation", sort="name", lazy=True, **search)
     first = []
     if row is not None:
         folder = row.dir
         for _wider in range(2):         # a set with a folder for each animation: the folder above
             near = set(index.search(text=text, types=["daz"], subtype="Animation", dir_prefix=folder, lazy=True, **search).ids)
-            first = [ident for ident in rows.ids if ident in near and ident != row.id]
+            first = [ident for ident in rows.ids if ident in near]
             parent = folder.replace("\\", "/").rstrip("/").rpartition("/")[0]
-            if first or not parent or parent.lower().endswith(("/animations", "/people")):
+            if len(first) > 1 or not parent or parent.lower().endswith(("/animations", "/people")):
                 break
             folder = folder[:len(parent)]
     same = set(first)
-    own = row.id if row is not None else ""
-    return first + [ident for ident in rows.ids if ident not in same and ident != own], len(first)
+    return first + [ident for ident in rows.ids if ident not in same], len(first)
 
 
 class AnimationShelf(QWidget):
