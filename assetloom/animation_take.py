@@ -98,7 +98,7 @@ class Cue:
     latch: bool = False
     recovery: Recovery | None = None
     reaction: Reaction | None = None
-    live: dict = field(default_factory=dict)    # rock: place, size, slick; go, look: place; push: push (metres a second); both: fall; mood: mood; gesture: gesture, side; own: seen from the character
+    live: dict = field(default_factory=dict)    # rock: place, size, slick, hop (jumps over it); go, look: place; push: push (metres a second); both: fall; mood: mood; gesture: gesture, side; own: seen from the character
 
     def value(self, time: float) -> Vec:
         elapsed = time - self.start
@@ -309,6 +309,8 @@ def _live(kind, raw, version):
         result["size"] = _number(raw["size"], 1e-6, 1e6)
         if raw.get("slick"):
             result["slick"] = True
+        elif raw.get("hop"):
+            result["hop"] = True
     if kind == "push" and raw.get("own") is True:
         result["own"] = True
     if raw.get("fall") and kind in ("rock", "push"):

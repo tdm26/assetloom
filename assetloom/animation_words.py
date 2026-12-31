@@ -107,7 +107,9 @@ def _clause(text):
         found.append(Step("push", name, pause, hard, {"push": list(way), "own": True, **down}))
     elif falls:
         found.append(Step("push", "Falls down", pause, 1.0, {"push": [1.2, 0.0, 0.0], "own": True, "fall": True}))
-    if has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
+    if has(r"\b(?:jump\w*|hops?|leaps?)\b.*\bover\b.*\b(?:rocks?|stones?|pebbles?|it|something)\b"):
+        found.append(Step("rock", "Rock to jump over", 1.5, 1.0, {"hop": True}))
+    elif has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):
         found.append(Step("jump", "Jump", 0.8, hard))
     gesture = next((name for name, words in _GESTURES if has(words)), "")
     if gesture:
@@ -163,15 +165,13 @@ def read(text):
             clause = clause.replace(wait[0], " ")
         found = _clause(clause)
         before = steps[-1] if steps else None
-        if before and before.kind in ("rock", "push") and not after:      # more about the same accident
+        if before and before.kind in ("rock", "push") and not before.live.get("hop") and not after:      # more about the same accident
             if re.search(r"\b(almost|nearly|catch\w*|caught|figur\w+|think\w*|thinks|realiz\w+|confused)\b", clause, re.I):
                 before.duration = _seconds(clause, before.duration)
                 continue
             if len(found) == 1 and found[0].name == "Falls down":
                 before.live["fall"], before.duration = True, _seconds(clause, before.duration)
                 continue
-        if re.search(r"\bover (?:the |a |an )?(?:rock|stone|pebble)", clause, re.I) and any(step.kind == "jump" for step in found):
-            unknown.append("over a rock: drop the rock first, then let the character jump")
         if after and not found and not _EXTRA.sub("", clause):      # "after 2 seconds, ..."
             steps.append(Step("", "", after=after))
             continue

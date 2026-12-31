@@ -61,6 +61,10 @@ class CueEditor(QWidget):
         self.fall.setToolTip("The character can't catch itself. It goes to the ground, stays there for a moment and gets up again.")
         self.fall.toggled.connect(self._fall_toggled)
         layout.addWidget(self.fall)
+        self.hop = QCheckBox("Jumps over it")
+        self.hop.setToolTip("The character sees the rock and jumps over it in time, also when you drag it to another place.")
+        self.hop.toggled.connect(self._hop_toggled)
+        layout.addWidget(self.hop)
 
         self.upper_body = QCheckBox("Upper body only")
         self.upper_body.setToolTip("Layer the clip onto the torso, head, and arms while the legs keep their motion.")
@@ -123,6 +127,8 @@ class CueEditor(QWidget):
         self.latch.setEnabled(selected)
         self.fall.setVisible(cue is not None and cue.kind in ("rock", "push"))
         self.fall.setEnabled(selected)
+        self.hop.setVisible(cue is not None and cue.kind == "rock" and not cue.live.get("slick"))
+        self.hop.setEnabled(selected)
         for option in (self.upper_body, self.pause_source, self.keep_travel):
             option.setVisible(cue is not None and cue.reaction is not None)
             option.setEnabled(selected)
@@ -233,6 +239,9 @@ class CueEditor(QWidget):
             self.fall.blockSignals(True)
             self.fall.setChecked(bool(cue.live.get("fall")))
             self.fall.blockSignals(False)
+            self.hop.blockSignals(True)
+            self.hop.setChecked(bool(cue.live.get("hop")))
+            self.hop.blockSignals(False)
             if cue.reaction is not None:
                 options = ((self.upper_body, cue.reaction.upper_body), (self.pause_source, cue.reaction.pause_source),
                            (self.keep_travel, cue.reaction.keep_travel))
@@ -267,10 +276,16 @@ class CueEditor(QWidget):
             self._changed(cue.id)
 
     def _fall_toggled(self, checked):
+        self._mark("fall", ("rock", "push"), checked)
+
+    def _hop_toggled(self, checked):
+        self._mark("hop", ("rock",), checked)
+
+    def _mark(self, name, kinds, checked):
         cue = self._cue()
-        if cue and cue.kind in ("rock", "push") and bool(cue.live.get("fall")) != checked:
+        if cue and cue.kind in kinds and bool(cue.live.get(name)) != checked:
             self._remember()
-            cue.live = {**cue.live, "fall": True} if checked else {k: v for k, v in cue.live.items() if k != "fall"}
+            cue.live = {**cue.live, name: True} if checked else {k: v for k, v in cue.live.items() if k != name}
             self._changed(cue.id)
 
     def _reaction_options(self):

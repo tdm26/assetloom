@@ -212,6 +212,19 @@ def test_a_jump_clears_the_rock_that_trips_the_runner_otherwise():
     assert over.pose(over.duration)[1].joints[:, 2].min() > track.floor - 0.03
 
 
+@pytest.mark.parametrize("speed", [1.3, 3.0, 4.5])
+def test_a_rock_can_be_jumped_over_wherever_it_lies(speed):
+    track = runner(speed=speed)
+    for time in (0.8, 1.2):
+        event = rock(track, time, size=0.12, hop=True)
+        actor = doll.Doll(track, [event])
+        assert actor.duration and "r" not in actor.met
+        begin = actor.hopped()["r"]
+        over = actor.over("r", "rock", begin, 1.5)
+        assert begin + 0.4 < over < begin + 1.5
+        assert max(hips(actor, begin + t / 30)[2] for t in range(20)) > hips(doll.Doll(track), begin)[2] + 0.15
+
+
 @pytest.mark.parametrize("fall", [False, True])
 def test_a_slippery_spot_takes_the_foot_away(fall):
     track = runner()
