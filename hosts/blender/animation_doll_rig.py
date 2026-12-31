@@ -210,6 +210,29 @@ class Performance:
         self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
         self._jumps = []
+        self._before = {}                       # seam -> how every bone was turned just before the part that is cut out
+
+    SOFT = 0.3                                  # seconds in which the pose before a cut goes over into the one after it
+
+    def _soften(self, inside):
+        """After a part that was cut out, the bones turn from where they were into where the animation has them now."""
+        preview = self.preview
+        for _, _, seam in self._jumps:
+            since = inside - seam
+            before = self._before.get(seam)
+            if not 0.0 <= since < self.SOFT or not before:
+                continue
+            left = 1.0 - doll.ease((since + 0.5 / self.take.fps) / self.SOFT)
+            for bone in preview.rig.pose.bones:
+                was = before.get(bone.name)
+                if was is None:
+                    continue
+                place, now, size = bone.matrix_basis.decompose()
+                if now.rotation_difference(was).angle < 1e-4:
+                    continue
+                preview._remember_pose(bone)
+                bone.matrix_basis = Matrix.LocRotScale(place, now.slerp(was, left), size)
+            preview.layer.update()
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -232,7 +255,7 @@ class Performance:
         if self.track is None or self.track.wanted != extra or still != self._still:
             joints, tips, turns, rest, rest_tips, forward = self._samples
             self._still, self._travel = still, np.zeros((len(joints), 3))
-            self._jumps = []                    # where a part of the animation is missing, it goes on from where it was
+            self._jumps, self._before = [], {}  # where a part of the animation is missing, it goes on from where it was
             hips = joints[:, doll.INDEX["pelvis"]]
             for seam in take.seams():
                 i = math.ceil(seam * take.fps - 1e-9)
@@ -742,6 +765,10 @@ class Performance:
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
         inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins, acts, look, hands)
+        for _, _, seam in self._jumps:          # the pose just before a cut, read once
+            if 0.0 <= inside - seam < self.SOFT and seam not in self._before:
+                preview.evaluate(take.sample(max(0.0, seam - 1.0 / take.fps))[0], {}, (), 0.0)
+                self._before[seam] = {bone.name: bone.matrix_basis.to_quaternion() for bone in preview.rig.pose.bones}
         frame, controls = take.sample(inside)
         if draft and draft["kind"] not in ("grab", "pin"):           # one limb, moved with the mouse
             channels = controls.setdefault(draft["role"], {})
@@ -759,6 +786,7 @@ class Performance:
                 move = move - doll.yaw(angle) @ jump
         self._put(pose, angle, move, (actor or self.doll).source(state),
                   {side: hand[-1] for side, hand in hands.items() if self._wrist(side)})
+        self._soften(inside)
         for meeting in self.meetings.values():
             self._close(meeting.fingers(time))
         return inside, state
