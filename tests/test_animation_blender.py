@@ -208,6 +208,8 @@ class BlenderAnimationTests(unittest.TestCase):
         cube, plain = found["shown"]["Cube"], found["shown"]["plain"]
         # painted from more than one surface: each stretch of it comes with its own texture, the rest keeps its colour
         self.assertTrue(cube["uv"])
+        self.assertEqual(found["tints"]["dark"], [[found["sheet"], "", [0.5, 0.5, 0.5]]])     # the tint comes with its texture
+        self.assertEqual(found["tints"]["left"], [[found["sheet"], "", [1.0, 1.0, 1.0]]])
         self.assertEqual(sorted((one["picture"], one["count"]) for one in cube["groups"]), [("", 6), (found["sheet"], 30)])
         self.assertEqual(sorted(one["start"] for one in cube["groups"]), sorted((0, min(one["count"] for one in cube["groups"]))) if cube["groups"][0]["picture"] == "" else [0, 30])
         self.assertGreater(cube["count"], 8)                            # the 8 corners, once for each side they are on

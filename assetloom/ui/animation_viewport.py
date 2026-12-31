@@ -209,7 +209,7 @@ class AnimationViewport(GLView):
                 if old is not None:
                     self._retired.append(old)
                 part = Part(position, normal, places, [], color=topology["color"])
-                part.groups = [(int(one["start"]), int(one["count"]), (one["picture"], one.get("gaps") or ""))
+                part.groups = [(int(one["start"]), int(one["count"]), (one["picture"], one.get("gaps") or ""), tuple(one.get("tint") or (1.0, 1.0, 1.0)))
                                for one in topology.get("groups", ())] if places is not None else []
                 part.pending = bool(part.groups)
                 part.idx, part.count = indices, len(indices)
@@ -309,9 +309,9 @@ class AnimationViewport(GLView):
                     part.pending = False
                     wanted = self.textured and (self.skins or not part.character)
                     part.ranges = []
-                    for first, many, key in part.groups:
+                    for first, many, key, tint in part.groups:
                         made = self._picture(key) if wanted and key[0] else None
-                        part.ranges.append((first, many, made[0] if made else None, 0.5 if made and made[1] else 0.0))
+                        part.ranges.append((first, many, made[0] if made else None, 0.5 if made and made[1] else 0.0, tint))
             for part in self._retired:
                 if part.vao is not None:
                     GL.glDeleteVertexArrays(1, [part.vao])

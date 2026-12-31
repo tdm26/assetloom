@@ -154,7 +154,7 @@ in vec3 vPos; in vec3 vNor; in vec2 vUV; in vec3 vTan;
 uniform sampler2D tBase; uniform sampler2D tNormal; uniform sampler2D tRough;
 uniform sampler2D tMetal; uniform sampler2D tAO; uniform sampler2D tEnv;
 uniform int hasBase, hasNormal, hasRough, hasMetal, hasAO, hasEnv;
-uniform vec3 uColor; uniform vec3 uCam; uniform float uRough, uMetal, uEnvRot, uExposure;
+uniform vec3 uColor; uniform vec3 uTint; uniform vec3 uCam; uniform float uRough, uMetal, uEnvRot, uExposure;
 uniform int uWire;
 uniform float uAlphaClip;                       // with a texture: what is more see-through than this is left out
 uniform vec4 uCut; uniform float uCutAbove;     // what is nearer than uCut.w along uCut.xyz and higher than uCutAbove is left out
@@ -173,7 +173,7 @@ void main(){
   if(!gl_FrontFacing) N = -N;
   if(hasNormal==1){ vec3 T = normalize(vTan - N*dot(N,vTan)); vec3 B = cross(N,T);
     vec3 tn = texture(tNormal, vUV).xyz*2.0-1.0; N = normalize(mat3(T,B,N)*tn); }
-  vec3 base = hasBase==1 ? pow(texture(tBase, vUV).rgb, vec3(2.2)) : pow(uColor, vec3(2.2));
+  vec3 base = hasBase==1 ? pow(texture(tBase, vUV).rgb, vec3(2.2)) * uTint : pow(uColor, vec3(2.2));
   float rough = hasRough==1 ? texture(tRough, vUV).r : uRough;
   float metal = hasMetal==1 ? texture(tMetal, vUV).r : uMetal;
   float ao = hasAO==1 ? texture(tAO, vUV).r : 1.0;
@@ -607,7 +607,8 @@ class GLView(QOpenGLWidget):
                     GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                     GL.glUniform1i(GL.glGetUniformLocation(p, flag), 0)
                 GL.glBindVertexArray(part.vao)
-                for first, many, tex, clip in ranges:
+                for first, many, tex, clip, tint in ranges:
+                    GL.glUniform3f(GL.glGetUniformLocation(p, "uTint"), *tint)
                     GL.glActiveTexture(GL.GL_TEXTURE0)
                     GL.glBindTexture(GL.GL_TEXTURE_2D, tex or self.white)
                     GL.glUniform1i(GL.glGetUniformLocation(p, "tBase"), 0)
@@ -624,6 +625,7 @@ class GLView(QOpenGLWidget):
                 GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                 GL.glUniform1i(GL.glGetUniformLocation(p, flag), 1 if tex else 0)
             GL.glUniform3f(GL.glGetUniformLocation(p, "uColor"), *part.color)
+            GL.glUniform3f(GL.glGetUniformLocation(p, "uTint"), 1.0, 1.0, 1.0)
             GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), 0.0)
             cut = self.cut_for(part, eye)
             GL.glUniform4f(GL.glGetUniformLocation(p, "uCut"), *(cut[:4] if cut else (0.0, 0.0, 0.0, 0.0)))
