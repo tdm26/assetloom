@@ -1,8 +1,15 @@
-# AssetLoom 0.12.78
+# AssetLoom 0.12.79
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.79
+
+- **Pick an animation from its card in the Animation tab.** The tab shows all animations of your library, with a search and a choice of character and length. Double-click one: it plays on its character and the cards make way for it. *All animations* brings the cards back. The first time a character is used takes longer.
+- **Tell the character what to do.** Give it a mood from any moment on (tired, scared, limping and more), or write what happens, for example "trips on a rock, looks around, then limps on". It can also wave, point, cheer, bow or pick something up.
+- **The character minds its surroundings.** With *Use the ground* on, it goes around walls and furniture, or bumps into them and staggers back. It stops at deep edges, and its feet lie on slopes. A rock that a foot hits rolls away.
+- **Very dense hair for another figure.** The *Upgrade* tab needs much less memory for hair with over a million points. It says so when an item is a second skin that can not be changed.
 
 ## New in 0.12.78
 

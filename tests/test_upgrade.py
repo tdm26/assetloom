@@ -370,3 +370,13 @@ def test_a_style_is_no_expression(lib):
     assert look("Props/Loom/Red.duf").kind == ""
     keys.pop("materials")
     assert look("People/Genesis 9/Materials/Loom/Scar.duf", "preset_layered_image").kind == ""
+
+
+def test_a_second_skin_is_not_changed(lib):
+    item = _sword(lib, "Tattoo G8F", [0, 0, 0])
+    mesh = os.path.join(lib, "data", "Loom", "Sword", "Sword.dsf")
+    d = json.load(open(mesh, encoding="utf-8"))
+    d["geometry_library"][0]["vertices"] = {"count": 0, "values": []}
+    json.dump(d, open(mesh, "w", encoding="utf-8"))
+    p = upgrade_item.look(item, [lib])
+    assert p.kind == "" and "second skin" in p.text
