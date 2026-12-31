@@ -190,6 +190,7 @@ class Performance:
         self._poses = {}
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
+        self._gone = None                       # the last thing that left a hand, see _let_go
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -286,10 +287,47 @@ class Performance:
         hands = self._reaches(time)
         if hands:
             pose = self.doll.pose(time, acts=self._company(time)[0], hands=hands)[1]
+        size, place = float(cue.live["size"]), np.asarray(cue.live["place"], float)
+        gone = self._let_go(cue, begun + GRASP + 0.3, state)
+        if gone is not None and time > gone[0]:
+            return self._flies(gone, time, size) - place
+        return (self._in_hand(pose, size) - place) * doll.ease((time - begun - GRASP) / 0.22)
+
+    @staticmethod
+    def _in_hand(pose, size):
         hand, tip = pose.joints[doll.INDEX["hand_r"]], pose.tips[doll.TIPS.index("hand_r")]
-        size = float(cue.live["size"])
-        held = hand + (tip - hand) * 0.55 - doll.UP * 0.4 * size
-        return (held - np.asarray(cue.live["place"], float)) * doll.ease((time - begun - GRASP) / 0.22)
+        return hand + (tip - hand) * 0.55 - doll.UP * 0.4 * size
+
+    def _let_go(self, cue, since, state):
+        """(when, what, where the thing was then, which way the character looked) for the first time it puts down, drops
+        or throws what it has, or None."""
+        begun = dict(state.acts)
+        found = min(((begun[one.id] + doll.RELEASE[one.live["gesture"]], one) for one in self.take.cues
+                     if one.enabled and one.kind == "gesture" and one.live["gesture"] in doll.RELEASE
+                     and one.live.get("side") != "l" and begun.get(one.id, -1.0) >= since), key=lambda item: item[0], default=None)
+        if found is None:
+            return None
+        when, one = found
+        key = cue.id, one.id, round(when * 1000), self.doll.serial
+        if self._gone is None or self._gone[0] != key:
+            pose, then = self.body(when)
+            self._gone = key, (when, one.live["gesture"], self._in_hand(pose, float(cue.live["size"])),
+                               np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount))
+        return self._gone[1]
+
+    def _flies(self, gone, time, size):
+        """Where a thing is that left the hand: laid down, fallen, or thrown. It stays where it lands."""
+        when, how, start, ahead, hard = gone
+        t, floor, g = time - when, self.track.floor + 0.5 * size, self.track.gravity
+        if how == "put it down":
+            return start + (0.0, 0.0, (floor - start[2]) * doll.ease(t / 0.18))
+        speed = (ahead * 5.5 * hard + doll.UP * 2.4 * hard) * self.preview.height / 1.7 if how == "throw" else np.zeros(3)
+        high = start[2] - floor
+        land = (speed[2] + math.sqrt(speed[2] ** 2 + 2.0 * g * max(0.0, high))) / g
+        if t < land:
+            return start + speed * t - doll.UP * 0.5 * g * t * t
+        rolls = speed * (0.35, 0.35, 0.0) * (1.0 - math.exp(-3.0 * (t - land))) / 3.0        # a little further on the ground
+        return start + speed * land * (1.0, 1.0, 0.0) + rolls - doll.UP * high
 
     def avoid(self, others):
         """`others`: (what they do when nobody is in their way, where they are at a time, how wide they are, the side)."""

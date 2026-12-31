@@ -54,6 +54,9 @@ _GESTURES = (
     ("phone", r"\b(phone|calls?|calling)\b"),
     ("check the time", r"\b(watch|(?:checks?|looks? at) the time)\b"),
     ("duck", r"\b(duck(?:s|ing)?|ducks? under)\b"),
+    ("put it down", r"\b(?:puts?|lays?|sets?|places?) (?:\w+ ){1,3}?(?:back )?down\b|\bputs? down\b"),
+    ("drop it", r"\bdrops? (?:it|the|a|that|this|his|her|their)\b|\blets? go\b|\blets? (?:\w+ ){1,3}?(?:go|fall)\b"),
+    ("throw", r"\b(?:throws?|tosses|toss|hurls?|flings?)\b"),
     ("pick something up", r"\bpick(?:s|ing)? (?:\w+ ){0,3}?up\b|\bpick(?:s|ing)? up\b"),
     ("sit on the ground", r"\b(?:sit\w*|sat|rests?|flops?)\b.*\b(?:ground|floor|grass|earth|sand)\b"),
     ("sit", r"\b(sits?|sitting|sat|takes? a seat)\b"),
@@ -67,7 +70,7 @@ TOGETHER = (
     # somebody else gets it: "is pushed" and "a push from behind" happen to the character itself
     ("push", "Pushes", 1.5, r"(?<!\ba )(?<!\bis )(?<!\bgets )\b(?:push(?:es|ing)?|shov(?:es?|ing)|knocks?)\b(?! from)"),
 )
-SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
+SECONDS = {"put it down": 2.6, "drop it": 1.0, "throw": 1.3, "nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continu(?:es?|ing)|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
