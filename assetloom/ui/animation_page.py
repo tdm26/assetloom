@@ -611,6 +611,7 @@ class AnimationPage(QWidget):
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
+                self.things.addItem(f"Kick {one['name']}", ("kick", one["name"]))
         for name in here:
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
@@ -628,6 +629,9 @@ class AnimationPage(QWidget):
             return
         if what == "pick":
             self._pick_up(name)
+            return
+        if what == "kick":
+            self._kick(name)
             return
         thing = self.take.things.setdefault(name, {})
         if what == "turn":
@@ -665,6 +669,24 @@ class AnimationPage(QWidget):
                      "or Give what it carries under Together…")
         if not self.playing:
             self.toggle_play()
+
+    def _kick(self, name):
+        """The character that is directed goes to this small thing and on through it: its foot kicks it away."""
+        if not any(one["name"] == name for one in self.metadata.get("things", ())):
+            return
+        place = self._thing_to_carry(name)["place"]
+        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
+        to = list(place)
+        if hips is not None:                    # a go ends a little before its place: it is sent on, past the thing
+            way = (place[0] - float(hips[0]), place[1] + float(hips[2]))
+            far = math.hypot(*way)
+            if far > 1e-6:
+                on = 0.7 * self.viewport.character_height
+                to = [place[0] + way[0] / far * on, place[1] + way[1] / far * on, place[2]]
+        if not self.take.physics:               # without it the thing would not move
+            self.physics.setChecked(True)
+        self._tell("go", 0.001, f"Kicks {name}", place=to)
+        self._status(f"It goes to {name} and kicks it away. Physics is on, so that the ball flies and rolls.")
 
     def _sit_on(self, name):
         """The character that is directed walks to this thing, turns its back to it, and sits down on it."""
@@ -1767,6 +1789,9 @@ class AnimationPage(QWidget):
             for part in sorted(re.findall(r"[A-Za-z]{4,}", ball), key=len, reverse=True):
                 text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
             text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
+        if ball and re.fullmatch(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:the\s+|a\s+|that\s+)?ball(?:\s+away)?\W*", text, flags=re.I):
+            self._kick(ball)                    # the one that is in the scene
+            return
         steps, unknown = animation_words.read(text)
         if len(steps) == 1 and steps[0].kind == "gesture" and steps[0].live.get("gesture") == "sit":
             seat = self._named_thing(text, "seat", ("chair", "seat", "bench", "sofa", "couch", "stool", "throne", "armchair"))

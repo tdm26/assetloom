@@ -376,5 +376,16 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert told[-1][2]["seat"] == pytest.approx([2.0 + far, -1.0, 0.0], abs=1e-4)
     tab._do_thing(offered.index("Pick up Ball"))
     assert sum(cue.kind == "rock" for cue in tab.take.cues) == 1 and "already picks up Ball" in tab.message.text()
+    # and kicked: the character is sent on through it, and physics is on for that
+    assert "Kick Ball" in offered and "Kick Chair" not in offered
+    tab.physics.setChecked(False)
+    tab.viewport.handles["pelvis"] = (1.5, 1.0, 1.0)            # at x 1.5, y -1; the ball's middle is at 1.5, 1
+    told.clear()
+    tab.words.setText("Kicks the ball")
+    tab._act_out()
+    (kind, name, live), = told
+    assert (kind, name) == ("go", "Kicks Ball") and tab.take.physics
+    assert live["place"] == pytest.approx([1.5, 1.0 + 0.7 * tab.viewport.character_height, 0.0], abs=1e-4)
+    del tab.viewport.handles["pelvis"]
     tab.take = None
     tab.metadata = {}
