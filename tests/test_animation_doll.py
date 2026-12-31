@@ -570,3 +570,17 @@ def test_with_physics_a_body_that_is_held_stays_up():
     pull = _lift(0.4, latch=True)
     actor = doll.Doll(track, [pull, {"id": "physics", "kind": "physics"}])
     assert abs(_lifted(actor, track, pull, 4.0)[2].hang - (0.4 - 0.05) * track.height) < 1e-6
+
+
+def test_a_hand_that_lifts_it_right_now_has_physics_too():
+    track = runner(6.0, 1.4)
+    actor = doll.Doll(track, [{"id": "physics", "kind": "physics"}])
+    pull = {"id": "", "kind": "grab", "start": 1.0, "points": [(0.0, (0.0, 0.0, 0.0))], "latch": True, "role": "pelvis"}
+    live = actor.branch(pull)                   # what the page does while the mouse holds the character
+    assert live.physics
+    pull["points"].append((0.5, (0.0, 0.0, 0.5)))
+    _, pose, _, state = live.pose(1.5, [("pelvis", np.array((0.0, 0.0, 0.5)) * track.height)])
+    feet = [pose.joints[doll.INDEX[f"foot_{side}"]] for side in "lr"]
+    assert state.hang > 0.4 * track.height
+    assert min(foot[2] for foot in feet) - track.floor > 0.3 * track.height        # both feet off the ground
+    assert abs(feet[0][2] - feet[1][2]) < 0.05 * track.height                      # hanging side by side, not in a stride

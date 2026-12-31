@@ -516,6 +516,7 @@ class Doll:
         told = [{k: v for k, v in one.items() if k != "place" or "own" not in one} for one in self.directions]
         other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground)
         other.states = self.states[:begin]
+        other.physics = self.physics
         other.company = self.company
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
         other.kicked = {key: kick for key, kick in self.kicked.items() if key in other.met}
@@ -1862,6 +1863,13 @@ class Doll:
                 self._aim(G, joints, side, ahead, left, upper, lower, weight * (1.0 - min(1.0, max(0.0, s.arms))))
         if s.arms > 1e-3:
             self._throw_arms(G, joints, s, ahead, left, angle)
+        if s.hang > 0.0 and s.mode == FREE:     # held up in the air: the arms that nobody holds hang down
+            loose = ease(s.hang / (0.07 * self.H)) * (1.0 - min(1.0, max(0.0, s.arms)))
+            held = {role[-1] for role, _ in pulls if role[:-2] in ("clavicle", "upper_arm", "forearm", "hand")}
+            sway = 0.06 * math.sin(2.1 * s.clock)
+            for side in SIDES:
+                if side not in held:
+                    self._aim(G, joints, side, ahead, left, (0.06 + sway, 0.16, -1.0), (0.14 + sway, 0.06, -1.0), loose)
 
         place = joints[body] + s.body
         if s.away > 0:
