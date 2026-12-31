@@ -470,6 +470,12 @@ def test_each_character_of_a_scene_is_directed_on_its_own(page):
     answer(page, 3.0)
     page._start_at((3.0, 2.0, 0.0), True)
     assert page.take.place["to"] == [3.0, 0.0] and round(page.take.place["turn"], 3) == 1.571
+    page.viewport.mode = "place"
+    page.viewport.carried.emit((0.5, -1.0))             # the whole character is dragged over the ground
+    assert page.take.place["to"] == [3.5, -1.0] and round(page.take.place["turn"], 3) == 1.571
+    page.viewport.mode = "grab"
+    page.viewport.carried.emit((0.5, -1.0))
+    assert page.take.place["to"] == [3.5, -1.0]
     assert motion.from_dict(motion.to_dict(page.take)) == page.take
 
 
@@ -502,3 +508,33 @@ def test_nobody_to_hug_is_said(page):
     page.words.setText("gives a hug")
     page.act.click()
     assert "Add a character" in page.message.text() and page.take.cues == []
+
+
+def test_the_whole_character_is_dragged_over_the_ground(page):
+    import numpy as np
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    view = page.viewport
+    view.resize(800, 600)
+    view.editable, view.mode, view.floor = True, "place", 0.0
+    view.handles = {"pelvis": np.array([0.0, 1.0, 0.0], np.float32), "head": np.array([0.0, 1.7, 0.0], np.float32),
+                    "foot_l": np.array([0.1, 0.0, 0.0], np.float32), "foot_r": np.array([-0.1, 0.0, 0.0], np.float32)}
+    spots = view.projected()
+    assert len(spots) == 4
+    start = spots["pelvis"]
+    far = []
+    view.carried.connect(far.append)
+
+    def mouse(kind, at, buttons):
+        return QMouseEvent(kind, at, view.mapToGlobal(at), Qt.LeftButton, buttons, Qt.NoModifier)
+    view.mousePressEvent(mouse(QEvent.MouseButtonPress, start, Qt.LeftButton))
+    view.mouseMoveEvent(mouse(QEvent.MouseMove, start + QPointF(60, 0), Qt.LeftButton))
+    view.mouseMoveEvent(mouse(QEvent.MouseMove, start + QPointF(120, 0), Qt.LeftButton))
+    view.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, start + QPointF(120, 0), Qt.NoButton))
+    assert len(far) == 2 and all(abs(x) + abs(y) > 0.05 for x, y in far)
+    assert view._carry is None
+    view.mode = "grab"                                  # in another mode the body is not taken along
+    view.mousePressEvent(mouse(QEvent.MouseButtonPress, start, Qt.LeftButton))
+    view.mouseMoveEvent(mouse(QEvent.MouseMove, start + QPointF(60, 0), Qt.LeftButton))
+    view.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, start + QPointF(60, 0), Qt.NoButton))
+    assert len(far) == 2
