@@ -92,4 +92,4 @@ class AnimationShelf(QWidget):
             said = f"The first {self.same} {'is' if self.same == 1 else 'are'} from the same set as {self.row.name}, then {rest:,} more."
         else:
             said = f"{len(ids):,} animation{'' if len(ids) == 1 else 's'}." if ids else "No animation fits."
-        self.note.setText(said + (" Drag one into the scene, or double-click it: another character comes in with it." if ids else ""))
+        self.note.setText(said + (" Drag one onto a character, and that one goes on with it. Drag it anywhere else in the scene, or double-click it, and another character comes in with it." if ids else ""))

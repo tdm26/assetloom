@@ -247,14 +247,42 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
     assert "first 2 are from the same set as Run" in tab.shelf.note.text()
     assert tab.shelf.grid.dragEnabled()
     # nothing is open yet: it says so
-    tab.viewport.animation_dropped.emit(ids[0])
+    tab.viewport.animation_dropped.emit(ids[0], "")
     assert brought == [] and "Wait" in tab.message.text()
-    tab.take, tab.source = animation_page.motion.Take("a.blend", "Scene", "Actor", 1, 40, 30), "a.blend"
-    tab.viewport.animation_dropped.emit(ids[0])
+    tab.take, tab.source, tab._selected = animation_page.motion.Take("a.blend", "Scene", "Actor", 1, 40, 30), "a.blend", True
+    tab.viewport.animation_dropped.emit(ids[0], "")
     tab.shelf.chosen.emit(index.get_many([ids[1]])[0])
     assert [r.name for r in brought] == ["Jog", "Run Turn"]
-    tab.take = None
+    # on a character: that one goes on with it
+    onto = []
+    monkeypatch.setattr(tab, "_go_on_with", lambda row, rig: onto.append((row.name, rig)))
+    tab.viewport.animation_dropped.emit(ids[0], ".")
+    tab.viewport.animation_dropped.emit(ids[1], "Friend")
+    assert onto == [("Jog", "Actor"), ("Run Turn", "Friend")] and len(brought) == 2
+    tab.take, tab._selected = None, False
     tab.shelf_button.click()
     assert tab.shelf.isHidden() and tab.shelf_button.text() == "Show animations" and tab.window.settings["animation_shelf"] is False
     tab.shelf_button.click()
     assert not tab.shelf.isHidden()
+
+
+def test_a_character_goes_on_with_a_dropped_animation(tab, monkeypatch):
+    index = tab.window.index
+    job = library.onto(library.job(index, card(index, "Run")), os.path.join(library.FOLDER, "Walk 0123456789.blend"), "Scene", "Actor", "Run: fast")
+    assert job["rig"] == "Actor" and job["action"] == "Run_ fast" and job["together"] != job["base"]
+    assert os.path.basename(job["together"]).startswith("Walk ") and job["animation"].endswith("Run.duf")
+    # the scene is open again with the new Action: it follows what the character does now
+    motion = animation_page.motion
+    tab.take = motion.Take("a.blend", "Scene", "Actor", 1, 61, 30)
+    tab.cue_editor.use_take(tab.take)
+    for action, last in (("Walk", 61.0), ("Run_ fast", 31.0)):
+        tab.clip.addItem(action, motion.MotionClip(action, "OBActor", 1.0, last))
+    tab._next_clip = {"rig": "Actor", "name": "Run: fast", "action": "Run_ fast"}
+    tab._take_next_clip()
+    cue, = tab.take.cues
+    assert (cue.kind, cue.name, cue.start, cue.duration) == ("clip", "Run_ fast", 1.75, 1.0) and tab._next_clip is None
+    tab._next_clip = {"rig": "Actor", "name": "Jog", "action": "Jog"}
+    tab._take_next_clip()
+    assert len(tab.take.cues) == 1 and "could not be read" in tab._note
+    tab.take = None
+    tab.cue_editor.use_take(None)

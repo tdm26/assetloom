@@ -35,6 +35,7 @@ class SceneMaker(QObject):
         self._stderr = b""
         self._ready = False
         self.note = ""
+        self.action = ""        # the Action that was made for a character that goes on with another animation
 
     def start(self, configured, resources, job):
         self.stop()
@@ -88,7 +89,7 @@ class SceneMaker(QObject):
                 self._error = said["message"]
             elif said["kind"] == "done":
                 self._scene = said.get("scene", self._scene)
-                self._ready, self.note = True, said["message"]
+                self._ready, self.note, self.action = True, said["message"], said.get("action", "")
 
     def _errors(self):
         self._stderr = (self._stderr + bytes(self.process.readAllStandardError()))[-4096:]

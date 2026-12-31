@@ -1,8 +1,12 @@
-# AssetLoom 0.12.86
+# AssetLoom 0.12.87
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.87
+
+- **A character goes on with another animation.** Drag an animation from the menu next to the scene onto a character, and that character continues with it when their own animation ends, from the place where they are then. Dropped anywhere else in the scene, it still brings in another character. The new part is in the list of cues, where you can move or remove it.
 
 ## New in 0.12.86
 

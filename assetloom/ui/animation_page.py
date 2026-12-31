@@ -55,6 +55,7 @@ class AnimationPage(QWidget):
         self._note = ""             # what could not be put on the character for it
         self._start_playing = False
         self._known = None          # rigs that were there before somebody came in
+        self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
         self._cast_end = 0.0        # when the last of the other characters is done
         self.source_watcher = QFileSystemWatcher(self)
@@ -152,7 +153,8 @@ class AnimationPage(QWidget):
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
         self.viewport.actor_chosen.connect(self._change_rig)
-        self.viewport.animation_dropped.connect(lambda ident: [self._drop(row) for row in self.window.index.get_many([ident])])
+        self.viewport.animation_dropped.connect(
+            lambda ident, on: [self._drop(row, on) for row in self.window.index.get_many([ident])])
         self.viewport.status.connect(self._status)
         self.empty = QLabel("Open a saved Blender scene with an animated character.")
         self.empty.setWordWrap(True)
@@ -446,13 +448,56 @@ class AnimationPage(QWidget):
         self.window.settings["animation_shelf"] = not self.window.settings.get("animation_shelf", True)
         self._update_controls()
 
-    def _drop(self, row):
-        """An animation from the menu next to the scene: another character comes in with it."""
-        if self._job or self.take is None or not self.source:
+    def _drop(self, row, on=""):
+        """An animation from the menu next to the scene. Dropped on a character, that one goes on with it. Anywhere else
+        another character comes in with it."""
+        if self._job or self.take is None or not self.source or not self._selected:
             self._status("Wait until the animation is open, then drag this one in again.")
             return
         self.pause()
-        self._bring(row)
+        if on:
+            self._go_on_with(row, self.take.rig if on == "." else on)
+        else:
+            self._bring(row)
+
+    def _go_on_with(self, row, rig):
+        try:
+            job = library.job(self.window.index, row)
+            job = library.onto(job, self.source, self.take.scene, rig, row.name)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._job = True, "add"
+        self._next_clip = {"rig": rig, "name": row.name}
+        self._making(f"{rig} gets {row.name}…")
+        self._update_controls()
+
+    def _take_next_clip(self):
+        """The scene is open again, with the animation that a character goes on with: it follows what that one does now."""
+        wanted = self._next_clip
+        if wanted is None:
+            return
+        if wanted["rig"] != self.take.rig:
+            if "asked" in wanted or all(other.rig != wanted["rig"] for other in self.take.others):
+                self._next_clip = None
+            else:
+                wanted["asked"] = True
+                QTimer.singleShot(0, lambda: self._next_clip is wanted and self._direct(wanted["rig"]))
+            return
+        self._next_clip = None
+        reference = next((self.clip.itemData(i) for i in range(self.clip.count())
+                          if self.clip.itemData(i).action == wanted.get("action")), None)
+        if reference is None:
+            self._note = f"{wanted['name']} could not be read for {self.take.rig}."
+            return
+        clips = [cue for cue in self.take.cues if cue.enabled and cue.kind == "clip"]
+        end = max([self.take.source_duration, *(cue.start + cue.duration for cue in clips)])
+        cue = motion.Cue("clip", max(0.0, end - 0.25), (reference.last - reference.first) / self.take.fps, reference.action,
+                         clip=reference)
+        self.cue_editor.add(cue)
+        self.dirty = True
+        self._note = f"{self.take.rig} goes on with {wanted['name']}. It is in the list below, where you can move or remove it"
 
     def add_character(self):
         """The cards once more, and the scene stays open behind them."""
@@ -529,6 +574,8 @@ class AnimationPage(QWidget):
     def _brought(self, scene):
         """The same scene with one more character. What the others do stays."""
         self._job, self._adding = "", False
+        if self._next_clip is not None:
+            self._next_clip["action"] = self.maker.action
         note, card, take = self.maker.note, self._card, self.take
         known = {take.rig, *(other.rig for other in take.others)}
         for one in (take, *take.others):
@@ -592,7 +639,9 @@ class AnimationPage(QWidget):
         if self._adding:
             self._job, self._adding = "", False
             self._update_controls()
-            self._status(f"The character could not be brought in. {error}")
+            going_on, self._next_clip = self._next_clip, None
+            self._status(f"{going_on['rig']} can't go on with {going_on['name']}. {error}" if going_on else
+                         f"The character could not be brought in. {error}")
             self._refresh_frame()
             return
         self._choose()
@@ -806,6 +855,7 @@ class AnimationPage(QWidget):
             self.clip.setCurrentIndex(active)
         self._fill_together()
         self.cue_editor.use_take(self.take)
+        self._take_next_clip()
         self._selected = True
         self._mode_changed()
         self._update_controls()

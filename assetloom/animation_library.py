@@ -77,6 +77,13 @@ def together(job: dict, base: str, scene: str, number: int) -> dict:
             "together": os.path.join(FOLDER, f"{file_name(name)} + {number} {uuid4().hex[:10]}.blend")}
 
 
+def onto(job: dict, base: str, scene: str, rig: str, name: str) -> dict:
+    """The same job, for a character that is in the scene file `base` already: it gets this animation to go on with."""
+    file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
+    return {**job, "base": base, "base_scene": scene, "rig": rig, "action": file_name(name),
+            "together": os.path.join(FOLDER, f"{file_name(file)} {uuid4().hex[:10]}.blend")}
+
+
 def _scenes(folder):
     try:
         return [entry for entry in os.scandir(folder) if entry.name.endswith(".blend")]

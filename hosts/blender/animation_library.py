@@ -69,7 +69,48 @@ def _dress(daz, job):
     return left
 
 
+def _go_on(job):
+    """Another animation for a character of the scene that is open in AssetLoom: it is kept there as one more Action."""
+    daz = _transfer()
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=True)
+    daz.set_content_dirs(job["dirs"])
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    rig = scene.objects.get(job["rig"])
+    if rig is None or rig.type != "ARMATURE":
+        raise RuntimeError(f"{job['rig']} is not in the scene any more.")
+    say("progress", f"Reading {job['action']} for {rig.name}…")
+    data = rig.animation_data or rig.animation_data_create()
+    before = data.action, data.action_slot if data.action else None
+    frames = scene.frame_start, scene.frame_end, scene.frame_current
+    kept = {key: rig[key] for key in rig.keys() if key.startswith("assetloom")}
+    known = set(bpy.data.actions)
+    data.action = None
+    for other in bpy.context.view_layer.objects:
+        other.select_set(other == rig)
+    bpy.context.view_layer.objects.active = rig
+    done = daz.apply_mod({"kind": "animation", "path": job["animation"], "dirs": job["dirs"]}, bpy.context, rig)
+    new = data.action if data.action not in known else None
+    if not done["ok"] or new is None:
+        raise RuntimeError(done["message"] if not done["ok"] else "This animation does not move this character.")
+    new.name = job["action"]
+    new.use_fake_user = True
+    data.action = before[0]
+    if before[0] is not None and before[1] is not None:
+        data.action_slot = before[1]
+    for key, value in kept.items():
+        rig[key] = value
+    scene.frame_start, scene.frame_end = frames[:2]
+    scene.frame_set(frames[2])
+    job["scene"] = job["together"]
+    _save(job["scene"])
+    return new.name
+
+
 def make(job):
+    if job.get("rig"):
+        job["action"] = _go_on(job)
+        return ""
     if job.get("base") and os.path.isfile(job["scene"]):        # made before, for this tab
         _add(job)
         return ""
@@ -134,7 +175,7 @@ if __name__ == "__main__":
     try:
         job = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text("utf-8"))
         note = make(job)
-        say("done", note, scene=job["scene"])
+        say("done", note, scene=job["scene"], action=job.get("action", ""))
     except Exception as exc:
         traceback.print_exc()
         say("error", str(exc) or repr(exc))
