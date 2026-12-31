@@ -87,7 +87,7 @@ class Things:
         for name in self.home:
             if name not in self.shapes:
                 self.shapes[name] = shape(self.preview.scene.objects[name])
-        return [{"name": name, "at": [float(place.x), float(place.y)], "turn": turn, **self.shapes[name]}
+        return [{"name": name, "at": [float(place.x), float(place.y)], "ground": float(place.z), "turn": turn, **self.shapes[name]}
                 for name, (place, turn) in sorted(self.home.items())]
 
     def use(self, wanted):
@@ -118,39 +118,58 @@ class Things:
     STEP = 1.0 / 60.0
 
     def paths(self, performers):
-        """Physics: how far each small thing is from its place at every step of the performance. It falls to the ground,
-        bounces, and rolls away from a foot that kicks it. `performers`: the characters, as `Performance`."""
+        """How far each thing that moves is from its place at every step of the performance. With physics a small thing
+        falls to the ground, bounces, and rolls away from a foot that kicks it. One that a character picks up goes with
+        the hand, and from there to where it is put, dropped or thrown. `performers`: the characters, as `Performance`."""
         self.about()
-        loose = [name for name in self.home if self.shapes[name]["loose"] and name in self.placed
-                 and not self.preview.scene.objects[name].hide_viewport]
-        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose))
+        performers = [one for one in performers if one.doll is not None]
+        physics = bool(performers) and all(getattr(one.take, "physics", False) for one in performers)
+        here = [name for name in self.home if name in self.placed and not self.preview.scene.objects[name].hide_viewport]
+        taken = {}                              # name -> (who picks it up, the cue)
+        for one in performers:
+            for cue in one.take.cues:
+                if cue.enabled and cue.kind == "rock" and cue.live.get("thing") in here:
+                    taken.setdefault(cue.live["thing"], (one, cue))
+        loose = [name for name in here if (physics and self.shapes[name]["loose"]) or name in taken]
+        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose), physics,
+               tuple((name, cue.id, repr(cue.live)) for name, (_, cue) in sorted(taken.items())))
         if key == self._key:
             return self._paths
         self._key, self._paths = key, {}
-        if not loose or not performers:
+        if not loose:
             return self._paths
         first = performers[0]
         floor, gravity = float(first.track.floor), float(first.track.gravity)
         steps = int((max(one.duration for one in performers) + 3.0) / self.STEP) + 1
-        feet = np.empty((steps, len(performers) * 4, 3))        # where the feet are at every step
-        for index in range(steps):
-            for n, one in enumerate(performers):
-                joints = one.body(index * self.STEP)[0].joints
-                feet[index, n * 4:n * 4 + 4] = [joints[one.doll.index[role]] for role in ("foot_l", "foot_r", "toe_l", "toe_r")]
+        feet = np.full((steps, max(1, len(performers) * 4), 3), 1e9)
+        if physics:                             # where the feet are at every step
+            for index in range(steps):
+                for n, one in enumerate(performers):
+                    joints = one.body(index * self.STEP)[0].joints
+                    feet[index, n * 4:n * 4 + 4] = [joints[one.doll.index[role]] for role in ("foot_l", "foot_r", "toe_l", "toe_r")]
         reach = 0.05 * first.preview.height
         for name in loose:
             form, root = self.shapes[name], self.preview.scene.objects[name]
             start = np.array(root.matrix_world @ Vector((form["mid"][0], form["mid"][1], form["middle"])))
             start = start - np.array(root.location) + np.array(self.placed[name])
             radius = max(0.02, form["radius"])
-            path = animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP)
+            path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP) if physics and form["loose"]
+                    else np.zeros((steps, 3)))
+            if name in taken:
+                who, cue = taken[name]
+                lies = np.asarray(cue.live["place"], float) - start     # what `rolled` gives is where its middle is from there
+                held = False
+                for index in range(steps):
+                    way = who.rolled(cue, index * self.STEP)
+                    held = held or bool(np.any(way))
+                    if held:
+                        path[index] = lies + way
             self._paths[name] = path
         return self._paths
 
     def play(self, time, performers):
-        """Shows the small things where physics has taken them at this moment, or back at their places."""
-        performers = [one for one in performers if one.doll is not None]
-        paths = self.paths(performers) if performers and all(getattr(one.take, "physics", False) for one in performers) else {}
+        """Shows the things that move where they are at this moment, and the others at their places."""
+        paths = self.paths(performers)
         changed = False
         for name, placed in self.placed.items():
             path = paths.get(name)
@@ -170,11 +189,9 @@ class Things:
             self.preview.layer.update()
 
     def keyed(self, performers, first, last, fps):
-        """For the saved copy: the small things get keys where physics takes them. Returns what undoes that."""
-        performers = [one for one in performers if one.doll is not None]
-        paths = self.paths(performers) if performers and all(getattr(one.take, "physics", False) for one in performers) else {}
+        """For the saved copy: the things that move get keys. Returns what undoes that."""
         roots = []
-        for name, path in paths.items():
+        for name, path in self.paths(performers).items():
             root = self.preview.scene.objects[name]
             for index in range(last - first + 1):
                 root.location = self.placed[name] + Vector(path[min(len(path) - 1, round(index / fps / self.STEP))].tolist())

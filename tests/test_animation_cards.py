@@ -348,5 +348,18 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert any(cue.kind == "ground" for cue in tab.take.cues)
     tab.physics.setChecked(True)
     assert tab.take.physics and all(other.physics for other in tab.take.others)
+    # a small thing can be picked up and carried like a rock
+    tab.metadata["things"].append({"name": "Ball", "at": [1.0, 1.0], "ground": 0.0, "turn": 0.0, "mid": [0.5, 0.0], "front": 0.0, "deep": 0.1,
+                                   "seat": None, "loose": True, "radius": 0.11, "middle": 0.11})
+    tab._fill_things()
+    offered = [tab.things.itemText(i) for i in range(tab.things.count())]
+    assert "Pick up Ball" in offered and "Pick up Chair" not in offered
+    tab.toggle_play = lambda: None
+    tab._do_thing(offered.index("Pick up Ball"))
+    cue = tab.take.cues[-1]
+    assert cue.kind == "rock" and cue.live == {"place": [1.5, 1.0, 0.0], "size": 0.22, "carry": True, "thing": "Ball"}
+    assert motion.from_dict(motion.to_dict(tab.take)).cues[-1].live["thing"] == "Ball"
+    tab._do_thing(offered.index("Pick up Ball"))
+    assert sum(cue.kind == "rock" for cue in tab.take.cues) == 1 and "already picks up Ball" in tab.message.text()
     tab.take = None
     tab.metadata = {}

@@ -402,6 +402,8 @@ def _live(kind, raw, version):
             result["hop"] = True
         elif raw.get("carry"):              # from the cue's start it goes there, picks it up and carries it
             result["carry"] = True
+            if isinstance(raw.get("thing"), str) and raw["thing"]:     # it is this thing of the scene, not a rock
+                result["thing"] = raw["thing"]
     if kind == "push" and raw.get("own") is True:
         result["own"] = True
     if kind == "meet":
