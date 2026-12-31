@@ -339,6 +339,26 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert np.allclose(cut[:3], (0.0, 0.0, -1.0)) and abs(cut[3] - (10.0 - 0.45 * 1.7)) < 1e-6 and abs(cut[4] - (0.05 + 0.25 * 1.7)) < 1e-6
     assert view.cut_for(chair, eye) is None and view.cut_for(body, eye) is None
     tab._look_through(False)
+    # a world with seats in it: the character goes to the nearest one
+    told = []
+    with monkeypatch.context() as patch:
+        patch.setattr(tab, "_tell", lambda kind, seconds, name, **live: told.append((kind, name, live)))
+        patch.setattr(tab, "_walk_there", lambda place: None)
+        patch.setattr(tab, "_use_ground", lambda: None)
+        patch.setattr(tab, "_room_for", lambda seconds: None)
+        tab.metadata = {"cast": [{"rig": "Actor"}], "things": [
+            {"name": "Park", "at": [10.0, 0.0], "ground": 0.0, "turn": 0.0, "mid": [0.0, 0.0], "front": 0.0, "deep": 0.0, "seat": None,
+             "world": True, "size": [60.0, 60.0],
+             "seats": [{"name": "bench", "mid": [-9.0, 5.0], "front": 0.0, "deep": 0.24, "seat": 0.45, "size": [0.48, 1.6], "floor": 0.1},
+                       {"name": "bench", "mid": [30.0, 0.0], "front": 0.0, "deep": 0.24, "seat": 0.45, "size": [0.48, 1.6], "floor": 0.0}]}]}
+        tab._fill_things()
+        assert "Sit on the nearest seat of Park" in [tab.things.itemText(i) for i in range(tab.things.count())]
+        assert tab._named_thing("sits on the bench", "seat", ("bench",)) == "Park"
+        tab._sit_on("Park")
+        kind, name, live = told.pop()
+        assert (kind, name, live["gesture"]) == ("gesture", "Sit · the bench", "sit")
+        far = 0.15 * 0.24 + 0.23 * 1.7
+        assert live["seat"] == pytest.approx([1.0 + far, 5.0, 0.1]) and live["face"] == 0.0     # the one beside it, on its floor
     assert view.cut_for(house, eye) is None and tab.window.settings["animation_cutaway"] is False
     tab.viewport.handles = {}
     tab.add_thing()

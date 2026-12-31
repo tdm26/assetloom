@@ -4,6 +4,7 @@ Each one hangs under an empty object that has "assetloom_thing". A take says whe
 whether it was taken out again."""
 from __future__ import annotations
 
+import json
 import math
 
 import bpy
@@ -15,6 +16,11 @@ import animation_loose
 
 KEY = "assetloom_thing"
 HOME = "assetloom_home"
+SEATS = "assetloom_seats"                   # on a world of AssetLoom: what can be sat on in it, see animation_worlds
+SEATS_MOST = 80
+SEAT = ("bench", "seat", "stool", "sofa", "couch", "chair", "ottoman", "pouf", "bed")
+NO_SEAT = ("trash", "garbage", "rubbish", "bin", "table", "desk", "counter", "shelf", "crate", "sink", "stove", "toilet")
+BIG = 5.0                                   # metres: wider than this, a thing is a place with things in it
 WORLD = "assetloom_world"                   # on one that AssetLoom built itself, see animation_worlds
 PREFIX = "thing:"
 
@@ -23,27 +29,9 @@ def roots(scene):
     return [obj for obj in scene.objects if KEY in obj.keys()]
 
 
-def shape(root):
-    """What a character has to know to sit on it, in the thing's own directions: the middle of it, the angle to its
-    front, how far it reaches there, and how high its seat is (None: nothing to sit on)."""
-    back = root.matrix_world.inverted()
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    points, faces = [], []
-    for obj in root.children_recursive:
-        if obj.type == "MESH" and len(obj.data.polygons) < 400_000:
-            mesh = obj.evaluated_get(depsgraph)
-            own = np.empty(len(mesh.data.vertices) * 3)
-            mesh.data.vertices.foreach_get("co", own)
-            world = np.array(back @ mesh.matrix_world)
-            start = sum(len(some) for some in points)
-            points.append(own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3])
-            faces.extend(tuple(start + v for v in face.vertices) for face in mesh.data.polygons)
-    if not faces:
-        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0, "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False}
-    if root.get(WORLD):                         # a whole world: nothing to sit on or to pick up as one, and its ring is under the character
-        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0,
-                "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": True}
-    points = np.concatenate(points)
+def _look(points, faces):
+    """Something seen from above: (low, high, size, how high it is in 12 x 12 places, how high its seat is or None,
+    the angle to its front, how far it reaches there)."""
     low, high = points.min(0), points.max(0)
     size = np.maximum(high - low, 1e-6)
     cells = 12
@@ -62,16 +50,76 @@ def shape(root):
     solid = np.where(np.isfinite(top), top, low[2])
     sides = {0.0: solid[:2].mean(), math.pi: solid[-2:].mean(), math.pi / 2: solid[:, :2].mean(), -math.pi / 2: solid[:, -2:].mean()}
     front = max(sides, key=sides.get)           # the angle to the side across from the highest one
-    front = front if seat is not None and max(sides.values()) - low[2] > seat + 0.10 else -math.pi / 2
+    backed = seat is not None and max(sides.values()) - low[2] > seat + 0.10
+    front = front if backed else -math.pi / 2
     deep = float(size[0] if abs(math.cos(front)) > 0.5 else size[1]) / 2
     if seat is not None and not (0.20 <= seat <= 0.90 and min(size[0], size[1]) >= 0.25):
         seat = None
+    return low, high, size, top, seat, front, deep, backed
+
+
+def _seats(parts):
+    """What can be sat on among the parts of a big thing (a bench of a street, a sofa of a room): each a mesh of its
+    own that is as big as a seat and has a back, or is as long and low as a bench."""
+    found = []
+    for name, points, faces in parts:
+        if len(found) >= SEATS_MOST or len(faces) > 60_000:
+            continue
+        size = points.max(0) - points.min(0)
+        if not (0.3 <= min(size[0], size[1]) and max(size[0], size[1]) <= 4.0 and 0.3 <= size[2] <= 1.4):
+            continue
+        low, high, size, _top, seat, front, deep, backed = _look(points, faces)
+        said = name.casefold()
+        if seat is None or any(word in said for word in NO_SEAT):
+            continue
+        if not (backed or any(word in said for word in SEAT)):          # without a back, only what is called a seat
+            continue
+        mid = (low + high) / 2
+        found.append({"name": name, "mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
+                      "size": [float(size[0]), float(size[1])], "floor": float(low[2])})
+    return found
+
+
+def shape(root):
+    """What a character has to know to sit on it, in the thing's own directions: the middle of it, the angle to its
+    front, how far it reaches there, and how high its seat is (None: nothing to sit on). `seats`: the same of each
+    thing to sit on that is in it, when it is a whole world."""
+    back = root.matrix_world.inverted()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    nothing = {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0,
+               "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False, "seats": []}
+    if root.get(WORLD):                         # a whole world: not to sit on or to pick up as one, and its ring is under the character
+        try:
+            seats = json.loads(root.get(SEATS) or "[]")
+        except (TypeError, ValueError):
+            seats = []
+        return {**nothing, "world": True, "seats": seats}
+    parts = []
+    for obj in root.children_recursive:
+        if obj.type == "MESH" and 0 < len(obj.data.polygons) < 400_000:
+            mesh = obj.evaluated_get(depsgraph)
+            own = np.empty(len(mesh.data.vertices) * 3)
+            mesh.data.vertices.foreach_get("co", own)
+            world = np.array(back @ mesh.matrix_world)
+            parts.append((obj.name, own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3],
+                          [tuple(face.vertices) for face in mesh.data.polygons]))
+    if not parts:
+        return nothing
+    points, faces, start = [], [], 0
+    for _name, own, local in parts:
+        points.append(own)
+        faces.extend(tuple(start + v for v in face) for face in local)
+        start += len(own)
+    points = np.concatenate(points)
+    low, high, size, top, seat, front, deep, _backed = _look(points, faces)
     mid = (low + high) / 2
+    seats = _seats(parts) if max(size[0], size[1]) > BIG and len(parts) > 1 else []
     return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
             "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
-            "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False}
+            "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False,
+            "seats": seats}
 
 
 class Things:
