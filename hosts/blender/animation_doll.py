@@ -299,7 +299,7 @@ class State:
     """All that changes from step to step, as numbers that can be mixed for a time between two steps."""
     KEYS = ("tau", "rate", "move", "turn", "veer", "tuck", "body", "speed", "drop", "sink", "lean", "tilt", "stand", "arms", "fling", "stride", "level", "up_l", "up_r", "swing", "gaze",
             "foot_l", "foot_r", "hold_l", "hold_r", "level_l", "level_r", "twist", "spin", "look", "away", "style", "favour", "clock", "lie", "nod", "point_l", "point_r", "hand_l", "hand_r", "grip_l",
-            "grip_r", "went")
+            "grip_r", "went", "hang")
 
     def __init__(self):
         self.tau, self.rate = 0.0, 1.0
@@ -331,6 +331,7 @@ class State:
         self.hand_l, self.hand_r = np.zeros(3), np.zeros(3)     # where the hands press on the ground
         self.grip_l = self.grip_r = 0.0
         self.went = np.zeros(3)                 # how far the body has followed a pull
+        self.hang = self.plunge = 0.0           # physics: how high a hand has lifted the whole body, and how fast it falls
         self.mode = FREE
         self.waiting = None                     # (cue id, moment both feet settled) for a live change of mind
         self.calm = False                       # it was told to stop, and nothing happened to it
@@ -382,6 +383,7 @@ class Doll:
         self.pushes = sorted((dict(e, push=np.asarray(e["push"], float)) for e in events if e["kind"] == "push"),
                              key=lambda e: e["start"])
         self.pulls = [e for e in events if e["kind"] == "grab"]
+        self.physics = any(e["kind"] == "physics" for e in events)     # a body that is lifted hangs, and falls when let go
         self.directions = sorted((dict(e) for e in events if e["kind"] in ("go", "look", "wait", "jump", "pace", "mood", "gesture", "meet")),
                                  key=lambda e: e["start"])
         for one in self.directions:
@@ -539,6 +541,43 @@ class Doll:
                 total += value * ((far - self.SLACK[role]) / far) * self.H
         return total
 
+    DROP = 0.30         # let go from higher than this, in character heights, it does not land on its feet
+
+    def _lifted(self, time):
+        """Physics: how high the hands that hold it now have lifted the whole body. None when nobody holds it up."""
+        high = None
+        for pull in self.pulls:
+            role = pull["role"][:-2] if pull["role"][-2:] in ("_l", "_r") else pull["role"]
+            points, elapsed = pull["points"], time - pull["start"]
+            if role not in self.SLACK or not points or elapsed < 0.0 or (elapsed >= points[-1][0] and not pull.get("latch", False)):
+                continue
+            value = pull_at(points, pull["start"], 0.0, True, pull.get("amount", 1.0), time)
+            if value is not None:
+                up = (float(value[2]) - 0.5 * self.SLACK[role]) * self.H
+                if up > 0.0:
+                    high = max(high or 0.0, up)
+        return high
+
+    def _weigh(self, s, time):
+        """Physics: it hangs from the hand that lifts it, falls when it is let go, and lands or goes down."""
+        high = self._lifted(time - 2 * STEP)
+        if high is not None:
+            s.hang, s.plunge = high, 0.0
+        elif s.hang > 0.0:
+            s.plunge -= self.track.gravity * STEP
+            s.hang += s.plunge * STEP
+            if s.hang <= 0.0:
+                speed, s.hang, s.plunge = -s.plunge, 0.0, 0.0
+                if speed > math.sqrt(2.0 * self.track.gravity * self.DROP * self.H) and s.mode == FREE:
+                    ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+                    joints, _, _ = self._source(s)
+                    s.tilt += np.cross(UP, ahead) * 0.6
+                    self._lose_balance(s, time, joints, self._velocity(s) + s.speed + ahead * 0.4 * self.metre, None,
+                                       {"id": None, "amount": 1.0, "pause": 1.0, "fall": True})
+                    self.plan["shove"] = ahead * 0.4 * self.metre
+                else:
+                    s.sink += 1.1 * speed           # the knees take it
+
     def _advance(self):
         s = self.states[-1].copy()
         time = len(self.states) * STEP
@@ -559,6 +598,8 @@ class Doll:
         for push in self.pushes:
             if time - STEP <= push["start"] < time:
                 self._push(s, push, time)
+        if self.physics and (self.pulls or s.hang > 0.0):
+            self._weigh(s, time)
         self.bank = np.zeros(3)
         # a little late, so that a pull that is still going on is never guessed ahead: what was seen is what is kept
         self.drag = self._pulled(time - 2 * STEP) if self.pulls else np.zeros(3)
@@ -829,7 +870,8 @@ class Doll:
         joints, tips, turns = self._source(s)
         slower = self._steer(s, time, joints)
         if s.mode == FREE and s.leap is None:
-            s.rate += (self._pace(time, s) * self._limp(s, joints) * slower - s.rate) * STEP / 0.22
+            held = 0.0 if s.hang > 0.04 * self.H else 1.0        # in the air its animation waits
+            s.rate += (self._pace(time, s) * self._limp(s, joints) * slower * held - s.rate) * STEP / 0.22
         if self._direct(s, time, joints):
             return
         if s.turn or s.move[2]:
@@ -1744,7 +1786,17 @@ class Doll:
         quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0 and not s.style.any() and not self._acting(s) and look is None
         if s.went.any():
             pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
-        if not quiet or pulls or pins or hands:
+        if self.physics and (pulls or s.hang > 0.0):
+            # what a hand holds up now lifts the whole body, also while the animation is stopped
+            held = [float(offset[2]) - 0.5 * self.SLACK[role[:-2] if role[-2:] in ("_l", "_r") else role] * self.H
+                    for role, offset in pulls if (role[:-2] if role[-2:] in ("_l", "_r") else role) in self.SLACK]
+            hang = max([s.hang, *held])
+            if hang > 0.0:
+                if hang != s.hang:
+                    s = s.copy()
+                    s.hang = hang
+                pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - UP * min(hang, max(0.0, float(offset[2])))) for role, offset in pulls]
+        if not quiet or pulls or pins or hands or s.hang > 0.0:
             self._shape(pose, s, joints, tips, turns, pulls, pins, hands)
         return inside, pose, angle + s.turn, s
 
@@ -1816,7 +1868,7 @@ class Doll:
             high = joints[body, 2] * (1 - stand) + (self.track.floor + self.hips) * stand
             away = np.array((s.body[0], s.body[1], high))
             place = away if s.away >= 1.0 else joints[body] * (1 - s.away) + away * s.away
-        place = place + UP * (s.level - s.drop)
+        place = place + UP * (s.level - s.drop + s.hang)
         if style is not None:                   # the hips stay under a trunk that leans
             place = place - UP * (feel["drop"] * self.H) - (ahead * bow - left * tip) * 0.07 * self.H - ahead * (feel["back"] * self.H)
         pose.joints[body] = place
@@ -1831,6 +1883,12 @@ class Doll:
             if style is not None and feel["lift"]:
                 off = max(0.0, joints[INDEX[f"toe_{side}"], 2] - self.track.floor - self.ball - 0.01 * self.H)
                 feet[side] = feet[side] + UP * (min(0.07 * self.H, off * feel["lift"]) * (1 - hold))
+            if s.hang > 0.0:                    # in the air the legs hang down from the hips
+                loose = ease(s.hang / (0.07 * self.H))
+                swing = 0.03 * self.H * math.sin(2.4 * s.clock + (0.0 if side == "l" else 1.3))
+                under = (flat(place) + left * ((0.05 if side == "l" else -0.05) * self.H) + ahead * (0.03 * self.H + swing)
+                         + UP * (place[2] - (self.hips - self.track.ankle) * 0.97))
+                feet[side] = (feet[side] + UP * s.hang) * (1.0 - loose) + under * loose
             level = getattr(s, f"level_{side}") * (hold if s.away < 1.0 else 1.0)
             G[f"foot_{side}"] = part_way(face @ turns[foot].T, level)
             G[f"toe_{side}"] = part_way(face @ turns[INDEX[f"toe_{side}"]].T, level)

@@ -146,6 +146,7 @@ class Take:
     place: dict | None = None       # the whole character starts elsewhere: from and to, spots on the ground, and turn, an angle
     others: list[Take] = field(default_factory=list)    # what the other characters of the scene do
     still: bool = False             # it stays in place: what its animation does is done on the spot
+    physics: bool = False           # a body that a hand lifts hangs from it, and falls when it is let go
     things: dict = field(default_factory=dict)          # the things that were put into the scene: name -> "to" (where on
                                                         # the ground), "turn" (an angle), "gone". Of the one in front.
     cuts: list[dict] = field(default_factory=list)      # parts of its animation that don't play: "from" and "to" in seconds
@@ -270,7 +271,7 @@ class Take:
 
     @property
     def is_live(self) -> bool:
-        return any(cue.enabled and cue.kind in LIVE for cue in self.cues) or self.still or bool(self.left_out())
+        return any(cue.enabled and cue.kind in LIVE for cue in self.cues) or self.still or self.physics or bool(self.left_out())
 
     @property
     def duration(self) -> float:
@@ -482,6 +483,7 @@ def from_dict(data: dict) -> Take:
         if len(take.place["from"]) != 2 or len(take.place["to"]) != 2:
             raise ValueError("Invalid place of a character.")
     take.still = data.get("still") is True
+    take.physics = data.get("physics") is True
     for name, thing in (data.get("things") or {}).items():
         if isinstance(name, str) and isinstance(thing, dict):
             to = thing.get("to")

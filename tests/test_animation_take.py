@@ -238,3 +238,10 @@ def test_parts_of_the_animation_can_be_left_out_and_brought_back():
     assert take.left_out() == [] and take.source_duration == 5.0
     take.cuts = [{"from": 0.5, "to": 1.5, "on": True}, {"from": 1.0, "to": 2.0, "on": True}]
     assert take.left_out() == [(0.5, 2.0)]
+
+
+def test_physics_is_saved_with_the_take():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.physics = True
+    assert motion.from_dict(motion.to_dict(take)).physics is True

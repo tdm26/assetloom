@@ -1,8 +1,14 @@
-# AssetLoom 0.12.99
+# AssetLoom 0.13.0
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.0
+
+- **Physics.** The **Physics** button in the Animation tab turns gravity on for the characters of the scene. Take one by the hips or the chest with **Grab like a doll** and lift it: the whole body comes up and hangs from your hand, legs loose, and its animation waits. Let go, and it falls. From a little height it lands on its feet and the knees give. From higher it goes down, lies there, gets up and goes on. Everything else works as before with Physics on: gestures, animations from the side menu, things, cuts. It is saved with the take and holds in the saved Blender copy.
+- **Sit on a thing you added.** **Things in the scene…** has **Sit on …** for a chair, a bench, a box: the character stands in front of it, its back to it, and sits down on its seat. **Keep in place** is switched on, so that it stays there.
+- The ring of a thing now lies under the thing itself, also when the thing was saved away from its own middle.
 
 ## New in 0.12.99
 

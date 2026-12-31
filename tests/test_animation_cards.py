@@ -332,5 +332,21 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert front.things == tab.take.things and front.others[0].things == {}
     tab._do_thing(2)
     assert tab.take.things["Chair"]["gone"] is True and tab.things.count() == 1
+    # a thing with a seat can be sat on: the character stands in front of it, its back to it, and stays there
+    tab.take.things = {"Chair": {"to": [2.0, -1.0], "turn": 1.570796}}
+    tab.metadata = {"things": [{"name": "Chair", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "front": -1.570796, "deep": 0.3, "seat": 0.45}],
+                    "cast": [{"rig": tab.take.rig, "start": [0.0, 0.0, 1.0], "heading": 0.0}]}
+    tab._fill_things()
+    assert tab.things.itemText(1) == "Sit on Chair"
+    tab._tell = lambda kind, duration, name, **live: told.append((kind, name, live))
+    told = []
+    tab.cue_editor.use_take(tab.take)
+    tab._do_thing(1)
+    far = 0.15 * 0.3 + 0.23 * tab.viewport.character_height
+    assert tab.take.place["to"] == pytest.approx([2.0 + far, -1.0], abs=1e-4) and abs(tab.take.place["turn"]) < 1e-4
+    assert tab.take.still and told == [("gesture", "Sit · Chair", {"gesture": "sit"})]
+    assert any(cue.kind == "ground" for cue in tab.take.cues)
+    tab.physics.setChecked(True)
+    assert tab.take.physics and all(other.physics for other in tab.take.others)
     tab.take = None
     tab.metadata = {}

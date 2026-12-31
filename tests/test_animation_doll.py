@@ -527,3 +527,46 @@ def test_what_it_goes_somewhere_for_begins_when_it_stands_there():
     assert np.linalg.norm((pose.joints[doll.INDEX["pelvis"]] - place)[:2]) < 0.3
     assert pose.joints[doll.INDEX["hand_r"]][2] < 0.45      # the hand is down
     assert sum(1 for ident, _ in one.states[-1].done if ident == "a:pick") == 1        # one stop, not two
+
+
+def _lift(high, latch=False):
+    return {"id": "g", "kind": "grab", "role": "pelvis", "start": 1.0, "latch": latch,
+            "points": [(0.0, (0, 0, 0)), (0.4, (0, 0, high)), (1.0, (0, 0, high))]}
+
+
+def _lifted(actor, track, pull, time):
+    value = doll.pull_at(pull["points"], pull["start"], 0.0, pull["latch"], 1.0, time)
+    _, pose, _, state = actor.pose(time, [("pelvis", value * track.height)] if value is not None else [])
+    low = min(pose.joints[doll.INDEX[f"foot_{side}"], 2] for side in "lr") - track.floor
+    return (pose.joints[doll.INDEX["pelvis"], 2] - track.floor) / track.height, low / track.height, state
+
+
+@pytest.mark.parametrize("high, falls", [(0.2, False), (0.6, True)])
+def test_with_physics_a_lifted_body_hangs_and_falls_when_it_is_let_go(high, falls):
+    track = runner(6.0, 1.4)
+    pull = _lift(high)
+    actor = doll.Doll(track, [pull, {"id": "physics", "kind": "physics"}])
+    stands = _lifted(actor, track, pull, 0.9)[0]
+    hips_, feet, state = _lifted(actor, track, pull, 1.8)
+    assert hips_ > stands + high - 0.08 and feet > high - 0.12            # the whole body is in the air, legs hanging
+    assert state.mode == doll.FREE
+    modes = {_lifted(actor, track, pull, time)[2].mode for time in np.arange(2.0, 4.0, 0.1)}
+    assert (doll.FALL in modes) == falls
+    lowest = min(_lifted(actor, track, pull, time)[0] for time in np.arange(2.0, 4.0, 0.1))
+    assert lowest < 0.2 if falls else stands - 0.25 < lowest < stands - 0.02     # down on the ground, or the knees gave
+    assert _lifted(actor, track, pull, 2.6)[2].hang == 0.0
+    actor.state(60.0)
+    assert actor.end is not None and abs(_lifted(actor, track, pull, actor.end)[0] - stands) < 0.06     # up again
+
+
+def test_without_physics_a_lifted_body_keeps_its_feet_near_the_ground():
+    track = runner(6.0, 1.4)
+    pull = _lift(0.6)
+    assert _lifted(doll.Doll(track, [pull]), track, pull, 1.8)[2].hang == 0.0
+
+
+def test_with_physics_a_body_that_is_held_stays_up():
+    track = runner(6.0, 1.4)
+    pull = _lift(0.4, latch=True)
+    actor = doll.Doll(track, [pull, {"id": "physics", "kind": "physics"}])
+    assert abs(_lifted(actor, track, pull, 4.0)[2].hang - (0.4 - 0.05) * track.height) < 1e-6
