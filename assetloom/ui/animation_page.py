@@ -20,6 +20,7 @@ from .. import animation_words
 from .animation_cards import AnimationCards, SceneMaker
 from .animation_connection import BlenderSession, blender_executable
 from .animation_cues import CueEditor
+from .animation_shelf import AnimationShelf
 from .animation_viewport import AnimationViewport
 
 
@@ -100,6 +101,8 @@ class AnimationPage(QWidget):
         self.library = QPushButton("‹ All animations", clicked=self.show_cards)
         self.add = QPushButton("Add a character…", clicked=self.add_character)
         self.add.setToolTip("Choose an animation. Another character comes into this scene with it, and all of them play together.")
+        self.shelf_button = QPushButton(clicked=self._toggle_shelf)
+        self.shelf_button.setToolTip("The animations of your library next to the scene, to drag in. Those from the same set come first.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
         self.open_take = QPushButton("Open take…", clicked=self.open_performance)
         self.save = QToolButton()
@@ -114,7 +117,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.library, self.add, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.shelf_button, self.add, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -137,6 +140,9 @@ class AnimationPage(QWidget):
         stage_box = QVBoxLayout(stage)
         stage_box.setContentsMargins(0, 0, 0, 0)
         stage_box.setSpacing(8)
+        self.shelf = AnimationShelf(self.window)
+        self.shelf.chosen.connect(self._drop)
+        splitter.addWidget(self.shelf)
         splitter.addWidget(stage)
         self.stage = QStackedWidget()
         self.viewport = AnimationViewport()
@@ -146,6 +152,7 @@ class AnimationPage(QWidget):
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
         self.viewport.actor_chosen.connect(self._change_rig)
+        self.viewport.animation_dropped.connect(lambda ident: [self._drop(row) for row in self.window.index.get_many([ident])])
         self.viewport.status.connect(self._status)
         self.empty = QLabel("Open a saved Blender scene with an animated character.")
         self.empty.setWordWrap(True)
@@ -192,8 +199,8 @@ class AnimationPage(QWidget):
         side.setContentsMargins(10, 0, 0, 0)
         side.setSpacing(9)
         splitter.addWidget(panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setSizes([930, 305])
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([230, 760, 305])
         side.addWidget(self._heading("Direct the character"))
         self.mode = QComboBox()
         self.mode.addItem("Grab like a doll", "grab")
@@ -360,6 +367,10 @@ class AnimationPage(QWidget):
         self.library.setToolTip("Leave the scene as it is." if choosing else "Go back to the cards of your animations.")
         self.library.setEnabled(not self._job)
         self.add.setVisible(not choosing and has_take)
+        shown = bool(self.window.settings.get("animation_shelf", True))
+        self.shelf.setVisible(shown)
+        self.shelf_button.setVisible(not choosing)
+        self.shelf_button.setText("Hide animations" if shown else "Show animations")
         self.add.setEnabled(ready)
         self.play.setText("Pause" if self.playing else "Play")
         self.open.setEnabled(not self._job)
@@ -431,6 +442,18 @@ class AnimationPage(QWidget):
                                         QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         return decision == QMessageBox.Discard or (decision == QMessageBox.Save and self.save_performance())
 
+    def _toggle_shelf(self):
+        self.window.settings["animation_shelf"] = not self.window.settings.get("animation_shelf", True)
+        self._update_controls()
+
+    def _drop(self, row):
+        """An animation from the menu next to the scene: another character comes in with it."""
+        if self._job or self.take is None or not self.source:
+            self._status("Wait until the animation is open, then drag this one in again.")
+            return
+        self.pause()
+        self._bring(row)
+
     def add_character(self):
         """The cards once more, and the scene stays open behind them."""
         self.pause()
@@ -472,6 +495,7 @@ class AnimationPage(QWidget):
         try:
             job = library.job(self.window.index, row, self.cards.actor(), self.cards.worn())
             self._card = row.name
+            self.shelf.show_for(row)
             if Path(job["scene"]).is_file():
                 self.maker.note = ""
                 self._made(job["scene"])
@@ -580,6 +604,7 @@ class AnimationPage(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Open Blender scene", str(Path(self.source).parent),
                                               "Blender scenes (*.blend)")
         if path:
+            self.shelf.show_for(None)
             self.open_source(path)
 
     def open_performance(self):

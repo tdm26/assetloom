@@ -91,6 +91,9 @@ class HandleOverlay(QWidget):
             painter.drawLine(end, end + QPointF(way.x() * c - way.y() * s, way.x() * s + way.y() * c))
 
 
+ANIMATION_MIME = "application/x-assetloom-animation"         # the id of an animation of the library, dragged in
+
+
 class AnimationViewport(GLView):
     gesture_started = Signal(str, str)
     gesture_moved = Signal(tuple)
@@ -98,11 +101,13 @@ class AnimationViewport(GLView):
     toggle_play = Signal()
     pointed = Signal(tuple)                     # a place on the ground was clicked
     actor_chosen = Signal(str)                  # the name over another character was clicked
+    animation_dropped = Signal(str)             # the id of an animation of the library
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
         self.overlay = HandleOverlay(self)
         self.handles = {}
         self.pins = {}
@@ -330,6 +335,17 @@ class AnimationViewport(GLView):
                 if size < distance:
                     closest, distance = role, size
         return closest
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(ANIMATION_MIME):
+            event.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        if event.mimeData().hasFormat(ANIMATION_MIME):
+            event.acceptProposedAction()
+            self.animation_dropped.emit(bytes(event.mimeData().data(ANIMATION_MIME)).decode())
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
