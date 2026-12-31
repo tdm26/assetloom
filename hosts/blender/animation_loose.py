@@ -45,8 +45,9 @@ def path(start, radius, floor, gravity, feet, reach, step, high=None, bodies=Non
     """How far the thing is from `start`, its middle, at every step. `feet`: steps x points x 3, where the feet of
     everybody are; `reach`: how near to its surface a foot has to come to kick it. `high(x, y)`: how high the big things that stand
     around are there, seen from above, or None; it lies on them and bounces off their sides. `bodies`: steps x
-    points x 3, the hips, chests and heads of everybody, each `wide` thick; it bounces off these. `aim`: steps x 3,
-    where the one is that it is kicked to; a kick sends it there, as hard as the foot swings."""
+    points x 3, the hips, chests and heads of everybody, each `wide` thick (one number, or one for each point); it bounces off these. `aim`: steps x 3,
+    where the one is that it is kicked to; a kick sends it there, as hard as the foot swings. Or a list of these, one for
+    each character that kicks (`feet` has four points for each), with nan where it does not aim, or None."""
     at, speed, kicked = np.array(start, float), np.zeros(3), -1.0
     way = np.zeros((len(feet), 3))
     for index in range(1, len(feet)):
@@ -72,11 +73,13 @@ def path(start, radius, floor, gravity, feet, reach, step, high=None, bodies=Non
             if abs(speed[0]) + abs(speed[1]) < 0.03:
                 speed[:2] = 0.0
         if bodies is not None:
-            near = bodies[index][int(np.linalg.norm(bodies[index] - at, axis=1).argmin())]
+            thick = np.broadcast_to(np.asarray(wide, float), (len(bodies[index]),))     # a foot is thin: it can come near, and kick
+            nearest = int((np.linalg.norm(bodies[index] - at, axis=1) - thick).argmin())
+            near = bodies[index][nearest]
             gap = at - near
             far = float(np.linalg.norm(gap))
-            if 1e-9 < far < radius + wide:
-                at, speed = _off(at, speed, near + gap / far * wide, radius)
+            if 1e-9 < far < radius + thick[nearest]:
+                at, speed = _off(at, speed, near + gap / far * thick[nearest], radius)
         time = index * step
         if time - kicked > 0.25:
             away = at - feet[index]
@@ -87,8 +90,9 @@ def path(start, radius, floor, gravity, feet, reach, step, high=None, bodies=Non
                 pace = float(np.linalg.norm(swing[:2]))
                 if float((swing - speed) @ away[near]) > 0.0 and pace > 0.3:
                     speed = np.array((swing[0] * 1.25, swing[1] * 1.25, 0.45 * pace))
-                    if aim is not None:
-                        to = aim[index, :2] - at[:2]
+                    goal = aim[near // 4] if isinstance(aim, (list, tuple)) else aim     # four points of the feet for each one
+                    if goal is not None and np.isfinite(goal[index, 0]):
+                        to = goal[index, :2] - at[:2]
                         far = float(np.linalg.norm(to))
                         if far > 1e-6:
                             speed[:2] = to / far * 1.25 * pace
