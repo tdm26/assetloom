@@ -31,7 +31,9 @@ def shelf(tmp_path, monkeypatch):
             ("Run", "People/Genesis 9/Animations", "Animation", "Genesis 9", 0),
             ("Walk G8M", "People/Genesis 8/Animations", "Animation", "Genesis 8", 0),
             ("Night", "People/Genesis 9/Animations", "Animation", "Genesis 9", 1),
-            ("Stand", "People/Genesis 9/Poses", "Pose", "Genesis 9", 0)):
+            ("Stand", "People/Genesis 9/Poses", "Pose", "Genesis 9", 0),
+            ("Skirt", "People/Genesis 9/Clothing", "Wardrobe", "Genesis 9", 0),
+            ("Curls", "People/Genesis 9/Hair", "Hair", "Genesis 9", 0)):
         file = daz / folder / (name + ".duf")
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(DUF)
@@ -177,3 +179,30 @@ def test_another_character_can_play_the_animations(tab, monkeypatch):
     assert tab.cards.actor() is None
     grid.activated.emit(grid.model().index(0))
     assert jobs[-1]["character"].endswith("Genesis 9.duf")
+
+
+def test_clothes_and_hair_are_put_on_and_taken_off(tab, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(tab.maker, "start", lambda _exe, _resources, job: jobs.append(job))
+    cards = tab.cards
+    double_click = lambda: cards.grid.activated.emit(cards.grid.model().index(0))      # noqa: E731
+    double_click()
+    tab.show_cards()
+    cards.wear.click()
+    assert names(tab) == ["Skirt"]
+    double_click()
+    cards.part.setCurrentIndex(1)
+    assert names(tab) == ["Curls"]
+    double_click()
+    cards.cast.click()
+    assert names(tab) == ["Run", "Walk G8M"] and cards.wear.text() == "Wears: 2 items"
+    double_click()
+    bare, dressed = jobs
+    assert [os.path.basename(p) for p in dressed["wears"]] == ["Skirt.duf", "Curls.duf"] and not bare["wears"]
+    assert dressed["scene"] != bare["scene"] and dressed["plain"] == bare["stand"] != dressed["stand"]
+    tab.show_cards()
+    cards.wear.click()
+    double_click()                                              # still at the hair: the second time takes it off
+    assert [r.name for r in cards.worn()] == ["Skirt"]
+    cards.bare.click()
+    assert cards.worn() == [] and cards.bare.isHidden()

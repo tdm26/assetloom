@@ -39,33 +39,68 @@ def _save(path):
             os.remove(part)
 
 
+def _open(daz, job, path):
+    if not os.path.isfile(path):
+        return False
+    bpy.ops.wm.open_mainfile(filepath=path, load_ui=False, use_scripts=True)
+    os.utime(path)                      # used now: others are cleared away first
+    daz.set_content_dirs(job["dirs"])
+    return True
+
+
+def _dress(daz, job):
+    """Put the clothes and hair on. What doesn't fit is left out. Returns the names of that."""
+    left = []
+    for number, path in enumerate(job["wears"], 1):
+        name = os.path.splitext(os.path.basename(path))[0]
+        say("progress", f"Putting on {name} ({number} of {len(job['wears'])})…")
+        before = set(bpy.data.objects)
+        try:
+            done = daz.apply_mod({"kind": "wearable", "path": path, "dirs": job["dirs"]}, bpy.context, daz.find_rig(bpy.context))
+        except Exception as exc:        # one odd file must not cost the whole scene
+            traceback.print_exc()
+            done = {"ok": False, "message": str(exc)}
+        if not done["ok"]:
+            print(name, done["message"])
+            left.append(name)
+            for ob in [o for o in bpy.data.objects if o not in before]:
+                bpy.data.objects.remove(ob)
+    return left
+
+
 def make(job):
     daz = _transfer()
-    if os.path.isfile(job["stand"]):
-        bpy.ops.wm.open_mainfile(filepath=job["stand"], load_ui=False, use_scripts=True)
-        os.utime(job["stand"])          # used now: others are cleared away first
-        daz.set_content_dirs(job["dirs"])
-    else:
-        say("progress", f"Loading {job['figure']}. This is only slow the first time…")
-        bpy.ops.wm.read_homefile(use_empty=True)
-        daz.set_content_dirs(job["dirs"])
-        bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 30, 1.0       # as in DAZ Studio
-        daz.send(job["character"], bpy.context, job["dirs"])
-        if daz.find_rig(bpy.context) is None:
-            raise RuntimeError(f"{job['figure']} could not be loaded.")
-        _save(job["stand"])
+    left = []
+    if not _open(daz, job, job["stand"]):
+        if not _open(daz, job, job["plain"]):
+            _load(daz, job)
+        if job["wears"]:
+            left = _dress(daz, job)
+            if not left:                # else it is tried again the next time
+                _save(job["stand"])
     say("progress", "Putting the animation on the character…")
     rig = daz.find_rig(bpy.context)
     done = daz.apply_mod({"kind": "animation", "path": job["animation"], "dirs": job["dirs"]}, bpy.context, rig)
     if not done["ok"]:
         raise RuntimeError(done["message"])
     _save(job["scene"])
+    return "Could not be put on: " + ", ".join(left) if left else ""
+
+
+def _load(daz, job):
+    say("progress", f"Loading {job['figure']}. This is only slow the first time…")
+    bpy.ops.wm.read_homefile(use_empty=True)
+    daz.set_content_dirs(job["dirs"])
+    bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 30, 1.0       # as in DAZ Studio
+    daz.send(job["character"], bpy.context, job["dirs"])
+    if daz.find_rig(bpy.context) is None:
+        raise RuntimeError(f"{job['figure']} could not be loaded.")
+    _save(job["plain"])
 
 
 if __name__ == "__main__":
     try:
-        make(json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text("utf-8")))
-        say("done")
+        say("done", make(json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text("utf-8"))))
     except Exception as exc:
         traceback.print_exc()
         say("error", str(exc) or repr(exc))
