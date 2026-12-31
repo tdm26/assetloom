@@ -692,6 +692,8 @@ class AnimationPage(QWidget):
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("seat") is not None:
                 self.things.addItem(f"Sit on {one['name']}", ("sit", one["name"]))
+            elif one["name"] in here and one.get("seats"):              # a world with benches, a sofa, chairs
+                self.things.addItem(f"Sit on the nearest seat of {one['name']}", ("sit", one["name"]))
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
@@ -812,18 +814,28 @@ class AnimationPage(QWidget):
         moved = self.take.things.get(name, {})
         turn = thing["turn"] + moved.get("turn", 0.0)
         at = moved.get("to") or thing["at"]
+        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
+
+        def middle(one):
+            return (at[0] + one["mid"][0] * math.cos(turn) - one["mid"][1] * math.sin(turn),
+                    at[1] + one["mid"][0] * math.sin(turn) + one["mid"][1] * math.cos(turn))
+
+        floor = float(thing.get("ground", 0.0))
+        if thing.get("seat") is None and thing.get("seats"):           # a world: the seat in it that is nearest
+            here = (float(hips[0]), -float(hips[2])) if hips is not None else at
+            part = min(thing["seats"], key=lambda one: math.dist(middle(one), here))
+            floor += float(part.get("floor", 0.0))
+            thing, name = {**thing, **part}, part["name"] if part["name"] not in ("bench", "sofa", "chair") else f"the {part['name']}"
         front = turn + thing["front"]
-        mid = (at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
-               at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn))
+        mid = middle(thing)
         far = 0.15 * thing["deep"] + 0.23 * self.viewport.character_height     # the hips go that far back to sit
         ahead = (math.cos(front), math.sin(front))
-        seat = [mid[0] + far * ahead[0], mid[1] + far * ahead[1], float(thing.get("ground", 0.0))]
+        seat = [mid[0] + far * ahead[0], mid[1] + far * ahead[1], floor]
         via = {}
-        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
         if hips is not None:
             before = (float(hips[0]) - seat[0]) * ahead[0] + (-float(hips[2]) - seat[1]) * ahead[1]
             if before < 0.2 * self.viewport.character_height:      # it comes from behind: around the thing, not through it
-                out = 0.5 * self.viewport.character_height
+                out = 0.2 * self.viewport.character_height     # close by: a table can stand in front of a chair
                 side = (float(hips[0]) - seat[0]) * -ahead[1] + (-float(hips[2]) - seat[1]) * ahead[0]
                 wide = math.copysign(0.5 * max(thing.get("size", (0.6, 0.6))) + 0.3 * self.viewport.character_height, side or 1.0)
                 via = {"via": [seat[0] + out * ahead[0] - wide * ahead[1], seat[1] + out * ahead[1] + wide * ahead[0], seat[2]]}
@@ -1915,7 +1927,7 @@ class AnimationPage(QWidget):
         """The thing of the scene that the sentence speaks of: by a word of its name, or by one of `words` when there
         is only one that fits (`wanted`: "seat" or "loose")."""
         fit = [one for one in self.metadata.get("things", ())
-               if (one.get("seat") is not None if wanted == "seat" else one.get("loose"))
+               if ((one.get("seat") is not None or bool(one.get("seats"))) if wanted == "seat" else one.get("loose"))
                and not self.take.things.get(one["name"], {}).get("gone")]
         said = set(re.findall(r"[a-z]{4,}", text.casefold()))
         for one in fit:

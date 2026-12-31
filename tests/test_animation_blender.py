@@ -162,6 +162,18 @@ class BlenderAnimationTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             found[height] = json.loads(next(line for line in done.stdout.splitlines() if line.startswith("WORLDS "))[7:])
         full, half = found[1.72], found[0.86]
+        place = full.pop("set")
+        half.pop("set")
+        # in a set of the library, what has a back or is called a seat can be sat on, not a crate or a bin
+        (name, mid, front, seat, floor), = place["seats"]
+        self.assertEqual((name, place["world"]), ("Park Bench", False))
+        self.assertAlmostEqual(mid[0], 2.25, delta=0.01)
+        self.assertAlmostEqual(abs(front), math.pi, delta=0.01)             # its back is at +X
+        self.assertAlmostEqual(seat, 0.45, delta=0.02)
+        self.assertAlmostEqual(floor, 0.0, delta=0.01)
+        self.assertEqual([seat[0] for seat in full["room"]["seats"]], ["sofa", "chair", "chair"])
+        self.assertEqual(len(full["park"]["seats"]), 5)
+        self.assertAlmostEqual(half["room"]["seats"][0][3], 0.21, delta=0.005)     # half as high for half the height
         self.assertEqual(set(full), {"street", "park", "room", "court"})
         for key, world in full.items():
             self.assertEqual((world["world"], world["at"]), (key, [2.0, -3.0]))

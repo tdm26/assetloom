@@ -7,6 +7,7 @@ the ground at height 0, and looks along -Y like the animations of DAZ.
 Each colour is one object, so AssetLoom's own picture shows it too (that takes the colour of the first material)."""
 from __future__ import annotations
 
+import json
 import math
 import random
 
@@ -16,6 +17,7 @@ from mathutils import Matrix, Vector
 
 WORLDS = {"street": "City street", "park": "Park", "room": "Living room", "court": "Basketball court"}
 KEY = "assetloom_world"
+SEATS = "assetloom_seats"                   # on a world: what can be sat on in it, as json
 PERSON = 1.72
 
 COLOURS = {
@@ -34,6 +36,13 @@ class Kit:
 
     def __init__(self, size):
         self.size, self.parts = size, {}
+        self.seats = []                         # what can be sat on, as animation_things.shape tells it of a thing
+
+    def seat(self, name, at, front, deep, high, wide):
+        """Something to sit on: its middle, the angle to its front, how far it reaches there, how high its seat is."""
+        size = self.size
+        self.seats.append({"name": name, "mid": [at[0] * size, at[1] * size], "front": front, "deep": deep * size,
+                           "seat": high * size, "size": [wide[0] * size, wide[1] * size], "floor": 0.0})
 
     def _mesh(self, colour):
         if colour not in self.parts:
@@ -108,6 +117,7 @@ def _bench(kit, x, y, along_y=True, seat="wood"):
     put(seat, (-0.26, -0.8, 0.50), (-0.22, 0.8, 0.85))
     for side in (-0.7, 0.7):
         put("metal", (-0.24, side - 0.03, 0.0), (0.20, side + 0.03, 0.41))
+    kit.seat("bench", (x, y), 0.0 if along_y else math.pi / 2, 0.24, 0.45, (0.48, 1.6) if along_y else (1.6, 0.48))
 
 
 def _lamp(kit, x, y, height=5.5, reach=1.2):
@@ -227,6 +237,7 @@ def room(kit, rng):
     kit.box("fabric", (-2.95, -0.4, 0.42), (-2.70, 1.6, 0.85))
     kit.box("fabric", (-2.95, -0.62, 0.0), (-2.05, -0.4, 0.62))
     kit.box("fabric", (-2.95, 1.6, 0.0), (-2.05, 1.82, 0.62))
+    kit.seat("sofa", (-2.5, 0.6), 0.0, 0.45, 0.42, (0.9, 2.0))
     kit.box("rug", (-1.9, -0.6, 0.0), (0.3, 1.8, 0.012))
     kit.box("dark wood", (-1.5, 0.2, 0.38), (-0.5, 1.0, 0.42))    # the low table
     for x, y in ((-1.45, 0.25), (-0.55, 0.25), (-1.45, 0.95), (-0.55, 0.95)):
@@ -234,10 +245,11 @@ def room(kit, rng):
     kit.box("wood", (1.0, 0.9, 0.71), (2.4, 1.8, 0.75))           # the table
     for x, y in ((1.06, 0.96), (2.34, 0.96), (1.06, 1.74), (2.34, 1.74)):
         kit.box("wood", (x - 0.03, y - 0.03, 0.0), (x + 0.03, y + 0.03, 0.71))
-    for x, back in ((1.35, -1), (2.05, -1)):                      # two chairs, on this side of the table
-        kit.box("wood", (x - 0.21, 0.30, 0.41), (x + 0.21, 0.72, 0.45))
-        kit.box("wood", (x - 0.21, 0.30, 0.45), (x + 0.21, 0.34, 0.90))
-        for dx, dy in ((-0.19, 0.32), (0.19, 0.32), (-0.19, 0.70), (0.19, 0.70)):
+    for x, back in ((1.35, -1), (2.05, -1)):                      # two chairs on this side of the table, pulled out to sit down
+        kit.box("wood", (x - 0.21, -0.10, 0.41), (x + 0.21, 0.32, 0.45))
+        kit.box("wood", (x - 0.21, -0.10, 0.45), (x + 0.21, -0.06, 0.90))
+        kit.seat("chair", (x, 0.11), math.pi / 2, 0.21, 0.45, (0.42, 0.42))
+        for dx, dy in ((-0.19, -0.08), (0.19, -0.08), (-0.19, 0.30), (0.19, 0.30)):
             kit.box("wood", (x + dx - 0.02, dy - 0.02, 0.0), (x + dx + 0.02, dy + 0.02, 0.41))
     kit.box("dark wood", (0.9, 2.2, 0.0), (2.7, 2.5, 2.0))        # shelves, 2 m high
     for shelf in range(1, 6):
@@ -296,6 +308,7 @@ def build(key, scene, height=PERSON, at=(0.0, 0.0), name=None):
     root.empty_display_size = 0.1
     root["assetloom_thing"] = wanted
     root[KEY] = key
+    root[SEATS] = json.dumps(kit.seats)
     scene.collection.objects.link(root)
     for obj in kit.objects(name):
         scene.collection.objects.link(obj)

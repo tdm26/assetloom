@@ -1,8 +1,13 @@
-# AssetLoom 0.13.20
+# AssetLoom 0.13.21
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.21
+
+- **Sit down in a world.** A bench of a street, a sofa or a chair of a room can be sat on, also when it is part of a whole environment of your library: **Things in the scene…** → **Sit on the nearest seat of …**, or write "sits on the bench". The character walks to the seat that is nearest, turns its back to it and sits down. In a set of your library, a seat is a part of its own that has a back or is called a bench, sofa, chair or stool; bins, crates and tables are left alone.
+- **To a chair at a table.** Coming from behind, the character now steps in beside the chair instead of walking a wide curve in front of it, where the table stands. The chairs of the built living room are pulled out from the table.
 
 ## New in 0.13.20
 
