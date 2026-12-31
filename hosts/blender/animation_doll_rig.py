@@ -185,7 +185,7 @@ class Performance:
         self.missing = missing(preview)
         self.meetings, self.pauses = {}, {}     # what it does with somebody else, see animation_together
         self._poses = {}
-        self._digits = None
+        self._digits = self._girth = None
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -217,7 +217,8 @@ class Performance:
                    "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in self._happen]
         for event in events:
             if event["kind"] == "meet":
-                event.update(place=together.spot(event, self.preview.height).tolist(), face=event["line"])
+                front = self.girth()[0] if event["act"] == "hug" else None
+                event.update(place=together.spot(event, self.preview.height, front).tolist(), face=event["line"])
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
@@ -404,6 +405,43 @@ class Performance:
         if self.meetings:
             names.update(bone.name for bones in self._fingers().values() for bone, _, _ in bones)
         return names
+
+    def girth(self):
+        """How far chest and back (up at the shoulder blades, and lower down) are from the chest joint, of the height."""
+        if self._girth is None:
+            height, base = self.preview.height, None
+            joints, _, _, rest, _, forward = self._samples
+            ahead = doll.flat(np.asarray(forward, float))
+            ahead /= np.linalg.norm(ahead)
+            across, chest = np.cross(doll.UP, ahead), rest[doll.INDEX["chest"]]
+            rig = self.preview.rig
+            base = np.array(rig.matrix_world)[:3, :3]
+            bones, roles = rig.data.bones, self.preview.roles
+            off = {bone.name for role in ("neck", "head", "upper_arm_l", "upper_arm_r") if role in roles
+                   for bone in (bones[roles[role].name], *bones[roles[role].name].children_recursive)}
+            found = [[], [], []]
+            with self.light():
+                graph = bpy.context.evaluated_depsgraph_get()
+                for obj in self.preview.layer.objects:
+                    if obj.type != "MESH" or obj.hide_viewport or not any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers):
+                        continue
+                    mesh = obj.evaluated_get(graph).data
+                    points = np.empty(len(mesh.vertices) * 3, np.float32)
+                    mesh.vertices.foreach_get("co", points)
+                    inside = np.array(rig.matrix_world.inverted() @ obj.matrix_world)
+                    points = (points.reshape(-1, 3) @ inside[:3, :3].T + inside[:3, 3]) @ base.T - chest
+                    deep, wide, high = points @ ahead / height, np.abs(points @ across) / height, points[:, 2] / height
+                    names = [group.name for group in obj.vertex_groups]
+                    for k, (low, top) in enumerate(((-0.10, 0.06), (0.0, 0.10), (-0.10, 0.0))):
+                        near = np.flatnonzero((wide < 0.08) & (high > low) & (high < top) & ((deep > 0) if k == 0 else (deep < 0)))
+                        for i in near:
+                            groups = mesh.vertices[int(i)].groups
+                            most = max(groups, key=lambda g: g.weight, default=None)
+                            if most is not None and names[most.group] in bones and names[most.group] not in off:
+                                found[k].append(abs(float(deep[i])))
+            usual = (0.085, 0.065, 0.065)
+            self._girth = tuple(min(0.16, max(0.03, float(np.percentile(f, 97)))) if len(f) > 20 else u for f, u in zip(found, usual))
+        return self._girth
 
     def _company(self, time):
         acts, look = [], None

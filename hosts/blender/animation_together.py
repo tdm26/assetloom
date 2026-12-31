@@ -7,17 +7,20 @@ import numpy as np
 
 from animation_doll import INDEX, UP, ease, flat
 
-APART = {"shake hands": 0.345, "hug": 0.225, "high five": 0.42}      # between their hips, of a character's height
-ASIDE = {"hug": 0.032, "shake hands": 0.055, "high five": 0.055}  # so that heads, or right hands, are across from each other
+APART = {"shake hands": 0.345, "hug": 0.19, "high five": 0.42}      # between their hips, of a character's height
+ASIDE = {"hug": 0.044, "shake hands": 0.055, "high five": 0.055}  # so that heads, or right hands, are across from each other
+LEAN = 0.0                                                          # the chest compared with the hips in a hug
+PALM = 0.012                                                        # half of a hand, so that it lies on the back
 WAIT = 0.12                                                         # both stand before anything begins
 
 
-def spot(live, height):
-    """Where this character has to stand."""
+def spot(live, height, front=None):
+    """Where this character has to stand. `front`: how far its chest comes forward, of its height: in a hug the chests touch."""
     ahead = np.array((math.cos(live["line"]), math.sin(live["line"]), 0.0))
     left = np.cross(UP, ahead)
     act = live["act"]
-    return np.asarray(live["place"], float) - ahead * APART[act] * 0.5 * height + left * ASIDE.get(act, 0.0) * height
+    away = APART[act] * 0.5 if front is None else front + LEAN
+    return np.asarray(live["place"], float) - ahead * away * height + left * ASIDE.get(act, 0.0) * height
 
 
 def suggest(one, other, time):
@@ -39,9 +42,10 @@ def suggest(one, other, time):
 class Meeting:
     """One cue as one of the two sees it, once it is known when both are there."""
 
-    def __init__(self, cue, partner, begin, end):
+    def __init__(self, cue, partner, begin, end, smaller=0.0):
         self.cue, self.act, self.partner = cue, cue.live["act"], partner
         self.begin, self.end = begin, end
+        self.smaller = smaller                  # than the partner, of its height: whoever is smaller looks up over the shoulder
 
     def _weight(self, time, come, go, early=0.0):
         return ease((time - self.begin + early) / come) * ease((self.end - time) / go)
@@ -52,7 +56,7 @@ class Meeting:
             w = self._weight(time, 0.4, 0.4)
             return [(w, {"bow": 0.07}, False)] if w > 0 else []
         w = self._weight(time, 0.9, 0.7)
-        return [(w, {"bow": 0.17, "nod": 0.10, "shake": -0.35}, False)] if w > 0 else []
+        return [(w, {"bow": 0.17, "nod": 0.08 - min(0.45, max(0.0, self.smaller * 6.0)), "shake": -0.35}, False)] if w > 0 else []
 
     def look(self, time):
         w = self._weight(time, 0.4, 0.4, 0.8) * (1.0 - 0.9 * (self._weight(time, 0.7, 0.6) if self.act == "hug" else 0.0))
@@ -101,18 +105,22 @@ class Meeting:
         front = np.array((math.cos(other.heading), math.sin(other.heading), 0.0))
         side = np.cross(UP, front)
         chest = theirs.joints[INDEX["chest"]]
+        _, upper, lower = self.partner.girth()
         found = {}
-        for hand, sign, high in (("r", 1.0, 0.075), ("l", -1.0, -0.060)):       # one arm above theirs, one below
+        # one arm above theirs, one below; with different heights the taller one hugs over the shoulders, the smaller one the waist
+        high_r, high_l = (0.075, -0.060) if abs(self.smaller) < 0.03 else (-0.045, -0.085) if self.smaller > 0 else (0.075, 0.050)
+        for hand, sign, high in (("r", 1.0, high_r), ("l", -1.0, high_l)):
+            over, deep = high > 0, upper if high > 0 else lower
             shoulder = pose.joints[INDEX[f"upper_arm_{hand}"]]
             out = -left * sign
             wide = shoulder + ahead * 0.22 * height + out * 0.12 * height - UP * 0.08 * height
-            past = chest + side * sign * 0.150 * tall + UP * (high + 0.055 * (sign > 0)) * tall - front * 0.03 * tall
-            back = chest + side * sign * 0.020 * tall + UP * high * tall - front * 0.080 * tall
+            past = chest + side * sign * 0.150 * tall + UP * (high + 0.055 * over) * tall - front * 0.03 * tall
+            back = chest + side * sign * 0.020 * tall + UP * high * tall - front * (deep + PALM) * tall
             first = ease((time - self.begin) / 0.45) * ease((self.end - time) / 0.40)
             then = ease((time - self.begin - 0.35) / 0.45) * ease((self.end - 0.30 - time) / 0.40)
             place = wide + (past - wide) * first
-            along = ahead * (1.0 - then) - side * sign * (0.3 * first + 0.7 * then) - UP * 0.45 * then * (sign > 0)
-            found[hand] = place + (back - place) * then, along, out * (1.0 - then) - front * then, out + UP * 0.35 * sign, w
+            along = ahead * (1.0 - then) - side * sign * (0.3 * first + 0.7 * then) - UP * 0.45 * then * over
+            found[hand] = place + (back - place) * then, along, out * (1.0 - then) - front * then, out + UP * (0.35 if over else -0.35), w
         return found
 
 
@@ -139,6 +147,6 @@ def settle(performances):
         end = begin + max(1.2 if cue.live["act"] != "hug" else 1.7, cue.duration)
         for who, at, its, partner in ((one, there[0], cue, other), (other, there[1], same, one)):
             who.pauses[cue.id] = end - at + (0.35 if cue.live["act"] == "hug" else 0.0)
-            who.meetings[cue.id] = Meeting(its, partner, begin, end)
+            who.meetings[cue.id] = Meeting(its, partner, begin, end, 1.0 - who.preview.height / partner.preview.height)
     for one in performances.values():
         one.build()

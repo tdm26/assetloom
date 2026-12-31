@@ -997,7 +997,7 @@ class Doll:
                 plan["square"] = True           # it is there, and turns to the other one on the spot
                 angle = math.remainder(goal["face"] - s.heading, math.tau)
                 s.body = s.body + to * STEP / 0.25
-                if abs(angle) > 0.05:
+                if abs(angle) > 0.05 or far > 0.012 * self.H:
                     far = 0.0
                 else:
                     s.done = (*s.done, (goal["id"], time))

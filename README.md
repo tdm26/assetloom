@@ -1,8 +1,13 @@
-# AssetLoom 0.12.83
+# AssetLoom 0.12.84
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.84
+
+- **Hugs that fit the two bodies.** AssetLoom measures chest and back of both characters, clothes included, so that they really touch and the hands lie on the back. With different heights the taller one hugs over the shoulders and the smaller one around the waist.
+- **Both get to their place.** Somebody who already looked the right way stopped a little too early in a handshake, hug or high five.
 
 ## New in 0.12.83
 

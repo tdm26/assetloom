@@ -21,6 +21,7 @@ class Actor:
         track.tips[..., 0] += aside
         self.track, self.take = track, SimpleNamespace(cues=list(cues))
         self.preview = SimpleNamespace(height=1.7)
+        self.girth = lambda: (0.085, 0.065, 0.065)
         self.meetings, self.pauses = {}, {}
         self.build()
 
@@ -105,3 +106,28 @@ def test_the_fingers_close_only_while_the_hands_hold_each_other():
     assert meeting.fingers(meeting.begin + 0.3)["r"][0] < 0.05          # open on the way there
     assert not meeting.fingers(meeting.begin - 0.1) and not meeting.fingers(meeting.end + 0.1)
     assert pair("high five")[0].meetings["m"].fingers(middle)["r"][0] == 0.0
+
+
+def test_both_get_to_the_place_where_the_chests_touch():
+    for start, aside in ((0.5, 1.2), (0.3, 0.6), (0.8, 2.0)):
+        one, two = pair("hug", start=start, aside=aside)
+        time = one.meetings["m"].begin + 0.1
+        for me in (one, two):
+            place = together.spot(me.take.cues[0].live, 1.7)
+            assert np.linalg.norm((me.body(time)[0].joints[doll.INDEX["pelvis"]] - place)[:2]) < 0.03 * 1.7
+
+
+def test_somebody_with_a_bigger_chest_stands_further_away():
+    live = {"act": "hug", "line": 0.0, "place": (0.0, 0.0, 0.0)}
+    assert together.spot(live, 1.7, 0.12)[0] == pytest.approx(together.spot(live, 1.7, 0.07)[0] - 0.05 * 1.7)
+
+
+def test_the_taller_one_hugs_over_the_shoulders_and_the_smaller_one_the_waist():
+    one, two = pair("hug")
+    meeting = one.meetings["m"]
+    time = (meeting.begin + meeting.end) / 2
+    chest = two.body(time)[0].joints[doll.INDEX["chest"]][2]
+    for smaller, over in ((0.0, (True, False)), (0.06, (False, False)), (-0.06, (True, True))):
+        meeting.smaller = smaller
+        hands = meeting.hands(one, time)
+        assert tuple(bool(hands[side][0][2] > chest) for side in "rl") == over
