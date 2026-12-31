@@ -205,6 +205,7 @@ class Performance:
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = None                       # the last thing that left a hand, see _let_go
+        self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
 
     # ------------------------------------------------------------ reading
@@ -354,13 +355,44 @@ class Performance:
         if self._gone is None or self._gone[0] != key:
             pose, then = self.body(when)
             self._gone = key, (when, one.live["gesture"], self._in_hand(pose, float(cue.live["size"])),
-                               np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount))
+                               np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount), cue.id)
         return self._gone[1]
+
+    def thrown(self):
+        """(the thing, what _let_go says of it) for each thing this one throws: its own, or one it was given."""
+        state = self.body(self.duration)[1]
+        begun, found = dict(state.acts), []
+        for cue in self.take.cues:
+            pick = begun.get(f"{cue.id}{PICKS}")
+            if not (cue.enabled and cue.kind == "rock" and cue.live.get("carry")) or pick is None:
+                continue
+            gone = self._let_go(cue, pick + GRASP + 0.3, state)
+            given = min((meeting.begin for meeting in self.meetings.values() if meeting.act == "give" and not meeting.gets
+                         and meeting.begin > pick + GRASP), default=None)
+            if gone is not None and gone[1] == "throw" and (given is None or gone[0] <= given + together.HAND_OVER):
+                found.append((cue, gone))
+        for meeting in self.meetings.values():
+            if meeting.act != "give" or not meeting.gets:
+                continue
+            giver = meeting.partner
+            theirs = dict(giver.body(giver.duration)[1].acts)
+            for cue in giver.take.cues:
+                pick = theirs.get(f"{cue.id}{PICKS}")
+                if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and pick is not None and pick < meeting.begin:
+                    gone = self._let_go(cue, meeting.begin + together.HAND_OVER, state)
+                    if gone is not None and gone[1] == "throw":
+                        found.append((cue, gone))
+        return found
 
     def _flies(self, gone, time, size):
         """Where a thing is that left the hand: laid down, fallen, or thrown. It stays where it lands."""
-        when, how, start, ahead, hard = gone
+        when, how, start, ahead, hard, thing = gone
         t, floor, g = time - when, self.track.floor + 0.5 * size, self.track.gravity
+        stop = self.stops.get(thing)
+        if stop is not None and time > stop[0]:     # it hit somebody: it falls down there
+            t = time - stop[0]
+            back = ahead * 0.22 * self.preview.height / 1.7 * (1.0 - math.exp(-4.0 * t))
+            return stop[1] - back - doll.UP * min(stop[1][2] - floor, 0.5 * g * t * t)
         if how == "put it down":
             return start + (0.0, 0.0, (floor - start[2]) * doll.ease(t / 0.18))
         speed = (ahead * 5.5 * hard + doll.UP * 2.4 * hard) * self.preview.height / 1.7 if how == "throw" else np.zeros(3)

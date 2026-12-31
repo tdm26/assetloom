@@ -193,3 +193,42 @@ def test_two_that_come_towards_each_other_pass_and_those_side_by_side_stay():
     left, right = Actor(runner(4.0, speed=2.5)), Actor(runner(4.0, speed=2.5), aside=0.6)
     together.settle({"a": left, "b": right})
     assert max(abs(right.body(t)[0].joints[hips][0] - 0.6) for t in times) < 1e-6
+
+
+class Thrower(Actor):
+    """Throws something in a straight line from where its hand is, at one second, to a place it reaches 0.4 seconds later."""
+
+    def __init__(self, track, to):
+        self.to, self.stops = np.asarray(to, float), {}
+        super().__init__(track)
+        self.thing = SimpleNamespace(id="r", live={"size": 0.12})
+
+    def thrown(self):
+        start = self.body(1.0)[0].joints[doll.INDEX["hand_r"]]
+        return [(self.thing, (1.0, "throw", start, None, 1.0, "r"))]
+
+    def _flies(self, gone, time, size):
+        stop = self.stops.get(gone[5])
+        if stop is not None and time > stop[0]:
+            return stop[1] * (1.0, 1.0, 0.0)
+        return gone[2] + (self.to - gone[2]) * (time - gone[0]) / 0.4
+
+
+@pytest.mark.parametrize("aim", ["chest", "past"])
+def test_what_is_thrown_stops_at_whoever_it_meets_and_pushes_them(aim):
+    two = Actor(runner(4.0), aside=1.6)
+    chest = two.body(1.4)[0].joints[doll.INDEX["chest"]]
+    one = Thrower(runner(), chest if aim == "chest" else chest + (0.0, 0.0, 1.5))
+    one.take.cues, two.take.cues = [], []
+    together.settle({"a": one, "b": two})
+    if aim == "past":
+        assert not one.stops and not two.shoves
+        return
+    when, where = one.stops["r"]
+    assert 1.0 < when <= 1.4 + 1e-6 and np.linalg.norm(where - two.body(when)[0].joints[doll.INDEX["chest"]]) < 0.3
+    hit = two.shoves["r:hit"]
+    assert hit["start"] == when and hit["push"][0] > 0.5          # along the way it flew: away from the one that threw it
+    assert one._flies(one.thrown()[0][1], when + 1.0, 0.12)[2] == 0.0
+    calm = Actor(runner(4.0), aside=1.6)
+    hips = doll.INDEX["pelvis"]
+    assert two.body(when + 0.5)[0].joints[hips][0] - calm.body(when + 0.5)[0].joints[hips][0] > 0.03

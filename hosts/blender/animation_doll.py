@@ -542,7 +542,8 @@ class Doll:
     def _advance(self):
         s = self.states[-1].copy()
         time = len(self.states) * STEP
-        if s.tau >= self.track.duration - 1e-9 and s.mode == FREE and self._calm(s) and not self._expected(s, time):
+        if (s.tau >= self.track.duration - 1e-9 and s.mode == FREE and self._calm(s) and not self._expected(s, time)
+                and not any(push["start"] >= time - STEP and push.get("late") for push in self.pushes)):
             self.end = (len(self.states) - 1) * STEP
             return
         s.clock = time

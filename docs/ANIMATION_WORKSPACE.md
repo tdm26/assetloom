@@ -122,3 +122,7 @@ The gestures in `RELEASE` of animation_doll.py ("put it down", "drop it", "throw
 ## Keeping a character in place
 
 `Take.still` keeps a character on the spot. `Performance.use` takes the smoothed way of the hips over the ground (`_travel`) out of the joints the doll's `Track` is made of, and `evaluate` moves the rig back by the same way at each moment, so the window and the export agree. The sway of the steps stays.
+
+## A thrown thing that hits somebody
+
+At the end of `together.settle`, `_hits` follows each thrown thing (`Performance.thrown`, `_flies`) until it lands. Where it comes within a body's width of the head, chest, waist or hips of somebody else, it stops (`Performance.stops`, read by `_flies`) and that one gets a push in `shoves` that is marked `late`: the doll goes on for it also after its own animation is over.
