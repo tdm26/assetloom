@@ -96,6 +96,8 @@ def _serve(source, take_module, shared, overflow=None):
                                         lambda text: publish("progress", {"message": text}, serial=serial))
                     extra = live.play(float(request["time"]), request.get("draft"))
                     preview.cast.show(float(request["time"]))
+                    preview.things.play(float(request["time"]),
+                                        [live, *(who.performance for who in preview.cast.playing() if who.performance)])
                 else:
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))

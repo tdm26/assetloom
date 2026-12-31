@@ -337,6 +337,9 @@ def export_take(preview, take, source, request, publish):
                 all_bound.enter_context(_performance_binding(actor, action, slot, first, last, take.fps,
                                                              json.dumps(request["take"], ensure_ascii=True)))
                 all_bound.enter_context(_rocks(actor, part, live, first, end - first))
+            things = getattr(preview, "things", None)
+            if things is not None:
+                all_bound.callback(things.keyed(list(acting.values()), first, last, take.fps))
             _write_new(destination, cancelled)
     finally:
         for one in done:
