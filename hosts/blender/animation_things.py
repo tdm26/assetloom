@@ -8,7 +8,7 @@ import math
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 import animation_loose
@@ -74,16 +74,19 @@ class Things:
     def __init__(self, preview, stage_point):
         self.preview, self.stage_point = preview, stage_point
         self.placed = {}                        # where the take puts each one
+        self.turned = {}                        # and how it is turned there
         self.home = {}                          # where each one was put first, and how it was turned
         for obj in roots(preview.scene):
             if len(obj.get(HOME, ())) != 4:     # kept on it: a take can have moved it since
                 obj[HOME] = [*obj.location, obj.rotation_euler.z]
             self.home[obj.name] = (Vector(obj[HOME][:3]), float(obj[HOME][3]))
             self.placed[obj.name] = Vector(obj.location)
+            self.turned[obj.name] = obj.rotation_euler.copy()
         self.seen = {}
         self.serial = 0                         # goes up when one was moved: the ground has to be read again
         self.shapes = {}
         self._paths, self._key, self._shown = {}, None, {}
+        self._turns, self._arm = {}, {}         # how the ones that roll turn, and where their middle is from the root
 
     def about(self):
         for name in self.home:
@@ -105,7 +108,8 @@ class Things:
             to = want.get("to") or (place.x, place.y)
             root.location = self.placed[name] = Vector((float(to[0]), float(to[1]), place.z))
             self._shown.pop(name, None)
-            root.rotation_euler.z = turn + float(want.get("turn", 0.0))
+            root.rotation_euler = (self.turned[name].x, self.turned[name].y, turn + float(want.get("turn", 0.0)))
+            self.turned[name] = root.rotation_euler.copy()
             family = (root, *root.children_recursive)
             for obj in family:
                 obj.hide_viewport = obj.hide_render = bool(want.get("gone"))
@@ -137,7 +141,8 @@ class Things:
                tuple((name, cue.id, repr(cue.live)) for name, (_, cue) in sorted(taken.items())))
         if key == self._key:
             return self._paths
-        self._key, self._paths = key, {}
+        self._key, self._paths, self._turns = key, {}, {}
+        self._shown.clear()
         if not loose:
             return self._paths
         first = performers[0]
@@ -173,22 +178,41 @@ class Things:
             return best
         for name in loose:
             form, root = self.shapes[name], self.preview.scene.objects[name]
-            start = np.array(root.matrix_world @ Vector((form["mid"][0], form["mid"][1], form["middle"])))
-            start = start - np.array(root.location) + np.array(self.placed[name])
+            stands = Matrix.LocRotScale(self.placed[name], self.turned[name], root.scale)      # it can be shown elsewhere now
+            start = np.array(stands @ Vector((form["mid"][0], form["mid"][1], form["middle"])))
+            self._arm[name] = Vector(start) - self.placed[name]
             radius = max(0.02, form["radius"])
             path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP, high if boxes else None, bodies,
                                          0.085 * first.preview.height) if physics and form["loose"] else np.zeros((steps, 3)))
+            until = None
             if name in taken:
                 who, cue = taken[name]
                 lies = np.asarray(cue.live["place"], float) - start     # what `rolled` gives is where its middle is from there
                 held = False
                 for index in range(steps):
                     way = who.rolled(cue, index * self.STEP)
-                    held = held or bool(np.any(way))
+                    if not held and np.any(way):
+                        held, until = True, index
                     if held:
                         path[index] = lies + way
             self._paths[name] = path
+            if physics and form["loose"] and min(form["size"]) > 1.2 * radius:      # round enough to roll
+                self._turns[name] = animation_loose.turns(path, radius, until)
         return self._paths
+
+    def _put(self, root, name, path, index, like=None):
+        """Puts a thing that moves where it is at this step: it turns around its middle, not around its root."""
+        index = min(len(path) - 1, max(0, index))
+        way = Vector(path[index].tolist())
+        turns = self._turns.get(name)
+        if turns is None:
+            root.location = self.placed[name] + way
+            return
+        turn = Quaternion(turns[index].tolist())
+        arm = self._arm[name]
+        whole = turn @ self.turned[name].to_quaternion()
+        root.rotation_euler = whole.to_euler("XYZ", like) if like is not None else whole.to_euler("XYZ")
+        root.location = self.placed[name] + way + arm - turn @ arm
 
     def play(self, time, performers):
         """Shows the things that move where they are at this moment, and the others at their places."""
@@ -196,14 +220,17 @@ class Things:
         changed = False
         for name, placed in self.placed.items():
             path = paths.get(name)
-            way = tuple(path[min(len(path) - 1, max(0, round(time / self.STEP)))].tolist()) if path is not None else (0.0, 0.0, 0.0)
-            if self._shown.get(name, (0.0, 0.0, 0.0)) == way:
+            index = round(time / self.STEP) if path is not None else -1
+            if self._shown.get(name, -1) == index:
                 continue
-            self._shown[name] = way
+            self._shown[name] = index
             root = self.preview.scene.objects.get(name)
             if root is None:
                 continue
-            root.location = placed + Vector(way)
+            if path is None:
+                root.location, root.rotation_euler = placed, self.turned[name]
+            else:
+                self._put(root, name, path, index)
             for mesh in self.preview.meshes:
                 if mesh.obj is root or mesh.obj in root.children_recursive:
                     mesh.dirty = True
@@ -216,9 +243,12 @@ class Things:
         roots = []
         for name, path in self.paths(performers).items():
             root = self.preview.scene.objects[name]
+            root.rotation_euler = self.turned[name]
             for index in range(last - first + 1):
-                root.location = self.placed[name] + Vector(path[min(len(path) - 1, round(index / fps / self.STEP))].tolist())
+                self._put(root, name, path, round(index / fps / self.STEP), root.rotation_euler.copy())
                 root.keyframe_insert("location", frame=first + index)
+                if name in self._turns:
+                    root.keyframe_insert("rotation_euler", frame=first + index)
             roots.append(root)
 
         def undo():
@@ -227,7 +257,7 @@ class Things:
                 root.animation_data_clear()
                 if action is not None and action.users == 0:
                     bpy.data.actions.remove(action)
-                root.location = self.placed[root.name]
+                root.location, root.rotation_euler = self.placed[root.name], self.turned[root.name]
             self._shown.clear()
         return undo
 
@@ -236,6 +266,6 @@ class Things:
             root = self.preview.scene.objects.get(name)
             if root is not None and not root.hide_viewport:
                 mid = self.shapes.get(name, {}).get("mid", (0.0, 0.0))      # the ring lies under the thing itself
-                under = root.matrix_world @ Vector((mid[0], mid[1], 0.0))
+                under = root.matrix_world @ Vector((mid[0], mid[1], self.shapes.get(name, {}).get("middle", 0.0)))     # one that rolls turns around this
                 under.z = self.home[name][0].z      # on the ground, also under a thing that is in the air
                 payload["handles"][PREFIX + name] = self.stage_point(under)

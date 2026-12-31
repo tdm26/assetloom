@@ -245,3 +245,13 @@ def test_physics_is_saved_with_the_take():
     take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
     take.physics = True
     assert motion.from_dict(motion.to_dict(take)).physics is True
+
+
+def test_a_seat_it_walks_to_is_saved_with_the_gesture():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    live = {"gesture": "sit", "seat": [1.0, -2.4, 0.0], "face": -1.57, "via": [0.2, -3.3, 0.0]}
+    take.cues.append(motion.Cue("gesture", 0.3, 5.0, "Sit · Chair", live=dict(live)))
+    assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
+    take.cues[0] = motion.Cue("gesture", 0.3, 2.0, "Wave", live={"gesture": "wave", "seat": [1.0, -2.4, 0.0], "face": 0.0})
+    assert "seat" not in motion.from_dict(motion.to_dict(take)).cues[0].live       # only sitting has a seat

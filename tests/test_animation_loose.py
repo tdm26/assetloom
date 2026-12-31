@@ -49,3 +49,26 @@ def test_a_ball_bounces_off_a_thing_and_off_a_body():
     bodies[:, 0] = (0.0, 1.5, 0.3)
     back = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, kick, 0.08, STEP, bodies=bodies, wide=0.15)
     assert back[:, 1].max() < 1.5 and back[-1, 1] < back[:, 1].max() - 0.05
+
+
+def test_a_ball_that_rolls_turns_as_far_as_it_goes():
+    way = np.zeros((101, 3))
+    way[:, 1] = np.linspace(0.0, 2 * np.pi * 0.11 / 4, 101)       # a quarter of its girth along y
+    turned = loose.turns(way, 0.11)
+    w, x, y, z = turned[-1]
+    assert abs(2 * np.arccos(w) - np.pi / 2) < 1e-6 and x < -0.7 and abs(y) + abs(z) < 1e-9     # a quarter turn, top goes ahead
+    assert np.allclose(turned[0], (1, 0, 0, 0))
+    held = loose.turns(way, 0.11, until=51)
+    assert np.allclose(held[50], held[-1]) and abs(2 * np.arccos(held[-1][0]) - np.pi / 4) < 1e-2    # in a hand it stays as it is
+
+
+def test_a_ball_that_rolls_one_way_and_then_another_turns_like_a_real_one():
+    quarter = 2 * np.pi * 0.11 / 4
+    way = np.zeros((201, 3))
+    way[:101, 1] = np.linspace(0.0, quarter, 101)
+    way[100:, 1] = quarter
+    way[100:, 0] = np.linspace(0.0, quarter, 101)
+    w, x, y, z = loose.turns(way, 0.11)[-1]
+    # what was on top goes ahead along y first; the turn along x then leaves it there, pointing along y
+    top = np.array((2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)))
+    assert np.allclose(top, (0.0, 1.0, 0.0), atol=1e-6)

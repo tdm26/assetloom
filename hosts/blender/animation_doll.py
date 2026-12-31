@@ -1124,6 +1124,7 @@ class Doll:
                     far = 0.0
                 else:
                     s.done = (*s.done, (goal["id"], time))
+                    s.done += tuple((one["id"], time) for one in self.directions if one.get("after") == goal["id"])     # what it came for
                     s.speed = s.speed * 0.0
                     self._halt_here(plan, s, goal["pause"], goal["id"])
                     plan["met"] = goal.get("clear", 0.22)      # how far it steps aside before it goes on, of its height

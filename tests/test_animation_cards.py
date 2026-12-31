@@ -332,7 +332,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert front.things == tab.take.things and front.others[0].things == {}
     tab._do_thing(2)
     assert tab.take.things["Chair"]["gone"] is True and tab.things.count() == 1
-    # a thing with a seat can be sat on: the character stands in front of it, its back to it, and stays there
+    # a thing with a seat can be sat on: the character walks to the place in front of it and turns its back to it
     tab.take.things = {"Chair": {"to": [2.0, -1.0], "turn": 1.570796}}
     tab.metadata = {"things": [{"name": "Chair", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "front": -1.570796, "deep": 0.3, "seat": 0.45}],
                     "cast": [{"rig": tab.take.rig, "start": [0.0, 0.0, 1.0], "heading": 0.0}]}
@@ -343,8 +343,15 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     tab.cue_editor.use_take(tab.take)
     tab._do_thing(1)
     far = 0.15 * 0.3 + 0.23 * tab.viewport.character_height
-    assert tab.take.place["to"] == pytest.approx([2.0 + far, -1.0], abs=1e-4) and abs(tab.take.place["turn"]) < 1e-4
-    assert tab.take.still and told == [("gesture", "Sit · Chair", {"gesture": "sit"})]
+    (kind, name, live), = told
+    assert (kind, name, live["gesture"]) == ("gesture", "Sit · Chair", "sit") and "via" not in live
+    assert live["seat"] == pytest.approx([2.0 + far, -1.0, 0.0], abs=1e-4) and abs(live["face"]) < 1e-4
+    assert tab.take.place is None and not tab.take.still       # it is not put there: it goes there
+    tab.viewport.handles["pelvis"] = (0.0, 1.0, 2.0)            # it is behind the chair: around it, on its own side
+    tab._do_thing(1)
+    via = told[-1][2]["via"]
+    assert via[0] > 2.0 + far and via[1] < -1.0
+    del tab.viewport.handles["pelvis"]
     assert any(cue.kind == "ground" for cue in tab.take.cues)
     tab.physics.setChecked(True)
     assert tab.take.physics and all(other.physics for other in tab.take.others)
@@ -363,10 +370,10 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert tab._named_thing("picks up the ball", "loose", ("ball",)) == "Ball"
     assert tab._named_thing("sits down on the chair", "seat", ("chair",)) == "Chair"
     assert tab._named_thing("picks up a rock", "loose", ("ball",)) is None
-    tab.take.still, tab.take.place = False, None
+    told.clear()
     tab.words.setText("sits on the chair")
     tab._act_out()
-    assert tab.take.still and tab.take.place["to"] == pytest.approx([2.0 + far, -1.0], abs=1e-4)
+    assert told[-1][2]["seat"] == pytest.approx([2.0 + far, -1.0, 0.0], abs=1e-4)
     tab._do_thing(offered.index("Pick up Ball"))
     assert sum(cue.kind == "rock" for cue in tab.take.cues) == 1 and "already picks up Ball" in tab.message.text()
     tab.take = None
