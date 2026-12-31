@@ -82,3 +82,16 @@ def test_a_ball_that_is_kicked_to_somebody_goes_their_way():
     way = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, feet, 0.08, STEP, aim=aim)
     gone = way[-1, :2]
     assert np.linalg.norm(gone) > 1.0 and abs(gone[1] / gone[0] - 0.75) < 0.1      # along the line to them, not along the foot's way
+
+
+def test_only_the_one_that_was_told_aims_and_a_foot_gets_to_the_ball():
+    feet = np.full((360, 8, 3), 100.0)          # two characters, four points of the feet each
+    feet[:, 4, 0] = 0.0                         # the second one's foot goes along y to the ball
+    feet[:, 4, 1] = -3.0 + 2.0 * np.arange(360) * STEP
+    feet[:, 4, 2] = 0.05
+    aim = np.tile((4.0, 3.0, 0.9), (360, 1))
+    bodies = feet[:, 4:5]                       # the same foot is something a ball bounces off, but it is thin
+    way = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, feet, 0.08, STEP, bodies=bodies, wide=[0.0], aim=[aim, None])
+    assert way[-1, 1] > 1.0 and abs(way[-1, 0]) < 0.05      # kicked ahead by the second one, who does not aim
+    way = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, feet, 0.08, STEP, bodies=bodies, wide=[0.0], aim=[None, aim])
+    assert abs(way[-1, 1] / way[-1, 0] - 0.75) < 0.1        # the second one aims

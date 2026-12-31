@@ -123,6 +123,7 @@ class Things:
 
     STEP = 1.0 / 60.0
     BODY = ("pelvis", "chest", "head", "shin_l", "shin_r", "foot_l", "foot_r")      # what a ball bounces off
+    THICK = (0.085, 0.085, 0.085, 0.04, 0.04, 0.0, 0.0)     # how thick each is, of the height: a foot has to get to the ball to kick it
 
     def paths(self, performers):
         """How far each thing that moves is from its place at every step of the performance. With physics a small thing
@@ -138,22 +139,24 @@ class Things:
                 if cue.enabled and cue.kind == "rock" and cue.live.get("thing") in here:
                     taken.setdefault(cue.live["thing"], (one, cue))
         loose = [name for name in here if (physics and self.shapes[name]["loose"]) or name in taken]
-        aimed = {}                              # name -> who it is kicked to
-        for one in performers:
-            for cue in one.take.cues:
-                kick = cue.live.get("kick") if cue.enabled and cue.kind == "go" else None
-                if kick and kick["thing"] in here:
-                    at = next((n for n, other in enumerate(performers) if other.take.rig == kick["at"]), None)
-                    if at is not None:
-                        aimed.setdefault(kick["thing"], at)
-        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose), physics, tuple(sorted(aimed.items())),
-               tuple((name, cue.id, repr(cue.live)) for name, (_, cue) in sorted(taken.items())))
-        if key == self._key:
+        kicks = [(one, cue) for one in performers for cue in one.take.cues
+                 if cue.enabled and cue.kind == "go" and cue.live.get("kick") and cue.live["kick"]["thing"] in here]
+
+        def key():
+            return (tuple(one.doll.serial for one in performers), self.serial, tuple(loose), physics,
+                    tuple((one.take.rig, cue.id, cue.start, repr(cue.live)) for one, cue in kicks),
+                    tuple((name, cue.id, repr(cue.live)) for name, (_, cue) in sorted(taken.items())))
+        if key() == self._key:
             return self._paths
-        self._key, self._paths, self._turns = key, {}, {}
+        self._compute(performers, physics, here, taken, loose, kicks)
+        self._key = key()
+        return self._paths
+
+    def _compute(self, performers, physics, here, taken, loose, kicks):
+        self._paths, self._turns = {}, {}
         self._shown.clear()
         if not loose:
-            return self._paths
+            return
         first = performers[0]
         floor, gravity = float(first.track.floor), float(first.track.gravity)
         steps = int((max(one.duration for one in performers) + 3.0) / self.STEP) + 1
@@ -192,7 +195,7 @@ class Things:
             self._arm[name] = Vector(start) - self.placed[name]
             radius = max(0.02, form["radius"])
             path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP, high if boxes else None, bodies,
-                                         0.085 * first.preview.height, bodies[:, aimed[name] * len(self.BODY)] if name in aimed else None)
+                                         np.tile(self.THICK, len(performers)) * first.preview.height, self._aim(name, performers, kicks, bodies))
                     if physics and form["loose"] else np.zeros((steps, 3)))
             until = None
             if name in taken:
@@ -208,7 +211,23 @@ class Things:
             self._paths[name] = path
             if physics and form["loose"] and min(form["size"]) > 1.2 * radius:      # round enough to roll
                 self._turns[name] = animation_loose.turns(path, radius, until)
-        return self._paths
+
+    def _aim(self, name, performers, kicks, bodies):
+        """For each character, steps x 3: where the one is that it kicks this thing to, from when it was told. None: nobody."""
+        if bodies is None:
+            return None
+        found = [None] * len(performers)
+        for start, _, who, target in sorted(
+                (cue.start, cue.id,
+                 performers.index(one), next((n for n, other in enumerate(performers) if other.take.rig == cue.live["kick"]["at"]), None))
+                for one, cue in kicks if cue.live["kick"]["thing"] == name) if kicks else ():
+            if target is None:
+                continue
+            if found[who] is None:
+                found[who] = np.full((len(bodies), 3), np.nan)
+            begin = min(len(bodies), round(start / self.STEP))
+            found[who][begin:] = bodies[begin:, target * len(self.BODY)]
+        return found if any(one is not None for one in found) else None
 
     def _put(self, root, name, path, index, like=None):
         """Puts a thing that moves where it is at this step: it turns around its middle, not around its root."""
