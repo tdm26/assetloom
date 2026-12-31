@@ -63,7 +63,7 @@ def _seats(parts):
     own that is as big as a seat and has a back, or is as long and low as a bench."""
     found = []
     for name, points, faces in parts:
-        if len(found) >= SEATS_MOST or len(faces) > 60_000:
+        if len(found) >= SEATS_MOST or len(faces) > 250_000:
             continue
         size = points.max(0) - points.min(0)
         if not (0.3 <= min(size[0], size[1]) and max(size[0], size[1]) <= 4.0 and 0.3 <= size[2] <= 1.4):
