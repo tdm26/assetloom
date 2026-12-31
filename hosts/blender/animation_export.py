@@ -241,11 +241,12 @@ def _rocks(preview, take, live=None, first=0, count=0):
             bpy.data.meshes.remove(mesh)
 
 
-def _ready(preview, take, cancelled, say):
-    """The doll for this take, or None if the take only needs the source motion."""
+def _ready(preview, take, cancelled, say, company=False):
+    """The doll for this take, or None if the take only needs the source motion. `company`: somebody else in the scene
+    does something that can get to this one, like a thing that is thrown at it."""
     if preview.rig.library or not preview.rig.is_editable:
         raise ValueError("Export requires an editable character rig in the source Blender file.")
-    if take.is_live or (take.place and not missing(preview)):
+    if take.is_live or ((take.place or company) and not missing(preview)):
         live = Performance(preview)
         live.use(take, sys.modules[type(take).__module__], say, cancelled)
         return live
@@ -322,7 +323,8 @@ def export_take(preview, take, source, request, publish):
                 if rig is None:
                     raise ValueError(f"The character {part.rig} is missing from the Blender scene.")
                 actor, name = preview.cast.member(rig).preview, f"{name} · {part.rig}"
-            cast.append((actor, part, _ready(actor, part, cancelled, say), name))
+            company = any(one.is_live for one in (take, *take.others) if one is not part)
+            cast.append((actor, part, _ready(actor, part, cancelled, say, company), name))
         acting = {part.rig: live for _, part, live, _ in cast if live}
         together.settle(acting)
         for live in acting.values():
