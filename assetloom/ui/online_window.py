@@ -10,11 +10,11 @@ from PIL import Image
 from PySide6.QtCore import (QObject, QProcess, QProcessEnvironment, QRunnable, QSize, Qt, QThreadPool, QTimer,
                             QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
-                               QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QProgressBar, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from .. import bravecards, config, missing, online, shoppages, sites, sitewindow
+from .. import bravecards, catalogs, config, missing, online, shoppages, sites, sitewindow
 from .media import fitted
 from .savedcards import SavedCards
 
@@ -24,6 +24,7 @@ class _Sig(QObject):
     thumb = Signal(str, str)               # key, path
     progress = Signal(int, int)
     downloaded = Signal(str, object)       # folder or "", error
+    said = Signal(int, str)                # token, what is being done for a catalog
     shop = Signal(str, object)             # card, the page that sells it or None
 
 
@@ -63,6 +64,11 @@ class SiteDialog(QDialog):
         form.addRow("Website address", self.url)
         form.addRow("Name", self.name)
         form.addRow("Search address", self.look)
+        self.catalog = QCheckBox("Use as a catalog: show the shops that sell each item, not this website's own pages")
+        self.catalog.setChecked(bool(self.old.get("catalog")))
+        self.catalog.setToolTip("AssetLoom reads the website's public list of items and matches the names with\n"
+                                "the products of the DAZ store, Renderosity and RenderHub.")
+        form.addRow("", self.catalog)
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         box.button(QDialogButtonBox.Ok).setText("Save" if site else "Add")
         box.accepted.connect(self.accept)
@@ -74,7 +80,8 @@ class SiteDialog(QDialog):
 
     def accept(self):
         try:
-            self.site = sites.add(self.url.text(), self.name.text(), self.look.text(), self.old.get("id", ""))
+            self.site = sites.add(self.url.text(), self.name.text(), self.look.text(), self.old.get("id", ""),
+                                  self.catalog.isChecked())
         except (ValueError, OSError) as exc:
             self.wrong.setText(str(exc))
             self.wrong.show()
@@ -99,6 +106,9 @@ class OnlineWindow(QDialog):
         self.sig.progress.connect(self._progress)
         self.sig.downloaded.connect(self._downloaded)
         self.sig.shop.connect(self._shop_found)
+        self.sig.said.connect(lambda token, text: token == self.token and self.status.setText(text + "..."))
+        self.leaving = False                    # a long list is still being fetched when AssetLoom closes
+        QApplication.instance().aboutToQuit.connect(self._leave)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(6)
         self.token = 0
@@ -141,7 +151,11 @@ class OnlineWindow(QDialog):
         self.drop = QPushButton("Remove")
         self.drop.setToolTip("Take this website out of the list")
         self.drop.clicked.connect(self.remove_site)
-        for w in (self.source, self.add, self.edit, self.drop, self.type):
+        self.only = QComboBox()
+        for label, k in (("All items", ""), ("Sold by a shop", "found"), ("Couldn't find", "missing")):
+            self.only.addItem(label, k)
+        self.only.currentIndexChanged.connect(self.search)
+        for w in (self.source, self.add, self.edit, self.drop, self.type, self.only):
             top.addWidget(w)
         top.addWidget(self.query, 1)
         top.addWidget(go)
@@ -183,13 +197,16 @@ class OnlineWindow(QDialog):
         self.want_shop = ""                          # opened as soon as it is found
         self.ask_shop = QTimer(self, singleShot=True, interval=400)   # not for every card on the way with the arrow keys
         self.ask_shop.timeout.connect(self._ask_shop)
+        self.others = [QPushButton() for _ in catalogs.SHOPS[1:]]       # further shops that sell it
+        for i, b in enumerate(self.others):
+            b.clicked.connect(lambda _c=False, i=i: self._open_seller(i + 1))
         self.mine = QPushButton("Find in my library")
         self.mine.clicked.connect(lambda: self.current and self.find.emit(bravecards.library_words(self.current.name)))
         self.res_label = QLabel("Resolution")
         self.bar = QProgressBar()
         self.bar.setVisible(False)
         for w in (self.big, self.name, self.meta, self.res_label, self.res, self.dl, self.dl_b,
-                  self.dl_d, self.sells, self.page, self.mine, self.bar):
+                  self.dl_d, self.sells, *self.others, self.page, self.mine, self.bar):
             s.addWidget(w)
         s.addStretch(1)
         self.credit = QLabel()
@@ -282,6 +299,7 @@ class OnlineWindow(QDialog):
         if s and QMessageBox.question(self, "Remove website", "Take %s out of the list? The cards you took from it "
                                       "go too. Nothing in your library changes." % s["name"]) == QMessageBox.Yes:
             sites.remove(s["id"])
+            catalogs.forget(s["id"])
             self._show_site("polyhaven")
 
     def open_page(self):
@@ -290,12 +308,28 @@ class OnlineWindow(QDialog):
 
     # a card of a website that isn't a shop leads to the shop that sells the item
     def _elsewhere(self, a) -> bool:
-        return a is not None and a.type == "site" and not bravecards.is_shop(a.page_url)
+        return a is not None and a.type == "site" and ("sellers" in a.extra or not bravecards.is_shop(a.page_url))
+
+    @staticmethod
+    def _sold_by(a) -> str:
+        return ", ".join(s["shop"] for s in a.extra["sellers"]) or "Couldn't find"
 
     def _show_shop(self):
         a = self.current
         self.sells.setVisible(self._elsewhere(a))
+        for b in self.others:
+            b.hide()
         if not self._elsewhere(a):
+            return
+        if "sellers" in a.extra:
+            got = a.extra["sellers"]
+            for b, s in zip([self.sells, *self.others], got):
+                b.setText("Open at %s%s" % (s["shop"], "" if s["sure"] else "  (similar name)"))
+                b.setToolTip(s["url"])
+                b.show()
+            if not got:
+                self.sells.setText("Search the shops")
+                self.sells.setToolTip("Looks for this name in all the shops of your settings")
             return
         if a.id not in self.shops:
             self.sells.setText("Looking for the shop page...")
@@ -334,12 +368,22 @@ class OnlineWindow(QDialog):
         a = self.current
         if not self._elsewhere(a):
             return
+        if a.extra.get("sellers"):
+            self._open_seller(0)
+            return
+        if "sellers" in a.extra:
+            self.shops[a.id] = None
         if a.id not in self.shops:
             self.want_shop = a.id
             return
         got = self.shops[a.id]
         QDesktopServices.openUrl(QUrl(got["url"] if got else missing.search_all_url(
             missing.stores(self.settings), shoppages.plain(a.name), a.extra["by"])))
+
+    def _open_seller(self, i: int):
+        got = self.current.extra.get("sellers", []) if self.current is not None else []
+        if i < len(got):
+            QDesktopServices.openUrl(QUrl(got[i]["url"]))
 
     def open_seller(self):
         """Double click: the page that sells the item. A website that names a price sells it itself."""
@@ -363,13 +407,30 @@ class OnlineWindow(QDialog):
             self.more = ""
             self.next.hide()
 
+        only = self.only.currentData()
+
         def work():
             try:
-                res = sites.read(site, q, more)
+                res = self._read_catalog(token, site, q, only, int(more or 0)) if site["catalog"] else \
+                    sites.read(site, q, more)
+            except catalogs.Stopped:
+                return
             except Exception as exc:
                 res = exc
             self.sig.results.emit(token, (site, more, res))
         self.pool.start(_Task(work))
+
+    def _leave(self):
+        self.leaving = True
+
+    def _read_catalog(self, token: int, site: dict, query: str, only: str, start: int):
+        note = catalogs.update(site, lambda text: self.sig.said.emit(token, text), lambda: self.leaving)
+        cards, total, found = catalogs.search(site, query, only, start)
+        many = {"found": found, "missing": total - found}.get(only, total)
+        nxt = start + len(cards)
+        said = "%s of %s shown. A shop sells %s, %s couldn't be found. %s" % (
+            *("{:,}".format(n) for n in (nxt, many, found, total - found)), note)
+        return cards, str(nxt) if nxt < many else "", said
 
     def _site_results(self, site: dict, more: str, res):
         self.next.setEnabled(True)
@@ -378,6 +439,10 @@ class OnlineWindow(QDialog):
             self.status.setToolTip(str(res))
             if more:
                 self.status.setText("Couldn't get the next page. Press Show more to try again.")
+                return
+            if site["catalog"]:
+                self._say("Couldn't get the list of %s." % site["name"])
+                self.status.setText("Couldn't get the list of %s: %s" % (site["name"], res))
                 return
             refused = isinstance(res, sites.Refused)
             if refused and res.url:
@@ -399,6 +464,13 @@ class OnlineWindow(QDialog):
             return
         self.status.setToolTip("")
         cards, self.more, note = res
+        if site["catalog"]:
+            self._add_cards(cards)
+            self.next.setVisible(bool(self.more))
+            if not self.items:
+                self._say("Nothing found. Try a shorter word.")
+            self.status.setText(note.strip())
+            return
         before = len(self.items)
         self._add_cards(cards)
         if not more:                         # what was taken by hand stays in sight
@@ -492,7 +564,11 @@ class OnlineWindow(QDialog):
             w.setVisible(own)
         for w in (self.res_label, self.res, self.dl, self.dl_b, self.dl_d):
             w.setVisible(not own)
-        self.browse.setVisible(own and sitewindow.possible())
+        catalog = own and self._site()["catalog"]
+        self.browse.setVisible(own and not catalog and sitewindow.possible())
+        self.page.setVisible(not catalog)
+        self.only.setVisible(catalog)
+        self.grid.setGridSize(QSize(170, 225) if catalog else QSize(170, 190))      # a line for the shops
         self.next.hide()
         self.cards.setVisible(brave)
         self.query.setPlaceholderText("Search title, artist, SKU, figure or website" if brave else
@@ -572,6 +648,10 @@ class OnlineWindow(QDialog):
             if key in self.items:            # on two pages of a website
                 continue
             it = QListWidgetItem(QIcon(ph), a.name)
+            if "sellers" in a.extra:
+                short = a.name if len(a.name) < 44 else a.name[:42].rstrip() + "\u2026"
+                it.setText("%s\n%s" % (short, self._sold_by(a)))
+                it.setForeground(QColor("#6fbf73" if a.extra["sellers"] else "#d9a441"))
             it.setData(Qt.UserRole, a)
             under = ", ".join(a.tags[:8]) or a.extra.get("price", "")
             it.setToolTip("<qt>%s<br>%s</qt>" % (html.escape(a.name), html.escape(under)))
@@ -609,7 +689,7 @@ class OnlineWindow(QDialog):
             return
         self.name.setText(a.name)
         if a.type == "site":
-            self.meta.setText("\n".join(x for x in (a.extra["by"] and "By " + a.extra["by"], a.extra["price"],
+            self.meta.setText(self._sold_by(a) if "sellers" in a.extra else "\n".join(x for x in (a.extra["by"] and "By " + a.extra["by"], a.extra["price"],
                                                     sites.host_of(a.page_url)) if x))
             p = online.thumb_cache_path(a) + ".png"
             self.big.setPixmap(fitted(QPixmap(p), QSize(280, 280), self.devicePixelRatioF(), grow=True)

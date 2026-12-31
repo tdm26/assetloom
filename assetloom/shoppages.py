@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 
-from . import config, dazpages, sites
+from . import catalogs, config, dazpages, sites
 from .online import OnlineError
 
 PATH = os.path.join(config.HOME, "online-shop-pages.json")
@@ -81,6 +81,9 @@ def find(name: str) -> dict | None:
     key = _key(name)
     if len(key) < 4:
         return None
+    here = [s for s in catalogs.sellers(name) if s["sure"]]      # the lists of the shops, when they were fetched
+    if here:
+        return {"url": here[0]["url"], "shop": here[0]["shop"], "price": ""}
     old = _kept().get(key)
     if isinstance(old, dict) and (old.get("url") or time.time() - old.get("when", 0) < AGAIN):
         return old if sites._web(old.get("url")) else None
