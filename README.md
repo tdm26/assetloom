@@ -1,8 +1,13 @@
-# AssetLoom 0.12.80
+# AssetLoom 0.12.81
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.12.81
+
+- **Sit down and jump in the Animation tab.** Write "sits down for 4 seconds" or "sits on the ground" in *Act it out*, or choose it under *Gesture*. The character uses a chair or bench behind it, if there is one. Switch on *Jumps over it* for a rock, and the character jumps in time, wherever you drag it.
+- **Keep a hand somewhere, and use your own moves again.** *Keep a hand here* holds a hand on a spot. *Repeat here* plays chosen actions again, and moves you save can be used on another animation and in a sentence. *Go on now* and *Wait +1 s* set how long a pause takes.
 
 ## New in 0.12.80
 
