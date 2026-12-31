@@ -100,6 +100,7 @@ class AnimationViewport(GLView):
     gesture_ended = Signal()
     toggle_play = Signal()
     pointed = Signal(tuple)                     # a place on the ground was clicked
+    carried = Signal(tuple)                     # the whole character was dragged this far over the ground
     actor_chosen = Signal(str)                  # the name over another character was clicked
     animation_dropped = Signal(str, str)        # the id of an animation of the library; on whom, see dropped_on
 
@@ -126,6 +127,8 @@ class AnimationViewport(GLView):
         self._level = 0.0                       # how high the character has climbed
         self._tile = None
         self._pressed = None
+        self._carry = None                      # where the mouse holds the whole character
+        self._carry_level = 0.0
         self.keep_view = False                  # another character of the same scene is in front: look on from here
         self.turning = False                    # Shift was held for the last click on the ground
         self.meshes = {}
@@ -307,6 +310,25 @@ class AnimationViewport(GLView):
         middle = self.handles.get("pelvis", self.target)
         return spot if np.linalg.norm(spot - middle) < 12.0 * self.character_height else None
 
+    def _on_body(self, position):
+        """Whether the mouse is on the character itself, to take the whole of it along."""
+        spots = [point for role, point in self.projected().items() if role in ROLE_LABELS]
+        if len(spots) < 2:
+            return False
+        xs, ys = [spot.x() for spot in spots], [spot.y() for spot in spots]
+        return min(xs) - 24 < position.x() < max(xs) + 24 and min(ys) - 24 < position.y() < max(ys) + 24
+
+    def _level_under(self, point, level):
+        """The place at this height that is under the mouse, unless the eye looks along that height."""
+        proj, view, eye = self._matrices()
+        x = 2.0 * point.x() / max(1, self.width()) - 1.0
+        y = 1.0 - 2.0 * point.y() / max(1, self.height())
+        far = np.linalg.inv((proj @ view).astype(float)) @ (x, y, 1.0, 1.0)
+        way = far[:3] / far[3] - eye
+        way /= max(np.linalg.norm(way), 1e-9)
+        far_off = (level - eye[1]) / way[1] if abs(way[1]) > 0.15 else -1.0
+        return eye + way * far_off if 0.0 < far_off < 40.0 * self.character_height else None
+
     def can_drag(self, role):
         if role.startswith(PIN_PREFIX):
             return self.editable and self.mode == "pin"
@@ -373,6 +395,12 @@ class AnimationViewport(GLView):
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
+        if (event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier and self.editable
+                and self.mode == "place" and self._on_body(event.position())
+                and not self._at(event.position()).startswith(ACTOR_PREFIX)):
+            self._carry = event.position()
+            self._carry_level = self.handles.get("pelvis", self.target)[1]
+            return
         if event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier:
             self.drag_role = self._at(event.position(), available=True)
             if self.drag_role:
@@ -393,6 +421,26 @@ class AnimationViewport(GLView):
             self._pressed = event.position()
 
     def mouseMoveEvent(self, event):
+        if self._carry is not None:
+            # Along the ground, as far as the mouse goes at the distance of the character:
+            # up on the screen is away from the viewer.
+            before, self._carry = self._carry, event.position()
+            step = self._carry - before
+            level = float(self._carry_level)
+            old, new = self._level_under(before, level), self._level_under(self._carry, level)
+            if old is not None and new is not None:      # the held point stays under the mouse
+                self.carried.emit((float(new[0] - old[0]), float(old[2] - new[2])))
+                return
+            _, view, eye = self._matrices()
+            right = np.array((view[0, 0], 0.0, view[0, 2]), float)
+            right /= max(np.linalg.norm(right), 1e-6)
+            away = np.cross((0.0, 1.0, 0.0), right)
+            middle = self.handles.get("pelvis", self.target)
+            metre_per_pixel = 2.0 * float(np.linalg.norm(np.asarray(middle, float) - eye)) * math.tan(math.radians(20)) / max(1, self.height())
+            steep = max(0.2, abs(float(view[2, 1])))     # the ground lies flat under the eye: further for the same way of the mouse
+            way = (right * step.x() - away * step.y() / steep) * metre_per_pixel
+            self.carried.emit((float(way[0]), float(-way[2])))
+            return
         if self.drag_role:
             pos = event.position().toPoint()
             delta = pos - self.last
@@ -441,6 +489,9 @@ class AnimationViewport(GLView):
         super().wheelEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._carry is not None:
+            self._carry = None
+            return
         if event.button() == Qt.LeftButton:
             self.cancel_drag()
             start, self._pressed = self._pressed, None

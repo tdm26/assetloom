@@ -152,6 +152,7 @@ class AnimationPage(QWidget):
         self.viewport.gesture_ended.connect(self._end_gesture)
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
+        self.viewport.carried.connect(self._carry)
         self.viewport.actor_chosen.connect(self._change_rig)
         self.viewport.animation_dropped.connect(
             lambda ident, on: [self._drop(row, on) for row in self.window.index.get_many([ident])])
@@ -1137,7 +1138,7 @@ class AnimationPage(QWidget):
         elif self.viewport.mode == "look":
             self.help.setText("Click on the ground. The character looks that way for a while.")
         elif self.viewport.mode == "place":
-            self.help.setText("Click on the ground where the whole character should stand. Shift-click to let it look that way.")
+            self.help.setText("Drag the character to where it should stand, or click on the ground there. Shift-click to let it look that way.")
         elif self.viewport.mode == "translate":
             self.help.setText("Drag the hips handle to move the whole character.")
         elif self._selected and not self.viewport.reach_roles:
@@ -1597,6 +1598,16 @@ class AnimationPage(QWidget):
         self.take.place = place
         self.dirty = self._take_news = True
         self._set_position(0.0)
+
+    def _carry(self, way):
+        """The whole character is dragged over the ground."""
+        about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None)
+        if about is None or self.viewport.mode != "place":
+            return
+        old = self.take.place or {"from": list(about["start"][:2]), "to": list(about["start"][:2]), "turn": 0.0}
+        self.take.place = {**old, "to": [old["to"][0] + way[0], old["to"][1] + way[1]]}
+        self.dirty = self._take_news = True
+        self._refresh_frame()
 
     def _point_at(self, place):
         if self.viewport.mode == "place":
