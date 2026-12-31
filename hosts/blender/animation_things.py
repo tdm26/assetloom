@@ -197,7 +197,7 @@ class Things:
             path = (animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP, high if boxes else None, bodies,
                                          np.tile(self.THICK, len(performers)) * first.preview.height, self._aim(name, performers, kicks, bodies))
                     if physics and form["loose"] else np.zeros((steps, 3)))
-            until = None
+            until = free = None
             if name in taken:
                 who, cue = taken[name]
                 lies = np.asarray(cue.live["place"], float) - start     # what `rolled` gives is where its middle is from there
@@ -208,9 +208,16 @@ class Things:
                         held, until = True, index
                     if held:
                         path[index] = lies + way
+                if until is not None:           # free again once it is away from every hand
+                    far = 0.6 * radius + 0.1 * first.preview.height
+                    free = np.zeros(steps, bool)
+                    for index in range(until, steps):
+                        at = start + path[index]
+                        free[index] = all(np.linalg.norm(at - one.body(index * self.STEP)[0].joints[one.doll.index[side]]) > far
+                                          for one in performers for side in ("hand_l", "hand_r"))
             self._paths[name] = path
             if physics and form["loose"] and min(form["size"]) > 1.2 * radius:      # round enough to roll
-                self._turns[name] = animation_loose.turns(path, radius, until)
+                self._turns[name] = animation_loose.turns(path, radius, until, free)
 
     def _aim(self, name, performers, kicks, bodies):
         """For each character, steps x 3: where the one is that it kicks this thing to, from when it was told. None: nobody."""
