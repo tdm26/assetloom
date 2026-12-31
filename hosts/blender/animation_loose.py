@@ -19,18 +19,27 @@ def _off(at, speed, near, radius):
     return near + out * radius, speed
 
 
-def turns(way, radius, until=None):
+AIR = 0.3      # a ball in the air turns this much of what it would on the ground
+
+
+def turns(way, radius, until=None, free=None):
     """How a ball that goes this way has turned at every step, as quaternions (w, x, y, z): it rolls over the ground,
-    so far as it goes sideways. `until`: the step from which something else holds it; it keeps how it was turned."""
+    so far as it goes sideways. `until`: the step from which something else holds it; it keeps how it was turned.
+    `free`: for every step, whether nothing holds it any more: one that was thrown turns again, less while it flies."""
     turned = np.zeros((len(way), 4))
     now = np.array((1.0, 0.0, 0.0, 0.0))
     turned[0] = now
     last = len(way) if until is None else min(len(way), until)
+    lowest = np.minimum.accumulate(way[::-1, 2])[::-1] if free is not None else None     # how low it still gets
     for index in range(1, len(way)):
-        if index < last:
+        again = free is not None and index >= last and bool(free[index]) and bool(free[index - 1])
+        if index < last or again:
             gone = way[index, :2] - way[index - 1, :2]
             far = float(np.hypot(*gone))
+            if again and way[index, 2] - lowest[index] > 0.25 * radius:
+                far *= AIR
             if far > 1e-7:
+                gone = gone / float(np.hypot(*gone)) * far
                 half = far / max(radius, 1e-6) / 2.0
                 x, y = -gone[1] / far * np.sin(half), gone[0] / far * np.sin(half)      # around what lies across the way
                 w = np.cos(half)

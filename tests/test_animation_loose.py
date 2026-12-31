@@ -95,3 +95,19 @@ def test_only_the_one_that_was_told_aims_and_a_foot_gets_to_the_ball():
     assert way[-1, 1] > 1.0 and abs(way[-1, 0]) < 0.05      # kicked ahead by the second one, who does not aim
     way = loose.path((0.0, 0.0, 0.11), 0.11, 0.0, 9.81, feet, 0.08, STEP, bodies=bodies, wide=[0.0], aim=[None, aim])
     assert abs(way[-1, 1] / way[-1, 0] - 0.75) < 0.1        # the second one aims
+
+
+def test_a_ball_that_was_held_and_thrown_turns_again_and_less_in_the_air():
+    steps = 120
+    way = np.zeros((steps, 3))
+    way[40:, 0] = np.linspace(0.0, 4.0, 80)                  # it flies and then rolls
+    way[40:80, 2] = 1.0 - np.linspace(-1, 1, 40) ** 2 + 0.0   # an arc, on the ground from step 80
+    free = np.arange(steps) >= 40
+    kept = loose.turns(way, 0.11, until=10)
+    assert np.allclose(kept[-1], kept[10])                   # without being told it is free, it stays as it was
+    turned = loose.turns(way, 0.11, until=10, free=free)
+    assert np.allclose(turned[39], turned[10])               # held in the hand
+    whole = (way[78, 0] - way[40, 0]) * loose.AIR / 0.11     # in the air: a part of what it would roll
+    assert abs(abs(turned[78, 0]) - abs(np.cos(whole / 2))) < 0.05
+    on_ground = way[119, 0] - way[80, 0]
+    assert on_ground > 1.9 and not np.allclose(turned[119], turned[80])
