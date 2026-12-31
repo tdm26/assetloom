@@ -359,6 +359,18 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
         assert (kind, name, live["gesture"]) == ("gesture", "Sit · the bench", "sit")
         far = 0.15 * 0.24 + 0.23 * 1.7
         assert live["seat"] == pytest.approx([1.0 + far, 5.0, 0.1]) and live["face"] == 0.0     # the one beside it, on its floor
+        # or the one that is clicked: the next click on the ground says which
+        items = [tab.things.itemText(i) for i in range(tab.things.count())]
+        before = tab.mode.currentIndex()
+        tab._do_thing(items.index("Sit on a seat of Park that you click"))
+        assert tab.mode.currentData() == "go" and "Click on the ground" in tab.message.text() and not told
+        tab._point_at((39.0, 1.0, 0.0))
+        kind, name, live = told.pop()
+        assert live["seat"] == pytest.approx([40.0 + far, 0.0, 0.0]) and tab.mode.currentIndex() == before and tab._seat_pick is None
+        tab._do_thing(items.index("Sit on a seat of Park that you click"))
+        tab.mode.setCurrentIndex(tab.mode.findData("grab"))         # something else was chosen: forgotten
+        assert tab._seat_pick is None
+        tab.mode.setCurrentIndex(before)
     assert view.cut_for(house, eye) is None and tab.window.settings["animation_cutaway"] is False
     tab.viewport.handles = {}
     tab.add_thing()

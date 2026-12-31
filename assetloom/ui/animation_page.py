@@ -59,6 +59,7 @@ class AnimationPage(QWidget):
         self._known = None          # rigs that were there before somebody came in
         self._thing_name = ""       # the thing of the library that is being put into the scene
         self._world_name = ""       # or the world that AssetLoom builds around the character
+        self._seat_pick = None      # (the world, the way of directing before): the next click says which of its seats
         self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
         self._cast_end = 0.0        # when the last of the other characters is done
@@ -694,6 +695,8 @@ class AnimationPage(QWidget):
                 self.things.addItem(f"Sit on {one['name']}", ("sit", one["name"]))
             elif one["name"] in here and one.get("seats"):              # a world with benches, a sofa, chairs
                 self.things.addItem(f"Sit on the nearest seat of {one['name']}", ("sit", one["name"]))
+                if len(one["seats"]) > 1:
+                    self.things.addItem(f"Sit on a seat of {one['name']} that you click", ("sit at", one["name"]))
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
@@ -714,6 +717,11 @@ class AnimationPage(QWidget):
         if not chosen or self.take is None:
             return
         what, name = chosen
+        if what == "sit at":                    # the next click on the ground says which seat
+            self._seat_pick = (name, self.mode.currentIndex())
+            self.mode.setCurrentIndex(self.mode.findData("go"))
+            self._status(f"Click on the ground at the seat of {name} that it should sit on.")
+            return
         if what == "sit":
             self._sit_on(name)
             return
@@ -805,8 +813,9 @@ class AnimationPage(QWidget):
         self._tell("go", 0.001, f"Kicks {name}", place=to)
         self._status(f"It goes to {name} and kicks it away. Physics is on, so that the ball flies and rolls.")
 
-    def _sit_on(self, name):
-        """The character that is directed walks to this thing, turns its back to it, and sits down on it."""
+    def _sit_on(self, name, near=None):
+        """The character that is directed walks to this thing, turns its back to it, and sits down on it. Of a world
+        it is the seat nearest to the character, or to the place `near`."""
         about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None)
         thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
         if about is None or thing is None:
@@ -822,7 +831,7 @@ class AnimationPage(QWidget):
 
         floor = float(thing.get("ground", 0.0))
         if thing.get("seat") is None and thing.get("seats"):           # a world: the seat in it that is nearest
-            here = (float(hips[0]), -float(hips[2])) if hips is not None else at
+            here = tuple(near[:2]) if near else (float(hips[0]), -float(hips[2])) if hips is not None else at
             part = min(thing["seats"], key=lambda one: math.dist(middle(one), here))
             floor += float(part.get("floor", 0.0))
             thing, name = {**thing, **part}, part["name"] if part["name"] not in ("bench", "sofa", "chair") else f"the {part['name']}"
@@ -1464,6 +1473,8 @@ class AnimationPage(QWidget):
     def _mode_changed(self):
         self.viewport.cancel_drag()
         self.viewport.mode = self.mode.currentData()
+        if self.viewport.mode != "go":
+            self._seat_pick = None
         if self.viewport.mode == "rotate" and self.viewport.focused_control:
             self.help.setText(f"Drag the highlighted control for {motion.role_label(self.viewport.focused_control)}.")
         elif self.viewport.mode == "rotate":
@@ -2100,6 +2111,11 @@ class AnimationPage(QWidget):
         self._refresh_frame()
 
     def _point_at(self, place):
+        if self._seat_pick:
+            (name, mode), self._seat_pick = self._seat_pick, None
+            self.mode.setCurrentIndex(mode)
+            self._sit_on(name, near=place)
+            return
         if self.viewport.mode == "place":
             self._start_at(place, self.viewport.turning)
             return
