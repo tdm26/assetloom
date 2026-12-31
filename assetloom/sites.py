@@ -36,6 +36,9 @@ KEPT = os.path.join(config.HOME, "online-sites")
 PER_PAGE = 60
 MOST_KEPT = 5000
 BIGGEST = 12 << 20              # bytes of one page
+# These give away items that shops sell. They serve as a catalog only (see catalogs.py): names and pictures, with the
+# pages of the shops, never their own pages.
+CATALOGS = frozenset(["daz3ddl.com"])
 
 
 class Refused(OnlineError):
@@ -84,7 +87,7 @@ def all_sites() -> list[dict]:
     except (OSError, ValueError):
         return []
     return [{"id": str(s["id"]), "name": str(s.get("name") or host_of(s["url"])), "url": s["url"],
-             "search": str(s.get("search") or "")}
+             "search": str(s.get("search") or ""), "catalog": bool(s.get("catalog")) or host_of(s["url"]) in CATALOGS}
             for s in got if isinstance(s, dict) and s.get("id") and _web(s.get("url"))] if isinstance(got, list) else []
 
 
@@ -96,7 +99,7 @@ def _save(sites: list[dict]):
     config.write_safely(PATH, json.dumps(sites, indent=1))
 
 
-def add(url: str, name: str = "", search: str = "", site_id: str = "") -> dict:
+def add(url: str, name: str = "", search: str = "", site_id: str = "", catalog: bool = False) -> dict:
     """Add a website, or change the one with ``site_id``. ValueError says what is wrong with what was typed."""
     clean = address(url)
     if not clean:
@@ -113,7 +116,7 @@ def add(url: str, name: str = "", search: str = "", site_id: str = "") -> dict:
     if same:
         raise ValueError("%s is already in your list as \"%s\"." % (clean, same["name"]))
     site = {"id": site_id or "site-" + hashlib.sha1(("%s %s" % (clean, time.time())).encode()).hexdigest()[:12],
-            "name": " ".join(name.split())[:60] or host_of(clean), "url": clean, "search": search}
+            "name": " ".join(name.split())[:60] or host_of(clean), "url": clean, "search": search, "catalog": bool(catalog) or host_of(clean) in CATALOGS}
     if any(s["id"] == site["id"] for s in sites):
         sites = [site if s["id"] == site["id"] else s for s in sites]
     else:
@@ -177,17 +180,18 @@ def matching(cards: list[OnlineAsset], query: str) -> list[OnlineAsset]:
 
 
 # ------------------------------------------------------------------ getting a page
-def _unpacked(data: bytes, how: str) -> bytes:
+def _unpacked(data: bytes, how: str, biggest: int = BIGGEST) -> bytes:
     if how not in ("gzip", "x-gzip", "deflate"):
         return data
     try:
         d = zlib.decompressobj(47 if how != "deflate" or data[:1] == b"\x78" else -15)
-        return d.decompress(data, BIGGEST)
+        return d.decompress(data, biggest)
     except zlib.error as exc:
         raise OnlineError("The website sent an answer that can't be read.") from exc
 
 
-def _get(url: str, accept: str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5") -> tuple[str, str, str]:
+def _get(url: str, accept: str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
+         biggest: int = 0) -> tuple[str, str, str]:
     """(address it ended at, kind of content, text)"""
     # a query typed by the user can hold any letter
     url = quote(url, safe="%/:=&?~#+!$,;'@()*[]")
@@ -196,10 +200,10 @@ def _get(url: str, accept: str = "text/html,application/xhtml+xml,application/xm
     host = host_of(url)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            raw = r.read(BIGGEST + 1)
-            if len(raw) > BIGGEST:
+            raw = r.read((biggest or BIGGEST) + 1)
+            if len(raw) > (biggest or BIGGEST):
                 raise OnlineError("%s: the page is too large." % host)
-            data = _unpacked(raw, (r.headers.get("Content-Encoding") or "").lower())
+            data = _unpacked(raw, (r.headers.get("Content-Encoding") or "").lower(), biggest or BIGGEST)
             kind = r.headers.get_content_type()
             charset = r.headers.get_content_charset()
             final = r.geturl()
