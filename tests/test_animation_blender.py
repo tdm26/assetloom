@@ -124,6 +124,47 @@ class BlenderAnimationTests(unittest.TestCase):
                     self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), signature)
 
+    def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, both = Path(directory, "Scene.blend"), Path(directory, "Both.blend")
+            destination, buffer = Path(directory, "Copy.blend"), Path(directory, "frame.bin")
+            with buffer.open("wb") as file:
+                file.truncate(64 * 1024 * 1024)
+            self.fixture(source)
+            job = Path(directory, "job.json")
+            job.write_text(json.dumps({"base": str(source), "scene": str(source), "together": str(both), "number": 1,
+                                       "figure": "Friend"}), encoding="utf-8")
+            made = subprocess.run([BLENDER, "--background", "--factory-startup", "--python-exit-code", "1", "--python",
+                                   str(ROOT / "hosts/blender/animation_library.py"), "--", str(job)],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+            self.assertIn('"done"', made.stdout, made.stdout + made.stderr)
+            take = Take(str(both), "Scene", "Actor", 1, 33, 24)
+            take.others = [Take(str(both), "Scene", "Friend", 1, 33, 24)]
+            plain = to_dict(take)
+            live = {"act": "hug", "with": "Friend", "place": [0.6, 0.0, 0.0], "line": 0.0}
+            take.cues.append(Cue("meet", 0.2, 1.8, "Hug", live=live))
+            take.pair()
+            frame = {"command": "frame"}
+            packets = self.worker(both, buffer,
+                                  {**frame, "serial": 2, "time": 0.0, "take": plain}, {**frame, "serial": 3, "time": 1.0},
+                                  {"command": "meet", "serial": 4, "with": "Friend", "time": 0.3},
+                                  {**frame, "serial": 5, "time": 1.0, "take": to_dict(take)},
+                                  {"command": "export", "serial": 6, "path": str(destination), "take": to_dict(take)})
+            self.assertEqual({one["rig"] for one in packets[1]["cast"]}, {"Actor", "Friend"})
+            for name in ("actor:Friend", "pelvis"):         # both move
+                self.assertGreater(math.dist(packets[2]["handles"][name], packets[3]["handles"][name]), 0.3)
+            self.assertEqual(len(packets[4]["place"]), 3)
+            self.assertGreater(packets[5]["duration"], packets[3]["duration"] + 1.5)
+            fps, end = 24, packets[5]["duration"]
+            times = [k / fps for k in range(0, int(end * fps), 6)]
+            seen = self.worker(both, buffer, {**frame, "serial": 2, "time": times[0], "take": to_dict(take)},
+                               *({**frame, "serial": 3 + k, "time": t} for k, t in enumerate(times[1:])))
+            hugs = min(range(len(times)), key=lambda k: math.dist(seen[2 + k]["handles"]["head"], seen[2 + k]["handles"]["actor:Friend"]))
+            self.assertLess(math.dist(seen[2 + hugs]["handles"]["head"], seen[2 + hugs]["handles"]["actor:Friend"]), 0.5)
+            saved = self.worker(destination, buffer, {**frame, "serial": 2, "frame": 1 + times[hugs] * fps})
+            for role, place in saved[2]["handles"].items():
+                self.assertLess(math.dist(seen[2 + hugs]["handles"][role], place), 1e-3, role)
+
     def test_full_mesh_shows_the_walkway_even_with_a_small_shared_buffer(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "Detailed scene.blend")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from uuid import uuid4
 
 from . import classify, config, dazmeta, picrender
 
@@ -67,6 +68,13 @@ def job(index, row, actor=None, wears=()) -> dict:
             "dirs": dirs,
             "plain": stand(character), "stand": stand(character, *worn),
             "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character, *worn)}.blend")}
+
+
+def together(job: dict, base: str, scene: str, number: int) -> dict:
+    """The same job, for a character that comes into the scene file `base`. `number`: how many are there already."""
+    name = re.sub(r"( \+ \d+)? [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
+    return {**job, "base": base, "base_scene": scene, "number": number,
+            "together": os.path.join(FOLDER, f"{file_name(name)} + {number} {uuid4().hex[:10]}.blend")}
 
 
 def _scenes(folder):

@@ -1,0 +1,98 @@
+"""Two characters that do something with each other, on made-up runners."""
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hosts/blender"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import animation_doll as doll           # noqa: E402
+import animation_together as together   # noqa: E402
+from test_animation_doll import runner  # noqa: E402
+
+
+class Actor:
+    """As much of a Performance as a meeting needs."""
+
+    def __init__(self, track, cues=(), aside=0.0):
+        track.joints[..., 0] += aside
+        track.tips[..., 0] += aside
+        self.track, self.take = track, SimpleNamespace(cues=list(cues))
+        self.preview = SimpleNamespace(height=1.7)
+        self.meetings, self.pauses = {}, {}
+        self.build()
+
+    def build(self):
+        self.doll = doll.Doll(self.track, [
+            {"id": c.id, "kind": "meet", "start": c.start, "amount": 1.0, "pause": self.pauses.get(c.id, c.duration),
+             "place": together.spot(c.live, 1.7), "face": c.live["line"]} for c in self.take.cues])
+
+    @property
+    def duration(self):
+        return self.doll.duration
+
+    def body(self, time):
+        acts = [act for meeting in self.meetings.values() for act in meeting.body(time)]
+        _, pose, _, state = self.doll.pose(time, acts=acts)
+        return pose, state
+
+    def seen(self, time):
+        hands = {}
+        for meeting in self.meetings.values():
+            hands.update(meeting.hands(self, time))
+        meeting, = self.meetings.values()
+        return self.doll.pose(time, acts=meeting.body(time), look=meeting.look(time), hands=hands)[1]
+
+
+def pair(act, start=0.5, seconds=2.0, other=4.0, aside=1.2):
+    one, two = Actor(runner()), Actor(runner(other), aside=aside)
+    place, line = together.suggest(one, two, start)
+    for me, name, way in ((one, "b", line), (two, "a", line + np.pi)):
+        me.take.cues.append(SimpleNamespace(id="m", kind="meet", enabled=True, start=start, duration=seconds,
+                                            live={"act": act, "with": name, "place": place, "line": way}))
+    together.settle({"a": one, "b": two})
+    return one, two
+
+
+@pytest.mark.parametrize("act", ["shake hands", "high five"])
+def test_the_hands_really_meet(act):
+    one, two = pair(act)
+    meeting = one.meetings["m"]
+    assert meeting.end - meeting.begin == pytest.approx(2.0)
+    time = (meeting.begin + meeting.end) / 2
+    tip = doll.TIPS.index("hand_r")
+    a, b = one.seen(time), two.seen(time)
+    assert np.linalg.norm(a.tips[tip] - b.tips[tip]) < 0.10
+    # they look each other in the eye
+    ahead = [np.array((np.cos(s.heading), np.sin(s.heading))) for s in (one.body(time)[1], two.body(time)[1])]
+    assert ahead[0] @ ahead[1] < -0.98
+
+
+def test_a_hug_puts_the_hands_on_the_back_of_the_other():
+    one, two = pair("hug", seconds=2.5)
+    time = (one.meetings["m"].begin + one.meetings["m"].end) / 2
+    for me, you in ((one, two), (two, one)):
+        pose, (theirs, state) = me.seen(time), you.body(time)
+        front = np.array((np.cos(state.heading), np.sin(state.heading), 0.0))
+        for side in "lr":
+            hand = pose.tips[doll.TIPS.index(f"hand_{side}")]
+            assert (hand - theirs.joints[doll.INDEX["chest"]]) @ front < -0.05
+
+
+def test_whoever_comes_first_waits_and_nobody_walks_through_the_other():
+    one, two = pair("hug", other=0.8)               # the motion of the second one is over long before they meet
+    assert one.meetings["m"].begin == two.meetings["m"].begin
+    after = np.arange(one.meetings["m"].end, one.duration, 0.05)
+    hips = doll.INDEX["pelvis"]
+    assert one.duration > one.meetings["m"].end + 1.0       # and runs on
+    apart = [np.linalg.norm((one.body(t)[0].joints[hips] - two.body(min(t, two.duration))[0].joints[hips])[:2]) for t in after]
+    assert min(apart) > 0.3
+
+
+def test_somebody_who_is_gone_leaves_no_meeting():
+    one, two = pair("hug")
+    two.take.cues[0].enabled = False
+    together.settle({"a": one, "b": two})
+    assert not one.meetings and not two.meetings

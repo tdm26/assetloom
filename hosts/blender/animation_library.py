@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import traceback
 
@@ -69,6 +70,9 @@ def _dress(daz, job):
 
 
 def make(job):
+    if job.get("base") and os.path.isfile(job["scene"]):        # made before, for this tab
+        _add(job)
+        return ""
     daz = _transfer()
     left = []
     if not _open(daz, job, job["stand"]):
@@ -88,7 +92,31 @@ def make(job):
         # never satisfy the next request for the complete outfit.
         job["scene"] = str(Path(job["scene"]).with_suffix(f".partial-{os.getpid()}.blend"))
     _save(job["scene"])
+    if job.get("base"):
+        _add(job)
     return "Could not be put on: " + ", ".join(left) if left else ""
+
+
+def _add(job):
+    """The character that was just made comes into the scene that is open in AssetLoom. That one stays as it is on disk."""
+    say("progress", "Bringing the character into the scene…")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from animation_cast import join
+    single = job["scene"]
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=False)
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    twin = ""
+    try:
+        if os.path.samefile(single, job["base"]):       # the same animation twice: Blender can't read from the open file
+            twin = f"{job['together']}.twin.blend"
+            shutil.copyfile(single, twin)
+        join(scene, twin or single, job.get("number", 1), job.get("figure", ""))
+    finally:
+        if twin:
+            os.remove(twin)
+    job["scene"] = job["together"]
+    _save(job["scene"])
 
 
 def _load(daz, job):

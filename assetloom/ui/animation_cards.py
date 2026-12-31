@@ -158,6 +158,7 @@ class AnimationCards(QWidget):
     def __init__(self, window):
         super().__init__()
         self.window = window
+        self.adding = False     # the one that is opened comes into the scene that is there
         self._mode = ""         # "actor" or "wear": the cards are characters or clothes now, to choose from
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
@@ -281,7 +282,8 @@ class AnimationCards(QWidget):
                                % (f"{len(rows):,}", "" if len(rows) == 1 else "s"))
             return
         asked = self.search.text().strip() or self.figure.currentData() or self.length.currentData()
-        self.count.setText("%s animation%s · double-click one to play it" % (f"{len(rows):,}", "" if len(rows) == 1 else "s")
+        self.count.setText("%s animation%s · double-click one to %s" % (f"{len(rows):,}", "" if len(rows) == 1 else "s",
+                                                                      "bring another character with it into the scene" if self.adding else "play it")
                            if len(rows) else "No animation fits this search." if asked else
                            "No animations in your library yet. Add a folder with DAZ animations in the Local tab.")
 

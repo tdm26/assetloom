@@ -1,0 +1,133 @@
+"""What two characters do with each other: they walk up to one another, and their hands really meet."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from animation_doll import INDEX, UP, ease, flat
+
+APART = {"shake hands": 0.40, "hug": 0.25, "high five": 0.42}      # between their hips, of a character's height
+ASIDE = {"hug": 0.032}                                              # so that the heads go past each other
+WAIT = 0.12                                                         # both stand before anything begins
+
+
+def spot(live, height):
+    """Where this character has to stand."""
+    ahead = np.array((math.cos(live["line"]), math.sin(live["line"]), 0.0))
+    left = np.cross(UP, ahead)
+    act = live["act"]
+    return np.asarray(live["place"], float) - ahead * APART[act] * 0.5 * height + left * ASIDE.get(act, 0.0) * height
+
+
+def suggest(one, other, time):
+    """(place, line): where the two meet when they are told to at this moment, and which way the first one looks then."""
+    spots = []
+    for who in (one, other):
+        now, soon = (min(time + later, who.duration) for later in (0.0, 0.25))
+        a, b = (flat(who.doll.pose(at)[1].joints[INDEX["pelvis"]]) for at in (now, soon))
+        going = (b - a) / max(0.05, soon - now) if soon - now > 0.05 else np.zeros(3)
+        spots.append((a, going))
+    way = spots[1][0] - spots[0][0]
+    if np.linalg.norm(way) < 0.05 * one.preview.height:
+        way = np.array((1.0, 0.0, 0.0))
+    middle = sum(a + going * 0.9 for a, going in spots) / 2.0
+    middle[2] = one.track.floor
+    return [float(v) for v in middle], math.atan2(way[1], way[0])
+
+
+class Meeting:
+    """One cue as one of the two sees it, once it is known when both are there."""
+
+    def __init__(self, cue, partner, begin, end):
+        self.cue, self.act, self.partner = cue, cue.live["act"], partner
+        self.begin, self.end = begin, end
+
+    def _weight(self, time, come, go, early=0.0):
+        return ease((time - self.begin + early) / come) * ease((self.end - time) / go)
+
+    def body(self, time):
+        """What trunk and head do for it, without looking at the other one."""
+        if self.act != "hug":
+            w = self._weight(time, 0.4, 0.4)
+            return [(w, {"bow": 0.07}, False)] if w > 0 else []
+        w = self._weight(time, 0.9, 0.7)
+        return [(w, {"bow": 0.17, "nod": 0.10, "shake": -0.35}, False)] if w > 0 else []
+
+    def look(self, time):
+        w = self._weight(time, 0.4, 0.4, 0.8) * (1.0 - 0.9 * (self._weight(time, 0.7, 0.6) if self.act == "hug" else 0.0))
+        if w <= 0.0:
+            return None
+        pose, _ = self.partner.body(time)
+        return pose.joints[INDEX["head"]] + UP * 0.05 * self.partner.preview.height, w * 0.9
+
+    def hands(self, me, time):
+        """side -> (place of the fingertips, where they point, where the back of the hand looks, the elbow, how much)."""
+        height = me.preview.height
+        pose, state = me.body(time)
+        ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
+        left = np.cross(UP, ahead)
+        theirs, other = self.partner.body(time)
+        tall = self.partner.preview.height
+        if self.act != "hug":
+            w = self._weight(time, 0.45, 0.45)
+            if w <= 0:
+                return {}
+            hips = INDEX["pelvis"]
+            middle = (pose.joints[hips] + theirs.joints[hips]) / 2.0
+            t = time - self.begin - 0.40
+            if self.act == "shake hands":
+                middle[2] = me.track.floor + 0.312 * (height + tall)
+                shaken = max(0.0, min(1.0, t / 0.15)) * ease((self.end - 0.40 - time) / 0.3)
+                middle = middle + UP * 0.020 * height * math.sin(max(0.0, t) * math.tau * 2.0) * shaken
+                return {"r": (middle + ahead * 0.022 * height - left * 0.008 * height, ahead + UP * 0.12, -left, -UP - left * 0.5, w)}
+            middle[2] = me.track.floor + 0.460 * (height + tall)
+            hit = ease(1.0 - abs(t) / 0.28) if t < 0 else 1.0       # back a little, then clap
+            return {"r": (middle - ahead * height * (0.010 + 0.10 * (1.0 - hit)), UP + ahead * 0.15, -ahead, -UP - left * 0.6, w)}
+        w = ease((time - self.begin + 0.5) / 0.45) * ease((self.end + 0.35 - time) / 0.45)
+        if w <= 0:
+            return {}
+        front = np.array((math.cos(other.heading), math.sin(other.heading), 0.0))
+        side = np.cross(UP, front)
+        chest = theirs.joints[INDEX["chest"]]
+        found = {}
+        for hand, sign, high in (("r", 1.0, 0.055), ("l", -1.0, -0.060)):       # one arm above theirs, one below
+            shoulder = pose.joints[INDEX[f"upper_arm_{hand}"]]
+            out = -left * sign
+            wide = shoulder + ahead * 0.22 * height + out * 0.12 * height - UP * 0.08 * height
+            past = chest + side * sign * 0.150 * tall + UP * high * tall - front * 0.03 * tall
+            back = chest + side * sign * 0.020 * tall + UP * high * tall - front * 0.092 * tall
+            first = ease((time - self.begin) / 0.45) * ease((self.end - time) / 0.40)
+            then = ease((time - self.begin - 0.35) / 0.45) * ease((self.end - 0.30 - time) / 0.40)
+            place = wide + (past - wide) * first
+            along = ahead * (1.0 - then) - side * sign * (0.3 * first + 0.7 * then) + UP * 0.1 * sign
+            found[hand] = place + (back - place) * then, along, out * (1.0 - then) - front * then, out + UP * 0.35 * sign, w
+        return found
+
+
+def settle(performances):
+    """Works out when each pair is together, and lets whoever comes first wait for the other. `performances`: rig -> one."""
+    pairs = []
+    for rig, one in performances.items():
+        for cue in one.take.cues:
+            if cue.kind != "meet" or not cue.enabled or cue.live["with"] <= rig:
+                continue
+            other = performances.get(cue.live["with"])
+            same = next((c for c in other.take.cues if c.id == cue.id and c.enabled and c.kind == "meet"), None) if other else None
+            if same is not None:
+                pairs.append((cue.start, cue, one, same, other))
+    for one in performances.values():
+        one.meetings, one.pauses = {}, {}
+    for _, cue, one, same, other in sorted(pairs, key=lambda pair: pair[0]):
+        for who in (one, other):
+            who.build()
+        there = [who.doll.arrives(cue.id) for who in (one, other)]
+        if None in there:                       # one of them never gets there
+            continue
+        begin = max(there) + WAIT
+        end = begin + max(1.2 if cue.live["act"] != "hug" else 1.7, cue.duration)
+        for who, at, its, partner in ((one, there[0], cue, other), (other, there[1], same, one)):
+            who.pauses[cue.id] = end - at + (0.35 if cue.live["act"] == "hug" else 0.0)
+            who.meetings[cue.id] = Meeting(its, partner, begin, end)
+    for one in performances.values():
+        one.build()

@@ -60,6 +60,11 @@ _GESTURES = (
     ("crouch", r"\b(crouch\w*|squat\w*|kneel\w*)\b"),
     ("bow", r"\bbow(?:s|ing)?\b"),
 )
+TOGETHER = (
+    ("shake hands", "Shakes hands", 2.0, r"\b(shak\w* (?:\w+ ){0,2}?hands?\b(?! on)|handshake)"),
+    ("high five", "High five", 1.2, r"\bhigh[- ]?fiv\w*"),
+    ("hug", "Hug", 2.5, r"\b(hug\w*|embrac\w*|cuddl\w*)\b"),
+)
 SECONDS = {"nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continu(?:es?|ing)|running|run|runs|walk|walks|walking|"
@@ -100,6 +105,10 @@ def _clause(text):
     hard = 1.4 if has(r"\b(hard|badly|strong\w*|violent\w*|big|high)\b") else 0.7 if has(r"\b(soft\w*|gent\w*|light\w*|small|slightly|a little)\b") else 1.0
     pause = _seconds(text, 1.5)
     down = {"fall": True} if falls else {}
+    for act, name, seconds, words in TOGETHER:
+        if has(words):                          # who it is with, the scene knows
+            found.append(Step("meet", name, _seconds(text, seconds), live={"act": act, "said": text}))
+            return found
     if has(r"\bslip\w*|\bslid\w*|\bbanana\b|\bice\b"):
         found.append(Step("rock", "Slippery spot", pause, hard, {"slick": True, **down}))
     elif has(r"\btrip\w*|\bstumbl\w*|\brocks?\b|\bpebbles?\b|\bstones?\b") and not has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):

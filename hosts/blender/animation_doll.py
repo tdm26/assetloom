@@ -354,6 +354,7 @@ class Doll:
         spot. Directions: "go" to a "place" (and "pause" there), "look" at a "place" for "pause" seconds, "wait" for
         "pause" seconds, "jump", "pace" ("amount" times as fast from then on), "mood" (a name in MOODS, from then on), and
         "gesture" (a name in GESTURES, for "pause" seconds, with "side" "l" for the left arm).
+        "meet": it goes to "place", turns to the angle "face" and stays there for "pause" seconds.
         "own" in place of "place" is seen from the character at that moment: metres ahead, to the left and up, for
         someone 1.7 m tall. "own" with a push means that "push" is given that way.
         `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat."""
@@ -366,7 +367,7 @@ class Doll:
         self.pushes = sorted((dict(e, push=np.asarray(e["push"], float)) for e in events if e["kind"] == "push"),
                              key=lambda e: e["start"])
         self.pulls = [e for e in events if e["kind"] == "grab"]
-        self.directions = sorted((dict(e) for e in events if e["kind"] in ("go", "look", "wait", "jump", "pace", "mood", "gesture")),
+        self.directions = sorted((dict(e) for e in events if e["kind"] in ("go", "look", "wait", "jump", "pace", "mood", "gesture", "meet")),
                                  key=lambda e: e["start"])
         for one in self.directions:
             if "place" in one:
@@ -380,6 +381,7 @@ class Doll:
         self.states[0].heading = track._heading(0)
         self.states[0].style = self._style(0.0)
         self.memory = [None]                    # what the state does not hold: the plan of the catch
+        self._besides = ()
         self.kicked = {}                        # rock id -> (time, speed it got)
         self.met = {}                           # rock id -> time it was hit
         self.plan = None
@@ -400,7 +402,7 @@ class Doll:
             reactions = sum(25.0 + event.get("pause", 0.0) for event in (*self.rocks, *self.pushes))
             limit = self.track.duration / self._slowest() + 25.0 + reactions + sum(
                 8.0 + e.get("pause", 0.0) for e in self.directions) + sum(
-                (e["far"] if "far" in e else float(np.linalg.norm(e["place"] - self.track.joints[0, 0]))) / (0.12 * self.metre) for e in self.directions if e["kind"] == "go")
+                (e["far"] if "far" in e else float(np.linalg.norm(e["place"] - self.track.joints[0, 0]))) / (0.12 * self.metre) for e in self.directions if e["kind"] in ("go", "meet"))
             while self.end is None and len(self.states) * STEP < limit:
                 self._advance()
             if self.end is None:
@@ -423,6 +425,21 @@ class Doll:
             a, b = self._anchored(a), self._anchored(b)
         return a.mix(b, w)
 
+    def arrives(self, ident):
+        """When it stands where it was sent to. None if it doesn't get there."""
+        at = 0
+        while True:
+            for at in range(at, len(self.states)):
+                waiting = self.states[at].waiting
+                if waiting and waiting[0] == ident:
+                    return waiting[1]
+            at = len(self.states)
+            if self.end is not None or at * STEP > 180.0:
+                return None
+            for _ in range(30):
+                if self.end is None:
+                    self._advance()
+
     def hopped(self):
         """The rocks that it jumped over without touching them, and when."""
         return {ident: time for ident, time in self.states[-1].done if ident not in self.met
@@ -438,7 +455,7 @@ class Doll:
         if kind == "look" or (kind == "gesture" and not halts):
             return begin + seconds
         length = self.duration
-        if kind in ("go", "wait", "jump", "gesture") or ident in self.hopped():
+        if kind in ("go", "wait", "jump", "gesture", "meet") or ident in self.hopped():
             begin = dict(self.states[-1].done).get(ident)
             if begin is None:
                 return None
@@ -506,7 +523,7 @@ class Doll:
     def _advance(self):
         s = self.states[-1].copy()
         time = len(self.states) * STEP
-        if s.tau >= self.track.duration - 1e-9 and s.mode == FREE and self._calm(s):
+        if s.tau >= self.track.duration - 1e-9 and s.mode == FREE and self._calm(s) and not self._expected(s, time):
             self.end = (len(self.states) - 1) * STEP
             return
         s.clock = time
@@ -785,7 +802,7 @@ class Doll:
     def _steer(self, s, time, joints):
         """Turns the way of the source motion towards the place the character was sent to, around the foot that stands.
         Returns how much slower it has to go to get through the curve."""
-        goal = self._told(s, time, "go")
+        goal = self._told(s, time, "go", "meet")
         here = joints[INDEX["pelvis"]] + s.body
         way = self._velocity(s, 0.5)
         pace = float(np.linalg.norm(way))
@@ -818,7 +835,14 @@ class Doll:
             wanted = math.copysign(min(fastest, max(bend * pace, abs(angle) * 2.2)), angle)
             s.turned += abs(s.veer) * STEP
             brake = pace / self.omega + 0.10 * self.H if goal.get("pause") else 0.30 * self.H
+            meets = goal["kind"] == "meet"
+            if meets:                           # it stops a little before, and does the last steps with care
+                brake = pace / self.omega + 0.38 * self.H
             if far < brake or (abs(angle) > 1.4 and far < 0.8 * self.H) or s.turned > 5.0:
+                if meets:
+                    s.turned = 0.0
+                    self._halt(s, time, joints, 0.02)
+                    return slower
                 s.done, s.turned, wanted = (*s.done, (goal["id"], time)), 0.0, 0.0
                 if goal.get("pause"):
                     self._halt(s, time, joints, goal["pause"], goal["id"])
@@ -862,7 +886,7 @@ class Doll:
         """Waiting, jumping and looking. True when the character has stopped following the source motion."""
         if s.mode != FREE:
             return True
-        if s.leap is None and self._told(s, time, "go") and self._stands(s.tau):
+        if s.leap is None and self._told(s, time, "go", "meet") and self._stands(s.tau):
             self._set_off(s, joints)
             return True
         if s.leap is not None:
@@ -908,6 +932,19 @@ class Doll:
                 s.leap = {"time": 0.0, "high": high, "speed": ahead * brisk}
                 return
 
+    def _expected(self, s, time):
+        """The source motion is over, but somebody else counts on it: it waits, or walks there."""
+        done = {ident for ident, _ in s.done}
+        late = next((e for e in self.directions if e["kind"] == "meet" and e["id"] not in done), None)
+        if late is None:
+            return False
+        joints = self._source(s)[0]
+        if late["start"] <= time:
+            self._set_off(s, joints)
+        else:
+            self._halt(s, time, joints, late["start"] - time)
+        return True
+
     def _halt(self, s, time, joints, pause, ident=None):
         """Comes to a stop with the steps it takes, and stands for a while."""
         self._lose_balance(s, time, joints, self._velocity(s) + s.speed, None,
@@ -940,7 +977,8 @@ class Doll:
     def _walk(self, s, time):
         """Steps towards the place it was sent to. The clock of the source motion waits."""
         plan, ahead = self.plan, np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
-        goal = {"place": plan["escape"]} if "escape" in plan else self._told(s, time, "go")
+        goal = {"place": plan["escape"]} if "escape" in plan else self._told(s, time, "go", "meet")
+        meets = goal is not None and goal.get("kind") == "meet"
         wait = self._told(s, time, "wait")
         pace = float(np.linalg.norm(s.speed))
         if wait is not None:
@@ -953,17 +991,31 @@ class Doll:
             to = flat(goal["place"] - s.body)
             far = float(np.linalg.norm(to))
             angle = math.atan2(ahead[0] * to[1] - ahead[1] * to[0], float(ahead @ to))
-            if far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2):
+            if "aside" in plan:                 # steps to the side, without turning
+                angle, most = 0.0, min(most, 0.75 * self.metre)
+            if meets and ("square" in plan or far < 0.035 * self.H or (far < 0.12 * self.H and abs(angle) > 1.0)):
+                plan["square"] = True           # it is there, and turns to the other one on the spot
+                angle = math.remainder(goal["face"] - s.heading, math.tau)
+                s.body = s.body + to * STEP / 0.25
+                if abs(angle) > 0.05:
+                    far = 0.0
+                else:
+                    s.done = (*s.done, (goal["id"], time))
+                    s.speed = s.speed * 0.0
+                    self._halt_here(plan, s, goal["pause"], goal["id"])
+                    plan["met"] = True
+                    return
+            elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2)):
                 if "id" in goal:
                     s.done = (*s.done, (goal["id"], time))
-                self._halt_here(plan, s, max(0.3, goal.get("pause", 0.0)), goal.get("id"))
+                self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
                 return
-            if hasattr(self.ground, "wall") and far > 0.3 * self.H:
+            if hasattr(self.ground, "wall") and far > 0.3 * self.H and not meets:
                 angle, free = self._around(s, s.body, ahead, pace, angle)
                 if free < 0.10 * self.H and pace > 0.3 * self.metre:
                     self._bump(s, time, self._source(s)[0], ahead, pace)
                     return
-            s.veer += (max(-2.4, min(2.4, angle * 3.0)) * min(1.0, far / (0.2 * self.H)) - s.veer) * STEP / 0.12
+            s.veer += (max(-2.4, min(2.4, angle * 3.0)) * (1.0 if "square" in plan else min(1.0, far / (0.2 * self.H))) - s.veer) * STEP / 0.12
             s.heading += (s.veer + self._wander(s) * min(1.0, pace / self.metre)) * STEP
             want = min(most * max(0.12, math.cos(min(math.pi / 2, abs(angle)))), math.sqrt(2.0 * 1.6 * self.metre * far) * 0.8)
             self._watch(s, goal["place"] + UP * 0.6 * self.H, min(0.6, abs(angle)))
@@ -971,7 +1023,8 @@ class Doll:
             s.gaze = max(0.0, s.gaze - STEP / 0.5)
         ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
         pace += max(-3.0 * STEP * self.metre, min(2.2 * STEP * self.metre, want - pace))
-        s.speed = ahead * pace
+        along = plan.get("aside", ahead)
+        s.speed = along * pace
         s.body = s.body + s.speed * STEP
         s.stand = min(0.94, s.stand + STEP / 0.40)
         s.swing += (-30.0 * s.arms - 11.0 * s.swing) * STEP
@@ -980,7 +1033,7 @@ class Doll:
         step = plan["step"]
         if step is None:
             # the foot that is further behind goes first
-            behind = {f: float((getattr(s, f"foot_{f}") - s.body) @ ahead) for f in SIDES}
+            behind = {f: float((getattr(s, f"foot_{f}") - s.body) @ along) for f in SIDES}
             foot = plan["swing"] and ("r" if plan["swing"] == "l" else "l") or min(SIDES, key=behind.get)
             plan["swing"], other = foot, "r" if foot == "l" else "l"
             step = plan["step"] = {"time": 0.0, "from": getattr(s, f"foot_{foot}").copy(), "foot": foot, "other": other,
@@ -992,8 +1045,8 @@ class Doll:
         ground = self.under(step["at"], s) + self.track.ankle
         sole = 0.085 * self.H
         # the foot in the air: from the toes over the ground to the heel
-        land = flat(s.body) + s.speed * whole * (1.0 - x) + ahead * (pace * whole * 0.5) + self._side_of(s, foot) * 0.048 * self.H
-        brisk = min(1.0, pace / (1.1 * self.metre))
+        land = flat(s.body) + s.speed * whole * (1.0 - x) + along * (pace * whole * 0.5) + self._side_of(s, foot) * 0.048 * self.H
+        brisk = min(1.0, pace / (1.1 * self.metre)) if along is ahead else 0.0
         w = ease(x / 0.94)
         place = flat(step["from"]) * (1 - w) + land * w
         there = self.under(land, s) + self.track.ankle
@@ -1497,7 +1550,12 @@ class Doll:
                            key=lambda k: abs(k) / 90 - 4.0 * self._clear(s, s.body, yaw(math.radians(k)) @ ahead, far) / far)
                 self._set_off(s, self._source(s)[0])
                 self.plan.update(tau=plan["tau"], escape=flat(s.body) + yaw(math.radians(turn)) @ ahead * 0.75 * self.H)
-            elif self._told(s, time, "go") and self._stands(plan["tau"]):
+            elif plan.get("met") and not self._told(s, time, "go", "meet") and not self._stands(plan["tau"]):
+                # the source motion walks or runs on: past the one that stands there
+                ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+                self._set_off(s, self._source(s)[0])
+                self.plan.update(tau=plan["tau"], escape=flat(s.body) - np.cross(UP, ahead) * 0.22 * self.H, aside=-np.cross(UP, ahead))
+            elif (told := self._told(s, time, "go", "meet")) and (told["kind"] == "meet" or self._stands(plan["tau"])):
                 self._set_off(s, self._source(s)[0])
                 self.plan["tau"] = plan["tau"]
             else:
@@ -1592,20 +1650,27 @@ class Doll:
             result.look = (result.look * old + cue["place"] * weight) / result.gaze
         return result
 
-    def pose(self, time, pulls=(), pins=None):
-        """(place in the source in seconds, Pose, turn and move of the source). `pulls`: (role, offset) in world units."""
+    def pose(self, time, pulls=(), pins=None, acts=(), look=None, hands=None):
+        """(place in the source in seconds, Pose, turn and move of the source). `pulls`: (role, offset) in world units.
+        `acts`: what trunk and head do besides, like the gestures; `look`: (place, how much);
+        `hands`: side -> (place, where the fingers point, where the back of the hand looks, where the elbow goes, how much)."""
         s = self._directed_gaze(self.state(time), time)
+        if look is not None and s.mode != FALL:
+            s, (place, weight) = s.copy(), look
+            old = s.gaze * (1.0 - weight)
+            s.look, s.gaze = (s.look * old + place * weight) / max(1e-9, old + weight), old + weight
+        self._besides = acts
         inside, angle, _ = self.track.clock(s.tau)
         joints, tips, turns = self._source(s)
         pose = Pose(joints.copy(), tips.copy())
-        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0 and not s.style.any() and not self._acting(s)
+        quiet = s.mode == FREE and self._calm(s) and not np.any(np.abs(s.tilt) > 0.02) and s.tuck == 0.0 and s.arms < 1e-3 and s.level == s.up_l == s.up_r == 0.0 and s.hold_l + s.hold_r == 0 and not s.style.any() and not self._acting(s) and look is None
         if s.went.any():
             pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - s.went) for role, offset in pulls]
-        if not quiet or pulls or pins:
-            self._shape(pose, s, joints, tips, turns, pulls, pins)
+        if not quiet or pulls or pins or hands:
+            self._shape(pose, s, joints, tips, turns, pulls, pins, hands)
         return inside, pose, angle + s.turn, s
 
-    def _shape(self, pose, s, joints, tips, turns, pulls, pins=None):
+    def _shape(self, pose, s, joints, tips, turns, pulls, pins=None, hands=None):
         pose.changed = True
         G = pose.turns
         face = yaw(s.heading - math.atan2(self.track.forward[1], self.track.forward[0]))
@@ -1703,11 +1768,13 @@ class Doll:
                 self._lean_on(pose, joints, tips, turns, s, side, ahead, left * sign)
         if pulls or pins:
             self._pull(pose, joints, tips, feet, pulls, pins)
+        for side, hand in (hands or {}).items():
+            self._give_hand(pose, joints, tips, turns, side, hand, left if side == "l" else -left)
         self._legs(pose, joints, tips, feet, ahead, s.stand, self.track.floor + s.level + 0.030 * self.H if s.lie > 0.02 else None)
 
     def _acting(self, s):
         """[(how much, what, with the left arm)] for the gestures of this moment."""
-        found, begun = [], dict(s.acts)
+        found, begun = list(self._besides), dict(s.acts)
         for one in self.directions:
             if one["kind"] != "gesture" or one["id"] not in begun:
                 continue
@@ -1796,18 +1863,16 @@ class Doll:
         for part in ("foot", "toe"):
             G[f"{part}_{side}"] = lift @ G[f"{part}_{side}"]
 
-    def _lean_on(self, pose, joints, tips, turns, s, side, ahead, out):
-        """An arm that presses on the ground, with the palm down."""
+    @staticmethod
+    def _bend_arm(pose, joints, side, goal, hint, out):
+        """Turns upper arm and forearm so that the wrist gets to `goal`, with the elbow towards `hint`."""
         shoulder, elbow, wrist = (INDEX[f"{part}_{side}"] for part in ("upper_arm", "forearm", "hand"))
-        amount = getattr(s, f"grip_{side}")
         start = pose.joints[shoulder]
-        goal = pose.joints[wrist] * (1 - amount) + getattr(s, f"hand_{side}") * amount
         a = float(np.linalg.norm(joints[elbow] - joints[shoulder]))
         b = float(np.linalg.norm(joints[wrist] - joints[elbow]))
         way = goal - start
         length = min((a + b) * 0.998, max(abs(a - b) * 1.02, float(np.linalg.norm(way))))
         way = unit(way, -UP)
-        hint = unit(pose.joints[elbow] - start) * (1 - amount) + unit(out * 0.75 - ahead * 0.65 + UP * 0.15) * amount
         across = unit(hint - way * float(hint @ way), out)
         along = (a * a - b * b + length * length) / (2.0 * length)
         middle = start + way * along + across * math.sqrt(max(0.0, a * a - along * along))
@@ -1818,6 +1883,31 @@ class Doll:
         old = first @ (pose.joints[wrist] - pose.joints[elbow])
         second = between(old, end - middle) @ first
         pose.turns[f"forearm_{side}"] = second @ fore
+        return middle, end, second
+
+    def _give_hand(self, pose, joints, tips, turns, side, hand, out):
+        """A hand goes to a place in the air or on somebody, turned as it has to be there. The trunk stays as it is."""
+        place, along, back, hint, amount = hand
+        elbow, wrist, k = INDEX[f"forearm_{side}"], INDEX[f"hand_{side}"], TIPS.index(f"hand_{side}")
+        rest = self.track.rest_tips[k] - self.track.rest[wrist]
+        wanted = frame(along, back) @ frame(rest, UP).T @ turns[wrist].T      # at rest the palm looks down
+        goal = place - wanted @ (tips[k] - joints[wrist])
+        goal = pose.joints[wrist] * (1 - amount) + goal * amount
+        hint = unit(pose.joints[elbow] - pose.joints[INDEX[f"upper_arm_{side}"]]) * (1 - amount) + unit(hint) * amount
+        middle, end, second = self._bend_arm(pose, joints, side, goal, hint, out)
+        carried = second @ pose.turns[f"hand_{side}"]
+        pose.turns[f"hand_{side}"] = part_way(wanted @ carried.T, amount) @ carried
+        pose.joints[elbow], pose.joints[wrist] = middle, end
+        pose.tips[k] = end + pose.turns[f"hand_{side}"] @ (tips[k] - joints[wrist])
+
+    def _lean_on(self, pose, joints, tips, turns, s, side, ahead, out):
+        """An arm that presses on the ground, with the palm down."""
+        shoulder, elbow, wrist = (INDEX[f"{part}_{side}"] for part in ("upper_arm", "forearm", "hand"))
+        amount = getattr(s, f"grip_{side}")
+        start = pose.joints[shoulder]
+        goal = pose.joints[wrist] * (1 - amount) + getattr(s, f"hand_{side}") * amount
+        hint = unit(pose.joints[elbow] - start) * (1 - amount) + unit(out * 0.75 - ahead * 0.65 + UP * 0.15) * amount
+        middle, end, second = self._bend_arm(pose, joints, side, goal, hint, out)
         k = TIPS.index(f"hand_{side}")
         rest = self.track.rest_tips[k] - self.track.rest[wrist]
         flat_hand = frame(ahead + out * 0.35, UP) @ frame(rest, UP).T @ turns[wrist].T     # the palm looks down at rest

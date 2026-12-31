@@ -74,3 +74,10 @@ def test_every_step_can_be_saved_in_a_take():
                  for step in read(text)[0]]
     assert len(take.cues) >= 10
     assert motion.from_dict(motion.to_dict(take)) == take
+
+
+def test_what_two_do_together():
+    steps, unknown = read("waves, then shakes hands with Genesis 9 and hugs her for 4 seconds, then high fives")
+    assert not unknown and [s.live.get("act", s.kind) for s in steps] == ["gesture", "shake hands", "hug", "high five"]
+    assert steps[2].duration == 4.0 and "Genesis 9" in steps[1].live["said"]
+    assert [s.live["gesture"] for s in read("shakes the head")[0]] == ["shake the head"]
