@@ -386,6 +386,12 @@ def _live(kind, raw, version):
         if raw["gesture"] not in ACTS or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
         at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
+        if raw["gesture"] == "sit" and "seat" in raw:      # it walks to this place first, and turns its back to the seat
+            if len(raw["seat"]) != 3 or ("via" in raw and len(raw["via"]) != 3):
+                raise ValueError("Invalid live reaction.")
+            at = {"seat": [_number(axis, -1e9, 1e9) for axis in raw["seat"]], "face": _number(raw["face"], -100, 100)}
+            if "via" in raw:                    # around the thing: it comes from behind it
+                at["via"] = [_number(axis, -1e9, 1e9) for axis in raw["via"]]
         return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {}), **at}     # at: thrown at this one
     if vector is None:
         return {}

@@ -667,7 +667,7 @@ class AnimationPage(QWidget):
             self.toggle_play()
 
     def _sit_on(self, name):
-        """The character that is directed stands in front of this thing, its back to it, and sits down on it."""
+        """The character that is directed walks to this thing, turns its back to it, and sits down on it."""
         about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None)
         thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
         if about is None or thing is None:
@@ -679,19 +679,22 @@ class AnimationPage(QWidget):
         mid = (at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
                at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn))
         far = 0.15 * thing["deep"] + 0.23 * self.viewport.character_height     # the hips go that far back to sit
-        old = self.take.place or {"from": list(about["start"][:2])}
-        self.take.place = {"from": old["from"], "to": [mid[0] + far * math.cos(front), mid[1] + far * math.sin(front)],
-                           "turn": math.remainder(front - about["heading"], math.tau)}
-        self.take.still = True
-        self.still.blockSignals(True)
-        self.still.setChecked(True)
-        self.still.blockSignals(False)
+        ahead = (math.cos(front), math.sin(front))
+        seat = [mid[0] + far * ahead[0], mid[1] + far * ahead[1], float(thing.get("ground", 0.0))]
+        via = {}
+        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
+        if hips is not None:
+            before = (float(hips[0]) - seat[0]) * ahead[0] + (-float(hips[2]) - seat[1]) * ahead[1]
+            if before < 0.2 * self.viewport.character_height:      # it comes from behind: around the thing, not through it
+                out = 0.5 * self.viewport.character_height
+                side = (float(hips[0]) - seat[0]) * -ahead[1] + (-float(hips[2]) - seat[1]) * ahead[0]
+                wide = math.copysign(0.5 * max(thing.get("size", (0.6, 0.6))) + 0.3 * self.viewport.character_height, side or 1.0)
+                via = {"via": [seat[0] + out * ahead[0] - wide * ahead[1], seat[1] + out * ahead[1] + wide * ahead[0], seat[2]]}
         if not any(cue.kind == "ground" for cue in self.take.cues):
             self._use_ground()
         self.dirty = self._take_news = True
-        self._tell("gesture", animation_words.SECONDS["sit"], f"Sit · {name}", gesture="sit")
-        self._status(f"It sits down on {name}. Keep in place is on, so that it stays there. "
-                     "Move whole character puts it somewhere else.")
+        self._tell("gesture", animation_words.SECONDS["sit"], f"Sit · {name}", gesture="sit", seat=seat, face=front, **via)
+        self._status(f"It walks to {name}, sits down on it, and gets up again. Make the cue longer to keep it sitting.")
 
     def show_cards(self):
         """Back to the cards. The animation that was open is closed."""

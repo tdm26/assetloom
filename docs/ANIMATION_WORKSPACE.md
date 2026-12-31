@@ -146,3 +146,7 @@ A throw gesture with `"at": rig` in its `live` is aimed: `Performance._aim` work
 Small things (`shape()["loose"]`: no side longer than 0.6 m) are moved by physics as well: `animation_loose.path()` (numpy only) lets one fall, bounce and roll, and a foot that comes near kicks it. `Things.paths()` gives it the feet of everybody at 60 steps a second, `Things.play()` shows the moment, and `Things.keyed()` writes the keys for the saved copy. The characters do not feel the thing.
 
 A rock cue with `"carry"` and `"thing": name` is a thing of the scene that is picked up in place of a rock: no rock is drawn or saved for it, and `Things.paths()` puts the thing where `Performance.rolled()` has the rock, from the moment it is in the hand.
+
+A `sit` gesture with `"seat"` (a place), `"face"` (an angle) and maybe `"via"` walks there first: `Performance.build()` adds a `meet` event without `"act"` (id + `GOES`, after a `go` to `via` when the character came from behind the thing) and gives the gesture `"after"`, so it begins when the character stands there with its back to the seat. The page's `_sit_on` writes these; it no longer sets `Take.place` or `Take.still`.
+
+`animation_loose.turns()` gives a small round thing a quaternion for every step, from how far it went sideways. `Things._put()` turns the root around the middle of the thing (`_arm`), not around the root, and `Things.turned` keeps how each thing stands when nothing moves it. In a hand it keeps how it was turned.

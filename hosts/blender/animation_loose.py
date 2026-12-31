@@ -19,6 +19,28 @@ def _off(at, speed, near, radius):
     return near + out * radius, speed
 
 
+def turns(way, radius, until=None):
+    """How a ball that goes this way has turned at every step, as quaternions (w, x, y, z): it rolls over the ground,
+    so far as it goes sideways. `until`: the step from which something else holds it; it keeps how it was turned."""
+    turned = np.zeros((len(way), 4))
+    now = np.array((1.0, 0.0, 0.0, 0.0))
+    turned[0] = now
+    last = len(way) if until is None else min(len(way), until)
+    for index in range(1, len(way)):
+        if index < last:
+            gone = way[index, :2] - way[index - 1, :2]
+            far = float(np.hypot(*gone))
+            if far > 1e-7:
+                half = far / max(radius, 1e-6) / 2.0
+                x, y = -gone[1] / far * np.sin(half), gone[0] / far * np.sin(half)      # around what lies across the way
+                w = np.cos(half)
+                a, b, c, d = now
+                now = np.array((w * a - x * b - y * c, w * b + x * a + y * d, w * c - x * d + y * a, w * d + x * c - y * b))
+                now /= np.linalg.norm(now)
+        turned[index] = now
+    return turned
+
+
 def path(start, radius, floor, gravity, feet, reach, step, high=None, bodies=None, wide=0.0):
     """How far the thing is from `start`, its middle, at every step. `feet`: steps x points x 3, where the feet of
     everybody are; `reach`: how near to its surface a foot has to come to kick it. `high(x, y)`: how high the big things that stand

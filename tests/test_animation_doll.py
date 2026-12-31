@@ -529,6 +529,23 @@ def test_what_it_goes_somewhere_for_begins_when_it_stands_there():
     assert sum(1 for ident, _ in one.states[-1].done if ident == "a:pick") == 1        # one stop, not two
 
 
+def test_it_walks_to_a_seat_turns_its_back_to_it_and_sits_down():
+    place, face = [0.8, -3.0, 0.0], 0.0         # it runs towards -Y; the seat wants it to look along +X
+    one = doll.Doll(runner(8.0, speed=1.3), [
+        {"id": "s:to", "kind": "meet", "start": 0.5, "amount": 1.0, "pause": 3.2, "place": place, "face": face, "clear": 0.0},
+        {"id": "s", "kind": "gesture", "gesture": "sit", "start": 0.5, "amount": 1.0, "pause": 3.0, "after": "s:to"}])
+    assert one.duration > 8.0
+    arrived, begun = dict(one.states[-1].done)["s:to"], dict(one.states[-1].acts)["s"]
+    assert 1.5 < arrived <= begun < arrived + 0.5
+    _, pose, _, state = one.pose(begun + 1.5)
+    hips = pose.joints[doll.INDEX["pelvis"]]
+    assert hips[2] < 0.80                       # down, from 0.95
+    assert abs(math.remainder(state.heading - face, math.tau)) < 0.2
+    assert np.linalg.norm(hips[:2] - (place[0] - 0.23 * one.H, place[1])) < 0.25     # the hips went back, onto the seat
+    _, later, _, _ = one.pose(begun + 6.0)
+    assert later.joints[doll.INDEX["pelvis"]][2] > 0.85     # and it got up again
+
+
 def _lift(high, latch=False):
     return {"id": "g", "kind": "grab", "role": "pelvis", "start": 1.0, "latch": latch,
             "points": [(0.0, (0, 0, 0)), (0.4, (0, 0, high)), (1.0, (0, 0, high))]}

@@ -262,8 +262,18 @@ class Performance:
                             "place": self._beside(cue)},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
                             "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}"}]
+        for event in list(events):              # a seat it was sent to: it walks there and turns its back to it, then sits
+            if event["kind"] == "gesture" and "seat" in event:
+                goes = f"{event['id']}{GOES}"
+                if "via" in event:
+                    events.append({"id": f"{goes}:via", "kind": "go", "start": event["start"], "amount": 1.0, "pause": 0.0,
+                                   "place": event["via"]})
+                events.append({"id": goes, "kind": "meet", "start": event["start"], "amount": 1.0, "pause": event["pause"] + 0.2,
+                               "place": event["seat"], "face": event["face"], "clear": 0.0,
+                               **({"after": f"{goes}:via"} if "via" in event else {})})
+                event["after"] = goes
         for event in events:
-            if event["kind"] == "meet":
+            if event["kind"] == "meet" and "act" in event:
                 front = self.girth()[0] if event["act"] == "hug" else None
                 event.update(place=together.spot(event, self.preview.height, front).tolist(), face=event["line"])
                 if event["act"] == "push" and event.get("part") != "other":     # the other one is in the way afterwards

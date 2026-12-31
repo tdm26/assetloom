@@ -1,8 +1,13 @@
-# AssetLoom 0.13.5
+# AssetLoom 0.13.6
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.6
+
+- **Sit on: it walks there.** **Sit on …** under **Things in the scene…**, or "sits on the chair" in **Act it out**, no longer puts the character in front of the chair. It walks to it from where it is, around it when it comes from behind, turns its back to the seat, sits down, gets up again and goes on with its animation. Make the cue longer to keep it sitting.
+- **Physics: the ball turns while it rolls.** A ball that rolls or is kicked turns as far as it goes, also in the saved Blender copy.
 
 ## New in 0.13.5
 
