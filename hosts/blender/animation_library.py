@@ -43,6 +43,7 @@ def make(job):
     daz = _transfer()
     if os.path.isfile(job["stand"]):
         bpy.ops.wm.open_mainfile(filepath=job["stand"], load_ui=False, use_scripts=True)
+        os.utime(job["stand"])          # used now: others are cleared away first
         daz.set_content_dirs(job["dirs"])
     else:
         say("progress", f"Loading {job['figure']}. This is only slow the first time…")

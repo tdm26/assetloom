@@ -8,6 +8,7 @@ import re
 from . import config, dazmeta, picrender
 
 FOLDER = os.path.join(config.HOME, "animation")
+KEEP_CHARACTERS = 6
 KEEP = 12                   # scenes of animations; one a take was saved for stays as well
 _REV = "1"                  # another one when the scenes have to be made again
 _MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
@@ -39,21 +40,24 @@ def file_name(name: str) -> str:
     return re.sub(r'[^\w .()-]+', "_", name).strip(" .")[:60] or "Animation"
 
 
-def job(index, row) -> dict:
-    """What Blender has to do for this animation. ValueError says why it can't be shown."""
+def job(index, row, actor=None) -> dict:
+    """What Blender has to do for this animation. ``actor``: the character of the library that plays it, in place of the
+    plain one it is made for. ValueError says why it can't be shown."""
     if row.type != "daz" or not row.primary_path.lower().endswith(".duf"):
         raise ValueError("Only DAZ animations can be put on a character here.")
     if not os.path.isfile(row.primary_path):
         raise ValueError("The file of this animation is missing.")
-    figure = figure_of(row)
+    figure = actor.name if actor else figure_of(row)
     if not figure:
-        raise ValueError(f"Nothing in {row.name} says which character it is for.")
-    character = character_for(index, figure)
+        raise ValueError(f"Nothing in {row.name} says which character it is for. Choose who plays it.")
+    character = actor.primary_path if actor else character_for(index, figure)
+    if actor and not os.path.isfile(character):
+        raise ValueError(f"The file of {figure} is missing. Choose another character.")
     if not character:
         raise ValueError(f"This animation is for {figure}, and the plain {figure} character is not in your library.")
     return {"figure": figure, "character": character, "animation": row.primary_path,
             "dirs": picrender.content_dirs([{"figure": row.primary_path}, {"figure": character}]),
-            "stand": os.path.join(FOLDER, "characters", f"{figure} {_made_from(character)}.blend"),
+            "stand": os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(character)}.blend"),
             "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character)}.blend")}
 
 
@@ -78,8 +82,9 @@ def hold(scene: str) -> None:
 def clear(keep: int = KEEP) -> None:
     """Removes the scenes that were not opened for the longest time. They are made again when they are needed."""
     loose = [e for e in _scenes(FOLDER) if not os.path.exists(e.path + ".keep") and " - Performance" not in e.name]
-    for entry in sorted(loose, key=lambda e: e.stat().st_mtime, reverse=True)[keep:]:
-        try:
-            os.remove(entry.path)
-        except OSError:
-            pass                    # open in Blender
+    for entries, most in ((loose, keep), (_scenes(os.path.join(FOLDER, "characters")), KEEP_CHARACTERS)):
+        for entry in sorted(entries, key=lambda e: e.stat().st_mtime, reverse=True)[most:]:
+            try:
+                os.remove(entry.path)
+            except OSError:
+                pass                    # open in Blender
