@@ -612,6 +612,8 @@ class AnimationPage(QWidget):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
                 self.things.addItem(f"Kick {one['name']}", ("kick", one["name"]))
+                for other in self.take.others:
+                    self.things.addItem(f"Kick {one['name']} to {other.rig}", ("kick", (one["name"], other.rig)))
         for name in here:
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
@@ -631,7 +633,7 @@ class AnimationPage(QWidget):
             self._pick_up(name)
             return
         if what == "kick":
-            self._kick(name)
+            self._kick(*(name if isinstance(name, tuple) else (name,)))
             return
         thing = self.take.things.setdefault(name, {})
         if what == "turn":
@@ -670,21 +672,39 @@ class AnimationPage(QWidget):
         if not self.playing:
             self.toggle_play()
 
-    def _kick(self, name):
-        """The character that is directed goes to this small thing and on through it: its foot kicks it away."""
+    def _kick(self, name, towards=None):
+        """The character that is directed goes to this small thing and on through it: its foot kicks it away. `towards`:
+        another character; it goes behind the thing first, and kicks it their way."""
         if not any(one["name"] == name for one in self.metadata.get("things", ())):
             return
         place = self._thing_to_carry(name)["place"]
+        on = 0.7 * self.viewport.character_height
         hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
-        to = list(place)
-        if hips is not None:                    # a go ends a little before its place: it is sent on, past the thing
-            way = (place[0] - float(hips[0]), place[1] + float(hips[2]))
-            far = math.hypot(*way)
-            if far > 1e-6:
-                on = 0.7 * self.viewport.character_height
-                to = [place[0] + way[0] / far * on, place[1] + way[1] / far * on, place[2]]
+        aim = self.viewport.handles.get(f"actor:{towards}") if towards else None
+        to, via = list(place), {}
+        if aim is not None:
+            way = (float(aim[0]) - place[0], -float(aim[2]) - place[1])
+        else:
+            way = (place[0] - float(hips[0]), place[1] + float(hips[2])) if hips is not None else (0.0, 0.0)
+        far = math.hypot(*way)
+        if far > 1e-6:                          # a go ends a little before its place: it is sent on, past the thing
+            to = [place[0] + way[0] / far * on, place[1] + way[1] / far * on, place[2]]
+            if aim is not None:
+                ahead = (way[0] / far, way[1] / far)
+                behind = [place[0] - ahead[0] * 1.3 * on, place[1] - ahead[1] * 1.3 * on, place[2]]
+                via = {"via": [behind]}
+                if hips is not None:
+                    own = (float(hips[0]) - place[0], -float(hips[2]) - place[1])
+                    if own[0] * ahead[0] + own[1] * ahead[1] > -0.5 * on:       # it is not behind the thing: around it, not through it
+                        side = math.copysign(1.0, own[1] * ahead[0] - own[0] * ahead[1] or 1.0)
+                        via = {"via": [[place[0] - ahead[1] * side * 1.3 * on - ahead[0] * 0.4 * on,
+                                        place[1] + ahead[0] * side * 1.3 * on - ahead[1] * 0.4 * on, place[2]], behind]}
         if not self.take.physics:               # without it the thing would not move
             self.physics.setChecked(True)
+        if aim is not None:
+            self._tell("go", 0.001, f"Kicks {name} to {towards}", place=to, **via)
+            self._status(f"It goes behind {name} and kicks it to {towards}. Physics is on, so that the ball flies and rolls.")
+            return
         self._tell("go", 0.001, f"Kicks {name}", place=to)
         self._status(f"It goes to {name} and kicks it away. Physics is on, so that the ball flies and rolls.")
 
@@ -1789,8 +1809,14 @@ class AnimationPage(QWidget):
             for part in sorted(re.findall(r"[A-Za-z]{4,}", ball), key=len, reverse=True):
                 text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
             text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
-        if ball and re.fullmatch(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:the\s+|a\s+|that\s+)?ball(?:\s+away)?\W*", text, flags=re.I):
-            self._kick(ball)                    # the one that is in the scene
+        kicks = re.fullmatch(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:the\s+|a\s+|that\s+)?ball(?:\s+away|\s+(?:to|at|towards)\s+(.+?))?\W*",
+                             text, flags=re.I) if ball else None
+        if kicks:                               # the one that is in the scene
+            partner = self._partner(kicks[1]) if kicks[1] else None
+            if kicks[1] and not partner:
+                self._status("There is nobody else in the scene to kick it to. Add a character… first.")
+                return
+            self._kick(ball, partner)
             return
         steps, unknown = animation_words.read(text)
         if len(steps) == 1 and steps[0].kind == "gesture" and steps[0].live.get("gesture") == "sit":
