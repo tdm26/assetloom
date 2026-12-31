@@ -260,7 +260,7 @@ def test_what_is_thrown_to_somebody_is_caught_by_them_and_they_stand_and_turn_fo
     together.settle({"a": one, "b": two})
     when, where = one.stops["r"]
     assert one.caught["r"] is two and "r:hit" not in two.shoves     # caught, not hit
-    caught, at, way, size = two.catches["r"]
+    caught, at, way, size, _ = two.catches["r"]
     assert caught == when and size == 0.12 and way[0] > 0.5         # it came from the one that threw it
     stand = two.faces["r"]
     assert stand["start"] < when - 1.0 and abs(abs(stand["face"]) - np.pi) < 0.6      # it looks back to where it came from

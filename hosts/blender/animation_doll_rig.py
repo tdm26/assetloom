@@ -209,7 +209,7 @@ class Performance:
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self.caught = {}                        # thing -> who caught what this one threw
         self.faces = {}                         # thing -> where it stands and turns to, to catch it
-        self.catches = {}                       # thing -> (when, where, which way it came, its size) this one catches it
+        self.catches = {}                       # thing -> (when, where, which way it came, its size, its cue) this one catches it
         self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
         self._jumps = []
@@ -374,7 +374,7 @@ class Performance:
         """Both hands go to where a thing comes in that was thrown to this one: `hands` for the doll. Also after what it
         does is over."""
         found = {}
-        for when, at, way, size in self.catches.values():
+        for when, at, way, size, _ in self.catches.values():
             weight = doll.ease((time - when + 0.45) / 0.35) * doll.ease((when + 0.55 - time) / 0.35)
             if weight <= 0.0:
                 continue
@@ -490,6 +490,10 @@ class Performance:
                     gone = self._let_go(cue, meeting.begin + together.HAND_OVER, state)
                     if gone is not None and gone[1] == "throw":
                         found.append((cue, gone))
+        for when, _, _, _, cue in self.catches.values():       # and what it caught
+            gone = self._let_go(cue, when + 0.6, state)
+            if gone is not None and gone[1] == "throw":
+                found.append((cue, gone))
         return found
 
     def _flies(self, gone, time, size):
@@ -501,8 +505,13 @@ class Performance:
             t = time - stop[0]
             catcher = self.caught.get(thing)
             if catcher is not None:             # or it was caught: from the two hands into the one that carries it
-                share = doll.ease((t - 0.25) / 0.35)
-                return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size) * share
+                cue = catcher.catches[thing][4]
+                theirs = catcher._let_go(cue, stop[0] + 0.6, catcher.body(min(time, catcher.duration))[1])
+                if theirs is not None and time > theirs[0]:     # who caught it can let go of it like anybody
+                    return catcher._flies(theirs, time, size)
+                share = doll.ease((t - 0.25) / 0.45)
+                front = -np.asarray(catcher.catches[thing][2], float) * 0.16 * catcher.preview.height * math.sin(math.pi * share)
+                return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size) * share + front      # around the body
             back = ahead * 0.22 * self.preview.height / 1.7 * (1.0 - math.exp(-4.0 * t))
             return stop[1] - back - doll.UP * min(stop[1][2] - floor, 0.5 * g * t * t)
         if how == "put it down":
