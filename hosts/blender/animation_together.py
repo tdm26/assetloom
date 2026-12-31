@@ -203,6 +203,38 @@ def _give_way(performances):
         one.avoid(near)
 
 
+def _hits(performances):
+    """A thing that is thrown and meets somebody on its way stops there, and who is hit is pushed by it.
+    Returns whether anybody was hit."""
+    found = False
+    for one in performances.values():
+        for cue, gone in getattr(one, "thrown", lambda: ())():
+            size, when = float(cue.live["size"]), gone[0]
+            before = one._flies(gone, when, size)
+            for step in range(1, 181):
+                time = when + step / 60.0
+                at = one._flies(gone, time, size)
+                if step > 3 and abs(at[2] - before[2]) < 1e-6:      # it is on the ground
+                    break
+                struck = next(((other, role) for other in performances.values() if other is not one
+                               for role in ("head", "chest", "spine_low", "pelvis")
+                               if np.linalg.norm(other.body(time)[0].joints[INDEX[role]] - at)
+                               < 0.105 * other.preview.height + 0.5 * size), None)
+                if struck is not None:
+                    other, role = struck
+                    way = flat(at - before)
+                    way = way / max(1e-6, float(np.linalg.norm(way)))
+                    other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
+                                                     "role": "head" if role == "head" else "chest", "pause": 0.6,
+                                                     "late": True}       # also after what it does is over: it stands there
+                    one.stops[cue.id] = time, at
+                    other.build()
+                    found = True
+                    break
+                before = at
+    return found
+
+
 def settle(performances):
     """Works out when each pair is together, and lets whoever comes first wait for the other. `performances`: rig -> one."""
     pairs = []
@@ -215,7 +247,7 @@ def settle(performances):
             if same is not None:
                 pairs.append((cue.start, cue, one, same, other))
     for one in performances.values():
-        one.meetings, one.pauses, one.shoves = {}, {}, {}
+        one.meetings, one.pauses, one.shoves, one.stops = {}, {}, {}, {}
         one.build()
     _give_way(performances)
     for _, cue, one, same, other in sorted(pairs, key=lambda pair: pair[0]):
@@ -238,3 +270,5 @@ def settle(performances):
     for one in performances.values():
         one.build()
     _give_way(performances)
+    if _hits(performances):
+        _give_way(performances)
