@@ -142,3 +142,5 @@ A throw gesture with `"at": rig` in its `live` is aimed: `Performance._aim` work
 ## Physics
 
 `Take.physics` becomes the event `{"kind": "physics"}` for the doll. `Doll._lifted` is how high the pulls of the moment hold the body (only parts of the trunk, head and arms; what a pull goes up beyond half its slack). `Doll._weigh` keeps `State.hang` there, lets it fall with `State.plunge` once nobody holds it, and on landing either bends the knees (`sink`) or, from more than `DROP` character heights, goes into the fall of `animation_fall`. In `pose()` the pulls that are shown lift the body at once, also while the animation is stopped. In `_shape` the hips are `hang` higher and the feet hang under them. In the air the source waits (`rate` goes to 0).
+
+Small things (`shape()["loose"]`: no side longer than 0.6 m) are moved by physics as well: `animation_loose.path()` (numpy only) lets one fall, bounce and roll, and a foot that comes near kicks it. `Things.paths()` gives it the feet of everybody at 60 steps a second, `Things.play()` shows the moment, and `Things.keyed()` writes the keys for the saved copy. The characters do not feel the thing.

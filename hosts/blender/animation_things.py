@@ -11,6 +11,8 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+import animation_loose
+
 KEY = "assetloom_thing"
 HOME = "assetloom_home"
 PREFIX = "thing:"
@@ -36,7 +38,7 @@ def shape(root):
             points.append(own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3])
             faces.extend(tuple(start + v for v in face.vertices) for face in mesh.data.polygons)
     if not faces:
-        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None}
+        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0}
     points = np.concatenate(points)
     low, high = points.min(0), points.max(0)
     size = np.maximum(high - low, 1e-6)
@@ -61,20 +63,25 @@ def shape(root):
     if seat is not None and not (0.20 <= seat <= 0.90 and min(size[0], size[1]) >= 0.25):
         seat = None
     mid = (low + high) / 2
-    return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat}
+    return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
+            "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
+            "middle": float(mid[2]), "radius": float(size[2] / 2)}
 
 
 class Things:
     def __init__(self, preview, stage_point):
         self.preview, self.stage_point = preview, stage_point
+        self.placed = {}                        # where the take puts each one
         self.home = {}                          # where each one was put first, and how it was turned
         for obj in roots(preview.scene):
             if len(obj.get(HOME, ())) != 4:     # kept on it: a take can have moved it since
                 obj[HOME] = [*obj.location, obj.rotation_euler.z]
             self.home[obj.name] = (Vector(obj[HOME][:3]), float(obj[HOME][3]))
+            self.placed[obj.name] = Vector(obj.location)
         self.seen = {}
         self.serial = 0                         # goes up when one was moved: the ground has to be read again
         self.shapes = {}
+        self._paths, self._key, self._shown = {}, None, {}
 
     def about(self):
         for name in self.home:
@@ -94,7 +101,8 @@ class Things:
                 continue
             self.seen[name] = key
             to = want.get("to") or (place.x, place.y)
-            root.location = (float(to[0]), float(to[1]), place.z)
+            root.location = self.placed[name] = Vector((float(to[0]), float(to[1]), place.z))
+            self._shown.pop(name, None)
             root.rotation_euler.z = turn + float(want.get("turn", 0.0))
             family = (root, *root.children_recursive)
             for obj in family:
@@ -107,9 +115,87 @@ class Things:
             self.serial += 1
             self.preview.layer.update()
 
+    STEP = 1.0 / 60.0
+
+    def paths(self, performers):
+        """Physics: how far each small thing is from its place at every step of the performance. It falls to the ground,
+        bounces, and rolls away from a foot that kicks it. `performers`: the characters, as `Performance`."""
+        self.about()
+        loose = [name for name in self.home if self.shapes[name]["loose"] and name in self.placed
+                 and not self.preview.scene.objects[name].hide_viewport]
+        key = (tuple(one.doll.serial for one in performers), self.serial, tuple(loose))
+        if key == self._key:
+            return self._paths
+        self._key, self._paths = key, {}
+        if not loose or not performers:
+            return self._paths
+        first = performers[0]
+        floor, gravity = float(first.track.floor), float(first.track.gravity)
+        steps = int((max(one.duration for one in performers) + 3.0) / self.STEP) + 1
+        feet = np.empty((steps, len(performers) * 4, 3))        # where the feet are at every step
+        for index in range(steps):
+            for n, one in enumerate(performers):
+                joints = one.body(index * self.STEP)[0].joints
+                feet[index, n * 4:n * 4 + 4] = [joints[one.doll.index[role]] for role in ("foot_l", "foot_r", "toe_l", "toe_r")]
+        reach = 0.05 * first.preview.height
+        for name in loose:
+            form, root = self.shapes[name], self.preview.scene.objects[name]
+            start = np.array(root.matrix_world @ Vector((form["mid"][0], form["mid"][1], form["middle"])))
+            start = start - np.array(root.location) + np.array(self.placed[name])
+            radius = max(0.02, form["radius"])
+            path = animation_loose.path(start, radius, floor, gravity, feet, reach, self.STEP)
+            self._paths[name] = path
+        return self._paths
+
+    def play(self, time, performers):
+        """Shows the small things where physics has taken them at this moment, or back at their places."""
+        performers = [one for one in performers if one.doll is not None]
+        paths = self.paths(performers) if performers and all(getattr(one.take, "physics", False) for one in performers) else {}
+        changed = False
+        for name, placed in self.placed.items():
+            path = paths.get(name)
+            way = tuple(path[min(len(path) - 1, max(0, round(time / self.STEP)))].tolist()) if path is not None else (0.0, 0.0, 0.0)
+            if self._shown.get(name, (0.0, 0.0, 0.0)) == way:
+                continue
+            self._shown[name] = way
+            root = self.preview.scene.objects.get(name)
+            if root is None:
+                continue
+            root.location = placed + Vector(way)
+            for mesh in self.preview.meshes:
+                if mesh.obj is root or mesh.obj in root.children_recursive:
+                    mesh.dirty = True
+            changed = True
+        if changed:
+            self.preview.layer.update()
+
+    def keyed(self, performers, first, last, fps):
+        """For the saved copy: the small things get keys where physics takes them. Returns what undoes that."""
+        performers = [one for one in performers if one.doll is not None]
+        paths = self.paths(performers) if performers and all(getattr(one.take, "physics", False) for one in performers) else {}
+        roots = []
+        for name, path in paths.items():
+            root = self.preview.scene.objects[name]
+            for index in range(last - first + 1):
+                root.location = self.placed[name] + Vector(path[min(len(path) - 1, round(index / fps / self.STEP))].tolist())
+                root.keyframe_insert("location", frame=first + index)
+            roots.append(root)
+
+        def undo():
+            for root in roots:
+                action = root.animation_data.action if root.animation_data else None
+                root.animation_data_clear()
+                if action is not None and action.users == 0:
+                    bpy.data.actions.remove(action)
+                root.location = self.placed[root.name]
+            self._shown.clear()
+        return undo
+
     def handles(self, payload):
         for name in self.home:
             root = self.preview.scene.objects.get(name)
             if root is not None and not root.hide_viewport:
                 mid = self.shapes.get(name, {}).get("mid", (0.0, 0.0))      # the ring lies under the thing itself
-                payload["handles"][PREFIX + name] = self.stage_point(root.matrix_world @ Vector((mid[0], mid[1], 0.0)))
+                under = root.matrix_world @ Vector((mid[0], mid[1], 0.0))
+                under.z = self.home[name][0].z      # on the ground, also under a thing that is in the air
+                payload["handles"][PREFIX + name] = self.stage_point(under)
