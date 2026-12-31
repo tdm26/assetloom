@@ -50,6 +50,7 @@ class AnimationPage(QWidget):
         self.take_path = ""
         self.source = ""
         self._card = ""             # the name of the animation that was opened from its card
+        self._note = ""             # what could not be put on the character for it
         self._start_playing = False
         self.source_watcher = QFileSystemWatcher(self)
         self.source_watcher.fileChanged.connect(self._source_changed)
@@ -404,7 +405,7 @@ class AnimationPage(QWidget):
         self.take, self.take_path, self.source, self.dirty = None, "", "", False
         self.metadata = {}
         try:
-            job = library.job(self.window.index, row, self.cards.actor())
+            job = library.job(self.window.index, row, self.cards.actor(), self.cards.worn())
             self._card = row.name
             if Path(job["scene"]).is_file():
                 self._made(job["scene"])
@@ -425,7 +426,7 @@ class AnimationPage(QWidget):
         self._status(message)
 
     def _made(self, scene):
-        name = self._card
+        name, note = self._card, self.maker.note
         try:
             os.utime(scene)             # used now: the others are cleared away first
         except OSError:
@@ -435,7 +436,7 @@ class AnimationPage(QWidget):
         if not self.source:             # no Blender for it: the message below says so
             self._choose()
             return
-        self._card = name
+        self._card, self._note = name, note
         self._start_playing = self.session.process.state() != QProcess.NotRunning
         self.empty.setText(f"{name}\n\nOpening it…")
 
@@ -518,7 +519,7 @@ class AnimationPage(QWidget):
         self.pause()
         self.maker.stop()
         self._start_playing = False
-        self._card = ""
+        self._card = self._note = ""
         self._selected = False
         self._request = None
         self._need_frame = self._want_rock = self._take_sent = False
@@ -692,7 +693,8 @@ class AnimationPage(QWidget):
             missing += f" · Missing saved clip {unavailable[0]}"
         if self._source_updated:
             missing += " · Source file updated on disk"
-        self._status(f"{self._card or Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}")
+        self._status(f"{self._card or Path(self.source).name}  ·  {data['rig']}  ·  {action}{studio}{missing}"
+                     + (f"  ·  {self._note}" if self._note else ""))
 
     def _change_rig(self, name):
         if not self._selected or not name or name == self.take.rig:
