@@ -200,3 +200,13 @@ def test_what_one_gives_the_other_gets():
     assert theirs.live["part"] == "other" and theirs.name == "Gets it from · Actor"
     again = motion.from_dict(motion.to_dict(take))
     assert again.others[0].cues[0].live["part"] == "other" and "part" not in again.cues[0].live
+
+
+def test_keeping_a_character_in_place_is_saved_with_the_take():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    assert motion.from_dict(motion.to_dict(take)).still is False
+    take.still = True
+    assert motion.from_dict(motion.to_dict(take)).still is True
+    old = {key: value for key, value in motion.to_dict(take).items() if key != "still"}      # a take of an older version
+    assert motion.from_dict(old).still is False
