@@ -441,3 +441,64 @@ def test_a_gesture_starts_at_the_playhead(page):
     page.pause()
     cue = page.take.cues[-1]
     assert (cue.kind, cue.start, cue.live) == ("gesture", 0.5, {"gesture": "bow"}) and page.gesture.currentIndex() == 0
+
+
+def scene(page, rig="Actor", serial=None):
+    """Two characters: Actor runs for 2 s and Friend walks for 3 s."""
+    page._received({"kind": "selection", "serial": serial or page._request, "scene": "Scene", "rig": rig, "rigs": ["Actor", "Friend"],
+                    "first": 1, "last": 61 if rig == "Actor" else 91, "fps": 30.0, "height": 1.7, "roles": [], "reach": [], "props": [],
+                    "clips": [], "bones": [], "action": "Run", "motion_rig": "", "missing": [],
+                    "cast": [{"rig": "Actor", "first": 1, "last": 61, "start": [0, 0, 0], "heading": 0.0},
+                             {"rig": "Friend", "first": 1, "last": 91, "start": [1, 0, 0], "heading": 0.0}]})
+
+
+def test_each_character_of_a_scene_is_directed_on_its_own(page):
+    page._received({"kind": "ready", "serial": 0})
+    scene(page)
+    answer(page)
+    assert [other.rig for other in page.take.others] == ["Friend"] and page.take.others[0].source_duration == 3.0
+    page._tell("jump", 0.8, "Jump")
+    page.pause()
+    answer(page)
+    page.viewport.actor_chosen.emit("Friend")
+    assert page.asked[-1] == ("select", {"scene": "Scene", "rig": "Friend", "responsive": True})
+    scene(page, "Friend")
+    answer(page, 3.0)
+    assert page.take.rig == "Friend" and page.take.cues == []
+    assert page.take.others[0].cues[-1].kind == "jump"
+    page._start_at((3.0, 0.0, 0.0), False)
+    answer(page, 3.0)
+    page._start_at((3.0, 2.0, 0.0), True)
+    assert page.take.place["to"] == [3.0, 0.0] and round(page.take.place["turn"], 3) == 1.571
+    assert motion.from_dict(motion.to_dict(page.take)) == page.take
+
+
+def test_what_two_do_together_is_in_both_performances(page):
+    page._received({"kind": "ready", "serial": 0})
+    scene(page)
+    answer(page)
+    assert page.together.count() == 4 and page.together.isEnabled()
+    page.words.setText("hugs friend")
+    page.act.click()
+    while page.asked[-1][0] != "meet":
+        answer_once(page)
+    assert page.asked[-1][1]["with"] == "Friend"
+    page._received({"kind": "meet", "serial": page._request, "place": [1, -2, 0], "line": 0.5})
+    mine = page.take.cues[-1]
+    its, = page.take.others[0].cues
+    assert mine.id == its.id and its.live["with"] == "Actor" and mine.name == "Hug · Friend" and its.name == "Hug · Actor"
+    assert its.live["place"] == mine.live["place"] and abs(abs(its.live["line"] - mine.live["line"]) - 3.14159) < 1e-3
+    answer_once(page, 9.0, times={mine.id: 0.0}, over={mine.id: 6.0})
+    assert page._script is None
+    page.pause()
+    page.cue_editor.undo.click()
+    assert page.take.cues == [] and page.take.others[0].cues == []
+
+
+def test_nobody_to_hug_is_said(page):
+    select(page)
+    answer(page)
+    assert not page.together.isEnabled()
+    page.words.setText("gives a hug")
+    page.act.click()
+    assert "Add a character" in page.message.text() and page.take.cues == []

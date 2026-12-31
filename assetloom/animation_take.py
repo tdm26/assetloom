@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import json
 import math
 import os
@@ -16,14 +16,16 @@ RECOVERY_VERSION = 2
 REACTION_VERSION = 3
 LIVE_VERSION = 4
 PIN_VERSION = 5
+CAST_VERSION = 6
 GESTURES = {"rotate", "reach", "translate"}
 PULLS = GESTURES | {"grab"}                 # recorded with the mouse
-DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood", "gesture")     # what the character is told to do
+DIRECTIONS = ("go", "look", "wait", "jump", "pace", "mood", "gesture", "meet")     # what the character is told to do
 MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", "dizzy", "sneaking", "old", "limping left",
          "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
             "check the time", "duck", "bow", "crouch", "pick something up",
             "sit", "sit on the ground")      # GESTURES there
+TOGETHER = ("shake hands", "hug", "high five")         # with somebody else, see hosts/blender/animation_together.py
 LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
@@ -42,11 +44,14 @@ BONE_PREFIX = "bone:"
 ROCK_PREFIX = "rock:"
 PLACE_PREFIX = "place:"
 PIN_PREFIX = "pin:"
+ACTOR_PREFIX = "actor:"
 
 
 def role_label(role: str) -> str:
     if role.startswith(PIN_PREFIX):
         return "Hand hold"
+    if role.startswith(ACTOR_PREFIX):
+        return role[len(ACTOR_PREFIX):]
     if role.startswith(ROCK_PREFIX):
         return "Rock"
     if role.startswith(PLACE_PREFIX):
@@ -133,15 +138,27 @@ class Take:
     last: float
     fps: float
     cues: list[Cue] = field(default_factory=list)
+    place: dict | None = None       # the whole character starts elsewhere: from and to, spots on the ground, and turn, an angle
+    others: list[Take] = field(default_factory=list)    # what the other characters of the scene do
 
     @property
     def source_duration(self) -> float:
         return (self.last - self.first) / self.fps
 
+    def pair(self):
+        """What this character does together with another one is in the other one's performance too."""
+        for other in self.others:
+            shared = {cue.id: cue for cue in self.cues if cue.kind == "meet" and cue.live["with"] == other.rig}
+            other.cues = [cue for cue in other.cues if cue.kind != "meet" or cue.live["with"] != self.rig]
+            for cue in shared.values():
+                live = {**cue.live, "with": self.rig, "line": math.remainder(cue.live["line"] + math.pi, math.tau)}
+                name = f"{cue.name.split(' · ')[0]} · {self.rig}"
+                other.cues.append(replace(cue, name=name, live=live, sequence="", beat=0))
+
     def retime_pause(self, cue: Cue, seconds: float):
         """Later steps in this instruction follow the recovery. Independently placed actions keep their own time."""
         delta = seconds - cue.duration
-        if cue.sequence and cue.kind in ("rock", "push", "go", "wait") and not cue.live.get("fall"):
+        if cue.sequence and cue.kind in ("rock", "push", "go", "wait", "meet") and not cue.live.get("fall"):
             for later in self.cues:
                 if later.sequence == cue.sequence and later.beat > cue.beat and later.kind in LIVE and later.kind != "rock":
                     later.start = max(0.0, later.start + delta)
@@ -305,7 +322,7 @@ def _number(value, lower, upper):
 def _live(kind, raw, version):
     if version < LIVE_VERSION:
         raise ValueError("Live reactions require a newer take format.")
-    vector = {"rock": "place", "pin": "place", "push": "push", "go": "place", "look": "place"}.get(kind)
+    vector = {"rock": "place", "pin": "place", "push": "push", "go": "place", "look": "place", "meet": "place"}.get(kind)
     if kind == "mood":
         if raw["mood"] not in MOODS:
             raise ValueError("Unknown mood.")
@@ -329,13 +346,18 @@ def _live(kind, raw, version):
             result["hop"] = True
     if kind == "push" and raw.get("own") is True:
         result["own"] = True
+    if kind == "meet":
+        if raw["act"] not in TOGETHER or not raw["with"]:
+            raise ValueError("Unknown thing to do together.")
+        result.update({"act": raw["act"], "with": str(raw["with"]), "line": _number(raw["line"], -100, 100)})
     if raw.get("fall") and kind in ("rock", "push"):
         result["fall"] = True
     return result
 
 
 def from_dict(data: dict) -> Take:
-    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION, LIVE_VERSION, PIN_VERSION):
+    if not isinstance(data, dict) or data.get("version") not in (VERSION, RECOVERY_VERSION, REACTION_VERSION, LIVE_VERSION, PIN_VERSION,
+                                                                 CAST_VERSION):
         raise ValueError("Unsupported AssetLoom take format.")
     first = _number(data["first"], -1048574, 1048574)
     take = Take(str(data["source"]), str(data["scene"]), str(data["rig"]), first,
@@ -395,6 +417,18 @@ def from_dict(data: dict) -> Take:
                 raise ValueError("Invalid gesture samples.")
             cue.points.append((seconds, tuple(_number(axis, -180, 180) for axis in vector)))
         take.cues.append(cue)
+    if place := data.get("place"):
+        take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
+                      "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}
+        if len(take.place["from"]) != 2 or len(take.place["to"]) != 2:
+            raise ValueError("Invalid place of a character.")
+    names = {take.rig}
+    for other in data.get("others") or ():
+        guest = from_dict(other)
+        if guest.others or guest.rig in names:
+            raise ValueError("Each character of the scene can have one performance.")
+        names.add(guest.rig)
+        take.others.append(guest)
     return take
 
 
@@ -402,7 +436,17 @@ def to_dict(take: Take) -> dict:
     formats = {"recovery": RECOVERY_VERSION, "reaction": REACTION_VERSION, **{kind: LIVE_VERSION for kind in LIVE}}
     formats["pin"] = PIN_VERSION
     version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
-    return {"version": version, **asdict(take)}
+    data = {**asdict(take), "others": [to_dict(other) for other in take.others]}
+    return {"version": CAST_VERSION if take.others or take.place else version, **data}
+
+
+def directing(take: Take, rig: str) -> Take:
+    """The same scene, with another of its characters in front."""
+    chosen = next(other for other in take.others if other.rig == rig)
+    chosen.others = [take, *(other for other in take.others if other is not chosen)]
+    take.others = []
+    chosen.others.sort(key=lambda other: other.rig)
+    return chosen
 
 
 def load(path: str | Path) -> Take:

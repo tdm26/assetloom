@@ -118,7 +118,7 @@ class CueEditor(QWidget):
         self._repeat_state()
         self.start.setEnabled(selected and cue.kind not in ("recovery", "rock", "extend", "ground"))
         self.duration.setEnabled(selected and cue.kind not in ("jump", "pace", "mood", "ground"))
-        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait"))
+        self.amount.setEnabled(selected and cue.kind not in ("hold", "clip", "recovery", "reaction", "extend", "ground", "go", "look", "wait", "meet"))
         self.start.setToolTip("The pause is anchored to the stance found on the walking surface."
                               if cue and cue.kind == "recovery" else
                               "It happens when a foot reaches the rock. Drag the rock to change that."
@@ -126,7 +126,7 @@ class CueEditor(QWidget):
         self.properties.setRowVisible(self.size, cue is not None and cue.kind == "rock")
         self.size.setEnabled(selected)
         kind = cue.kind if cue else ""
-        self.properties.labelForField(self.duration).setText({"rock": "Pause after", "push": "Pause after", "go": "Waits there"}
+        self.properties.labelForField(self.duration).setText({"rock": "Pause after", "push": "Pause after", "go": "Waits there", "meet": "Together for"}
                                                              .get(kind, "Duration"))
         self.properties.labelForField(self.amount).setText({"pace": "Speed", "jump": "Height"}.get(kind, "Strength"))
         self.latch.setVisible(cue is not None and cue.kind in PULLS)

@@ -13,6 +13,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from animation_doll_rig import Performance, RockPreview, missing
+from animation_cast import Cast
 from animation_scene import ScenePreview
 
 
@@ -56,7 +57,9 @@ def _performance(preview, request, model, publish_progress):
         live = preview.performance = Performance(preview)
     if "take" in request:
         cancel = Path(request["cancel"]) if request.get("cancel") else None
-        live.use(model.from_dict(request["take"]), model, publish_progress, lambda: bool(cancel and cancel.exists()))
+        cancelled = lambda: bool(cancel and cancel.exists())
+        live.use(model.from_dict({**request["take"], "others": []}), model, publish_progress, cancelled)
+        preview.cast.use(request["take"].get("others", ()), model, live, publish_progress, cancelled)
     return live
 
 
@@ -73,26 +76,35 @@ def _serve(source, take_module, shared, overflow=None):
                 break
             if command == "select":
                 if preview:
+                    preview.cast.close()
                     preview.restore()
+                    preview.stand(None)
                     preview.configure_preview(False)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
                 rocks = RockPreview(preview.height)
-                publish("selection", {**preview.metadata(), "missing": missing(preview)}, serial=serial)
+                preview.cast = Cast(preview)
+                publish("selection", {**preview.metadata(), "missing": missing(preview), "cast": preview.cast.about()}, serial=serial)
             elif command == "frame":
                 extra = {}
                 if "time" in request:
                     live = _performance(preview, request, _take_loader(take_module),
                                         lambda text: publish("progress", {"message": text}, serial=serial))
                     extra = live.play(float(request["time"]), request.get("draft"))
+                    preview.cast.show(float(request["time"]))
                 else:
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 payload.update(extra)
+                others = preview.cast.playing() if extra else ()
+                if others:
+                    preview.cast.add(payload)
                 data += rocks.add(payload, preview.performance.take if extra else None,
                                   preview.performance.doll.ground if extra else None,
-                                  (lambda cue: preview.performance.rolled(cue, float(request["time"]))) if extra else None)
+                                  (lambda cue: preview.performance.rolled(cue, float(request["time"]))) if extra else None,
+                                  [(who.take, lambda cue, who=who: who.performance.rolled(cue, float(request["time"])))
+                                   for who in others if who.performance])
                 if shared is None:
                     publish("frame", payload, serial=serial, data=data)
                 else:
@@ -109,9 +121,14 @@ def _serve(source, take_module, shared, overflow=None):
                                     lambda text: publish("progress", {"message": text}, serial=serial))
                 result = live.spot(float(request["time"]), float(request["size"]), bool(request.get("slick")), request.get("jump"))
                 publish("spot", result, serial=serial)
+            elif command == "meet":
+                live = _performance(preview, request, _take_loader(take_module),
+                                    lambda text: publish("progress", {"message": text}, serial=serial))
+                publish("meet", preview.cast.suggest(live, request["with"], float(request["time"])), serial=serial)
             elif command == "export":
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])
+                preview.cast.leave()
                 released = export_take(preview, take, source, request, publish)
                 publish("exported", {"path": request["path"], "released_recovery_frames": released}, serial=serial)
             elif command == "contact":

@@ -1,7 +1,7 @@
 """Write the performed character as a new Action in an independent .blend copy."""
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import math
 import os
@@ -13,7 +13,8 @@ import tempfile
 import bpy
 import numpy as np
 
-from animation_doll_rig import Performance, rock_mesh, rocks
+import animation_together as together
+from animation_doll_rig import Performance, missing, rock_mesh, rocks
 from animation_clips import ROTATION_PROPERTY, action_curves, restore_transform, transform_state
 
 
@@ -235,33 +236,27 @@ def _rocks(preview, take, live=None, first=0, count=0):
             bpy.data.meshes.remove(mesh)
 
 
-def export_take(preview, take, source, request, publish):
-    destination = Path(request["path"]).resolve()
-    if destination == Path(source).resolve() or destination.exists() or destination.suffix.lower() != ".blend":
-        raise ValueError("Choose an unused .blend filename for the Blender performance copy.")
+def _ready(preview, take, cancelled, say):
+    """The doll for this take, or None if the take only needs the source motion."""
     if preview.rig.library or not preview.rig.is_editable:
         raise ValueError("Export requires an editable character rig in the source Blender file.")
-    if take.scene != preview.scene.name or take.rig != preview.rig.name:
-        raise ValueError("The performance take does not match the current scene and rig.")
-    serial = request["serial"]
-    cancel_path = request.get("cancel")
-    def cancelled():
-        return bool(cancel_path and Path(cancel_path).exists())
-
-    live = None
-    if take.is_live:
+    if take.is_live or (take.place and not missing(preview)):
         live = Performance(preview)
-        live.use(take, sys.modules[type(take).__module__], lambda text: publish("progress", {"message": text}, serial=serial),
-                 cancelled)
+        live.use(take, sys.modules[type(take).__module__], say, cancelled)
+        return live
+    preview.stand(take.place)
+    return None
+
+
+def _perform(preview, take, live, first, folder, label, cancelled, say):
+    """What the character does in this take, as a new Action. (preview, take, live, action, slot, last frame, released)"""
     length = live.duration if live else take.duration
     steps = math.ceil(length * take.fps - 1e-8)
-    first, last = math.ceil(take.first), math.ceil(take.first) + steps
-    scene = preview.scene
-    frame_range = scene.bl_rna.properties["frame_end"]
+    last = first + steps
+    frame_range = preview.scene.bl_rna.properties["frame_end"]
     if steps < 0 or first < frame_range.hard_min or last > frame_range.hard_max:
         raise ValueError(f"Frames {first:,} to {last:,} exceed Blender's scene range "
                          f"({frame_range.hard_min:,} to {frame_range.hard_max:,}).")
-    original = scene.frame_current + scene.frame_subframe
     extra = []
     for cue in take.cues:
         if cue.enabled and cue.clip:
@@ -276,31 +271,76 @@ def export_take(preview, take, source, request, publish):
         raise ValueError("A recorded rig control is missing from this Blender scene.")
     channels = tuple(_channels(preview, extra, extra_controls))
     frames = range(first, last + 1)
-    action = None
-    try:
-        preview.configure_preview(False)
-        with _sample_buffer(steps + 1, len(channels), destination.parent) as samples:
-            released = _sample_motion(preview, take, live, frames, channels, samples, cancelled, publish, serial, length)
-            preview.restore()
-            publish("progress", {"message": "Writing the new Blender Action and performance copy…"}, serial=serial)
-            action, slot, action_curves = _new_action(preview.rig, f"{destination.stem} | AssetLoom Performance")
+    with _sample_buffer(steps + 1, len(channels), folder) as samples:
+        released = _sample_motion(preview, take, live, frames, channels, samples, cancelled, say, length)
+        preview.restore()
+        say("Writing the new Blender Action and performance copy…")
+        action, slot, action_curves = _new_action(preview.rig, label)
+        try:
             _continuous_rotations(samples, channels)
             _fill(action_curves, frames, samples, channels, cancelled)
-        del samples
-        action.use_frame_range = True
-        action.frame_start, action.frame_end = first, last
-        with _performance_binding(preview, action, slot, first, last, take.fps, json.dumps(request["take"], ensure_ascii=True)), \
-                _rocks(preview, take, live, first, steps):
+        except Exception:
+            bpy.data.actions.remove(action)
+            raise
+    del samples
+    action.use_frame_range = True
+    action.frame_start, action.frame_end = first, last
+    return preview, take, live, action, slot, last, released
+
+
+def export_take(preview, take, source, request, publish):
+    destination = Path(request["path"]).resolve()
+    if destination == Path(source).resolve() or destination.exists() or destination.suffix.lower() != ".blend":
+        raise ValueError("Choose an unused .blend filename for the Blender performance copy.")
+    if take.scene != preview.scene.name or take.rig != preview.rig.name:
+        raise ValueError("The performance take does not match the current scene and rig.")
+    serial = request["serial"]
+    cancel_path = request.get("cancel")
+
+    def cancelled():
+        return bool(cancel_path and Path(cancel_path).exists())
+
+    def say(text):
+        publish("progress", {"message": text}, serial=serial)
+
+    scene = preview.scene
+    original = scene.frame_current + scene.frame_subframe
+    first = math.ceil(take.first)
+    done, cast = [], []
+    try:
+        preview.configure_preview(False)
+        for part in (take, *take.others):       # everybody starts at the first frame of the one in front
+            name = f"{destination.stem} | AssetLoom Performance"
+            actor = preview
+            if part is not take:
+                rig = scene.objects.get(part.rig)
+                if rig is None:
+                    raise ValueError(f"The character {part.rig} is missing from the Blender scene.")
+                actor, name = preview.cast.member(rig).preview, f"{name} · {part.rig}"
+            cast.append((actor, part, _ready(actor, part, cancelled, say), name))
+        acting = {part.rig: live for _, part, live, _ in cast if live}
+        together.settle(acting)
+        for live in acting.values():
+            live.finish()
+        for actor, part, live, name in cast:
+            done.append(_perform(actor, part, live, first, destination.parent, name, cancelled, say))
+        last = max(one[5] for one in done)
+        with ExitStack() as all_bound:
+            for actor, part, live, action, slot, end, _ in done:
+                all_bound.enter_context(_performance_binding(actor, action, slot, first, last, take.fps,
+                                                             json.dumps(request["take"], ensure_ascii=True)))
+                all_bound.enter_context(_rocks(actor, part, live, first, end - first))
             _write_new(destination, cancelled)
     finally:
-        if action is not None and action.users == 0:
-            bpy.data.actions.remove(action)
+        for one in done:
+            if one[3].users == 0:
+                bpy.data.actions.remove(one[3])
         preview.configure_preview(True)
         preview.evaluate(original, {})
-    return released
+    return sum(one[6] for one in done)
 
 
-def _sample_motion(preview, take, live, frames, channels, samples, cancelled, publish, serial, length):
+def _sample_motion(preview, take, live, frames, channels, samples, cancelled, say, length):
     released = 0
     steps = len(frames) - 1
     with live.light() if live else nullcontext():
@@ -308,7 +348,7 @@ def _sample_motion(preview, take, live, frames, channels, samples, cancelled, pu
             if cancelled():
                 raise ValueError("Blender export cancelled.")
             if index % max(1, (steps + 1) // 100) == 0:
-                publish("progress", {"message": f"Baking character motion · {index + 1:,} / {steps + 1:,} frames"}, serial=serial)
+                say(f"Baking {preview.rig.name} · {index + 1:,} / {steps + 1:,} frames")
             seconds = min(length, index / take.fps)
             if live:
                 live.evaluate(seconds)

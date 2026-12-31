@@ -12,6 +12,7 @@ from mathutils import Matrix, Vector
 import numpy as np
 
 import animation_doll as doll
+import animation_together as together
 
 
 _MHX_LIMBS = ("upper_arm", "forearm", "hand", "thigh", "shin", "foot", "toe")
@@ -76,11 +77,14 @@ class RockPreview:
         self.height = height                    # of the character
         self.shown = {}
 
-    def add(self, payload, take, ground=None, rolled=None):
+    def add(self, payload, take, ground=None, rolled=None, others=()):
+        """`others`: (take, rolled) of the characters that are not directed now. Their rocks are only looked at."""
         data = []
-        wanted = {f"rock:{cue.id}": cue for cue in rocks(take)} if take else {}
+        wanted = {f"rock:{cue.id}": (cue, rolled, True) for cue in rocks(take)} if take else {}
+        for its, roll in others:
+            wanted.update({f"rock:{cue.id}": (cue, roll, False) for cue in rocks(its)})
         for cue in take.cues if take else ():
-            if cue.enabled and cue.kind in ("go", "look") and "place" in cue.live:
+            if cue.enabled and cue.kind in ("go", "look", "meet") and "place" in cue.live:
                 x, y, z = cue.live["place"]
                 if ground is not None and cue.kind == "go":     # on the step that is there
                     z = max(z, ground(x, y, z + self.height) or z)
@@ -88,11 +92,12 @@ class RockPreview:
         for name in [name for name in self.shown if name not in wanted]:
             payload["removed"].append(name)
             del self.shown[name]
-        for name, cue in wanted.items():
+        for name, (cue, rolled, own) in wanted.items():
             at, size = cue.live["place"], cue.live["size"]
             place = [float(a + b) for a, b in zip(at, rolled(cue))] if rolled else at      # the handle stays where it was put
             slick = bool(cue.live.get("slick"))
-            payload["handles"][name] = (at[0], at[2] + size * (0.02 if slick else 0.4), -at[1])
+            if own:
+                payload["handles"][name] = (at[0], at[2] + size * (0.02 if slick else 0.4), -at[1])
             old = self.shown.get(name)
             if old is None or old[0] != size:
                 points, normals = self._shape(size, cue.id, slick)
@@ -174,19 +179,22 @@ class Performance:
         self.track = self.doll = self.take = None
         self._read = self._happened = self._hand = self._ground = None
         self.missing = missing(preview)
+        self.meetings, self.pauses = {}, {}     # what it does with somebody else, see animation_together
+        self._poses = {}
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
         old = [repr(cue) for cue in take.cues if cue.enabled and cue.kind not in self.live_kinds]
-        return take.first, take.last, take.fps, tuple(old)
+        return take.first, take.last, take.fps, repr(take.place), tuple(old)
 
     def use(self, take, model, progress=lambda text: None, cancelled=lambda: False):
         if self.missing:
             raise ValueError("This character has no bones AssetLoom knows for: " + ", ".join(self.missing))
-        self.take, self.live_kinds = take, model.LIVE
+        self.take, self.live_kinds, self._happen = take, model.LIVE, ("rock", "push", *model.DIRECTIONS)
         extra = sum(cue.duration for cue in take.cues if cue.enabled and cue.kind == "extend")
         key = self._source_key(take)
         if key != self._read:
+            self.preview.stand(take.place)
             self.source = model.from_dict(model.to_dict(take))
             self.source.cues = [cue for cue in self.source.cues if cue.kind not in model.LIVE]
             self._samples = self._bake(self.source, progress, cancelled)
@@ -195,9 +203,16 @@ class Performance:
             joints, tips, turns, rest, rest_tips, forward = self._samples
             self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra)
             self._happened = None
+        self.build(progress)
+
+    def build(self, progress=lambda text: None):
+        take = self.take
         events = [{"id": cue.id, "kind": cue.kind, "start": 0.0 if cue.kind == "rock" else cue.start,
-                   "amount": cue.amount, "pause": cue.duration if cue.duration > 0.02 else 0.0,
-                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)]
+                   "amount": cue.amount, "pause": self.pauses.get(cue.id, cue.duration if cue.duration > 0.02 else 0.0),
+                   "role": cue.role, **cue.live} for cue in take.cues if cue.enabled and cue.kind in self._happen]
+        for event in events:
+            if event["kind"] == "meet":
+                event.update(place=together.spot(event, self.preview.height).tolist(), face=event["line"])
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
         real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
@@ -207,9 +222,14 @@ class Performance:
         if (events, real) != self._happened or self.doll is None:
             self.doll = doll.Doll(self.track, events, self._ground if real else None)
             self._happened, self._hand = (events, real), None
+            self._poses.clear()
+
+    def finish(self):
+        """After everybody's doll is ready: when each cue happens."""
+        take = self.take
         self.times = self._when(take)
         self.over = {cue.id: self.doll.over(cue.id, cue.kind, self.times.get(cue.id), cue.duration) for cue in take.cues
-                     if cue.enabled and cue.kind in ("rock", "push", *model.DIRECTIONS)}
+                     if cue.enabled and cue.kind in self._happen}
         self.over.update({cue.id: cue.start + cue.duration for cue in take.cues if cue.enabled and cue.kind == "grab"})
 
     def _when(self, take):
@@ -230,9 +250,9 @@ class Performance:
 
     @contextmanager
     def light(self):
-        """Without the character's skin and clothes: only the bones are read."""
+        """Without the skin and clothes of the characters: only the bones are read."""
         off = [m for obj in self.preview.layer.objects if obj.type == "MESH"
-               and any(m.type == "ARMATURE" and m.object == self.preview.rig for m in obj.modifiers)
+               and any(m.type == "ARMATURE" and m.object is not None for m in obj.modifiers)
                for m in obj.modifiers if m.show_viewport]      # a hidden object would still be worked out by Blender
         try:
             for modifier in off:
@@ -378,6 +398,25 @@ class Performance:
             names.update(name for part in ("elbow", "knee") if (name := f"{part}.pt.ik.{side}") in preview.rig.pose.bones)
         return names
 
+    def _company(self, time):
+        acts, look = [], None
+        for meeting in self.meetings.values():
+            acts += meeting.body(time)
+            look = meeting.look(time) or look
+        return acts, look
+
+    def body(self, time):
+        """(pose, state) without the hands that reach for somebody: what the other one goes by."""
+        time = min(time, self.duration)
+        key = round(time * 1000)
+        if key not in self._poses:
+            if len(self._poses) > 8:
+                self._poses.clear()
+            acts = [act for meeting in self.meetings.values() for act in meeting.body(time)]
+            _, pose, _, state = self.doll.pose(time, acts=acts)
+            self._poses[key] = pose, state
+        return self._poses[key]
+
     def _held(self, time, draft):
         """The character while a hand pulls at it: the pull so far is part of what happens to it."""
         start = draft.get("start", time)
@@ -405,9 +444,12 @@ class Performance:
                 ramp = min(0.15, cue.duration / 3.0)
                 weight = doll.ease(min(time - cue.start, cue.start + cue.duration - time) / ramp)
                 pins[cue.role] = np.asarray(cue.live["place"], float), weight * cue.amount
+        (acts, look), hands = self._company(time), {}
+        for meeting in self.meetings.values():
+            hands.update(meeting.hands(self, time))
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
-        inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins)
+        inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins, acts, look, hands)
         frame, controls = take.sample(inside)
         if draft and draft["kind"] not in ("grab", "pin"):           # one limb, moved with the mouse
             channels = controls.setdefault(draft["role"], {})

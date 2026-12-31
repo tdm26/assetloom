@@ -8,12 +8,12 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..animation_take import BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
+from ..animation_take import ACTOR_PREFIX, BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
 from .viewer import GL, GLView, Part
 
 
 _ON_GROUND = (ROCK_PREFIX, PLACE_PREFIX)     # handles of things that lie on the ground
-_POINTING = ("go", "look")                  # a click on the ground says where
+_POINTING = ("go", "look", "place")                  # a click on the ground says where
 _LINKS = (("pelvis", "spine_low"), ("spine_low", "chest"), ("chest", "head")) + tuple(
     (f"{start}_{side}" if start not in ("pelvis", "chest") else start, f"{end}_{side}")
     for side in ("l", "r") for start, end in (("chest", "upper_arm"), ("upper_arm", "forearm"),
@@ -58,20 +58,25 @@ class HandleOverlay(QWidget):
                 painter.setBrush(Qt.NoBrush)
                 painter.drawEllipse(point, 13.0, 6.5)
             active = role in (view.highlight, view.drag_role)
+            if role.startswith(ACTOR_PREFIX):
+                self._label(painter, point + QPointF(-painter.fontMetrics().horizontalAdvance(role_label(role)) / 2, -26),
+                            role_label(role), QColor("#fcaa60" if active else "#fff0e2"))
+                continue
             available = view.can_drag(role)
             painter.setPen(QPen(QColor("#181515"), 1.5))
             painter.setBrush(QColor("#fcaa60" if active else "#f2d3b4" if available else "#827d77"))
             radius = 7.0 if active else 4.5
             painter.drawEllipse(point, radius, radius)
             if active:
-                label = role_label(role)
-                origin = point + QPointF(11, -8)
-                rect = painter.fontMetrics().boundingRect(label).adjusted(-5, -2, 5, 2)
-                rect.translate(origin.toPoint())
-                painter.fillRect(rect, QColor(28, 25, 23, 225))
-                painter.setPen(QColor("#fff0e2"))
-                painter.drawText(origin, label)
+                self._label(painter, point + QPointF(11, -8), role_label(role), QColor("#fff0e2"))
 
+    @staticmethod
+    def _label(painter, origin, text, color):
+        rect = painter.fontMetrics().boundingRect(text).adjusted(-5, -2, 5, 2)
+        rect.translate(origin.toPoint())
+        painter.fillRect(rect, QColor(28, 25, 23, 225))
+        painter.setPen(color)
+        painter.drawText(origin, text)
 
     @staticmethod
     def _arrow(painter, start, end):
@@ -92,6 +97,7 @@ class AnimationViewport(GLView):
     gesture_ended = Signal()
     toggle_play = Signal()
     pointed = Signal(tuple)                     # a place on the ground was clicked
+    actor_chosen = Signal(str)                  # the name over another character was clicked
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -115,6 +121,8 @@ class AnimationViewport(GLView):
         self._level = 0.0                       # how high the character has climbed
         self._tile = None
         self._pressed = None
+        self.keep_view = False                  # another character of the same scene is in front: look on from here
+        self.turning = False                    # Shift was held for the last click on the ground
         self.meshes = {}
         self._changed = set()
         self._retired = []
@@ -180,7 +188,7 @@ class AnimationViewport(GLView):
         previous = self.handles.get("pelvis")
         first = not self.handles
         self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
-                        if role in ROLE_LABELS or role == self.focused_control or role.startswith(_ON_GROUND)}
+                        if role in ROLE_LABELS or role == self.focused_control or role.startswith((*_ON_GROUND, ACTOR_PREFIX))}
         current = self.handles.get("pelvis")
         if current is not None and previous is not None and self.follow:
             delta = current - previous
@@ -188,8 +196,9 @@ class AnimationViewport(GLView):
             self.target += delta
         if changed_topology:
             self.set_content(list(self.meshes.values()), frame=False)
-        if first:
+        if first and not self.keep_view:
             self.frame_all()
+        self.keep_view = False
         self.update()
 
     def frame_all(self):
@@ -197,9 +206,12 @@ class AnimationViewport(GLView):
         if not points:
             super().frame_all()
             return
+        for role, point in self.handles.items():        # everybody else, from head to foot
+            if role.startswith(ACTOR_PREFIX) and np.linalg.norm(point - points[0]) < 4.0 * self.character_height:
+                points += [point, point * (1, 0, 1)]
         bounds = np.array(points)
         self.target = (bounds.max(axis=0) + bounds.min(axis=0)) * 0.5
-        self.radius = max(self.character_height * 0.62, 0.005)
+        self.radius = max(self.character_height * 0.62, 0.005, float(np.linalg.norm(np.ptp(bounds, axis=0)[[0, 2]])) * 0.55)
         self.dist = self.radius * 3.25
         self.yaw, self.pitch = 0.65, 0.17
 
@@ -297,7 +309,7 @@ class AnimationViewport(GLView):
             return self.editable
         if self.focused_control and self.mode == "rotate":
             return self.editable and role == self.focused_control
-        if role.startswith(BONE_PREFIX):
+        if role.startswith((BONE_PREFIX, ACTOR_PREFIX)):
             return False
         return self.editable and (self.mode in ("rotate", "grab", "push") or (self.mode == "pin" and role in ("hand_l", "hand_r"))
                                   or (self.mode == "translate" and role == "pelvis")
@@ -310,6 +322,9 @@ class AnimationViewport(GLView):
                 if available and not self.can_drag(role):
                     continue
                 size = math.hypot(position.x() - point.x(), position.y() - point.y())
+                if role.startswith(ACTOR_PREFIX):       # its name, that is written above
+                    wide = self.fontMetrics().horizontalAdvance(role_label(role)) / 2 + 5
+                    size = 14.0 if abs(position.x() - point.x()) < wide and -46 < position.y() - point.y() < 4 else 99.0
                 if self.mode == "pin" and role.startswith(PIN_PREFIX) and size < 12.0:
                     return role
                 if size < distance:
@@ -329,8 +344,13 @@ class AnimationViewport(GLView):
                 elif self.drag_role.startswith(PIN_PREFIX):
                     operation = "adjust_pin"
                 self.gesture_started.emit(self.drag_role, operation)
+            elif (name := self._at(event.position())).startswith(ACTOR_PREFIX):
+                self.actor_chosen.emit(name[len(ACTOR_PREFIX):])
             elif self.editable and self.mode in _POINTING:
                 self._pressed = event.position()
+
+        elif event.button() == Qt.LeftButton and self.editable and self.mode == "place":
+            self._pressed = event.position()
 
     def mouseMoveEvent(self, event):
         if self.drag_role:
@@ -388,6 +408,7 @@ class AnimationViewport(GLView):
                 self._ground = self.floor if self.floor is not None else min(
                     (point[1] for role, point in self.handles.items() if role in ROLE_LABELS), default=0.0)
                 spot = self._on_ground(event.position())
+                self.turning = bool(event.modifiers() & Qt.ShiftModifier)
                 if spot is not None:
                     self.pointed.emit((float(spot[0]), float(-spot[2]), float(spot[1])))
         super().mouseReleaseEvent(event)

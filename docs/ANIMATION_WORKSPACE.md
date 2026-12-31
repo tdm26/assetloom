@@ -68,6 +68,12 @@ A `gesture` cue (`GESTURES`) points arms and forearms in directions seen from th
 
 A rock that a foot hits rolls ahead and comes to rest, less far the bigger it is; it is keyframed in the exported copy. Its handle stays where it was put.
 
+### Several characters
+
+*Add a character…* builds the chosen card's own scene first and then `join` (`hosts/blender/animation_cast.py`) appends it to a copy of the open one, under an Empty beside the others. Each rig keeps the range of its own motion in the property `assetloom_range`. A take (version 6) holds the character that is directed and in `others` one take for each of the rest; `directing` puts another one in front. `place` moves the whole character: `stand` puts an Empty above its top object. The others are worked out once after a change and only shown while one is directed, so they cost little per frame. All start at the same moment. Rigs that follow another rig, such as clothes, are not characters of their own.
+
+*Together* is a cue `meet` that is in both takes under one ID (`Take.pair` keeps them the same). `animation_together.py` suggests where they meet, and `settle` works out both dolls, sees who arrives last, and lets the other one wait. A character whose own motion ends earlier still comes (`Doll._expected`). They stop, walk the last steps, turn to face each other, and the arms are solved with two bones to a place that both share (handshake, high five) or on the other one's back (hug). The trunk stays as it is. If their motions move on afterwards, both step aside to the right first. Not covered: fingers don't close around a hand, very different body shapes can touch or leave a gap in a hug, and characters don't avoid each other otherwise.
+
 *Act it out* takes plain English. `assetloom/animation_words.py` turns "trips on a rock, looks around, then limps on" into the cues above. It is a list of words and works offline, without AI; the page says which parts it did not understand. One step follows the other: the worker reports for each cue when it is over (`Doll.over`), and only then the page places the next one. Turns, looks and pushes from such a sentence are seen from the character (`own` in `live`) and are turned into places when their time has come.
 
 Limits: the hands and head can still go through things. A character needs known hips, chest, head and legs.

@@ -9,7 +9,7 @@ import sys
 from types import ModuleType
 
 import bpy
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 import numpy as np
 
 from animation_clips import ClipPlayer, restore_transform, transform_state
@@ -78,7 +78,7 @@ def _fallback_roles(rig):
             if (key := next((_key(alias) for alias in aliases if _key(alias) in names), None))}
 
 
-def _stage_point(vector):
+def stage_point(vector):
     return (float(vector.x), float(vector.z), float(-vector.y))
 
 
@@ -203,6 +203,7 @@ class ScenePreview:
                 self.root = self.root.parent
         self._old_pose = {}
         self._old_rig = None
+        self._place = self._seat = None
         self._mesh = mesh
         self._responsive = responsive
         self._simplify = self.scene.render.use_simplify, self.scene.render.simplify_subdivision
@@ -230,16 +231,56 @@ class ScenePreview:
     def metadata(self):
         scene = self.scene
         ad = self.rig.animation_data
+        first, last = ((scene.frame_preview_start, scene.frame_preview_end) if scene.use_preview_range
+                       else (scene.frame_start, scene.frame_end))
+        if len(own := self.rig.get("assetloom_range", ())) == 2:        # one of several, see animation_cast
+            first, last = own
         return {"scene": scene.name, "rig": self.rig.name, "rigs": self.rigs,
                 "motion_rig": self.motion_name, "display_rig": self.display_name,
                 "action": ad.action.name if ad and ad.action else "",
                 "adapter": self.adapter.family if self.adapter else "Generic humanoid",
-                "first": scene.frame_preview_start if scene.use_preview_range else scene.frame_start,
-                "last": scene.frame_preview_end if scene.use_preview_range else scene.frame_end,
+                "first": first, "last": last,
                 "fps": scene.render.fps / scene.render.fps_base,
                 "height": self.height, "roles": list(self.roles), "reach": sorted(set(self.chains) | set(self.ik_controls)),
                 "props": sorted(obj.name for obj in self.layer.objects if self.is_prop(obj)),
                 "clips": self.clips.available(), "bones": sorted(bone.name for bone in self.rig.pose.bones)}
+
+    def beginning(self, first):
+        """Where on the ground the character starts, and which way it looks then (an angle from the x axis)."""
+        self.restore()
+        self._set_frame(first)
+        rig = self.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        hips = self.roles.get("pelvis") or self.root
+        spot = rig.matrix_world @ (rig.pose.bones[hips.name].head if hips else Vector())
+        ahead = self.forward
+        if self.root:
+            turn = rig.pose.bones[self.root.name].matrix.to_quaternion() @ self.root.bone.matrix_local.to_quaternion().inverted()
+            ahead = turn @ ahead
+        ahead = rig.matrix_world.to_3x3() @ ahead
+        return [spot.x, spot.y], math.atan2(ahead.y, ahead.x)
+
+    def stand(self, place):
+        """The whole character starts somewhere else. `place`: from and to are spots on the ground, turn is an angle."""
+        if place == self._place:
+            return
+        if self._seat is None:
+            top = self.rig
+            while top.parent is not None:
+                top = top.parent
+            if any(o.type == "ARMATURE" and o != self.rig and self.rig not in _parents(o) for o in top.children_recursive):
+                raise ValueError(f"{self.rig.name} is attached to another character and can't be moved alone.")
+            self._seat = bpy.data.objects.new(f"{self.rig.name} start", None)
+            self._seat.empty_display_size = self.height * 0.1
+            self.scene.collection.objects.link(self._seat)
+            top.parent = self._seat
+            top.matrix_parent_inverse = Matrix.Identity(4)
+        matrix = Matrix.Identity(4)
+        if place:
+            matrix = (Matrix.Translation((*place["to"], 0.0)) @ Matrix.Rotation(place["turn"], 4, "Z")
+                      @ Matrix.Translation((-place["from"][0], -place["from"][1], 0.0)))
+        self._seat.matrix_world = matrix
+        self._place = place
+        self.layer.update()
 
     def is_prop(self, obj):
         return (obj.type == "MESH" and obj.visible_get(view_layer=self.layer)
@@ -452,11 +493,11 @@ class ScenePreview:
         for role, source in self.roles.items():
             bone = self.physical_bone(evaluated, role, source)
             point = bone.tail if role.startswith(("hand_", "foot_", "head")) else bone.head
-            handles[role] = _stage_point(matrix @ point)
+            handles[role] = stage_point(matrix @ point)
         focused = evaluated.pose.bones.get(focus_bone) if focus_bone else None
         if focused:
             midpoint = focused.head.lerp(focused.tail, 0.5)
-            handles[f"bone:{focus_bone}"] = _stage_point(matrix @ midpoint)
+            handles[f"bone:{focus_bone}"] = stage_point(matrix @ midpoint)
         parts, arrays, removed = [], [], []
         skipped = []
         if self._mesh:
