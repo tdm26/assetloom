@@ -237,6 +237,7 @@ def _hits(performances):
                 if (id(one), cue.id, round(gone[0] * 1000)) in seen:
                     continue
                 seen.add((id(one), cue.id, round(gone[0] * 1000)))
+                mark = f"{cue.id}@{round(gone[0] * 1000)}"      # this throw of it: it can be thrown again
                 news = True
                 catchers = {told.live.get("at") for told in one.take.cues if told.enabled and told.kind == "gesture"
                             and told.live.get("gesture") == "throw" and told.live.get("catch")}
@@ -248,24 +249,25 @@ def _hits(performances):
                 if getattr(other.take, "rig", None) in catchers:      # it stands and turns to who throws, a moment before
                     begin = max(0.0, time - 2.6)    # time to come to a stop and to turn around
                     stands = other.body(begin)[0].joints[INDEX["pelvis"]]
-                    other.faces[cue.id] = {"start": begin, "pause": time - begin + 1.0, "face": math.atan2(-way[1], -way[0]),
+                    other.faces[mark] = {"start": begin, "pause": time - begin + 1.0, "face": math.atan2(-way[1], -way[0]),
                                            "place": [float(stands[0]), float(stands[1]), float(other.track.floor)]}
                     other.build()
-                    again = next((new for same, new in one.thrown() if same.id == cue.id), None)      # aimed at where it stands now
+                    again = next((new for same, new in one.thrown() if same.id == cue.id and round(new[0] * 1000) == round(gone[0] * 1000)),
+                                 None)              # the same throw, aimed at where it stands now
                     if again is not None:
                         gone = again
                         met = _flight(performances, one, cue, gone, catchers) or met
                         time, at, other, role, way = met
-                    one.stops[cue.id] = time, at
+                    one.stops[mark] = time, at
                     if getattr(other.take, "rig", None) in catchers:
-                        one.caught[cue.id] = other
-                        other.catches[cue.id] = time, at, way, float(cue.live["size"]), cue
+                        one.caught[mark] = other
+                        other.catches[mark] = time, at, way, float(cue.live["size"]), cue
                         other._poses.clear()
                         continue
-                other.shoves[f"{cue.id}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
+                other.shoves[f"{mark}:hit"] = {"start": time, "push": (way * 2.2).tolist(), "amount": 0.35 + 0.45 * gone[4],
                                                  "role": "head" if role == "head" else "chest", "pause": 0.6,
                                                  "late": True}       # also after what it does is over: it stands there
-                one.stops[cue.id] = time, at
+                one.stops[mark] = time, at
                 other.build()
         if not news:
             break

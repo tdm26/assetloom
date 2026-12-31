@@ -205,7 +205,7 @@ class Performance:
         self._poses = {}
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
-        self._gone = None                       # the last thing that left a hand, see _let_go
+        self._gone = {}                         # what left a hand, see _let_go
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self.caught = {}                        # thing -> who caught what this one threw
         self.faces = {}                         # thing -> where it stands and turns to, to catch it
@@ -447,13 +447,15 @@ class Performance:
         when, one = found
         aimed = self.cast.get(one.live.get("at"))
         key = cue.id, one.id, round(when * 1000), self.doll.serial, aimed.doll.serial if aimed is not None else None
-        if self._gone is None or self._gone[0] != key:
+        if key not in self._gone:
+            if len(self._gone) > 32:
+                self._gone.clear()
             pose, then = self.body(when)
             start = self._in_hand(pose, float(cue.live["size"]))
-            self._gone = key, (when, one.live["gesture"], start,
+            self._gone[key] = (when, one.live["gesture"], start,
                                np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount), cue.id,
                                self._aim(one, when, start))
-        return self._gone[1]
+        return self._gone[key]
 
     def _aim(self, one, when, start):
         """How fast a thing must leave the hand to get to the chest of the one it is thrown at, or None."""
@@ -500,17 +502,18 @@ class Performance:
         """Where a thing is that left the hand: laid down, fallen, or thrown. It stays where it lands."""
         when, how, start, ahead, hard, thing, aim = gone
         t, floor, g = time - when, self.track.floor + 0.5 * size, self.track.gravity
-        stop = self.stops.get(thing)
+        mark = f"{thing}@{round(when * 1000)}"      # this throw of it, see animation_together
+        stop = self.stops.get(mark)
         if stop is not None and time > stop[0]:     # it hit somebody: it falls down there
             t = time - stop[0]
-            catcher = self.caught.get(thing)
+            catcher = self.caught.get(mark)
             if catcher is not None:             # or it was caught: from the two hands into the one that carries it
-                cue = catcher.catches[thing][4]
+                cue = catcher.catches[mark][4]
                 theirs = catcher._let_go(cue, stop[0] + 0.6, catcher.body(min(time, catcher.duration))[1])
                 if theirs is not None and time > theirs[0]:     # who caught it can let go of it like anybody
                     return catcher._flies(theirs, time, size)
                 share = doll.ease((t - 0.25) / 0.45)
-                front = -np.asarray(catcher.catches[thing][2], float) * 0.16 * catcher.preview.height * math.sin(math.pi * share)
+                front = -np.asarray(catcher.catches[mark][2], float) * 0.16 * catcher.preview.height * math.sin(math.pi * share)
                 return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size) * share + front      # around the body
             back = ahead * 0.22 * self.preview.height / 1.7 * (1.0 - math.exp(-4.0 * t))
             return stop[1] - back - doll.UP * min(stop[1][2] - floor, 0.5 * g * t * t)

@@ -208,7 +208,7 @@ class Thrower(Actor):
         return [(self.thing, (1.0, "throw", start, None, 1.0, "r"))]
 
     def _flies(self, gone, time, size):
-        stop = self.stops.get(gone[5])
+        stop = self.stops.get(f"{gone[5]}@{round(gone[0] * 1000)}")
         if stop is not None and time > stop[0]:
             return stop[1] * (1.0, 1.0, 0.0)
         return gone[2] + (self.to - gone[2]) * (time - gone[0]) / 0.4
@@ -224,9 +224,9 @@ def test_what_is_thrown_stops_at_whoever_it_meets_and_pushes_them(aim):
     if aim == "past":
         assert not one.stops and not two.shoves
         return
-    when, where = one.stops["r"]
+    when, where = one.stops["r@1000"]
     assert 1.0 < when <= 1.4 + 1e-6 and np.linalg.norm(where - two.body(when)[0].joints[doll.INDEX["chest"]]) < 0.3
-    hit = two.shoves["r:hit"]
+    hit = two.shoves["r@1000:hit"]
     assert hit["start"] == when and hit["push"][0] > 0.5          # along the way it flew: away from the one that threw it
     assert one._flies(one.thrown()[0][1], when + 1.0, 0.12)[2] == 0.0
     calm = Actor(runner(4.0), aside=1.6)
@@ -258,11 +258,11 @@ def test_what_is_thrown_to_somebody_is_caught_by_them_and_they_stand_and_turn_fo
     one.build = lambda: None                    # it has nothing but the throw to do
     one.take.cues = [throw]
     together.settle({"a": one, "b": two})
-    when, where = one.stops["r"]
-    assert one.caught["r"] is two and "r:hit" not in two.shoves     # caught, not hit
-    caught, at, way, size, _ = two.catches["r"]
+    when, where = one.stops["r@1000"]
+    assert one.caught["r@1000"] is two and not two.shoves     # caught, not hit
+    caught, at, way, size, _ = two.catches["r@1000"]
     assert caught == when and size == 0.12 and way[0] > 0.5         # it came from the one that threw it
-    stand = two.faces["r"]
+    stand = two.faces["r@1000"]
     assert stand["start"] < when - 1.0 and abs(abs(stand["face"]) - np.pi) < 0.6      # it looks back to where it came from
     still = [two.body(t)[0].joints[hips][:2] for t in (when - 0.3, when, when + 0.5)]
     assert max(np.linalg.norm(p - still[0]) for p in still) < 0.12    # it stands there for it
