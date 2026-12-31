@@ -210,6 +210,7 @@ class Performance:
         self.cast = {}                          # rig -> the others of the scene, for what it throws at one of them
         self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
         self._jumps = []
+        self._sank = {}                         # seam -> how much higher the hips were just before it than just after it
         self._before = {}                       # seam -> how every bone was turned just before the part that is cut out
 
     SOFT = 0.3                                  # seconds in which the pose before a cut goes over into the one after it
@@ -233,6 +234,14 @@ class Performance:
                 preview._remember_pose(bone)
                 bone.matrix_basis = Matrix.LocRotScale(place, now.slerp(was, left), size)
             preview.layer.update()
+            high = self._sank.get(seam, 0.0) * left
+            if abs(high) > 1e-4:                # the hips come from the height they had, not at once
+                hips = self._carrier()
+                there = hips.matrix.copy()
+                there.translation += preview.rig.matrix_world.to_3x3().inverted_safe() @ Vector((0.0, 0.0, high))
+                preview._remember_pose(hips)
+                hips.matrix = there
+                preview.layer.update()
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -255,7 +264,7 @@ class Performance:
         if self.track is None or self.track.wanted != extra or still != self._still:
             joints, tips, turns, rest, rest_tips, forward = self._samples
             self._still, self._travel = still, np.zeros((len(joints), 3))
-            self._jumps, self._before = [], {}  # where a part of the animation is missing, it goes on from where it was
+            self._jumps, self._before, self._sank = [], {}, {}  # where a part of the animation is missing, it goes on from where it was
             hips = joints[:, doll.INDEX["pelvis"]]
             for seam in take.seams():
                 i = math.ceil(seam * take.fps - 1e-9)
@@ -776,6 +785,10 @@ class Performance:
             if 0.0 <= inside - seam < self.SOFT and seam not in self._before:
                 preview.evaluate(take.sample(max(0.0, seam - 1.0 / take.fps))[0], {}, (), 0.0)
                 self._before[seam] = {bone.name: bone.matrix_basis.to_quaternion() for bone in preview.rig.pose.bones}
+                hips, up = self._carrier(), preview.rig.matrix_world
+                high = (up @ hips.head).z
+                preview.evaluate(take.sample(seam)[0], {}, (), 0.0)
+                self._sank[seam] = high - (up @ hips.head).z        # how much higher the hips were before the cut
         frame, controls = take.sample(inside)
         if draft and draft["kind"] not in ("grab", "pin"):           # one limb, moved with the mouse
             channels = controls.setdefault(draft["role"], {})
