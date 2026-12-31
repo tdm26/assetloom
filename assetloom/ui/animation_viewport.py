@@ -9,7 +9,12 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..animation_take import ACTOR_PREFIX, BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, THING_PREFIX, role_label
-from .viewer import GL, GLView, Part
+from PIL import Image
+
+from .viewer import GL, GLView, Part, _image_to_tex
+
+PICTURE_SIZE = 1024         # the longest side of a texture in the picture
+PICTURES_MOST = 96
 
 
 _ON_GROUND = (ROCK_PREFIX, PLACE_PREFIX)     # handles of things that lie on the ground
@@ -123,6 +128,8 @@ class AnimationViewport(GLView):
         self.pins = {}
         self.show_handles = True
         self.follow = True
+        self.textured = True                    # things that stand still are shown with their textures
+        self._pictures = {}                     # (file, file of the gaps) -> (texture, whether it has gaps) or None
         self.cutaway = False                    # walls, roofs and trees between the view and the character are left out
         self.editable = False
         self.reach_roles = set()
@@ -167,8 +174,10 @@ class AnimationViewport(GLView):
         self.set_content([], frame=False)
 
     def initializeGL(self):
+        self._pictures.clear()
         for part in self.meshes.values():
             part.vao = None
+            part.tex = None
         self._retired.clear()
         super().initializeGL()
 
@@ -190,10 +199,15 @@ class AnimationViewport(GLView):
                 count_indices = topology["index_count"]
                 indices = np.frombuffer(data, dtype="<u4", count=count_indices, offset=offset)
                 offset += count_indices * 4
+                places = None
+                if topology.get("uv"):          # it is shown with its texture
+                    places = np.frombuffer(data, dtype="<f4", count=count * 2, offset=offset).reshape(-1, 2)
+                    offset += count * 8
                 old = self.meshes.get(ident)
                 if old is not None:
                     self._retired.append(old)
-                part = Part(position, normal, None, [], color=topology["color"])
+                part = Part(position, normal, places, [], color=topology["color"])
+                part.picture = (topology["picture"], topology.get("gaps") or "") if places is not None and self.textured else None
                 part.idx, part.count = indices, len(indices)
                 part.character = topology["character"]
                 self.meshes[ident] = part
@@ -256,8 +270,35 @@ class AnimationViewport(GLView):
         floor = min(feet) if feet else float(middle[1]) - 0.55 * tall
         return (*way, max(1e-4, far - 0.45 * tall), floor + 0.25 * tall)
 
+    def _picture(self, key):
+        """The texture of a thing, small enough to have many of them; None when it can't be read or there are too many."""
+        if key in self._pictures:
+            return self._pictures[key]
+        made = None
+        if sum(1 for one in self._pictures.values() if one) < PICTURES_MOST:
+            try:
+                with Image.open(key[0]) as image:
+                    image.draft("RGB", (PICTURE_SIZE, PICTURE_SIZE))        # a JPEG is read small at once
+                    image = image.convert("RGBA")
+                image.thumbnail((PICTURE_SIZE, PICTURE_SIZE))
+                if key[1]:
+                    with Image.open(key[1]) as gaps:
+                        gaps.draft("L", (PICTURE_SIZE, PICTURE_SIZE))
+                        image.putalpha(gaps.convert("L").resize(image.size))
+                made = (_image_to_tex(image), bool(key[1]) or image.getextrema()[3][0] < 250)
+            except Exception:
+                made = None
+        self._pictures[key] = made
+        return made
+
     def paintGL(self):
         if self.ready:
+            for part in self.meshes.values():
+                if getattr(part, "picture", None) and part.tex is None:
+                    made = self._picture(part.picture)
+                    part.picture = None
+                    if made:
+                        part.tex, part.clip = made[0], 0.5 if made[1] else 0.0
             for part in self._retired:
                 if part.vao is not None:
                     GL.glDeleteVertexArrays(1, [part.vao])

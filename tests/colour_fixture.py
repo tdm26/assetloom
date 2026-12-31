@@ -60,5 +60,21 @@ objects = [plane("both", shared, 0.0, 1.0), plane("left", shared, 0.05, 0.45), p
            plane("lost", material("lost"), 0.0, 1.0)]
 bpy.ops.object.empty_add()
 done = animation_colours.paint([*objects, bpy.context.object])
-print("COLOURS " + json.dumps({"done": done, **{obj.name: list(obj.get(animation_colours.KEY, ())) for obj in objects},
+pictures = {obj.name: animation_colours.picture(obj) for obj in objects}
+# as AssetLoom's picture gets it: a point for each place in the texture, and the file of the texture
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hosts/blender"))
+import animation_scene  # noqa: E402
+
+bpy.ops.mesh.primitive_cube_add(size=1.0)
+cube = bpy.context.object
+cube.data.materials.append(shared)
+shown = {}
+for obj in (cube, objects[3]):
+    part = animation_scene.PreviewMesh(obj, False, False)
+    about, count, data = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), True)
+    shown[obj.name] = {"count": count, "uv": about.get("uv", False), "picture": about.get("picture", ""), "index": about["index_count"],
+                       "bytes": [len(piece) for piece in data]}
+    again = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), False)
+    shown[obj.name]["again"] = [again[0] is None, again[1], [len(piece) for piece in again[2]]]
+print("COLOURS " + json.dumps({"done": done, "pictures": pictures, "shown": shown, "sheet": str(folder / "sheet.png"), **{obj.name: list(obj.get(animation_colours.KEY, ())) for obj in objects},
                                 "images": len(bpy.data.images)}))
