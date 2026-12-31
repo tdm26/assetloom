@@ -213,9 +213,19 @@ class AnimationPage(QWidget):
         self.mode.addItem("Move only a hand or foot", "reach")
         self.mode.addItem("Turn a body part", "rotate")
         self.mode.addItem("Move the character", "translate")
-        self.mode.addItem("Choose where it starts", "place")
+        self.mode.addItem("Move the whole character", "place")
         self.mode.currentIndexChanged.connect(self._mode_changed)
         side.addWidget(self.mode)
+        whole = QHBoxLayout()
+        self.move_all = QPushButton("Move whole character", clicked=lambda: self.mode.setCurrentIndex(self.mode.findData("place")))
+        self.move_all.setToolTip("Then click on the ground: the whole character stands there. Shift-click turns it to look that way.")
+        self.still = QPushButton("Keep in place")
+        self.still.setCheckable(True)
+        self.still.setToolTip("On: the character stays where it is and walks or runs on the spot. Off: its animation carries it along.")
+        self.still.toggled.connect(self._keep_in_place)
+        whole.addWidget(self.move_all)
+        whole.addWidget(self.still)
+        side.addLayout(whole)
         self.rig_control = QPushButton("Choose a rig control…", clicked=self._pick_control)
         self.rig_control.setToolTip("Expose an individual Blender bone, including detail controls such as fingers.")
         side.addWidget(self.rig_control)
@@ -1127,7 +1137,7 @@ class AnimationPage(QWidget):
         elif self.viewport.mode == "look":
             self.help.setText("Click on the ground. The character looks that way for a while.")
         elif self.viewport.mode == "place":
-            self.help.setText("Click on the ground where the character starts. Shift-click to let it look that way.")
+            self.help.setText("Click on the ground where the whole character should stand. Shift-click to let it look that way.")
         elif self.viewport.mode == "translate":
             self.help.setText("Drag the hips handle to move the whole character.")
         elif self._selected and not self.viewport.reach_roles:
@@ -1308,8 +1318,19 @@ class AnimationPage(QWidget):
             self._want_meet = {"act": act, "with": partner, "name": _TOGETHER[act][0], "duration": _TOGETHER[act][1]}
             self._refresh_frame()
 
+    def _keep_in_place(self, on):
+        if self.take is None or self.take.still == on:
+            return
+        self.take.still = on
+        self.dirty = self._take_news = True
+        self._status("It stays in place now and moves on the spot." if on else "Its animation carries it along again.")
+        self._refresh_frame()
+
     def _fill_together(self):
         """What the character can do with each of the others."""
+        self.still.blockSignals(True)           # of the character that is directed now
+        self.still.setChecked(bool(self.take and self.take.still))
+        self.still.blockSignals(False)
         others = [other.rig for other in self.take.others] if self.take else []
         self.together.clear()
         self.together.addItem("Together…", None)

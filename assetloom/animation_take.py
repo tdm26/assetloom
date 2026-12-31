@@ -142,6 +142,7 @@ class Take:
     cues: list[Cue] = field(default_factory=list)
     place: dict | None = None       # the whole character starts elsewhere: from and to, spots on the ground, and turn, an angle
     others: list[Take] = field(default_factory=list)    # what the other characters of the scene do
+    still: bool = False             # it stays in place: what its animation does is done on the spot
 
     @property
     def source_duration(self) -> float:
@@ -434,6 +435,7 @@ def from_dict(data: dict) -> Take:
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}
         if len(take.place["from"]) != 2 or len(take.place["to"]) != 2:
             raise ValueError("Invalid place of a character.")
+    take.still = data.get("still") is True
     names = {take.rig}
     for other in data.get("others") or ():
         guest = from_dict(other)

@@ -118,3 +118,7 @@ A `rock` cue with `carry` in its live data is not an obstacle. `Performance.buil
 The gestures in `RELEASE` of animation_doll.py ("put it down", "drop it", "throw") let go of what is carried: `Performance._let_go` finds the first one that begins after the thing was picked up, and `_flies` gives the thing's place from then on (laid on the ground, a fall, or a throw ahead that lands and stays).
 
 "give" is a `meet` act that one does and the other gets (`ONE_DOES` in animation_take.py, like "push"). `HAND_OVER` seconds after the two are together, `picked` takes the thing from the giver's hand to the partner's (`Performance.posed` is the pose with the reaching hands), and it stays there.
+
+## Keeping a character in place
+
+`Take.still` keeps a character on the spot. `Performance.use` takes the smoothed way of the hips over the ground (`_travel`) out of the joints the doll's `Track` is made of, and `evaluate` moves the rig back by the same way at each moment, so the window and the export agree. The sway of the steps stays.

@@ -171,6 +171,20 @@ class Ground:
 _FINGER = re.compile(r"(?:([lr])_?(?:index|mid|ring|pinky)([123])|f_(?:index|middle|ring|pinky)\.0([123])\.([lr]))$", re.I)
 _CLOSED = (0.65, 0.85, 0.45)                    # radians for the three joints of a finger, around somebody's hand
 # what the character is doing, by the mode of the doll
+def _travel(hips, fps):
+    """How far the animation has carried the hips over the ground at each frame, without the sway of the steps."""
+    span = max(1, round(0.5 * fps))
+    padded = np.concatenate((np.repeat(hips[:1], span, 0), hips, np.repeat(hips[-1:], span, 0)))
+    # the ends go on as they were going, so the first and last steps are not held back
+    padded[:span] += (hips[0] - hips[min(span, len(hips) - 1)]) * (np.arange(span, 0, -1) / span)[:, None]
+    padded[-span:] += (hips[-1] - hips[max(0, len(hips) - 1 - span)]) * (np.arange(1, span + 1) / span)[:, None]
+    window = np.ones(2 * span + 1) / (2 * span + 1)
+    smooth = np.stack([np.convolve(padded[:, axis], window, "valid") for axis in range(3)], 1)
+    way = smooth - smooth[0]
+    way[:, 2] = 0.0
+    return way
+
+
 GOES, PICKS = ":to", ":pick"                # after a cue's id: it goes to the thing, and picks it up
 GRASP = 0.9                                 # seconds into picking up: the hand is down and closes around the thing
 REACH = (0.30, 0.09)                        # of its height: how far before the thing it stands, and how far to its left
@@ -191,6 +205,7 @@ class Performance:
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = None                       # the last thing that left a hand, see _let_go
+        self._still, self._travel = False, None  # it stays in place, and where its animation would have taken it
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -209,8 +224,13 @@ class Performance:
             self.source.cues = [cue for cue in self.source.cues if cue.kind not in model.LIVE]
             self._samples = self._bake(self.source, progress, cancelled)
             self._read, self.track = key, None
-        if self.track is None or self.track.wanted != extra:
+        still = bool(getattr(take, "still", False))
+        if self.track is None or self.track.wanted != extra or still != self._still:
             joints, tips, turns, rest, rest_tips, forward = self._samples
+            self._still, self._travel = still, np.zeros((len(joints), 3))
+            if still:                           # on the spot: without the way the animation takes it along the ground
+                self._travel = _travel(joints[:, doll.INDEX["pelvis"]], take.fps)
+                joints, tips = joints - self._travel[:, None, :], tips - self._travel[:, None, :]
             self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra)
             self._happened = None
         self.build(progress)
@@ -642,7 +662,13 @@ class Performance:
             channels[draft["kind"]] = tuple(a + b for a, b in zip(channels.get(draft["kind"], (0, 0, 0)), draft["value"]))
         preview.evaluate(frame, controls, take.clip_plan(inside), take.playback_time(inside))
         _, _, move = self.track.clock(state.tau)
-        self._put(pose, angle, doll.yaw(state.turn) @ move + state.move, (actor or self.doll).source(state),
+        move = doll.yaw(state.turn) @ move + state.move
+        if self._still:                         # the rig still has the way its animation goes: taken back here
+            at = min(max(inside, 0.0) * self.take.fps, len(self._travel) - 1.0)
+            low = int(at)
+            high = min(low + 1, len(self._travel) - 1)
+            move = move - doll.yaw(angle) @ (self._travel[low] + (self._travel[high] - self._travel[low]) * (at - low))
+        self._put(pose, angle, move, (actor or self.doll).source(state),
                   {side: hand[-1] for side, hand in hands.items() if self._wrist(side)})
         for meeting in self.meetings.values():
             self._close(meeting.fingers(time))
