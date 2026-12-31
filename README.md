@@ -1,8 +1,13 @@
-# AssetLoom 0.13.30
+# AssetLoom 0.13.31
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.31
+
+- **Your own websites in the Online tab.** Press **Add website...** and type the address of a shop, a category page or a blog feed. Its items show as cards with picture, name, maker and price, and the website stays in the list next to Poly Haven and ambientCG. Search looks for your words on that website, **Show more** gets its next page, and **Edit...** and **Remove** change your list. A card opens its web page, or looks for the item in your library. Nothing is downloaded from there.
+- **For websites that don't let programs read them** (or that build their page in the browser, like the search of the DAZ shop): **Open website to take cards** opens the website in a window of AssetLoom. Search or browse there, then press **Take the cards on this page**. Those cards stay in the Online tab.
 
 ## New in 0.13.30
 
@@ -2001,6 +2006,7 @@ Checked again on a real 238,000-item DAZ library:
 
 What's new shows these first after many updates at once. One line for each: the version, what it is and where to find it.
 
+- 0.13.31: **Add your own websites to the Online tab** and see their items as cards. *Online > Add website...*.
 - 0.12.75: **Change an animation live, like with a doll**: pull, push, or drop a rock in the way. The *Animation* tab.
 - 0.12.74: **Rings, swords and other hand props go onto the finger or hand** they are made for in Blender. *Send to Blender*.
 - 0.12.66: **Hair made of single strands shows up in Blender**: dForce hair, beards, eyebrows. *Send to Blender*.
@@ -2117,6 +2123,7 @@ What's new shows these first after many updates at once. One line for each: the 
 ### Online libraries
 - **Online > Browse.** Search **Poly Haven** and **ambientCG** (free CC0 assets, through their official public APIs), then download any resolution straight into your library, or download and send to Blender or DAZ in one click. Downloads keep an `assetloom-source.json` that records where they came from. As Poly Haven's API terms require, the browser shows "Powered by Poly Haven".
 - **My saved cards (Brave).** The cards you saved with the Cross Reference Finder extension (0.19.24 or newer), each in full: picture, artist, SKU, figure, website, date and download status. "Mark downloaded", "Remove" and "Undo remove" change the card in Brave too, and every change in Brave shows here while both run. "Show in Brave" opens Saved Assets in Brave at that card. What else you press while Brave is closed is done there later. "Load from a file..." takes the file of "Backup Favorites" instead. Every website a scan found has a button that opens it in Brave (extension 0.19.25).
+- **Your own websites.** *Add website...* takes any address. Shopify and WooCommerce shops are read through their public product lists, feeds as they are, and other pages by their links with a picture and a name. AssetLoom says who it is, reads one page at a time, and leaves out pages the website's robots.txt keeps programs from: those open in a window, where you take the cards yourself. Only cards are read, no downloads.
 - **Poliigon** has no public API for third-party apps, so AssetLoom doesn't scrape it. The Poliigon option opens poliigon.com searches in your browser. Add the folder your Poliigon downloads go to as a library and they're recognized automatically.
 
 ### Share

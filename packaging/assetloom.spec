@@ -12,7 +12,7 @@ datas = [d for d in datas if os.path.exists(d[0])]
 a = Analysis([os.path.join(root, "assetloom", "__main__.py")],
              pathex=[root], datas=datas,
              hiddenimports=collect_submodules("assetloom") + ["watchdog.observers.read_directory_changes"],
-             excludes=["tkinter", "matplotlib"])
+             excludes=["tkinter", "matplotlib", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="AssetLoom",
           console=False, icon=os.path.join(root, "packaging", "assetloom.ico")
