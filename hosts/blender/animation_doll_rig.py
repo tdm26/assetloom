@@ -199,6 +199,7 @@ class Performance:
         self.preview = preview
         self.track = self.doll = self.take = None
         self._read = self._happened = self._hand = self._ground = None
+        self._moved = 0
         self.missing = missing(preview)
         self.meetings, self.pauses, self.shoves = {}, {}, {}        # what it does with somebody else, see animation_together
         self._poses = {}
@@ -270,7 +271,12 @@ class Performance:
         events += [{"id": f"{ident}:shove", "kind": "push", **shove} for ident, shove in self.shoves.items()]
         events += [{"id": cue.id, "kind": "grab", "start": cue.start, "points": list(cue.points), "latch": cue.latch,
                     "amount": cue.amount, "role": cue.role} for cue in take.cues if cue.enabled and cue.kind == "grab"]
+        if getattr(take, "physics", False):
+            events.append({"id": "physics", "kind": "physics"})
         real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
+        moved = getattr(getattr(self.preview, "things", None), "serial", 0)
+        if moved != self._moved:                # a thing of the scene stands elsewhere now
+            self._moved, self._ground, self._happened = moved, None, None
         if real and self._ground is None:
             progress("Reading the ground")
             self._ground = Ground(self.preview)

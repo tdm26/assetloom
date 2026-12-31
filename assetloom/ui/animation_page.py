@@ -234,7 +234,14 @@ class AnimationPage(QWidget):
         self.still.toggled.connect(self._keep_in_place)
         whole.addWidget(self.move_all)
         whole.addWidget(self.still)
+        self.physics = QPushButton("Physics")
+        self.physics.setCheckable(True)
+        self.physics.setToolTip("On: gravity pulls at the characters. One that you lift with Play with the doll hangs from your hand, "
+                                "legs loose, and falls when you let go: from a little height it lands on its feet, from higher it "
+                                "goes down and gets up again. Everything else works as before.")
+        self.physics.toggled.connect(self._use_physics)
         side.addLayout(whole)
+        side.addWidget(self.physics)
         cutting = QHBoxLayout()
         self.cut_from = QPushButton("Cut starts here", clicked=self._mark_cut)
         self.cut_from.setToolTip("Leaves a part of the animation out. Go to where that part begins and press this, "
@@ -584,7 +591,11 @@ class AnimationPage(QWidget):
     def _move_thing(self, name, spot):
         if self.take is None:
             return
-        self.take.things.setdefault(name, {})["to"] = [round(spot[0], 4), round(spot[1], 4)]
+        thing = self.take.things.setdefault(name, {})
+        about = next((one for one in self.metadata.get("things", ()) if one["name"] == name), {})
+        (x, y), turn = about.get("mid", (0.0, 0.0)), about.get("turn", 0.0) + thing.get("turn", 0.0)
+        thing["to"] = [round(spot[0] - x * math.cos(turn) + y * math.sin(turn), 4),
+                       round(spot[1] - x * math.sin(turn) - y * math.cos(turn), 4)]
         self.dirty = self._take_news = True
         self._refresh_frame()
 
@@ -593,6 +604,9 @@ class AnimationPage(QWidget):
                 if self.take and not self.take.things.get(one["name"], {}).get("gone")]
         self.things.clear()
         self.things.addItem("Things in the scene…", None)
+        for one in self.metadata.get("things", ()):
+            if one["name"] in here and one.get("seat") is not None:
+                self.things.addItem(f"Sit on {one['name']}", ("sit", one["name"]))
         for name in here:
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
@@ -605,6 +619,9 @@ class AnimationPage(QWidget):
         if not chosen or self.take is None:
             return
         what, name = chosen
+        if what == "sit":
+            self._sit_on(name)
+            return
         thing = self.take.things.setdefault(name, {})
         if what == "turn":
             thing["turn"] = round(math.remainder(thing.get("turn", 0.0) + math.pi / 2, math.tau), 6)
@@ -615,6 +632,33 @@ class AnimationPage(QWidget):
         self.dirty = self._take_news = True
         self._fill_things()
         self._refresh_frame()
+
+    def _sit_on(self, name):
+        """The character that is directed stands in front of this thing, its back to it, and sits down on it."""
+        about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None)
+        thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
+        if about is None or thing is None:
+            return
+        moved = self.take.things.get(name, {})
+        turn = thing["turn"] + moved.get("turn", 0.0)
+        at = moved.get("to") or thing["at"]
+        front = turn + thing["front"]
+        mid = (at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
+               at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn))
+        far = 0.15 * thing["deep"] + 0.23 * self.viewport.character_height     # the hips go that far back to sit
+        old = self.take.place or {"from": list(about["start"][:2])}
+        self.take.place = {"from": old["from"], "to": [mid[0] + far * math.cos(front), mid[1] + far * math.sin(front)],
+                           "turn": math.remainder(front - about["heading"], math.tau)}
+        self.take.still = True
+        self.still.blockSignals(True)
+        self.still.setChecked(True)
+        self.still.blockSignals(False)
+        if not any(cue.kind == "ground" for cue in self.take.cues):
+            self._use_ground()
+        self.dirty = self._take_news = True
+        self._tell("gesture", animation_words.SECONDS["sit"], f"Sit · {name}", gesture="sit")
+        self._status(f"It sits down on {name}. Keep in place is on, so that it stays there. "
+                     "Move whole character puts it somewhere else.")
 
     def show_cards(self):
         """Back to the cards. The animation that was open is closed."""
@@ -1494,6 +1538,17 @@ class AnimationPage(QWidget):
         del self.take.cuts[row]
         self._cuts_changed("The cut is removed. That part plays again.")
 
+    def _use_physics(self, on):
+        """Gravity for everybody in the scene."""
+        if self.take is None or self.take.physics == on:
+            return
+        for take in (self.take, *self.take.others):
+            take.physics = on
+        self.dirty = self._take_news = True
+        self._refresh_frame()
+        self._status("Physics is on. Choose Play with the doll, take the character by the hips or the chest and lift it. "
+                     "Let go, and it falls." if on else "Physics is off.")
+
     def _keep_in_place(self, on):
         if self.take is None or self.take.still == on:
             return
@@ -1509,6 +1564,9 @@ class AnimationPage(QWidget):
         self.still.blockSignals(True)           # of the character that is directed now
         self.still.setChecked(bool(self.take and self.take.still))
         self.still.blockSignals(False)
+        self.physics.blockSignals(True)
+        self.physics.setChecked(bool(self.take and self.take.physics))
+        self.physics.blockSignals(False)
         others = [other.rig for other in self.take.others] if self.take else []
         self.together.clear()
         self.together.addItem("Together…", None)

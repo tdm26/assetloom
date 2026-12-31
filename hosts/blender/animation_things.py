@@ -4,8 +4,12 @@ Each one hangs under an empty object that has "assetloom_thing". A take says whe
 whether it was taken out again."""
 from __future__ import annotations
 
+import math
+
 import bpy
+import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 KEY = "assetloom_thing"
 HOME = "assetloom_home"
@@ -14,6 +18,50 @@ PREFIX = "thing:"
 
 def roots(scene):
     return [obj for obj in scene.objects if KEY in obj.keys()]
+
+
+def shape(root):
+    """What a character has to know to sit on it, in the thing's own directions: the middle of it, the angle to its
+    front, how far it reaches there, and how high its seat is (None: nothing to sit on)."""
+    back = root.matrix_world.inverted()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    points, faces = [], []
+    for obj in root.children_recursive:
+        if obj.type == "MESH" and len(obj.data.polygons) < 400_000:
+            mesh = obj.evaluated_get(depsgraph)
+            own = np.empty(len(mesh.data.vertices) * 3)
+            mesh.data.vertices.foreach_get("co", own)
+            world = np.array(back @ mesh.matrix_world)
+            start = sum(len(some) for some in points)
+            points.append(own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3])
+            faces.extend(tuple(start + v for v in face.vertices) for face in mesh.data.polygons)
+    if not faces:
+        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None}
+    points = np.concatenate(points)
+    low, high = points.min(0), points.max(0)
+    size = np.maximum(high - low, 1e-6)
+    cells = 12
+    tree = BVHTree.FromPolygons([Vector(point) for point in points], faces)
+    top = np.full((cells, cells), -np.inf)      # how high it is, seen from above
+    for i in range(cells):
+        for j in range(cells):
+            hit = tree.ray_cast(Vector((low[0] + (i + 0.5) / cells * size[0], low[1] + (j + 0.5) / cells * size[1], high[2] + 1.0)),
+                                Vector((0.0, 0.0, -1.0)))[0]
+            if hit is not None:
+                top[i, j] = hit.z
+    inner = top[4:8, 4:8]
+    inner = inner[np.isfinite(inner)]
+    seat = float(np.median(inner) - low[2]) if len(inner) else None
+    # the back of a chair is its highest side; the front is across from it
+    solid = np.where(np.isfinite(top), top, low[2])
+    sides = {0.0: solid[:2].mean(), math.pi: solid[-2:].mean(), math.pi / 2: solid[:, :2].mean(), -math.pi / 2: solid[:, -2:].mean()}
+    front = max(sides, key=sides.get)           # the angle to the side across from the highest one
+    front = front if seat is not None and max(sides.values()) - low[2] > seat + 0.10 else -math.pi / 2
+    deep = float(size[0] if abs(math.cos(front)) > 0.5 else size[1]) / 2
+    if seat is not None and not (0.20 <= seat <= 0.90 and min(size[0], size[1]) >= 0.25):
+        seat = None
+    mid = (low + high) / 2
+    return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat}
 
 
 class Things:
@@ -25,9 +73,15 @@ class Things:
                 obj[HOME] = [*obj.location, obj.rotation_euler.z]
             self.home[obj.name] = (Vector(obj[HOME][:3]), float(obj[HOME][3]))
         self.seen = {}
+        self.serial = 0                         # goes up when one was moved: the ground has to be read again
+        self.shapes = {}
 
     def about(self):
-        return [{"name": name, "at": [float(place.x), float(place.y)]} for name, (place, _) in sorted(self.home.items())]
+        for name in self.home:
+            if name not in self.shapes:
+                self.shapes[name] = shape(self.preview.scene.objects[name])
+        return [{"name": name, "at": [float(place.x), float(place.y)], "turn": turn, **self.shapes[name]}
+                for name, (place, turn) in sorted(self.home.items())]
 
     def use(self, wanted):
         """`wanted`: name -> {"to": [x, y], "turn": angle, "gone": bool}, each of them only if it was changed."""
@@ -50,10 +104,12 @@ class Things:
                     mesh.dirty = True
             changed = True
         if changed:
+            self.serial += 1
             self.preview.layer.update()
 
     def handles(self, payload):
         for name in self.home:
             root = self.preview.scene.objects.get(name)
             if root is not None and not root.hide_viewport:
-                payload["handles"][PREFIX + name] = self.stage_point(root.matrix_world.translation)
+                mid = self.shapes.get(name, {}).get("mid", (0.0, 0.0))      # the ring lies under the thing itself
+                payload["handles"][PREFIX + name] = self.stage_point(root.matrix_world @ Vector((mid[0], mid[1], 0.0)))

@@ -136,3 +136,9 @@ A throw gesture with `"at": rig` in its `live` is aimed: `Performance._aim` work
 ## Things of the library in the scene
 
 `animation_library.thing()` is the job that loads a prop, environment or scene into the open scene file (`_thing` in hosts/blender/animation_library.py, through the bridge's `send`). What was loaded hangs under an empty object with `assetloom_thing` (and `assetloom_home`, where it was put first). `hosts/blender/animation_things.py` moves, turns and hides these for a take (`Take.things`: name -> `to`, `turn`, `gone`; they belong to the take of the one in front) and gives each a `thing:` handle, which the viewport lets the user drag over the ground. The meshes of a thing are sent again when it was moved (`PreviewMesh.dirty`).
+
+`animation_things.shape()` reads a thing from above (rays on a 12 x 12 grid): its middle, its front (across from its highest side), and the height of its seat. The page's `_sit_on` places the character with `Take.place`, switches `Take.still` on, adds the ground cue and a "sit" gesture; the doll's `_seat` finds the real height. `Things.serial` goes up when a thing was moved, and `Performance` reads the ground again then.
+
+## Physics
+
+`Take.physics` becomes the event `{"kind": "physics"}` for the doll. `Doll._lifted` is how high the pulls of the moment hold the body (only parts of the trunk, head and arms; what a pull goes up beyond half its slack). `Doll._weigh` keeps `State.hang` there, lets it fall with `State.plunge` once nobody holds it, and on landing either bends the knees (`sink`) or, from more than `DROP` character heights, goes into the fall of `animation_fall`. In `pose()` the pulls that are shown lift the body at once, also while the animation is stopped. In `_shape` the hips are `hang` higher and the feet hang under them. In the air the source waits (`rate` goes to 0).
