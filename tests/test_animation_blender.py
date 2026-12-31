@@ -153,6 +153,28 @@ class BlenderAnimationTests(unittest.TestCase):
                 for role, place in reopened[saved]["handles"].items():
                     self.assertLess(math.dist(packets[live]["handles"][role], place), 5e-4, role)
 
+    def test_the_worlds_assetloom_builds_are_as_big_as_the_character_needs(self):
+        found = {}
+        for height in (1.72, 0.86):
+            done = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                                   str(ROOT / "tests/world_fixture.py"), "--", str(height)],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=90)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            found[height] = json.loads(next(line for line in done.stdout.splitlines() if line.startswith("WORLDS "))[7:])
+        full, half = found[1.72], found[0.86]
+        self.assertEqual(set(full), {"street", "park", "room", "court"})
+        for key, world in full.items():
+            self.assertEqual((world["world"], world["at"]), (key, [2.0, -3.0]))
+            self.assertEqual(world["second"], world["name"] + " 2")          # a second one beside the first
+            self.assertTrue(world["colours"] and world["parts"] >= 5 and world["polygons"] < 60_000, world)
+            self.assertLess(abs(world["low"]) , 0.45)                           # the ground is where the feet are
+            self.assertAlmostEqual(half[key]["wide"], world["wide"] / 2, delta=0.02 * world["wide"])     # half as big for half the height
+        self.assertAlmostEqual(full["street"]["door"], 2.03, delta=0.01)        # a door somebody of 1.72 m walks through
+        self.assertAlmostEqual(full["room"]["door"], 2.03, delta=0.01)
+        self.assertAlmostEqual(half["room"]["door"], 1.015, delta=0.01)
+        self.assertAlmostEqual(full["room"]["high"], 2.5, delta=0.01)
+        self.assertGreater(full["court"]["high"], 3.05)
+
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             source, both = Path(directory, "Scene.blend"), Path(directory, "Both.blend")

@@ -58,6 +58,7 @@ class AnimationPage(QWidget):
         self._start_playing = False
         self._known = None          # rigs that were there before somebody came in
         self._thing_name = ""       # the thing of the library that is being put into the scene
+        self._world_name = ""       # or the world that AssetLoom builds around the character
         self._next_clip = None      # {"rig", "name", "action"}: an animation that a character goes on with, once the scene is open
         self._adding = False        # another character is being made for the scene that is open
         self._cast_end = 0.0        # when the last of the other characters is done
@@ -108,6 +109,12 @@ class AnimationPage(QWidget):
         self.add_thing_button = QPushButton("Add a thing…", clicked=self.add_thing)
         self.add_thing_button.setToolTip("Put something of your library into this scene: a chair, a ball, a car, a house. "
                                          "Drag it by its ring to where it belongs.")
+        self.world_button = QPushButton("World…")
+        self.world_button.setToolTip("A world around the character, at its size: a street, a park, a room, a court, or an environment of your "
+                                     "library. Switch each one on or off here at any time.")
+        self.world_menu = QMenu(self.world_button)
+        self.world_menu.aboutToShow.connect(self._fill_worlds)
+        self.world_button.setMenu(self.world_menu)
         self.shelf_button = QPushButton(clicked=self._toggle_shelf)
         self.shelf_button.setToolTip("The animations of your library next to the scene, to drag in. Those from the same set come first.")
         self.open = QPushButton("Open Blender scene…", clicked=self.open_scene)
@@ -124,7 +131,7 @@ class AnimationPage(QWidget):
         self.reload = QPushButton("Reload source", clicked=self.reload_source)
         self.reload.setToolTip("Read the latest saved Blender scene and keep your current take.")
         self.cancel_job = QPushButton("Cancel", clicked=self._cancel_job)
-        for button in (self.library, self.shelf_button, self.add, self.add_thing_button, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
+        for button in (self.library, self.shelf_button, self.add, self.add_thing_button, self.world_button, self.open, self.open_take, self.save, self.export, self.reload, self.cancel_job):
             toolbar.addWidget(button)
         toolbar.addStretch()
         self.rigs = QComboBox()
@@ -423,6 +430,8 @@ class AnimationPage(QWidget):
         self.add.setVisible(not choosing and has_take)
         self.add_thing_button.setVisible(not choosing and has_take)
         self.add_thing_button.setEnabled(ready)
+        self.world_button.setVisible(not choosing and has_take)
+        self.world_button.setEnabled(ready)
         shown = bool(self.window.settings.get("animation_shelf", True))
         self.shelf.setVisible(shown)
         self.shelf_button.setVisible(not choosing)
@@ -589,6 +598,61 @@ class AnimationPage(QWidget):
         self._making(f"Loading {row.name}. Blender reads it in the background…")
         self._update_controls()
 
+    def _worlds_here(self):
+        """The things of the scene that are a world: built by AssetLoom, or too big to be anything else."""
+        tall = self.viewport.character_height or 1.7
+        return [one["name"] for one in self.metadata.get("things", ())
+                if one.get("world") or max(one.get("size") or (0.0, 0.0)) > 3.5 * tall]
+
+    def _fill_worlds(self):
+        menu = self.world_menu
+        menu.clear()
+        for name in self._worlds_here():
+            shown = not (self.take and self.take.things.get(name, {}).get("gone"))
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(shown)
+            action.setToolTip("Switch this world off or on. It stays in the scene.")
+            action.triggered.connect(lambda on, name=name: self._switch_world(name, on))
+        if menu.actions():
+            menu.addSeparator()
+        for key, label in library.WORLDS.items():
+            menu.addAction(f"Build: {label}", lambda key=key: self._bring_world(key))
+        menu.addSeparator()
+        menu.addAction("From your library: environments and scenes…", self.add_thing)
+
+    def _switch_world(self, name, on):
+        if self.take is None:
+            return
+        thing = self.take.things.setdefault(name, {})
+        if on:
+            thing.pop("gone", None)
+        else:
+            thing["gone"] = True
+        self._status(f"{name} is {'on' if on else 'off'}. Switch it under World… at any time.")
+        self.dirty = self._take_news = True
+        self._fill_things()
+        self._refresh_frame()
+
+    def _bring_world(self, key):
+        """One of AssetLoom's own worlds is built around the character, as big as fits its height."""
+        if self.take is None or self._job:
+            return
+        self.pause()
+        hips = self.viewport.handles.get("pelvis")
+        at = [float(hips[0]), -float(hips[2])] if hips is not None else None
+        try:
+            job = library.world(key, self.source, self.take.scene, at, self.viewport.character_height or 0.0)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._thing_name, self._world_name = True, job["name"], job["name"]
+        self._job = "add"
+        self.pages.setCurrentWidget(self.work)
+        self._making(f"Building {job['name']} at the character's size…")
+        self._update_controls()
+
     def _move_thing(self, name, spot):
         if self.take is None:
             return
@@ -605,6 +669,7 @@ class AnimationPage(QWidget):
                 if self.take and not self.take.things.get(one["name"], {}).get("gone")]
         self.things.clear()
         self.things.addItem("Things in the scene…", None)
+        gone = [one["name"] for one in self.metadata.get("things", ()) if one["name"] not in here]
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("seat") is not None:
                 self.things.addItem(f"Sit on {one['name']}", ("sit", one["name"]))
@@ -618,7 +683,9 @@ class AnimationPage(QWidget):
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
             self.things.addItem(f"Take {name} out", ("gone", name))
-        self.things.setVisible(bool(here))
+        for name in gone:
+            self.things.addItem(f"Bring {name} back", ("back", name))
+        self.things.setVisible(bool(here or gone))
 
     def _do_thing(self, index):
         chosen = self.things.itemData(index)
@@ -639,9 +706,12 @@ class AnimationPage(QWidget):
         if what == "turn":
             thing["turn"] = round(math.remainder(thing.get("turn", 0.0) + math.pi / 2, math.tau), 6)
             self._status(f"{name} is turned a quarter. Drag it by its ring to move it.")
+        elif what == "back":
+            thing.pop("gone", None)
+            self._status(f"{name} is back in the scene.")
         else:
             thing["gone"] = True
-            self._status(f"{name} is out of the scene. Add it again with Add a thing…")
+            self._status(f"{name} is out of the scene. Bring it back under Things in the scene…")
         self.dirty = self._take_news = True
         self._fill_things()
         self._refresh_frame()
@@ -825,8 +895,10 @@ class AnimationPage(QWidget):
         self.dirty = True
         self._card, self._note, self._known = card, note, known
         if self._thing_name:
-            self._note = f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs"
-            self._thing_name = ""
+            self._note = (f"{self._thing_name} is around the character, at its size. Switch it off and on under World…, drag it by the "
+                          "ring under the character, and press Use the ground so the feet follow it"
+                          if self._world_name else f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs")
+            self._thing_name = self._world_name = ""
         self._start_playing = self.session.process.state() != QProcess.NotRunning
 
     def _join(self, result):
@@ -884,7 +956,7 @@ class AnimationPage(QWidget):
             self._job, self._adding = "", False
             self._update_controls()
             going_on, self._next_clip = self._next_clip, None
-            thing, self._thing_name = self._thing_name, ""
+            thing, self._thing_name, self._world_name = self._thing_name, "", ""
             self._status(f"{going_on['rig']} can't go on with {going_on['name']}. {error}" if going_on else
                          f"{thing} could not be put into the scene. {error}" if thing else
                          f"The character could not be brought in. {error}")

@@ -15,6 +15,7 @@ import animation_loose
 
 KEY = "assetloom_thing"
 HOME = "assetloom_home"
+WORLD = "assetloom_world"                   # on one that AssetLoom built itself, see animation_worlds
 PREFIX = "thing:"
 
 
@@ -38,7 +39,10 @@ def shape(root):
             points.append(own.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3])
             faces.extend(tuple(start + v for v in face.vertices) for face in mesh.data.polygons)
     if not faces:
-        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0, "low": [0.0, 0.0], "size": [1.0, 1.0], "top": []}
+        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0, "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False}
+    if root.get(WORLD):                         # a whole world: nothing to sit on or to pick up as one, and its ring is under the character
+        return {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0,
+                "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": True}
     points = np.concatenate(points)
     low, high = points.min(0), points.max(0)
     size = np.maximum(high - low, 1e-6)
@@ -67,7 +71,7 @@ def shape(root):
             "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
-            "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top]}
+            "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False}
 
 
 class Things:
@@ -175,7 +179,7 @@ class Things:
                     joints = one.body(index * self.STEP)[0].joints
                     bodies[index, n * len(self.BODY):(n + 1) * len(self.BODY)] = [joints[one.doll.index[role]] for role in self.BODY]
             for name in here:                   # the big things that stand around
-                if not self.shapes[name]["loose"] and name not in taken:
+                if not self.shapes[name]["loose"] and name not in taken and not self.shapes[name].get("world"):
                     boxes.append((self.preview.scene.objects[name].matrix_world.inverted(), self.shapes[name]))
 
         def high(x, y):

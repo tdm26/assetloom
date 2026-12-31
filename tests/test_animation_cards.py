@@ -331,7 +331,26 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     front = motion.directing(again, "Friend")
     assert front.things == tab.take.things and front.others[0].things == {}
     tab._do_thing(2)
-    assert tab.take.things["Chair"]["gone"] is True and tab.things.count() == 1
+    assert tab.take.things["Chair"]["gone"] is True
+    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Bring Chair back"]
+    tab._do_thing(1)                            # and back again: it was only switched off
+    assert "gone" not in tab.take.things["Chair"] and tab.things.itemText(2) == "Take Chair out"
+    # a world is switched off and on under World…, and a thing as big as a house counts as one
+    tab.metadata["things"].append({"name": "City street", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "world": True})
+    tab.metadata["things"].append({"name": "Villa", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "size": [14.0, 9.0]})
+    assert tab._worlds_here() == ["City street", "Villa"]
+    tab._fill_worlds()
+    shown = [(action.text(), action.isChecked()) for action in tab.world_menu.actions() if action.isCheckable()]
+    assert shown == [("City street", True), ("Villa", True)]
+    assert [action.text() for action in tab.world_menu.actions() if action.text().startswith("Build: ")] == [
+        "Build: City street", "Build: Park", "Build: Living room", "Build: Basketball court"]
+    tab._switch_world("City street", False)
+    assert tab.take.things["City street"] == {"gone": True}
+    tab._fill_worlds()
+    assert [action.isChecked() for action in tab.world_menu.actions() if action.isCheckable()] == [False, True]
+    tab._switch_world("City street", True)
+    assert tab.take.things["City street"] == {}
+    tab.metadata["things"] = tab.metadata["things"][:1]
     # a thing with a seat can be sat on: the character walks to the place in front of it and turns its back to it
     tab.take.things = {"Chair": {"to": [2.0, -1.0], "turn": 1.570796}}
     tab.metadata = {"things": [{"name": "Chair", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "front": -1.570796, "deep": 0.3, "seat": 0.45}],
@@ -408,3 +427,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     del tab.viewport.handles["pelvis"], tab.viewport.handles["actor:Friend"]
     tab.take = None
     tab.metadata = {}
+
+
+def test_a_world_of_assetloom_is_built_into_the_scene_that_is_open(tmp_path, monkeypatch):
+    from assetloom import animation_library as library
+    monkeypatch.setattr(library, "FOLDER", str(tmp_path))
+    job = library.world("street", str(tmp_path / "Walk 0123456789.blend"), "Scene", (1.5, -2.0), 1.64)
+    assert job["world"] == "street" and job["name"] == "City street" and job["at"] == [1.5, -2.0] and job["height"] == 1.64
+    assert job["base_scene"] == "Scene" and job["scene"] == job["together"] and job["scene"] != job["base"]
+    assert os.path.basename(job["scene"]).startswith("Walk ") and job["scene"].endswith(".blend")
+    with pytest.raises(ValueError):
+        library.world("moon", str(tmp_path / "Walk.blend"), "Scene")

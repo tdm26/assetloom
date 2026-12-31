@@ -93,6 +93,20 @@ def thing(row, base: str, scene: str, at=None) -> dict:
             "at": list(at) if at else None, "scene": together, "together": together}
 
 
+WORLDS = {"street": "City street", "park": "Park", "room": "Living room", "court": "Basketball court"}       # see animation_worlds
+
+
+def world(key: str, base: str, scene: str, at=None, height: float = 0.0) -> dict:
+    """What Blender has to do to build one of AssetLoom's own worlds into the scene file `base`, around `at` and for
+    somebody as tall as `height`."""
+    if key not in WORLDS:
+        raise ValueError("There is no such world.")
+    file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
+    together = os.path.join(FOLDER, f"{file_name(file)} {uuid4().hex[:10]}.blend")
+    return {"world": key, "name": WORLDS[key], "base": base, "base_scene": scene, "at": list(at) if at else None,
+            "height": float(height), "scene": together, "together": together}
+
+
 def onto(job: dict, base: str, scene: str, rig: str, name: str) -> dict:
     """The same job, for a character that is in the scene file `base` already: it gets this animation to go on with."""
     file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])

@@ -145,7 +145,23 @@ def _thing(job):
     _save(job["scene"])
 
 
+def _world(job):
+    """A world that AssetLoom builds itself comes into the scene that is open in AssetLoom, around the character."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import animation_worlds
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=False)
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    say("progress", f"Building {job['name']}…")
+    animation_worlds.build(job["world"], scene, job.get("height") or animation_worlds.PERSON, job.get("at") or (0.0, 0.0), job["name"])
+    job["scene"] = job["together"]
+    _save(job["scene"])
+
+
 def make(job):
+    if job.get("world"):
+        _world(job)
+        return ""
     if job.get("thing"):
         _thing(job)
         return ""
