@@ -151,6 +151,51 @@ class Meeting:
         return found
 
 
+def path(doll):
+    """Where somebody's hips are at a time, for those who go around them."""
+    if hasattr(doll, "where"):
+        return doll.where
+    spots = {}
+
+    def at(time):
+        time = max(0.0, min(time, doll.duration))
+        first = int(time * 10.0)
+        found = []
+        for i in (first, first + 1):
+            if i not in spots:
+                spots[i] = flat(doll.pose(min(i / 10.0, doll.duration))[1].joints[INDEX["pelvis"]])
+            found.append(spots[i])
+        return found[0] + (found[1] - found[0]) * (time * 10.0 - first)
+    doll.where = at
+    return at
+
+
+def _give_way(performances):
+    """Everybody goes around the others, as these would go if nobody was in their way: so nobody waits for what somebody
+    else makes of it. Two that meet don't go around each other, and who never comes near is left alone.
+    On which side: where the other one is not when they are nearest, and to the right of who comes straight at it. Both
+    work that out from the same two ways, so they don't choose the same side."""
+    partners = {rig: {cue.live["with"] for cue in one.take.cues if cue.kind == "meet" and cue.enabled}
+                for rig, one in performances.items()}
+    ways = {rig: path(one.plain) for rig, one in performances.items()}
+    for rig, one in performances.items():
+        near = []
+        for other, there in performances.items():
+            if other == rig or other in partners[rig] or rig in partners[other]:
+                continue
+            last = max(one.plain.duration, there.plain.duration)
+            reach = 1.6 * max(one.preview.height, there.preview.height)
+            times = np.arange(0.0, last + 0.05, 0.2)
+            apart = [float(np.linalg.norm(ways[rig](t) - ways[other](t))) for t in times]
+            if min(apart) < reach:
+                nearest = float(times[int(np.argmin(apart))])
+                ahead = ways[rig](nearest + 0.4) - ways[rig](nearest - 0.4)
+                to = ways[other](nearest) - ways[rig](nearest)
+                beside = float(ahead[0] * to[1] - ahead[1] * to[0]) / max(1e-6, float(np.linalg.norm(ahead)))
+                near.append((there.plain, ways[other], 0.16 * there.preview.height, 1 if beside < -0.10 else -1))
+        one.avoid(near)
+
+
 def settle(performances):
     """Works out when each pair is together, and lets whoever comes first wait for the other. `performances`: rig -> one."""
     pairs = []
@@ -164,6 +209,8 @@ def settle(performances):
                 pairs.append((cue.start, cue, one, same, other))
     for one in performances.values():
         one.meetings, one.pauses, one.shoves = {}, {}, {}
+        one.build()
+    _give_way(performances)
     for _, cue, one, same, other in sorted(pairs, key=lambda pair: pair[0]):
         for who in (one, other):
             who.build()
@@ -183,3 +230,4 @@ def settle(performances):
             who.meetings[cue.id] = Meeting(its, partner, begin, end, 1.0 - who.preview.height / partner.preview.height)
     for one in performances.values():
         one.build()
+    _give_way(performances)

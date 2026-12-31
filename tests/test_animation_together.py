@@ -23,13 +23,22 @@ class Actor:
         self.preview = SimpleNamespace(height=1.7)
         self.girth = lambda: (0.085, 0.065, 0.065)
         self.meetings, self.pauses, self.shoves = {}, {}, {}
+        self.others, self.plain = [], None
+        self.build()
+
+    def avoid(self, others):
+        self.others = others
         self.build()
 
     def build(self):
-        self.doll = doll.Doll(self.track, [
+        events = [
             {"id": c.id, "kind": "meet", "start": c.start, "amount": 1.0, "pause": self.pauses.get(c.id, c.duration),
              "place": together.spot(c.live, 1.7), "face": c.live["line"]} for c in self.take.cues]
-            + [{"id": key + ":shove", "kind": "push", **shove} for key, shove in self.shoves.items()])
+        events += [{"id": key + ":shove", "kind": "push", **shove} for key, shove in self.shoves.items()]
+        self.doll = self.plain = doll.Doll(self.track, events)
+        if self.others:
+            self.doll = doll.Doll(self.track, events)
+            self.doll.company = [one[1:] for one in self.others]
 
     @property
     def duration(self):
@@ -149,3 +158,38 @@ def test_one_pushes_and_the_other_one_stumbles_or_falls(fall):
     assert np.linalg.norm((one.body(hit + 0.8)[0].joints[hips] - one.body(hit - 0.05)[0].joints[hips])[:2]) < 0.05
     low = min(two.body(hit + k * 0.25)[0].joints[hips][2] for k in range(1, 14))
     assert (low < 0.5 * before[2]) == fall
+
+
+def test_who_comes_later_in_the_names_goes_around_the_other():
+    hips = doll.INDEX["pelvis"]
+    stands = Actor(runner(4.0, speed=0.0))
+    stands.track.joints[..., 1] -= 5.0          # in the way of the one that runs towards -Y
+    stands.track.tips[..., 1] -= 5.0
+    stands.build()
+    runs = Actor(runner(4.0, speed=2.5))
+    straight = [runs.body(t)[0].joints[hips].copy() for t in np.arange(0.0, 3.5, 0.1)]
+    assert min(np.linalg.norm((p - stands.body(0.0)[0].joints[hips])[:2]) for p in straight) < 0.1        # right through
+    together.settle({"a": stands, "b": runs})
+    assert len(runs.doll.company) == 1
+    around = [runs.body(t)[0].joints[hips].copy() for t in np.arange(0.0, 3.5, 0.1)]
+    assert min(np.linalg.norm((p - stands.body(0.0)[0].joints[hips])[:2]) for p in around) > 0.35
+    assert around[-1][1] < -6.0                 # and it still gets past
+    assert max(abs(p[0]) for p in around) > 0.5 and abs(around[-1][0]) < 0.45        # and back to its own way
+    assert np.allclose(stands.body(2.0)[0].joints[hips][:2], (0.0, -5.0), atol=0.02)
+
+
+def test_two_that_come_towards_each_other_pass_and_those_side_by_side_stay():
+    hips = doll.INDEX["pelvis"]
+    one, other = Actor(runner(4.0, speed=1.5)), Actor(runner(4.0, speed=1.5))
+    for part in (other.track.joints, other.track.tips):
+        part[..., 1] = -part[..., 1] - 8.0      # towards +Y, from 8 m away
+    other.build()
+    together.settle({"a": one, "b": other})
+    times = np.arange(0.0, 4.0, 0.05)
+    assert min(np.linalg.norm((one.body(t)[0].joints[hips] - other.body(t)[0].joints[hips])[:2]) for t in times) > 0.5
+    assert all(other.body(t)[1].mode == doll.FREE for t in times)       # no bump, no stagger
+    assert one.body(2.6)[0].joints[hips][0] * other.body(2.6)[0].joints[hips][0] < 0.0     # each to its own side
+
+    left, right = Actor(runner(4.0, speed=2.5)), Actor(runner(4.0, speed=2.5), aside=0.6)
+    together.settle({"a": left, "b": right})
+    assert max(abs(right.body(t)[0].joints[hips][0] - 0.6) for t in times) < 1e-6

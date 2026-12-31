@@ -13,6 +13,7 @@ Only numpy. Positions are Blender world positions (z up), `height` is the charac
 from __future__ import annotations
 
 from bisect import bisect_right
+import itertools
 import math
 
 import numpy as np
@@ -33,6 +34,7 @@ TIPS = ("head", "hand_l", "hand_r", "toe_l", "toe_r")     # bones whose far end 
 SIDES = ("l", "r")
 UP = np.array((0.0, 0.0, 1.0))
 FREE, CATCH, GATHER, THINK, RESUME, FALL, WALK = range(7)
+SERIAL = itertools.count()
 # How a mood changes the way the character moves. Angles are radians, lengths parts of its height.
 STYLE = ("bow", "nod", "drop", "pace", "swing", "sway", "drift", "lift", "glance", "shiver", "breath", "limp_l", "limp_r",
          "arms", "up_ahead", "up_out", "up_up", "low_ahead", "low_out", "low_up")
@@ -296,6 +298,7 @@ class State:
         self.done = ()                          # (id, time) of the directions that were followed
         self.bumps = 0                          # how often it ran into something
         self.turned = 0.0                       # how far it has turned for the place it is heading for
+        self.aside = self.off = 0.0             # going around somebody: turned by this much, and this far beside its way
         self.body, self.speed = np.zeros(3), np.zeros(3)    # planar offset of the hips from the source, or (away) their place
         self.away = 0.0
         self.level = self.up_l = self.up_r = 0.0        # how much higher the ground is under the hips and under each foot
@@ -384,6 +387,9 @@ class Doll:
         self._besides = ()
         self.kicked = {}                        # rock id -> (time, speed it got)
         self.met = {}                           # rock id -> time it was hit
+        self.company = []                       # the others it goes around, see _free_of_others
+        self.serial = next(SERIAL)              # which one this is, for those that depend on what it does
+        self._going, self._side = (None, 0.0), 0        # the side on which to go around the one in its way
         self.plan = None
         self.end = None
         self._last_feet = None
@@ -496,6 +502,7 @@ class Doll:
         told = [{k: v for k, v in one.items() if k != "place" or "own" not in one} for one in self.directions]
         other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground)
         other.states = self.states[:begin]
+        other.company = self.company
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
         other.kicked = {key: kick for key, kick in self.kicked.items() if key in other.met}
         return other
@@ -629,8 +636,44 @@ class Doll:
         return max(high, here - self.REACH * self.H)
 
     def _clear(self, s, here, way, far):
-        """How far the body can go in a direction: to something that is too high to step on, or to an edge that is too
-        deep to step down."""
+        """How far the body can go in a direction: to somebody who is there, to something that is too high to step on, or
+        to an edge that is too deep to step down."""
+        far = self._free_of_others(s, here, way, far)
+        return self._clear_ground(s, here, way, far) if far > 0.0 else 0.0
+
+    def _free_of_others(self, s, here, way, far):
+        """`company`: (where somebody is at a time, how wide they are, on which side to go around them: 1 left, -1 right).
+        Who stands in the same place already is no help."""
+        here, self._side = flat(here), 0
+        for where, wide, turn in self.company:
+            now = flat(where(s.clock)) - here
+            if float(now @ now) < (0.22 * self.H) ** 2:
+                continue
+            if s.clock != self._going[0]:
+                self._going = s.clock, float(np.linalg.norm(flat(self._velocity(s, 0.5))))
+            pace = self._going[1]
+            reach = wide + 0.17 * self.H
+            along = float(now @ way)
+            beside = now - way * along
+            gap = reach * reach - float(beside @ beside)
+            then = flat(where(s.clock + 0.15)) - here - way * (pace * 0.15)
+            if float(then @ then) > float(now @ now):
+                continue                        # they get away from it: it need not mind them
+            if along > 0.0 and gap > 0.0 and along - math.sqrt(gap) < far:      # where they are now
+                far, self._side = max(0.0, along - math.sqrt(gap)), turn
+            if pace < 0.25 * self.metre or along <= 0.0:
+                continue                        # nobody minds who comes from behind
+            for k in range(1, 10):              # and where both are in a moment: they may come towards it. That is no
+                soon = k * 0.15                 # wall it runs into, so there is always a little room left
+                then = flat(where(s.clock + soon)) - here
+                to = then - way * (pace * soon)
+                if float(to @ to) < reach * reach and float(then @ way) > 0.0:
+                    if max(0.12 * self.H, far * (soon - 0.15) / 1.35) < far:
+                        far, self._side = max(0.12 * self.H, far * (soon - 0.15) / 1.35), turn
+                    break
+        return far
+
+    def _clear_ground(self, s, here, way, far):
         wall = getattr(self.ground, "wall", None)
         if wall is None:
             return far
@@ -656,16 +699,21 @@ class Doll:
     def _around(self, s, here, way, pace, angle):
         """(angle to go, distance ahead): the direction nearest to the wanted one that is free, or the wanted one."""
         far = 0.45 * self.H + 0.9 * pace
+        self._side = 0
         ahead = self._clear(s, here, way, far)
+        side = self._side
         wanted = yaw(angle) @ way
         if ahead >= far and self._clear(s, here, wanted, far) >= far:
             return angle, far
+        side = side or self._side
+        prefer = (1 if s.aside > 0 else -1) if abs(s.aside) > 0.05 else side       # it stays with the side it took
         best = None
         for turn in range(0, 151, 15):
-            for sign in ((1, -1) if s.veer >= 0 else (-1, 1)):
+            for sign in ((prefer, -prefer) if prefer else (1, -1) if s.veer >= 0 else (-1, 1)):
                 one = angle + math.radians(turn * sign)
                 open_ = self._clear(s, here, yaw(one) @ way, far)
-                cost = turn / 90.0 + abs(math.remainder(one, math.tau)) * 0.25 + 3.0 * (1.0 - open_ / far)
+                cost = turn / 90.0 + abs(math.remainder(one, math.tau)) * 0.25 + 3.0 * (1.0 - open_ / far) + (
+                    0.7 if prefer and turn and sign != prefer else 0.0)
                 if best is None or cost < best[0] - 1e-9:
                     best = cost, one
         return math.remainder(best[1], math.tau), ahead
@@ -806,14 +854,17 @@ class Doll:
         here = joints[INDEX["pelvis"]] + s.body
         way = self._velocity(s, 0.5)
         pace = float(np.linalg.norm(way))
-        wanted, slower = 0.0, 1.0
-        walls = pace > 0.25 * self.metre and s.leap is None and hasattr(self.ground, "wall")
+        wanted, slower, around = 0.0, 1.0, False
+        walls = pace > 0.25 * self.metre and s.leap is None and (hasattr(self.ground, "wall") or bool(self.company))
         if walls:
             course = way / pace
             aim = 0.0
             if goal is not None:
                 to = flat(goal["place"] - here)
                 aim = math.atan2(course[0] * to[1] - course[1] * to[0], float(course @ to))
+            elif s.aside or s.off:              # back to the way it was on before somebody stood in it
+                aim = -s.aside - max(-0.6, min(0.6, s.off * 0.6 / max(pace, 0.5 * self.metre)))
+            back = aim
             aim, free = self._around(s, here, course, pace, aim)
             if free < 0.10 * self.H:
                 self._bump(s, time, joints, course, pace)
@@ -822,7 +873,15 @@ class Doll:
                 fastest = min(3.6, 0.75 * self.track.gravity / pace)
                 slower = min(1.0, max(0.35, free / (0.3 * self.H + 0.9 * pace)))
                 wanted = max(-fastest, min(fastest, aim * 4.0))
+                if self._side and free >= 0.12 * self.H:        # it saw them coming: no need to throw itself around
+                    wanted = max(-1.8, min(1.8, wanted))
+                around = goal is None and bool(self.company) and self._clear_ground(s, here, course, 0.45 * self.H + 0.9 * pace) >= free
                 goal = None
+            elif goal is None and (s.aside or s.off):
+                if abs(s.aside) < 0.01 and abs(s.off) < 0.03 * self.H:
+                    s.aside = s.off = 0.0
+                elif aim == back:               # or somebody is still beside it
+                    wanted, around = max(-2.2, min(2.2, aim * 2.5)), True
         if goal is not None and pace > 0.25 * self.metre:
             to = flat(goal["place"] - here)
             far = float(np.linalg.norm(to))
@@ -853,6 +912,9 @@ class Doll:
         if s.leap is not None and s.move[2] > 0.0:
             return slower                       # nothing to push against in the air
         s.veer += (wanted - s.veer) * STEP / 0.16
+        if around or ((s.aside or s.off) and goal is None):
+            s.aside += s.veer * STEP
+            s.off += pace * math.sin(s.aside) * STEP
         if abs(s.veer) < 1e-4:
             s.veer = 0.0
             return slower
@@ -1010,7 +1072,7 @@ class Doll:
                     s.done = (*s.done, (goal["id"], time))
                 self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
                 return
-            if hasattr(self.ground, "wall") and far > 0.3 * self.H and not meets:
+            if (hasattr(self.ground, "wall") or self.company) and far > 0.3 * self.H and not meets:
                 angle, free = self._around(s, s.body, ahead, pace, angle)
                 if free < 0.10 * self.H and pace > 0.3 * self.metre:
                     self._bump(s, time, self._source(s)[0], ahead, pace)
