@@ -16,6 +16,7 @@ _PREFIX = b"ASSETLOOM_ANIMATION "
 _ICONS = 400            # pictures kept in memory, next to those of the Local tab
 _FIGURES = ("Genesis 9", "Genesis 8.1 Female", "Genesis 8.1 Male", "Genesis 8 Female", "Genesis 8 Male", "Genesis 8",
             "Genesis 3 Female", "Genesis 3 Male")
+_WORN = (("Clothing", "Wardrobe"), ("Hair", "Hair"), ("Accessories", "Accessory"))
 _LENGTHS = (("Any length", None), ("Up to 2 seconds", "-2"), ("2 to 10 seconds", "2-10"), ("Over 10 seconds", "10-"))
 
 
@@ -32,11 +33,13 @@ class SceneMaker(QObject):
         self._scene = self._error = ""
         self._stderr = b""
         self._ready = False
+        self.note = ""
 
     def start(self, configured, resources, job):
         self.stop()
         executable = blender_executable(configured, "")
         self._scene, self._error, self._stderr, self._ready = job["scene"], "", b"", False
+        self.note = ""
         self._folder = TemporaryDirectory(prefix="assetloom-animation-", ignore_cleanup_errors=True)
         file = Path(self._folder.name, "job.json")
         file.write_text(json.dumps(job), "utf-8")
@@ -83,7 +86,7 @@ class SceneMaker(QObject):
             elif said["kind"] == "error":
                 self._error = said["message"]
             else:
-                self._ready = True
+                self._ready, self.note = True, said["message"]
 
     def _errors(self):
         self._stderr = (self._stderr + bytes(self.process.readAllStandardError()))[-4096:]
@@ -154,7 +157,7 @@ class AnimationCards(QWidget):
     def __init__(self, window):
         super().__init__()
         self.window = window
-        self._casting = False           # the cards are characters now, to choose who plays the animations
+        self._mode = ""         # "actor" or "wear": the cards are characters or clothes now, to choose from
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
@@ -176,11 +179,18 @@ class AnimationCards(QWidget):
             self.length.addItem(label, span)
         for choice in (self.figure, self.length):
             choice.currentIndexChanged.connect(lambda _index: self.refresh())
-        self.cast = QPushButton(clicked=self._cast)
+        self.cast = QPushButton(clicked=lambda: self._show("actor"))
         self.plain = QPushButton("Plain character", clicked=lambda: self._play_by(None))
         self.plain.setToolTip("Each animation plays on the plain character it is made for.")
-        bar.addWidget(self.cast)
-        bar.addWidget(self.plain)
+        self.wear = QPushButton(clicked=lambda: self._show("wear"))
+        self.bare = QPushButton("Take all off", clicked=lambda: self._put_on([]))
+        self.part = QComboBox()
+        self.part.setAccessibleName("Kind")
+        for label, subtype in _WORN:
+            self.part.addItem(label, subtype)
+        self.part.currentIndexChanged.connect(lambda _index: self.refresh())
+        for widget in (self.cast, self.plain, self.wear, self.bare, self.part):
+            bar.addWidget(widget)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.figure)
         bar.addWidget(self.length)
@@ -201,13 +211,22 @@ class AnimationCards(QWidget):
         row = self.window.index.get_many([chosen])[0] if chosen else None
         return row if row is not None and row.primary_path else None
 
-    def _cast(self):
-        self._casting = not self._casting
+    def worn(self):
+        """The clothes and hair that are put on whoever plays."""
+        chosen = self.window.settings.get("animation_wears") or []
+        return [row for row in self.window.index.get_many(chosen) if row.primary_path] if chosen else []
+
+    def _put_on(self, rows):
+        self.window.settings["animation_wears"] = [row.id for row in rows]
+        self.refresh()
+
+    def _show(self, mode):
+        self._mode = "" if self._mode else mode
         self._new_list()
 
     def _play_by(self, row):
         self.window.settings["animation_actor"] = row.id if row is not None else ""
-        self._casting = False
+        self._mode = ""
         self._new_list()
 
     def _new_list(self):
@@ -230,15 +249,21 @@ class AnimationCards(QWidget):
         self.grid.fit_columns()
         adult = window.adult_combo.currentData()
         actor = self.actor()
-        self.cast.setText("‹ Back to the animations" if self._casting else
-                          "Played by: " + (actor.name if actor else "plain character"))
-        self.cast.setToolTip("" if self._casting else "Choose which character of your library plays the animations.")
-        self.plain.setVisible(self._casting)
-        self.length.setVisible(not self._casting)
-        self.search.setPlaceholderText("Search your characters…" if self._casting else "Search your animations…")
+        worn = self.worn()
+        mode = self._mode
+        self.cast.setText("‹ Back to the animations" if mode else "Played by: " + (actor.name if actor else "plain character"))
+        self.cast.setToolTip("" if mode else "Choose which character of your library plays the animations.")
+        self.wear.setText("Wears: " + (worn[0].name if len(worn) == 1 else f"{len(worn)} items" if worn else "nothing"))
+        self.wear.setToolTip("Choose clothes and hair for the character." + "".join(f"\n{row.name}" for row in worn))
+        for widget, shown in ((self.plain, mode == "actor"), (self.wear, not mode), (self.bare, mode == "wear" and bool(worn)),
+                              (self.part, mode == "wear"), (self.length, not mode)):
+            widget.setVisible(shown)
+        self.search.setPlaceholderText({"actor": "Search your characters…", "wear": "Search your clothes and hair…"}.get(
+            mode, "Search your animations…"))
+        kind = {"actor": "Character", "wear": self.part.currentData()}.get(mode, "Animation")
         rows = window.index.search(text=self.search.text().strip(), types=["daz"],
-                                   subtype="Character" if self._casting else "Animation", figure=self.figure.currentData(),
-                                   length=None if self._casting else self.length.currentData(), adult=adult,
+                                   subtype=kind, figure=self.figure.currentData(),
+                                   length=None if mode else self.length.currentData(), adult=adult,
                                    sort="name", lazy=True, hide_copies=bool(window.settings.get("hide_copies", True)))
         model = self.grid.model()
         blurred = window.index.adult_ids() if adult == "blur" else set()
@@ -246,7 +271,11 @@ class AnimationCards(QWidget):
         if not same:
             model.blur_ids = blurred
             model.set_rows(rows)
-        if self._casting:
+        if mode == "wear":
+            self.count.setText("Double-click to put on or take off. " + (
+                "Wears: " + ", ".join(row.name for row in worn) if worn else "The character wears nothing yet."))
+            return
+        if mode:
             self.count.setText("%s character%s · double-click the one that plays your animations"
                                % (f"{len(rows):,}", "" if len(rows) == 1 else "s"))
             return
@@ -259,7 +288,11 @@ class AnimationCards(QWidget):
         row = index.data(Qt.UserRole)
         if row is None:
             return
-        if self._casting:
+        if self._mode == "actor":
             self._play_by(row)
+        elif self._mode:
+            worn = self.worn()
+            rest = [other for other in worn if other.id != row.id]
+            self._put_on(rest if len(rest) < len(worn) else [*worn, row])
         else:
             self.chosen.emit(row)

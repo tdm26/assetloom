@@ -40,9 +40,9 @@ def file_name(name: str) -> str:
     return re.sub(r'[^\w .()-]+', "_", name).strip(" .")[:60] or "Animation"
 
 
-def job(index, row, actor=None) -> dict:
+def job(index, row, actor=None, wears=()) -> dict:
     """What Blender has to do for this animation. ``actor``: the character of the library that plays it, in place of the
-    plain one it is made for. ValueError says why it can't be shown."""
+    plain one it is made for. ``wears``: the clothes and hair that are put on. ValueError says why it can't be shown."""
     if row.type != "daz" or not row.primary_path.lower().endswith(".duf"):
         raise ValueError("Only DAZ animations can be put on a character here.")
     if not os.path.isfile(row.primary_path):
@@ -55,10 +55,12 @@ def job(index, row, actor=None) -> dict:
         raise ValueError(f"The file of {figure} is missing. Choose another character.")
     if not character:
         raise ValueError(f"This animation is for {figure}, and the plain {figure} character is not in your library.")
-    return {"figure": figure, "character": character, "animation": row.primary_path,
-            "dirs": picrender.content_dirs([{"figure": row.primary_path}, {"figure": character}]),
-            "stand": os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(character)}.blend"),
-            "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character)}.blend")}
+    worn = [r.primary_path for r in wears if os.path.isfile(r.primary_path)]
+    stand = lambda *files: os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(*files)}.blend")   # noqa: E731
+    return {"figure": figure, "character": character, "animation": row.primary_path, "wears": worn,
+            "dirs": picrender.content_dirs([{"figure": f} for f in (row.primary_path, character, *worn)]),
+            "plain": stand(character), "stand": stand(character, *worn),
+            "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character, *worn)}.blend")}
 
 
 def _scenes(folder):
