@@ -592,6 +592,29 @@ class GLView(QOpenGLWidget):
                  "roughness": (2, "tRough", "hasRough"), "metallic": (3, "tMetal", "hasMetal"),
                  "ao": (4, "tAO", "hasAO")}
         for part in self.parts:
+            ranges = getattr(part, "ranges", None)      # (first index, how many, texture or None, clip): each with its own texture
+            if ranges:
+                GL.glUniform3f(GL.glGetUniformLocation(p, "uColor"), *part.color)
+                cut = self.cut_for(part, eye)
+                GL.glUniform4f(GL.glGetUniformLocation(p, "uCut"), *(cut[:4] if cut else (0.0, 0.0, 0.0, 0.0)))
+                GL.glUniform1f(GL.glGetUniformLocation(p, "uCutAbove"), cut[4] if cut else 0.0)
+                GL.glUniform1f(GL.glGetUniformLocation(p, "uMetal"), 0.0)
+                GL.glUniform1f(GL.glGetUniformLocation(p, "uRough"), 0.5)
+                GL.glUniform1i(GL.glGetUniformLocation(p, "uWire"), 0)
+                for unit, sampler, flag in list(units.values())[1:]:
+                    GL.glActiveTexture(GL.GL_TEXTURE0 + unit)
+                    GL.glBindTexture(GL.GL_TEXTURE_2D, self.white)
+                    GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
+                    GL.glUniform1i(GL.glGetUniformLocation(p, flag), 0)
+                GL.glBindVertexArray(part.vao)
+                for first, many, tex, clip in ranges:
+                    GL.glActiveTexture(GL.GL_TEXTURE0)
+                    GL.glBindTexture(GL.GL_TEXTURE_2D, tex or self.white)
+                    GL.glUniform1i(GL.glGetUniformLocation(p, "tBase"), 0)
+                    GL.glUniform1i(GL.glGetUniformLocation(p, "hasBase"), 1 if tex else 0)
+                    GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), clip)
+                    GL.glDrawElements(GL.GL_TRIANGLES, many, GL.GL_UNSIGNED_INT, ctypes.c_void_p(first * 4))
+                continue
             for kind, (unit, sampler, flag) in units.items():
                 tex = self.textures.get(kind)
                 if kind == "basecolor" and part.tex is not None:
@@ -601,7 +624,7 @@ class GLView(QOpenGLWidget):
                 GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                 GL.glUniform1i(GL.glGetUniformLocation(p, flag), 1 if tex else 0)
             GL.glUniform3f(GL.glGetUniformLocation(p, "uColor"), *part.color)
-            GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), getattr(part, "clip", 0.0))
+            GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), 0.0)
             cut = self.cut_for(part, eye)
             GL.glUniform4f(GL.glGetUniformLocation(p, "uCut"), *(cut[:4] if cut else (0.0, 0.0, 0.0, 0.0)))
             GL.glUniform1f(GL.glGetUniformLocation(p, "uCutAbove"), cut[4] if cut else 0.0)

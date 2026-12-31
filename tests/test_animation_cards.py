@@ -345,9 +345,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     points = np.array(((0, 0, 0), (1, 0, 0), (0, 1, 0)), "<f4")
     data = points.tobytes() + points.tobytes() + np.array((0, 1, 2), "<u4").tobytes() + np.array(((0, 0), (1, 0), (0, 1)), "<f4").tobytes()
     view.receive({"removed": [], "handles": {}, "parts": [{"id": 7, "count": 3, "topology": {
-        "name": "Wall", "character": False, "index_count": 3, "color": [0.5, 0.5, 0.5], "uv": True, "picture": "wall.jpg", "gaps": ""}}]}, data)
+        "name": "Wall", "character": False, "index_count": 3, "color": [0.5, 0.5, 0.5], "uv": True,
+        "groups": [{"picture": "wall.jpg", "gaps": "", "start": 0, "count": 3}]}}]}, data)
     wall = view.meshes.pop(7)
-    assert wall.picture == ("wall.jpg", "") and wall.uv.tolist() == [[0, 0], [1, 0], [0, 1]] and wall.count == 3
+    assert wall.groups == [(0, 3, ("wall.jpg", ""))] and wall.pending and wall.uv.tolist() == [[0, 0], [1, 0], [0, 1]] and wall.count == 3
+    assert not view.skins                                           # the characters keep one colour until it is asked for
+    tab._show_skins(True)
+    assert view.skins and tab.window.settings["animation_skins"] is True
+    tab._show_skins(False)
     assert view._picture(("no such file.jpg", "")) is None          # it can't be read: the thing keeps its colour
     # a world with seats in it: the character goes to the nearest one
     told = []
@@ -412,14 +417,14 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     tab.metadata["things"].append({"name": "Villa", "at": [0.0, 0.0], "turn": 0.0, "mid": [0.0, 0.0], "size": [14.0, 9.0]})
     assert tab._worlds_here() == ["City street", "Villa"]
     tab._fill_worlds()
-    shown = [(action.text(), action.isChecked()) for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith("Look through")]
+    shown = [(action.text(), action.isChecked()) for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith(("Look through", "Show the characters"))]
     assert shown == [("City street", True), ("Villa", True)]
     assert [action.text() for action in tab.world_menu.actions() if action.text().startswith("Build: ")] == [
         "Build: City street", "Build: Park", "Build: Living room", "Build: Basketball court"]
     tab._switch_world("City street", False)
     assert tab.take.things["City street"] == {"gone": True}
     tab._fill_worlds()
-    assert [action.isChecked() for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith("Look through")] == [False, True]
+    assert [action.isChecked() for action in tab.world_menu.actions() if action.isCheckable() and not action.text().startswith(("Look through", "Show the characters"))] == [False, True]
     tab._switch_world("City street", True)
     assert tab.take.things["City street"] == {}
     tab.metadata["things"] = tab.metadata["things"][:1]
