@@ -122,6 +122,7 @@ class PreviewMesh:
         self.indices = None
         self.present = False
         self.shading, self.age = None, 0        # the normals sent last, and for how many frames
+        self.dirty = False                      # it was put somewhere else: sent once more, see animation_things
         self.verify_topology = any(modifier.type in _CHANGING_TOPOLOGY for modifier in obj.modifiers)
 
     def read(self, evaluated, topology):
@@ -523,7 +524,8 @@ class ScenePreview:
                     continue
                 vertices -= count
                 loops -= corners
-                if preview.moving or not preview.present:
+                if preview.moving or not preview.present or preview.dirty:
+                    preview.dirty = False
                     topology, count, data = preview.read(evaluated, not preview.present)
                     arrays.extend(data)
                     parts.append({"id": index, "count": count, "topology": topology})

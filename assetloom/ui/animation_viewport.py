@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..animation_take import ACTOR_PREFIX, BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, role_label
+from ..animation_take import ACTOR_PREFIX, BONE_PREFIX, PIN_PREFIX, PLACE_PREFIX, ROCK_PREFIX, ROLE_LABELS, THING_PREFIX, role_label
 from .viewer import GL, GLView, Part
 
 
@@ -52,6 +52,14 @@ class HandleOverlay(QWidget):
                 if hand is not None:
                     painter.drawLine(hand, point)
                 painter.drawEllipse(point, 10.0, 10.0)
+                continue
+            if role.startswith(THING_PREFIX):       # a thing of the library: taken by its ring, with its name
+                taken = role in (view.highlight, view.thing)
+                painter.setPen(QPen(QColor("#fcaa60" if taken else "#65d9cc"), 2.0))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(point, 15.0, 7.5)
+                self._label(painter, point + QPointF(-painter.fontMetrics().horizontalAdvance(role_label(role)) / 2, 22),
+                            role_label(role), QColor("#fcaa60" if taken else "#fff0e2"))
                 continue
             if role.startswith(PLACE_PREFIX):
                 painter.setPen(QPen(QColor("#fcaa60"), 2.0))
@@ -100,6 +108,7 @@ class AnimationViewport(GLView):
     gesture_ended = Signal()
     toggle_play = Signal()
     pointed = Signal(tuple)                     # a place on the ground was clicked
+    thing_moved = Signal(str, tuple)            # a thing of the scene was dragged to this spot on the ground
     carried = Signal(tuple)                     # the whole character was dragged this far over the ground
     actor_chosen = Signal(str)                  # the name over another character was clicked
     animation_dropped = Signal(str, str)        # the id of an animation of the library; on whom, see dropped_on
@@ -129,6 +138,7 @@ class AnimationViewport(GLView):
         self._pressed = None
         self._carry = None                      # where the mouse holds the whole character
         self._carry_level = 0.0
+        self.thing = ""                         # the handle of the thing that is dragged
         self.keep_view = False                  # another character of the same scene is in front: look on from here
         self.turning = False                    # Shift was held for the last click on the ground
         self.meshes = {}
@@ -196,7 +206,8 @@ class AnimationViewport(GLView):
         previous = self.handles.get("pelvis")
         first = not self.handles
         self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
-                        if role in ROLE_LABELS or role == self.focused_control or role.startswith((*_ON_GROUND, ACTOR_PREFIX))}
+                        if role in ROLE_LABELS or role == self.focused_control
+                        or role.startswith((*_ON_GROUND, ACTOR_PREFIX, THING_PREFIX))}
         current = self.handles.get("pelvis")
         if current is not None and previous is not None and self.follow:
             delta = current - previous
@@ -330,6 +341,8 @@ class AnimationViewport(GLView):
         return eye + way * far_off if 0.0 < far_off < 40.0 * self.character_height else None
 
     def can_drag(self, role):
+        if role.startswith(THING_PREFIX):
+            return self.editable
         if role.startswith(PIN_PREFIX):
             return self.editable and self.mode == "pin"
         if role.startswith(_ON_GROUND):
@@ -395,6 +408,9 @@ class AnimationViewport(GLView):
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
+        if event.button() == Qt.LeftButton and self.editable and (role := self._at(event.position())).startswith(THING_PREFIX):
+            self.thing = role
+            return
         if (event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier and self.editable
                 and self.mode == "place" and self._on_body(event.position())
                 and not self._at(event.position()).startswith(ACTOR_PREFIX)):
@@ -421,6 +437,13 @@ class AnimationViewport(GLView):
             self._pressed = event.position()
 
     def mouseMoveEvent(self, event):
+        if self.thing:
+            if self.thing in self.handles:
+                self._ground = self.handles[self.thing][1]
+                spot = self._on_ground(event.position())
+                if spot is not None:
+                    self.thing_moved.emit(self.thing[len(THING_PREFIX):], (float(spot[0]), float(-spot[2])))
+            return
         if self._carry is not None:
             # Along the ground, as far as the mouse goes at the distance of the character:
             # up on the screen is away from the viewer.
@@ -489,6 +512,10 @@ class AnimationViewport(GLView):
         super().wheelEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.thing:
+            self.thing = ""
+            self.overlay.update()
+            return
         if event.button() == Qt.LeftButton and self._carry is not None:
             self._carry = None
             return

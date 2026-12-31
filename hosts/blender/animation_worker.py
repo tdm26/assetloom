@@ -14,7 +14,8 @@ import bpy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from animation_doll_rig import Performance, RockPreview, missing
 from animation_cast import Cast
-from animation_scene import ScenePreview
+from animation_scene import ScenePreview, stage_point
+from animation_things import Things
 
 
 _PREFIX = b"ASSETLOOM_ANIMATION "
@@ -58,6 +59,7 @@ def _performance(preview, request, model, publish_progress):
     if "take" in request:
         cancel = Path(request["cancel"]) if request.get("cancel") else None
         cancelled = lambda: bool(cancel and cancel.exists())
+        preview.things.use(request["take"].get("things"))
         live.use(model.from_dict({**request["take"], "others": []}), model, publish_progress, cancelled)
         preview.cast.use(request["take"].get("others", ()), model, live, publish_progress, cancelled)
     return live
@@ -84,7 +86,9 @@ def _serve(source, take_module, shared, overflow=None):
                                        request.get("responsive", True))
                 rocks = RockPreview(preview.height)
                 preview.cast = Cast(preview)
-                publish("selection", {**preview.metadata(), "missing": missing(preview), "cast": preview.cast.about()}, serial=serial)
+                preview.things = Things(preview, stage_point)
+                publish("selection", {**preview.metadata(), "missing": missing(preview), "cast": preview.cast.about(),
+                                      "things": preview.things.about()}, serial=serial)
             elif command == "frame":
                 extra = {}
                 if "time" in request:
@@ -96,6 +100,7 @@ def _serve(source, take_module, shared, overflow=None):
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                 payload, data = preview.capture(request.get("focus_bone", ""))
+                preview.things.handles(payload)
                 payload.update(extra)
                 others = preview.cast.playing() if extra else ()
                 if others:
@@ -129,6 +134,7 @@ def _serve(source, take_module, shared, overflow=None):
                 from animation_export import export_take
                 take = _take_loader(take_module).from_dict(request["take"])
                 preview.cast.leave()
+                preview.things.use(request["take"].get("things"))
                 released = export_take(preview, take, source, request, publish)
                 publish("exported", {"path": request["path"], "released_recovery_frames": released}, serial=serial)
             elif command == "contact":

@@ -77,6 +77,22 @@ def together(job: dict, base: str, scene: str, number: int) -> dict:
             "together": os.path.join(FOLDER, f"{file_name(name)} + {number} {uuid4().hex[:10]}.blend")}
 
 
+def thing(row, base: str, scene: str, at=None) -> dict:
+    """What Blender has to do to put a thing of the library (a chair, a ball, a house) into the scene file `base`.
+    `at`: where on the ground. ValueError says why it can't be done."""
+    if row.type != "daz" or not row.primary_path.lower().endswith(".duf"):
+        raise ValueError("Only DAZ items can be put into the scene here.")
+    if not os.path.isfile(row.primary_path):
+        raise ValueError("The file of this item is missing.")
+    roots = [classify.daz_library_root(row.primary_path)]
+    nested = picrender.content_dirs([{"figure": row.primary_path}])
+    dirs = list(dict.fromkeys(root.replace("\\", "/") for root in [*roots, *nested] if root))
+    file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
+    together = os.path.join(FOLDER, f"{file_name(file)} {uuid4().hex[:10]}.blend")
+    return {"thing": row.primary_path, "name": file_name(row.name), "dirs": dirs, "base": base, "base_scene": scene,
+            "at": list(at) if at else None, "scene": together, "together": together}
+
+
 def onto(job: dict, base: str, scene: str, rig: str, name: str) -> dict:
     """The same job, for a character that is in the scene file `base` already: it gets this animation to go on with."""
     file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])

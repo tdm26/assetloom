@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,7 +35,9 @@ def shelf(tmp_path, monkeypatch):
             ("Night", "People/Genesis 9/Animations", "Animation", "Genesis 9", 1),
             ("Stand", "People/Genesis 9/Poses", "Pose", "Genesis 9", 0),
             ("Skirt", "People/Genesis 9/Clothing", "Wardrobe", "Genesis 9", 0),
-            ("Curls", "People/Genesis 9/Hair", "Hair", "Genesis 9", 0)):
+            ("Curls", "People/Genesis 9/Hair", "Hair", "Genesis 9", 0),
+            ("Chair", "Props/Furniture", "Prop", "", 0),
+            ("Kitchen", "Environments/Kitchen", "Environment", "", 0)):
         file = daz / folder / (name + ".duf")
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(DUF)
@@ -286,3 +289,48 @@ def test_a_character_goes_on_with_a_dropped_animation(tab, monkeypatch):
     assert len(tab.take.cues) == 1 and "could not be read" in tab._note
     tab.take = None
     tab.cue_editor.use_take(None)
+
+
+def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypatch):
+    index = tab.window.index
+    motion = animation_page.motion
+    job = library.thing(card(index, "Chair"), os.path.join(library.FOLDER, "Walk 0123456789.blend"), "Scene", (1.0, 2.0))
+    assert job["thing"].endswith("Chair.duf") and job["name"] == "Chair" and job["at"] == [1.0, 2.0]
+    assert job["scene"] == job["together"] != job["base"] and os.path.basename(job["together"]).startswith("Walk ")
+    with pytest.raises(ValueError):
+        library.thing(SimpleNamespace(name="Mesh", type="model", primary_path="a.obj"), "a.blend", "Scene")
+    tab.source = os.path.join(library.FOLDER, "Walk 0123456789.blend")
+    tab.take = motion.Take(tab.source, "Scene", "Actor", 1, 61, 30)
+    tab.pages.setCurrentWidget(tab.work)
+    started = []
+    monkeypatch.setattr(tab.maker, "start", lambda exe, resources, job: started.append(job))
+    tab.add_thing()
+    assert tab.pages.currentWidget() is tab.cards and names(tab) == ["Chair"]
+    assert not tab.cards.thing_kind.isHidden() and tab.cards.figure.isHidden() and tab.cards.wear.isHidden()
+    tab.cards.thing_kind.setCurrentIndex(1)
+    assert names(tab) == ["Kitchen"]
+    tab.cards.cast.click()                                      # back to the scene without one
+    assert tab.pages.currentWidget() is tab.work and not started and tab.cards._mode == ""
+    tab.add_thing()
+    tab.cards.thing_kind.setCurrentIndex(0)
+    grid = tab.cards.grid
+    grid.activated.emit(grid.model().index(0))
+    assert tab.pages.currentWidget() is tab.work and started[0]["thing"].endswith("Chair.duf") and tab._thing_name == "Chair"
+    tab._not_made("No file.")
+    assert "Chair could not be put into the scene. No file." in tab.message.text()
+    # where it stands, how it is turned and whether it is gone belong to the take of the one in front
+    tab.take.others = [motion.Take(tab.source, "Scene", "Friend", 1, 61, 30)]
+    tab.metadata = {"things": [{"name": "Chair", "at": [0.0, 0.0]}]}
+    tab._move_thing("Chair", (2.0, -1.0))
+    tab._fill_things()
+    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Turn Chair a quarter", "Take Chair out"]
+    tab._do_thing(1)
+    assert tab.take.things == {"Chair": {"to": [2.0, -1.0], "turn": 1.570796}}
+    again = motion.from_dict(motion.to_dict(tab.take))
+    assert again.things == tab.take.things
+    front = motion.directing(again, "Friend")
+    assert front.things == tab.take.things and front.others[0].things == {}
+    tab._do_thing(2)
+    assert tab.take.things["Chair"]["gone"] is True and tab.things.count() == 1
+    tab.take = None
+    tab.metadata = {}

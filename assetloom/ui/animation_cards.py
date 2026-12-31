@@ -18,6 +18,7 @@ _ICONS = 400            # pictures kept in memory, next to those of the Local ta
 _FIGURES = ("Genesis 9", "Genesis 8.1 Female", "Genesis 8.1 Male", "Genesis 8 Female", "Genesis 8 Male", "Genesis 8",
             "Genesis 3 Female", "Genesis 3 Male")
 _WORN = (("Clothing", "Wardrobe"), ("Hair", "Hair"), ("Accessories", "Accessory"))
+_THINGS = (("Props", "Prop"), ("Environments", "Environment"), ("Scenes", "Scene"), ("Sets of objects", "Scene Subset"))
 _LENGTHS = (("Any length", None), ("Up to 2 seconds", "-2"), ("2 to 10 seconds", "2-10"), ("Over 10 seconds", "10-"))
 
 
@@ -171,6 +172,8 @@ def _grid(window, mime=None):
 
 class AnimationCards(QWidget):
     chosen = Signal(object)
+    thing_chosen = Signal(object)       # a thing of the library, to put into the scene that is open
+    back = Signal()                     # back to the scene, without a thing
 
     def __init__(self, window):
         super().__init__()
@@ -198,7 +201,12 @@ class AnimationCards(QWidget):
             self.length.addItem(label, span)
         for choice in (self.figure, self.length):
             choice.currentIndexChanged.connect(lambda _index: self.refresh())
-        self.cast = QPushButton(clicked=lambda: self._show("actor"))
+        self.cast = QPushButton(clicked=lambda: self.back.emit() if self._mode == "thing" else self._show("actor"))
+        self.thing_kind = QComboBox()
+        self.thing_kind.setAccessibleName("Kind of thing")
+        for label, subtype in _THINGS:
+            self.thing_kind.addItem(label, subtype)
+        self.thing_kind.currentIndexChanged.connect(lambda _index: self.refresh())
         self.plain = QPushButton("Plain character", clicked=lambda: self._play_by(None))
         self.plain.setToolTip("Each animation plays on the plain character it is made for.")
         self.wear = QPushButton(clicked=lambda: self._show("wear"))
@@ -208,7 +216,7 @@ class AnimationCards(QWidget):
         for label, subtype in _WORN:
             self.part.addItem(label, subtype)
         self.part.currentIndexChanged.connect(lambda _index: self.refresh())
-        for widget in (self.cast, self.plain, self.wear, self.bare, self.part):
+        for widget in (self.cast, self.plain, self.wear, self.bare, self.part, self.thing_kind):
             bar.addWidget(widget)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.figure)
@@ -238,6 +246,11 @@ class AnimationCards(QWidget):
     def _put_on(self, rows):
         self.window.settings["animation_wears"] = [row.id for row in rows]
         self.refresh()
+
+    def things(self, on):
+        """The cards are the things of the library now (a chair, a ball, a house), or the animations again."""
+        self._mode = "thing" if on else ""
+        self._new_list()
 
     def _show(self, mode):
         self._mode = "" if self._mode else mode
@@ -270,18 +283,21 @@ class AnimationCards(QWidget):
         actor = self.actor()
         worn = self.worn()
         mode = self._mode
-        self.cast.setText("‹ Back to the animations" if mode else "Played by: " + (actor.name if actor else "plain character"))
+        self.cast.setText("‹ Back to the scene" if mode == "thing" else "‹ Back to the animations" if mode else
+                          "Played by: " + (actor.name if actor else "plain character"))
         self.cast.setToolTip("" if mode else "Choose which character of your library plays the animations.")
         self.wear.setText("Wears: " + (worn[0].name if len(worn) == 1 else f"{len(worn)} items" if worn else "nothing"))
         self.wear.setToolTip("Choose clothes and hair for the character." + "".join(f"\n{row.name}" for row in worn))
         for widget, shown in ((self.plain, mode == "actor"), (self.wear, not mode), (self.bare, mode == "wear" and bool(worn)),
-                              (self.part, mode == "wear"), (self.length, not mode)):
+                              (self.part, mode == "wear"), (self.length, not mode), (self.thing_kind, mode == "thing"),
+                              (self.figure, mode != "thing")):
             widget.setVisible(shown)
-        self.search.setPlaceholderText({"actor": "Search your characters…", "wear": "Search your clothes and hair…"}.get(
+        self.search.setPlaceholderText({"actor": "Search your characters…", "wear": "Search your clothes and hair…",
+                                        "thing": "Search your props and places: chair, ball, car, house…"}.get(
             mode, "Search your animations…"))
-        kind = {"actor": "Character", "wear": self.part.currentData()}.get(mode, "Animation")
+        kind = {"actor": "Character", "wear": self.part.currentData(), "thing": self.thing_kind.currentData()}.get(mode, "Animation")
         rows = window.index.search(text=self.search.text().strip(), types=["daz"],
-                                   subtype=kind, figure=self.figure.currentData(),
+                                   subtype=kind, figure=None if mode == "thing" else self.figure.currentData(),
                                    length=None if mode else self.length.currentData(), adult=adult,
                                    sort="name", lazy=True, hide_copies=bool(window.settings.get("hide_copies", True)))
         model = self.grid.model()
@@ -290,6 +306,10 @@ class AnimationCards(QWidget):
         if not same:
             model.blur_ids = blurred
             model.set_rows(rows)
+        if mode == "thing":
+            self.count.setText("%s item%s · double-click one to put it into the scene" % (f"{len(rows):,}", "" if len(rows) == 1 else "s")
+                               if len(rows) else "Nothing of this kind fits the search. Try another kind next to the search box.")
+            return
         if mode == "wear":
             self.count.setText("Double-click to put on or take off. " + (
                 "Wears: " + ", ".join(row.name for row in worn) if worn else "The character wears nothing yet."))
@@ -308,7 +328,9 @@ class AnimationCards(QWidget):
         row = index.data(Qt.UserRole)
         if row is None:
             return
-        if self._mode == "actor":
+        if self._mode == "thing":
+            self.thing_chosen.emit(row)
+        elif self._mode == "actor":
             self._play_by(row)
         elif self._mode:
             worn = self.worn()
