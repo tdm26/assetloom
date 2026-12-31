@@ -81,9 +81,9 @@ class RockPreview:
     def add(self, payload, take, ground=None, rolled=None, others=()):
         """`others`: (take, rolled) of the characters that are not directed now. Their rocks are only looked at."""
         data = []
-        wanted = {f"rock:{cue.id}": (cue, rolled, True) for cue in rocks(take)} if take else {}
+        wanted = {f"rock:{cue.id}": (cue, rolled, True) for cue in rocks(take) if not cue.live.get("thing")} if take else {}
         for its, roll in others:
-            wanted.update({f"rock:{cue.id}": (cue, roll, False) for cue in rocks(its)})
+            wanted.update({f"rock:{cue.id}": (cue, roll, False) for cue in rocks(its) if not cue.live.get("thing")})
         for cue in take.cues if take else ():
             if cue.enabled and cue.kind in ("go", "look", "meet") and "place" in cue.live:
                 x, y, z = cue.live["place"]

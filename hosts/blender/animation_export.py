@@ -215,6 +215,8 @@ def _rocks(preview, take, live=None, first=0, count=0):
     made = []
     try:
         for cue in rocks(take):
+            if cue.live.get("thing"):           # a thing of the scene is carried in place of a rock: see animation_things
+                continue
             mesh = rock_mesh(cue.live["size"], cue.id, cue.live.get("slick"))
             obj = bpy.data.objects.new(mesh.name, mesh)
             obj.location = cue.live["place"]

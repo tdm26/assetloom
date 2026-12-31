@@ -607,6 +607,9 @@ class AnimationPage(QWidget):
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("seat") is not None:
                 self.things.addItem(f"Sit on {one['name']}", ("sit", one["name"]))
+        for one in self.metadata.get("things", ()):
+            if one["name"] in here and one.get("loose"):
+                self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
         for name in here:
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
@@ -622,6 +625,9 @@ class AnimationPage(QWidget):
         if what == "sit":
             self._sit_on(name)
             return
+        if what == "pick":
+            self._pick_up(name)
+            return
         thing = self.take.things.setdefault(name, {})
         if what == "turn":
             thing["turn"] = round(math.remainder(thing.get("turn", 0.0) + math.pi / 2, math.tau), 6)
@@ -632,6 +638,28 @@ class AnimationPage(QWidget):
         self.dirty = self._take_news = True
         self._fill_things()
         self._refresh_frame()
+
+    def _pick_up(self, name):
+        """The character that is directed goes to this small thing, picks it up and carries it, like a rock."""
+        thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
+        if thing is None:
+            return
+        for take in (self.take, *self.take.others):     # one thing, one hand
+            if any(cue.kind == "rock" and cue.live.get("thing") == name for cue in take.cues):
+                self._status(f"{take.rig} already picks up {name}. Remove that from its cues first.")
+                return
+        moved = self.take.things.get(name, {})
+        turn = thing["turn"] + moved.get("turn", 0.0)
+        at = moved.get("to") or thing["at"]
+        place = [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
+                 at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)]
+        self._more_room()
+        self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live={
+            "place": place, "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}))
+        self._status(f"It goes to {name} and picks it up. Then choose Put it down, Drop it or Throw among the gestures, "
+                     "or Give what it carries under Together…")
+        if not self.playing:
+            self.toggle_play()
 
     def _sit_on(self, name):
         """The character that is directed stands in front of this thing, its back to it, and sits down on it."""
