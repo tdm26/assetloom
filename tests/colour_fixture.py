@@ -79,5 +79,6 @@ for obj in (cube, objects[3]):
                        "bytes": [len(piece) for piece in data]}
     again = part.read(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()), False)
     shown[obj.name]["again"] = [again[0] is None, again[1], [len(piece) for piece in again[2]]]
-print("COLOURS " + json.dumps({"done": done, "pictures": pictures, "shown": shown, "sheet": str(folder / "sheet.png"), **{obj.name: list(obj.get(animation_colours.KEY, ())) for obj in objects},
+tints = {obj.name: (animation_colours.pictures(obj) or (None, []))[1] for obj in objects}
+print("COLOURS " + json.dumps({"tints": tints, "done": done, "pictures": pictures, "shown": shown, "sheet": str(folder / "sheet.png"), **{obj.name: list(obj.get(animation_colours.KEY, ())) for obj in objects},
                                 "images": len(bpy.data.images)}))

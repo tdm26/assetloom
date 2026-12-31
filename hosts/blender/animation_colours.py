@@ -88,8 +88,8 @@ def picture(obj):
 
 
 def pictures(obj):
-    """(for each face the number of its texture, [(file of the texture, file of its gaps), …]) of a mesh, ("", "") for
-    faces that have none. None when nothing of it has a texture that can be read."""
+    """(for each face the number of its texture, [(file of the texture, file of its gaps, its tint), …]) of a mesh,
+    ("", "", white) for faces that have none. The tint is what the surface multiplies its texture with, as Blender has it. None when nothing of it has a texture that can be read."""
     mesh = obj.data
     if not len(mesh.polygons) or mesh.uv_layers.active is None:
         return None
@@ -99,15 +99,16 @@ def pictures(obj):
     keys, number = [], np.zeros(max(len(slots), int(used.max()) + 1), np.int32)
     for index in np.unique(used):
         material = slots[index] if 0 <= index < len(slots) else None
-        key = ("", "")
+        key = ("", "", (1.0, 1.0, 1.0))
         if material is not None:
-            _tint, image = _base(material)
+            tint, image = _base(material)
             file = _file(image)
-            key = (file, _see_through(material) if file else "")
+            if file:
+                key = (file, _see_through(material), tuple(round(float(min(max(one, 0.0), 1.0)), 3) for one in tint))
         if key not in keys:
             keys.append(key)
         number[index] = keys.index(key)
-    if not any(file for file, _gaps in keys):
+    if not any(one[0] for one in keys):
         return None
     return number[used], keys
 

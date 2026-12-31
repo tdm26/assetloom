@@ -348,7 +348,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
         "name": "Wall", "character": False, "index_count": 3, "color": [0.5, 0.5, 0.5], "uv": True,
         "groups": [{"picture": "wall.jpg", "gaps": "", "start": 0, "count": 3}]}}]}, data)
     wall = view.meshes.pop(7)
-    assert wall.groups == [(0, 3, ("wall.jpg", ""))] and wall.pending and wall.uv.tolist() == [[0, 0], [1, 0], [0, 1]] and wall.count == 3
+    assert wall.groups == [(0, 3, ("wall.jpg", ""), (1.0, 1.0, 1.0))] and wall.pending and wall.uv.tolist() == [[0, 0], [1, 0], [0, 1]] and wall.count == 3
     assert not view.skins                                           # the characters keep one colour until it is asked for
     tab._show_skins(True)
     assert view.skins and tab.window.settings["animation_skins"] is True

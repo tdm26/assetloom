@@ -4,6 +4,10 @@ AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point 
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
 
+## New in 0.13.26
+
+- **Tinted surfaces.** A surface that colours its texture (a red wall made from a grey texture, a darker wood) is drawn in that colour in the Animation tab, as Blender shows it. Before, the texture was shown without its tint.
+
 ## New in 0.13.25
 
 - **Every texture of a thing.** A wall, a floor or a piece of furniture that is painted from several textures now shows all of them in the Animation tab. Before, such a thing kept one colour.

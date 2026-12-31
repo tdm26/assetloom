@@ -181,9 +181,9 @@ class PreviewMesh:
                 order = np.argsort(kind, kind="stable")
                 shown = which.reshape(-1)[corner].reshape(-1, 3)[order].reshape(-1).astype(np.uint32)
                 amount, begin = np.bincount(kind, minlength=len(painted[1])), 0
-                for (file, gaps), triangles in zip(painted[1], amount):
+                for (file, gaps, tint), triangles in zip(painted[1], amount):
                     if triangles:
-                        groups.append({"picture": file, "gaps": gaps, "start": int(begin) * 3, "count": int(triangles) * 3})
+                        groups.append({"picture": file, "gaps": gaps, "tint": list(tint), "start": int(begin) * 3, "count": int(triangles) * 3})
                         begin += triangles
         if topology:
             self.indices = indices
