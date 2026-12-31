@@ -571,19 +571,23 @@ class AnimationPage(QWidget):
         self._choose()
         self._status("Choose who plays it with Played by, then double-click the animation.")
 
-    def add_thing(self):
-        """The cards of the things of the library, and the scene stays open behind them."""
+    def add_thing(self, kind=""):
+        """The cards of the things of the library, and the scene stays open behind them. `kind`: what they start with."""
         self.pause()
         self.cards.adding = True
-        self.cards.things(True)
+        self.cards.things(True, kind if isinstance(kind, str) else "")
         self._choose()
-        self._status("Double-click what you want in the scene: a chair, a ball, a car, a house.")
+        self._status("Double-click the world you want around the character. Scenes are in the list at the top, too."
+                     if kind == "Environment" else
+                     "Double-click what you want in the scene: a chair, a ball, a car, a house.")
 
     def _bring_thing(self, row):
         hips = self.viewport.handles.get("pelvis")
         at = None
         if hips is not None:                    # beside the character, to be dragged from there
             at = [float(hips[0]) + 0.6 * self.viewport.character_height, -float(hips[2])]
+            if getattr(row, "subtype", "") in ("Environment", "Scene"):         # a world: around the character
+                at = [float(hips[0]), -float(hips[2])]
         try:
             job = library.thing(row, self.source, self.take.scene, at)
             self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
@@ -619,7 +623,7 @@ class AnimationPage(QWidget):
         for key, label in library.WORLDS.items():
             menu.addAction(f"Build: {label}", lambda key=key: self._bring_world(key))
         menu.addSeparator()
-        menu.addAction("From your library: environments and scenes…", self.add_thing)
+        menu.addAction("From your library: environments and scenes…", lambda: self.add_thing("Environment"))
 
     def _switch_world(self, name, on):
         if self.take is None:

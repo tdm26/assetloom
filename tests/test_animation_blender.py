@@ -175,6 +175,21 @@ class BlenderAnimationTests(unittest.TestCase):
         self.assertAlmostEqual(full["room"]["high"], 2.5, delta=0.01)
         self.assertGreater(full["court"]["high"], 3.05)
 
+    def test_things_that_share_a_texture_get_the_colour_of_their_own_part_of_it(self):
+        done = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                               str(ROOT / "tests/colour_fixture.py")],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=90)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        found = json.loads(next(line for line in done.stdout.splitlines() if line.startswith("COLOURS "))[8:])
+        near = lambda name, colour: all(abs(a - b) < 0.02 for a, b in zip(found[name], colour)) and len(found[name]) == 3
+        self.assertEqual(found["done"], 6)                              # the empty has none
+        self.assertTrue(near("left", (1, 0, 0)) and near("right", (0, 1, 0)), found)         # one sheet, two colours
+        self.assertTrue(near("both", (0.5, 0.5, 0)), found)
+        self.assertTrue(near("plain", (0, 0, 1)), found)                # no texture: the colour of the surface
+        self.assertTrue(near("dark", (0.5, 0, 0)), found)               # a texture under a tint
+        self.assertTrue(near("lost", (0.2, 0.3, 0.4)), found)           # no file: the colour of the material
+        self.assertEqual(found["images"], 2)                            # nothing is left behind in the file
+
     def test_two_characters_play_at_once_and_hug_in_the_saved_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             source, both = Path(directory, "Scene.blend"), Path(directory, "Both.blend")

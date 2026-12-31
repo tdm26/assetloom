@@ -247,8 +247,14 @@ class AnimationCards(QWidget):
         self.window.settings["animation_wears"] = [row.id for row in rows]
         self.refresh()
 
-    def things(self, on):
-        """The cards are the things of the library now (a chair, a ball, a house), or the animations again."""
+    def things(self, on, kind=""):
+        """The cards are the things of the library now (a chair, a ball, a house), or the animations again.
+        `kind`: the kind of thing they start with, as "Environment"."""
+        index = self.thing_kind.findData(kind) if kind else -1
+        if index >= 0 and index != self.thing_kind.currentIndex():
+            self.thing_kind.blockSignals(True)          # the list is made new below, once
+            self.thing_kind.setCurrentIndex(index)
+            self.thing_kind.blockSignals(False)
         self._mode = "thing" if on else ""
         self._new_list()
 

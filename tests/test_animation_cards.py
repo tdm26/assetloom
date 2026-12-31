@@ -311,6 +311,17 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert names(tab) == ["Kitchen"]
     tab.cards.cast.click()                                      # back to the scene without one
     assert tab.pages.currentWidget() is tab.work and not started and tab.cards._mode == ""
+    # World… opens the same cards on the environments, and a world comes around the character, not beside it
+    tab.cards.thing_kind.setCurrentIndex(0)
+    tab.viewport.handles = {"pelvis": (1.0, 0.9, -2.0)}
+    next(action for action in (tab._fill_worlds() or tab.world_menu.actions()) if action.text().startswith("From your library")).trigger()
+    assert tab.pages.currentWidget() is tab.cards and tab.cards.thing_kind.currentData() == "Environment"
+    assert names(tab) == ["Kitchen"] and "world" in tab.message.text()
+    grid = tab.cards.grid
+    grid.activated.emit(grid.model().index(0))
+    assert started.pop()["at"] == [1.0, 2.0]
+    tab._not_made("No file.")
+    tab.viewport.handles = {}
     tab.add_thing()
     tab.cards.thing_kind.setCurrentIndex(0)
     grid = tab.cards.grid

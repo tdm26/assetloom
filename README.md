@@ -1,8 +1,14 @@
-# AssetLoom 0.13.18
+# AssetLoom 0.13.19
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## New in 0.13.19
+
+- **Your own environments as worlds.** **World…** → **From your library** now opens the cards straight on your environments (scenes are in the list beside them), and the one you double-click comes around the character instead of beside it. A DAZ environment has the same measure as Genesis, so its size is right as it is.
+- **A whole set fits in the picture.** What stands still is read once and then only drawn, so the Animation tab now shows up to 1.6 million points of it. A street of 120 parts used to lose 70 of them ("meshes omitted"); now all of it is there. When something still has to be left out, small things you added and the big parts of a world stay.
+- **Things have the colours of their textures.** The picture in the Animation tab has no textures, and a set often paints many things from one sheet, so everything had one colour. Each thing you add now gets the colour its texture has where the thing uses it: trees are green, asphalt is dark, wood is brown. Things added before this version keep their colour until they are added again.
 
 ## New in 0.13.18
 

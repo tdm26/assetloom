@@ -139,6 +139,9 @@ def _thing(job):
     bpy.context.view_layer.update()
     for obj in loose:
         obj.parent = root           # as it was loaded, around where the thing is put
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import animation_colours
+    animation_colours.paint(new)                # what its textures look like, for AssetLoom's picture
     scene.frame_start, scene.frame_end = frames[:2]
     scene.frame_set(frames[2])
     job["scene"] = job["together"]
