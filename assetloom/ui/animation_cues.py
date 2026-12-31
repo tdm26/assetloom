@@ -67,6 +67,10 @@ class CueEditor(QWidget):
         self.hop.setToolTip("The character sees the rock and jumps over it in time, also when you drag it to another place.")
         self.hop.toggled.connect(self._hop_toggled)
         layout.addWidget(self.hop)
+        self.carry = QCheckBox("Picks it up")
+        self.carry.setToolTip("The character goes to the rock, bends down for it and carries it along in the right hand.")
+        self.carry.toggled.connect(self._carry_toggled)
+        layout.addWidget(self.carry)
 
         self.upper_body = QCheckBox("Upper body only")
         self.upper_body.setToolTip("Layer the clip onto the torso, head, and arms while the legs keep their motion.")
@@ -133,10 +137,12 @@ class CueEditor(QWidget):
         self.properties.labelForField(self.amount).setText({"pace": "Speed", "jump": "Height"}.get(kind, "Strength"))
         self.latch.setVisible(cue is not None and cue.kind in PULLS)
         self.latch.setEnabled(selected)
-        self.fall.setVisible(cue is not None and (cue.kind in ("rock", "push") or (cue.kind == "meet" and cue.live["act"] == "push")))
+        self.fall.setVisible(cue is not None and not cue.live.get("carry") and (cue.kind in ("rock", "push") or (cue.kind == "meet" and cue.live["act"] == "push")))
         self.fall.setEnabled(selected)
         self.hop.setVisible(cue is not None and cue.kind == "rock" and not cue.live.get("slick"))
         self.hop.setEnabled(selected)
+        self.carry.setVisible(cue is not None and cue.kind == "rock" and not cue.live.get("slick"))
+        self.carry.setEnabled(selected)
         for option in (self.upper_body, self.pause_source, self.keep_travel):
             option.setVisible(cue is not None and cue.reaction is not None)
             option.setEnabled(selected)
@@ -261,6 +267,9 @@ class CueEditor(QWidget):
             self.hop.blockSignals(True)
             self.hop.setChecked(bool(cue.live.get("hop")))
             self.hop.blockSignals(False)
+            self.carry.blockSignals(True)
+            self.carry.setChecked(bool(cue.live.get("carry")))
+            self.carry.blockSignals(False)
             if cue.reaction is not None:
                 options = ((self.upper_body, cue.reaction.upper_body), (self.pause_source, cue.reaction.pause_source),
                            (self.keep_travel, cue.reaction.keep_travel))
@@ -298,13 +307,26 @@ class CueEditor(QWidget):
         self._mark("fall", ("rock", "push", "meet"), checked)
 
     def _hop_toggled(self, checked):
-        self._mark("hop", ("rock",), checked)
+        self._mark("hop", ("rock",), checked, "carry")
 
-    def _mark(self, name, kinds, checked):
+    def _carry_toggled(self, checked):
+        """From the moment where playback is: only then it goes there."""
+        cue = self._cue()
+        if cue and cue.kind == "rock" and bool(cue.live.get("carry")) != checked:
+            self._remember()
+            cue.live = {**{k: v for k, v in cue.live.items() if k not in ("hop", "fall")}, "carry": True} if checked else {
+                k: v for k, v in cue.live.items() if k != "carry"}
+            if cue.name in ("Rock", "Picks up a rock"):
+                cue.name = "Picks up a rock" if checked else "Rock"
+            self._changed(cue.id)
+
+    def _mark(self, name, kinds, checked, instead=""):
+        """`instead`: what it can't be at the same time."""
         cue = self._cue()
         if cue and cue.kind in kinds and bool(cue.live.get(name)) != checked:
             self._remember()
-            cue.live = {**cue.live, name: True} if checked else {k: v for k, v in cue.live.items() if k != name}
+            cue.live = {**{k: v for k, v in cue.live.items() if k != instead}, name: True} if checked else {
+                k: v for k, v in cue.live.items() if k != name}
             self._changed(cue.id)
 
     def _reaction_options(self):

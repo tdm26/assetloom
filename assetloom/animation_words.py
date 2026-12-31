@@ -96,6 +96,12 @@ def _side(clause):
     return found[1].lower() if found else ""
 
 
+_THING = r"(?:rock|stone|pebble|ball|thing)"
+_PICKS = (rf"\b(?:pick\w*|lift\w*|grab\w*|tak\w+) (?:up )?(?:a|the|that|this|his|her|their|its) (?:\w+ )?{_THING}\b"
+          rf"|\bpick\w* (?:a|the|that|this) (?:\w+ )?{_THING} up\b|\bpick\w* (?:it|that|this|one) up\b")
+_TO_THING = rf"\b(?:walk\w*|go\w*|run\w*|step\w*|com\w+) (?:up |over )?to (?:a|the|that|this) (?:\w+ )?{_THING}\b"
+
+
 def _clause(text):
     """The steps of one part of the sentence."""
     has = lambda pattern: re.search(pattern, text, re.I)    # noqa: E731
@@ -114,6 +120,11 @@ def _clause(text):
             found.append(Step("meet", name, _seconds(text, seconds), hard if shove else 1.0,
                               {"act": act, "said": text, **({"fall": True} if over else {})}))
             return found
+    if has(_PICKS):                             # a thing that is there: it goes to it and has it in its hand afterwards
+        found.append(Step("rock", "Picks up a rock", 1.5, 1.0, {"carry": True}))
+        return found
+    if has(_TO_THING) and not has(r"\btrip\w*|\bstumbl\w*|\bfall\w*|\bslip\w*"):
+        return found                            # what it does there comes next, and takes it there
     if has(r"\bslip\w*|\bslid\w*|\bbanana\b|\bice\b"):
         found.append(Step("rock", "Slippery spot", pause, hard, {"slick": True, **down}))
     elif has(r"\btrip\w*|\bstumbl\w*|\brocks?\b|\bpebbles?\b|\bstones?\b") and not has(r"\bjump\w*|\bhops?\b|\bleaps?\b"):

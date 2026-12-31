@@ -92,3 +92,12 @@ def test_a_push_for_somebody_else_and_one_for_the_character_itself():
         assert [s.kind for s in read(text)[0]] == ["push"]
     lonely = alone(steps)
     assert lonely[0].kind == "push" and lonely[0].live["fall"] and lonely[1] is steps[1]
+
+
+def test_a_thing_that_is_picked_up_is_a_rock_to_carry():
+    kinds = lambda text: [(step.kind, step.live.get("carry", False)) for step in read(text)[0]]    # noqa: E731
+    assert kinds("picks up a rock") == [("rock", True)]
+    assert kinds("walks to the stone and picks it up") == [("rock", True)]
+    assert kinds("grabs the ball, then waves") == [("rock", True), ("gesture", False)]
+    assert kinds("picks up a coin") == [("gesture", False)]         # no such thing in the scene: only the motion
+    assert kinds("trips on a rock") == [("rock", False)]

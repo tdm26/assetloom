@@ -844,7 +844,7 @@ class Doll:
     def _told(self, s, time, *kinds):
         """The last direction of these kinds that was given and is not done yet."""
         done = {ident for ident, _ in s.done}
-        found = [e for e in self.directions if e["kind"] in kinds and e["start"] <= time]
+        found = [e for e in self.directions if e["kind"] in kinds and e["start"] <= time and e.get("after", None) in (None, *done)]
         return found[-1] if found and found[-1]["id"] not in done else None
 
     def _steer(self, s, time, joints):
@@ -903,6 +903,8 @@ class Doll:
                     self._halt(s, time, joints, 0.02)
                     return slower
                 s.done, s.turned, wanted = (*s.done, (goal["id"], time)), 0.0, 0.0
+                # what it came here for begins while it stands: no second stop for that
+                s.done += tuple((one["id"], time) for one in self.directions if one.get("after") == goal["id"]) if goal.get("pause") else ()
                 if goal.get("pause"):
                     self._halt(s, time, joints, goal["pause"], goal["id"])
             else:
@@ -960,7 +962,8 @@ class Doll:
             return True
         for one in self.directions:
             if (one["kind"] == "gesture" and one["gesture"] in STANDING and one["start"] <= time
-                    and all(one["id"] != ident for ident, _ in s.done)):
+                    and all(one["id"] != ident for ident, _ in s.done)
+                    and ("after" not in one or any(one["after"] == ident for ident, _ in s.done))):     # first it goes there
                 s.done = (*s.done, (one["id"], time))
                 self._halt(s, time, joints, one["pause"] + 0.1)
                 return True

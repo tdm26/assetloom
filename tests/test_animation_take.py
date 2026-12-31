@@ -180,3 +180,11 @@ def test_a_push_is_done_by_one_and_happens_to_the_other():
     friend = replace(take.others[0], others=[motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)])
     friend.pair()
     assert "part" not in friend.others[0].cues[0].live and friend.others[0].cues[0].name == "Pushes · Friend"
+
+
+def test_a_rock_that_is_picked_up_is_kept_and_starts_when_it_was_told():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.cues.append(motion.Cue("rock", 1.25, 1.5, "Picks up a rock", live={"place": [0.0, -2.0, 0.0], "size": 0.1, "carry": True}))
+    again = motion.from_dict(motion.to_dict(take))
+    assert again.cues[0].live["carry"] is True and again.cues[0].start == 1.25 and "hop" not in again.cues[0].live
