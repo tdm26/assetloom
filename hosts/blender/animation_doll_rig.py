@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import math
+import re
 import zlib
 
 import bmesh
 import bpy
 from mathutils.bvhtree import BVHTree
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 import numpy as np
 
 import animation_doll as doll
@@ -166,6 +167,9 @@ class Ground:
         return far if distance is None else distance
 
 
+# l_index1 and lIndex1 on DAZ rigs, f_index.01.L on MHX and Rigify
+_FINGER = re.compile(r"(?:([lr])_?(?:index|mid|ring|pinky)([123])|f_(?:index|middle|ring|pinky)\.0([123])\.([lr]))$", re.I)
+_CLOSED = (0.65, 0.85, 0.45)                    # radians for the three joints of a finger, around somebody's hand
 # what the character is doing, by the mode of the doll
 _HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling", "")
 _TOLD = ("", "stopping", "stopping", "waiting", "going on", "", "walking")
@@ -181,6 +185,7 @@ class Performance:
         self.missing = missing(preview)
         self.meetings, self.pauses = {}, {}     # what it does with somebody else, see animation_together
         self._poses = {}
+        self._digits = None
 
     # ------------------------------------------------------------ reading
     def _source_key(self, take):
@@ -396,6 +401,8 @@ class Performance:
             names.add(preview.root.name)
         for side in "LR":
             names.update(name for part in ("elbow", "knee") if (name := f"{part}.pt.ik.{side}") in preview.rig.pose.bones)
+        if self.meetings:
+            names.update(bone.name for bones in self._fingers().values() for bone, _, _ in bones)
         return names
 
     def _company(self, time):
@@ -456,11 +463,15 @@ class Performance:
             channels[draft["kind"]] = tuple(a + b for a, b in zip(channels.get(draft["kind"], (0, 0, 0)), draft["value"]))
         preview.evaluate(frame, controls, take.clip_plan(inside), take.playback_time(inside))
         _, _, move = self.track.clock(state.tau)
-        self._put(pose, angle, doll.yaw(state.turn) @ move + state.move, (actor or self.doll).source(state))
+        self._put(pose, angle, doll.yaw(state.turn) @ move + state.move, (actor or self.doll).source(state),
+                  {side: hand[-1] for side, hand in hands.items() if self._wrist(side)})
+        for meeting in self.meetings.values():
+            self._close(meeting.fingers(time))
         return inside, state
 
-    def _put(self, pose, angle, move, source):
-        """`source` is where the joints are without the doll, on the moved ground."""
+    def _put(self, pose, angle, move, source, reaching=None):
+        """`source` is where the joints are without the doll, on the moved ground. `reaching`: side -> how much a hand is
+        sent somewhere."""
         preview = self.preview
         rig = preview.rig
         moved = bool(angle) or float(np.abs(move).max()) > 1e-7
@@ -504,6 +515,7 @@ class Performance:
                         self._poles(role, transforms, above, owners)
                         continue
                 owners[bone.name] = (bone, transforms[role], base, False)
+        arms = {side: inverse @ transforms[f"hand_{side}"] @ world @ self._wrist(side)[1].matrix for side in reaching or ()}
         for bone, target, base, free in owners.values():
             preview._remember_pose(bone)
             old = world @ bone.matrix
@@ -512,6 +524,57 @@ class Performance:
                 new.translation = bone.head
             bone.matrix = new
         preview.layer.update()
+        for side, wanted in arms.items():
+            self._roll(side, wanted, doll.ease(reaching[side] * 3.0))
+        if arms:
+            preview.layer.update()
+
+    def _wrist(self, side):
+        """(bone that rolls the forearm, hand) of a DAZ arm. There the hand itself can hardly roll. None on other rigs."""
+        bones = self.preview.rig.pose.bones
+        for roll, hand in ((f"{side}ForearmTwist", f"{side}Hand"), (f"{side}_forearm", f"{side}_hand")):
+            if roll in bones and hand in bones and bones[hand].parent == bones[roll]:
+                return bones[roll], bones[hand]
+        return None
+
+    def _roll(self, side, wanted, weight):
+        """The roll of a hand starts at the elbow. `wanted`: where the hand has to be, in the rig."""
+        roll, hand = self._wrist(side)
+        rest = [bone.bone.matrix_local.to_3x3() for bone in (roll, hand)]
+        between = rest[0].inverted() @ rest[1]
+        fore = roll.matrix.to_3x3().normalized()
+        axis = Vector((0, 1, 0))
+        _, far = ((fore @ between).inverted() @ wanted.to_3x3().normalized()).to_quaternion().to_swing_twist("Y")
+        turn = Quaternion(axis, math.remainder(far, math.tau) * weight)
+        for bone, new in ((roll, roll.matrix_basis.to_quaternion() @ turn),
+                          (hand, ((fore @ turn.to_matrix() @ between).inverted() @ wanted.to_3x3().normalized()).to_quaternion())):
+            self.preview._remember_pose(bone)
+            place, old, size = bone.matrix_basis.decompose()
+            bone.matrix_basis = Matrix.LocRotScale(place, new if bone == roll else old.slerp(new, weight), size)
+
+    def _fingers(self):
+        """side -> [(bone, turn that closes this joint)]: at rest the palm looks down."""
+        if self._digits is None:
+            self._digits = {"l": [], "r": []}
+            for bone in self.preview.rig.pose.bones:
+                found = _FINGER.match(bone.name)
+                if found is None:
+                    continue
+                side, joint = (found[1] or found[4]).lower(), int(found[2] or found[3])
+                rest = bone.bone.matrix_local.to_3x3()
+                axis = (rest @ Vector((0, 1, 0))).cross(Vector((0, 0, -1)))
+                if axis.length > 0.2:
+                    self._digits[side].append((bone, rest.inverted() @ axis.normalized(), _CLOSED[joint - 1]))
+        return self._digits
+
+    def _close(self, grips):
+        for side, (closed, weight) in grips.items():
+            for bone, axis, far in self._fingers()[side]:
+                self.preview._remember_pose(bone)
+                place, turn, size = bone.matrix_basis.decompose()
+                bone.matrix_basis = Matrix.LocRotScale(place, turn.slerp(Quaternion(axis, far * closed), weight), size)
+        if grips:
+            self.preview.layer.update()
 
     def _carrier(self):
         """The bone that carries hips, trunk and legs."""
