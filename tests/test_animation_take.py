@@ -188,3 +188,15 @@ def test_a_rock_that_is_picked_up_is_kept_and_starts_when_it_was_told():
     take.cues.append(motion.Cue("rock", 1.25, 1.5, "Picks up a rock", live={"place": [0.0, -2.0, 0.0], "size": 0.1, "carry": True}))
     again = motion.from_dict(motion.to_dict(take))
     assert again.cues[0].live["carry"] is True and again.cues[0].start == 1.25 and "hop" not in again.cues[0].live
+
+
+def test_what_one_gives_the_other_gets():
+    from assetloom import animation_take as motion
+    take = motion.Take("a.blend", "Scene", "Actor", 1, 40, 30)
+    take.others = [motion.Take("a.blend", "Scene", "Friend", 1, 40, 30)]
+    take.cues.append(motion.Cue("meet", 1.0, 1.6, "Gives it to · Friend", live={"act": "give", "with": "Friend", "place": [0, 0, 0], "line": 0.0}))
+    take.pair()
+    theirs = take.others[0].cues[0]
+    assert theirs.live["part"] == "other" and theirs.name == "Gets it from · Actor"
+    again = motion.from_dict(motion.to_dict(take))
+    assert again.others[0].cues[0].live["part"] == "other" and "part" not in again.cues[0].live

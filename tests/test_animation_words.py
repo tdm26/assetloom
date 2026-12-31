@@ -110,3 +110,12 @@ def test_what_it_carries_can_be_put_down_dropped_or_thrown():
     assert names("grabs the ball, then drops it") == ["rock", "drop it"]
     assert names("puts hands on hips") == ["hands on hips"]
     assert "drop it" not in names("drops to the ground")
+
+
+def test_giving_something_to_somebody_is_done_together():
+    acts = lambda text: [step.live.get("act", step.live.get("gesture", step.kind)) for step in read(text)[0]]      # noqa: E731
+    assert acts("picks up a rock, then gives it to Genesis 9") == ["rock", "give"]
+    assert acts("hands the ball to her friend") == ["give"]
+    assert acts("hands it over") == ["give"]
+    assert acts("puts hands on hips") == ["hands on hips"]
+    assert acts("shakes hands with Genesis 9") == ["shake hands"]
