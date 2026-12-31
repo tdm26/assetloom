@@ -526,7 +526,8 @@ def test_a_model_of_your_own_plays_the_animations_that_fit_it(tab, monkeypatch, 
     own.parent.mkdir()
     own.write_text('{"scene": {"nodes": [{"url": "/data/DAZ%203D/Genesis%209/Base/Genesis9.dsf#Genesis9"}], '
                    '"modifiers": ["body_bs_Feminine", "BaseFeminine"]}}')
-    him = tmp_path / "mine" / "Max.duf"
+    him = tmp_path / "his" / "Max.duf"
+    him.parent.mkdir()
     him.write_text('{"scene": {"nodes": [{"url": "/data/DAZ%203D/Genesis%208/Male/Genesis8Male.dsf"}]}}')
     assert library.model_about(str(own)) == ("Genesis 9", "female") and library.model_about(str(him)) == ("Genesis 8", "male")
     assert library.model_about(str(tmp_path / "none.duf")) == ("", "")
@@ -567,3 +568,16 @@ def test_a_model_whose_file_does_not_say_plays_what_nobody_else_does(tmp_path):
         assert library.model_for(settings, row) == str(own)
     eight = SimpleNamespace(name="Run", type="daz", meta={"figure": "Genesis 8 Female"}, primary_path="/lib/a.duf")
     assert library.model_for(settings, eight) == ""
+
+
+def test_the_models_of_all_your_folders_are_offered_each_once(tmp_path):
+    body = '{"url": "/data/DAZ 3D/Genesis 9/Base/Genesis9.dsf", "shape": "Feminine"}'
+    for folder, name, text in (("a", "April-v1.duf", body), ("a", "April-v2.duf", body + " "), ("a", "Pose.duf", "{}"),
+                               ("b", "April-v1.duf", body), ("b", "Eve.duf", body + "  ")):
+        (tmp_path / folder).mkdir(exist_ok=True)
+        (tmp_path / folder / name).write_text(text)
+    settings = {"models": {"Genesis 9": str(tmp_path / "a" / "April-v1.duf")}, "models_known": [str(tmp_path / "b" / "Eve.duf")]}
+    found = [os.path.relpath(path, tmp_path).replace("\\", "/") for path in library.models(settings)]
+    assert found == ["b/Eve.duf", "a/April-v1.duf", "a/April-v2.duf"]       # not the pose, and the copy of April-v1 only once
+    row = SimpleNamespace(name="Run", type="daz", meta={"figure": "Genesis 9"}, primary_path="/lib/a.duf")
+    assert library.model_for(settings, row).endswith("Eve.duf")             # the one you used last comes first
