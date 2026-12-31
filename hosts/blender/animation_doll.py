@@ -413,6 +413,11 @@ class Doll:
             a, b = self._anchored(a), self._anchored(b)
         return a.mix(b, w)
 
+    def hopped(self):
+        """The rocks that it jumped over without touching them, and when."""
+        return {ident: time for ident, time in self.states[-1].done if ident not in self.met
+                and any(rock.get("hop") and rock.get("id") == ident for rock in self.rocks)}
+
     def over(self, ident, kind, begin, seconds):
         """When what began at `begin` is over and the character goes on. None if it never comes to that."""
         if begin is None:
@@ -423,7 +428,7 @@ class Doll:
         if kind == "look" or (kind == "gesture" and not halts):
             return begin + seconds
         length = self.duration
-        if kind in ("go", "wait", "jump", "gesture"):
+        if kind in ("go", "wait", "jump", "gesture") or ident in self.hopped():
             begin = dict(self.states[-1].done).get(ident)
             if begin is None:
                 return None
@@ -866,7 +871,31 @@ class Doll:
         if told is not None:
             s.done = (*s.done, (told["id"], time))
             s.leap = {"time": 0.0, "high": 0.24 * self.metre * told.get("amount", 1.0), "speed": self._velocity(s, 0.3)}
+        else:
+            self._hop(s, time, joints)
         return False
+
+    def _hop(self, s, time, joints):
+        """Jumps in time over a rock that it sees, so that it is highest above it. The jump gets longer when it is slow."""
+        going = self._velocity(s, 0.3)
+        pace = float(np.linalg.norm(going))
+        if pace < 0.4 * self.metre:
+            return
+        ahead, done = going / pace, {ident for ident, _ in s.done}
+        for number, rock in enumerate(self.rocks):
+            key = rock.get("id", number)
+            if not rock.get("hop") or key in done or key in self.met:
+                continue
+            to = flat(rock["place"] - joints[INDEX["pelvis"]] - s.body)
+            far = float(to @ ahead)
+            if far <= 0.0 or np.linalg.norm(to - ahead * far) > rock["size"] * 0.5 + 0.10 * self.H:
+                continue
+            brisk = max(pace, 2.6 * self.metre)         # slower than that a foot comes down on it
+            high = 0.22 * self.metre + rock["size"] * 0.8
+            if far <= pace * self.CROUCH + brisk * math.sqrt(2.0 * high / self.track.gravity) + 0.12 * self.metre:
+                s.done = (*s.done, (key, time))
+                s.leap = {"time": 0.0, "high": high, "speed": ahead * brisk}
+                return
 
     def _halt(self, s, time, joints, pause):
         """Comes to a stop with the steps it takes, and stands for a while."""

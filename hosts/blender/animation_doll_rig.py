@@ -218,7 +218,7 @@ class Performance:
         times = {}
         for cue in take.cues:
             if cue.kind == "rock":
-                times[cue.id] = self.doll.met.get(cue.id)
+                times[cue.id] = self.doll.met.get(cue.id, self.doll.hopped().get(cue.id))
             elif cue.kind == "extend":
                 times[cue.id] = float(np.searchsorted(clock, self.track.length)) * doll.STEP
             elif cue.kind in self.live_kinds:

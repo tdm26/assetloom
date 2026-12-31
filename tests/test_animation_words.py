@@ -22,6 +22,7 @@ def test_the_runner_who_trips_and_runs_on():
     ("stops for two seconds", [("wait", "Stop and wait")]),
     ("runs faster", [("pace", "Speed 135%")]),
     ("jumps", [("jump", "Jump")]),
+    ("jumps over a rock and waves", [("rock", "Rock to jump over"), ("gesture", "Wave")]),
     ("recovers", [("mood", "Normal")]),
     ("waves with the left hand", [("gesture", "Wave")]),
     ("picks up a coin, then shakes his head", [("gesture", "Pick something up"), ("gesture", "Shake the head")]),
