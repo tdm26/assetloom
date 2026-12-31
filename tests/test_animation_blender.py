@@ -146,6 +146,8 @@ class BlenderAnimationTests(unittest.TestCase):
             hard = math.dist(head(packets[2]), head(packets[3]))        # what the cut alone would do to the pose
             self.assertGreater(hard, 0.01)
             self.assertLess(math.dist(head(packets[4]), head(packets[3])), 0.35 * hard)
+            up = {n: packets[n]["handles"]["pelvis"][1] for n in (2, 3, 4)}     # the hips come from the height they had
+            self.assertLessEqual(abs(up[4] - up[3]), 0.35 * abs(up[2] - up[3]) + 1e-3)
             reopened = self.worker(destination, buffer, {**frame, "serial": 2, "frame": 7}, {**frame, "serial": 3, "frame": 16})
             for live, saved in ((4, 2), (5, 3)):
                 for role, place in reopened[saved]["handles"].items():
