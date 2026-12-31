@@ -1,16 +1,20 @@
-"""Online libraries browser: Poly Haven, ambientCG (APIs), Poliigon (website) and the cards saved in Brave."""
+"""Online libraries browser: Poly Haven, ambientCG (APIs), Poliigon (website), the user's own websites and the cards
+saved in Brave."""
 from __future__ import annotations
 
+import html
 import os
+import sys
 
 from PIL import Image
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import (QObject, QProcess, QProcessEnvironment, QRunnable, QSize, Qt, QThreadPool, QTimer,
+                            QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
                                QSplitter, QVBoxLayout, QWidget)
 
-from .. import bravecards, online
+from .. import bravecards, config, online, sites, sitewindow
 from .media import fitted
 from .savedcards import SavedCards
 
@@ -32,6 +36,49 @@ class _Task(QRunnable):
             self.fn()
         except RuntimeError:     # window closed while a request was still running
             pass
+
+
+class SiteDialog(QDialog):
+    """Add a website, or change one. ``site`` is the saved website after OK."""
+
+    def __init__(self, site: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.old, self.site = site or {}, None
+        self.setWindowTitle("Edit website" if site else "Add website")
+        self.setMinimumWidth(520)
+        self.url = QLineEdit(self.old.get("url", ""), placeholderText="www.example.com or the page of a category")
+        self.name = QLineEdit(self.old.get("name", ""), placeholderText="Optional")
+        self.look = QLineEdit(self.old.get("search", ""), placeholderText="Optional, e.g. https://www.example.com/search?q={q}")
+        self.look.setToolTip("Only needed when Search doesn't find anything on this website.\n"
+                             "Search there in your browser, copy the address and put {q} where your words stand.")
+        about = QLabel("AssetLoom shows the items of this website as cards: picture, name, price and a button that "
+                       "opens the page. It doesn't download anything from there.", wordWrap=True)
+        about.setStyleSheet("color:#aaa")
+        self.wrong = QLabel(wordWrap=True)
+        self.wrong.setTextFormat(Qt.PlainText)
+        self.wrong.setStyleSheet("color:#e07a5f")
+        self.wrong.hide()
+        form = QFormLayout()
+        form.addRow("Website address", self.url)
+        form.addRow("Name", self.name)
+        form.addRow("Search address", self.look)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.button(QDialogButtonBox.Ok).setText("Save" if site else "Add")
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        for x in (about, self.wrong, box):
+            lay.addWidget(x)
+        lay.insertLayout(1, form)
+
+    def accept(self):
+        try:
+            self.site = sites.add(self.url.text(), self.name.text(), self.look.text(), self.old.get("id", ""))
+        except (ValueError, OSError) as exc:
+            self.wrong.setText(str(exc))
+            self.wrong.show()
+            return
+        super().accept()
 
 
 class OnlineWindow(QDialog):
@@ -64,6 +111,14 @@ class OnlineWindow(QDialog):
         self.source.addItem("ambientCG", "ambientcg")
         self.source.addItem("Poliigon (opens website)", "poliigon")
         self.source.addItem("My saved cards (Brave)", bravecards.KEY)
+        self.fixed = self.source.count()        # the user's own websites come after these
+        self._list_sites()
+        self.more = ""                          # where the next page of the website is
+        self.elsewhere = ""                     # the page the website window opens at
+        self.window_: QProcess | None = None
+        self.taken = 0.0                        # when cards were last taken in that window
+        self.watch = QTimer(self, interval=1000)
+        self.watch.timeout.connect(self._look_for_cards)
         self.type = QComboBox()
         for k, label in (("material", "Textures / materials"), ("hdri", "HDRIs"), ("model", "Models")):
             self.type.addItem(label, k)
@@ -76,7 +131,15 @@ class OnlineWindow(QDialog):
         self.typing = QTimer(self, singleShot=True, interval=250)      # the saved cards are searched while typing
         self.typing.timeout.connect(self.search)
         self.query.textEdited.connect(lambda _t: self._brave() and self.typing.start())
-        for w in (self.source, self.type):
+        self.add = QPushButton("Add website...")
+        self.add.setToolTip("Show the items of a website of your choice as cards here")
+        self.add.clicked.connect(self.add_site)
+        self.edit = QPushButton("Edit...")
+        self.edit.clicked.connect(self.edit_site)
+        self.drop = QPushButton("Remove")
+        self.drop.setToolTip("Take this website out of the list")
+        self.drop.clicked.connect(self.remove_site)
+        for w in (self.source, self.add, self.edit, self.drop, self.type):
             top.addWidget(w)
         top.addWidget(self.query, 1)
         top.addWidget(go)
@@ -89,7 +152,7 @@ class OnlineWindow(QDialog):
         self.grid.setMovement(QListWidget.Static)
         self.grid.setWordWrap(True)
         self.grid.currentItemChanged.connect(self._select)
-        self.grid.itemDoubleClicked.connect(lambda _: self.download(""))
+        self.grid.itemDoubleClicked.connect(lambda _: self.open_page() if self._site() else self.download(""))
 
         side = QWidget()
         side.setMinimumWidth(300)
@@ -98,8 +161,10 @@ class OnlineWindow(QDialog):
         self.big.setFixedSize(280, 280)
         self.big.setStyleSheet("background:#262626")
         self.name = QLabel(wordWrap=True)
+        self.name.setTextFormat(Qt.PlainText)       # names come from websites and could hold HTML
         self.name.setStyleSheet("font-size:15px;font-weight:600")
         self.meta = QLabel(wordWrap=True)
+        self.meta.setTextFormat(Qt.PlainText)
         self.meta.setStyleSheet("color:#aaa")
         self.res = QComboBox()
         self.dl = QPushButton("Download to library")
@@ -109,18 +174,27 @@ class OnlineWindow(QDialog):
         self.dl_d = QPushButton("Download and send to DAZ")
         self.dl_d.clicked.connect(lambda: self.download("daz"))
         self.page = QPushButton("Open web page")
-        self.page.clicked.connect(lambda: self.current and QDesktopServices.openUrl(QUrl(self.current.page_url)))
+        self.page.clicked.connect(self.open_page)
+        self.mine = QPushButton("Find in my library")
+        self.mine.clicked.connect(lambda: self.current and self.find.emit(bravecards.library_words(self.current.name)))
+        self.res_label = QLabel("Resolution")
         self.bar = QProgressBar()
         self.bar.setVisible(False)
-        for w in (self.big, self.name, self.meta, QLabel("Resolution"), self.res, self.dl, self.dl_b,
-                  self.dl_d, self.page, self.bar):
+        for w in (self.big, self.name, self.meta, self.res_label, self.res, self.dl, self.dl_b,
+                  self.dl_d, self.page, self.mine, self.bar):
             s.addWidget(w)
         s.addStretch(1)
         self.credit = QLabel()
         self.credit.setStyleSheet("color:#d9822b;font-weight:600")
         self.credit.setOpenExternalLinks(True)
         s.addWidget(self.credit)
-        self.status = QLabel("")
+        self.status = QLabel("", wordWrap=True)
+        self.next = QPushButton("Show more")
+        self.next.clicked.connect(self.show_more)
+        self.browse = QPushButton("Open website to take cards")
+        self.browse.setToolTip("Opens the website in a window of AssetLoom. Search and browse there,\n"
+                               "and press \"Take the cards on this page\" to bring them here.")
+        self.browse.clicked.connect(self.open_window)
         self.split = split = QSplitter()
         split.addWidget(self.grid)
         split.addWidget(side)
@@ -131,7 +205,11 @@ class OnlineWindow(QDialog):
         self.cards = SavedCards(settings)
         self.cards.find.connect(self.find)
         lay.addWidget(self.cards, 1)
-        lay.addWidget(self.status)
+        foot = QHBoxLayout()
+        foot.addWidget(self.status, 1)
+        foot.addWidget(self.next)
+        foot.addWidget(self.browse)
+        lay.addLayout(foot)
         self._select(None, None)
         self._come_back(state or {})
 
@@ -160,6 +238,168 @@ class OnlineWindow(QDialog):
         if self._brave():
             self.cards.fill()
 
+    # ---------------------------------------------------------- the user's own websites (see sites.py)
+    def _list_sites(self):
+        while self.source.count() > self.fixed:
+            self.source.removeItem(self.source.count() - 1)
+        for i, s in enumerate(sites.all_sites()):
+            if not i:
+                self.source.insertSeparator(self.source.count())
+            self.source.addItem(s["name"], s["id"])
+
+    def _site(self) -> dict | None:
+        key = self.source.currentData()
+        return sites.get(key) if isinstance(key, str) and key.startswith("site-") else None
+
+    def _show_site(self, key: str):
+        self.source.blockSignals(True)
+        self._list_sites()
+        self.source.setCurrentIndex(max(0, self.source.findData(key)))
+        self.source.blockSignals(False)
+        self._source_changed(open_site=False)
+
+    def add_site(self):
+        dlg = SiteDialog(None, self)
+        if dlg.exec() and dlg.site:
+            self.query.clear()               # what was looked for elsewhere says nothing about the new website
+            self._show_site(dlg.site["id"])
+
+    def edit_site(self):
+        dlg = SiteDialog(self._site(), self)
+        if dlg.exec() and dlg.site:
+            self._show_site(dlg.site["id"])
+
+    def remove_site(self):
+        s = self._site()
+        if s and QMessageBox.question(self, "Remove website", "Take %s out of the list? The cards you took from it "
+                                      "go too. Nothing in your library changes." % s["name"]) == QMessageBox.Yes:
+            sites.remove(s["id"])
+            self._show_site("polyhaven")
+
+    def open_page(self):
+        if self.current and self.current.page_url.startswith(("http://", "https://")):
+            QDesktopServices.openUrl(QUrl(self.current.page_url))
+
+    def show_more(self):
+        if self.more:
+            self._read_site(self._site(), self.more)
+
+    def _read_site(self, site: dict, more: str = ""):
+        self.token += 1
+        token, q = self.token, self.query.text().strip()
+        self.status.setText("Reading %s..." % site["name"])
+        self.next.setEnabled(False)
+        if not more:
+            self.grid.clear()
+            self.items.clear()
+            self.more = ""
+            self.next.hide()
+
+        def work():
+            try:
+                res = sites.read(site, q, more)
+            except Exception as exc:
+                res = exc
+            self.sig.results.emit(token, (site, more, res))
+        self.pool.start(_Task(work))
+
+    def _site_results(self, site: dict, more: str, res):
+        self.next.setEnabled(True)
+        self.elsewhere = site["url"]
+        if isinstance(res, Exception):
+            self.status.setToolTip(str(res))
+            if more:
+                self.status.setText("Couldn't get the next page. Press Show more to try again.")
+                return
+            refused = isinstance(res, sites.Refused)
+            if refused and res.url:
+                self.elsewhere = res.url
+            have = sites.matching(sites.kept(site["id"]), self.query.text())
+            self._add_cards(have)
+            if have:
+                self.status.setText("%d cards you took from %s. For others, open the website." % (len(have), site["name"]))
+                return
+            if refused and sitewindow.possible():
+                why = ("%s doesn't let AssetLoom read this page by itself." % site["name"],
+                       "Press \"Open website to take cards\" below, and take them from the page you see there.")
+            elif refused:
+                why = ("%s doesn't let AssetLoom read this page." % site["name"], "It can only be used in your browser.")
+            else:
+                why = ("Couldn't reach %s." % site["name"], "Check the address and your internet connection.")
+            self._say(why[0])
+            self.status.setText(" ".join(why))
+            return
+        self.status.setToolTip("")
+        cards, self.more, note = res
+        before = len(self.items)
+        self._add_cards(cards)
+        if not more:                         # what was taken by hand stays in sight
+            self._add_cards(sites.matching(sites.kept(site["id"]), self.query.text()))
+        if len(self.items) == before:
+            self.more = ""                   # the same page again
+        self.next.setVisible(bool(self.more))
+        if not self.items:
+            self._say("Nothing found. Try a shorter word, or open the website to look there.")
+        self.status.setText(("%d cards from %s. %s" % (len(self.items), site["name"], note)).strip())
+
+    def _say(self, text: str):
+        it = QListWidgetItem(text)
+        it.setFlags(Qt.NoItemFlags)
+        it.setSizeHint(QSize(520, 90))
+        self.grid.addItem(it)
+
+    def open_window(self):
+        site = self._site()
+        if site is None:
+            return
+        if self.window_ is not None and self.window_.state() != QProcess.NotRunning:
+            self.status.setText("The website window is open already. Close it first to open another one.")
+            return
+        p = self.window_ = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("ASSETLOOM_HOME", config.HOME)
+        p.setProcessEnvironment(env)
+        p.setWorkingDirectory(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        p.setProcessChannelMode(QProcess.MergedChannels)
+        p.readyRead.connect(lambda: p.readAll())         # a full pipe would stop it
+        p.errorOccurred.connect(lambda _e, p=p: self._window_closed(p, True))
+        p.finished.connect(lambda code, _s, p=p: self._window_closed(p, code != 0))
+        p.setProperty("site", site["id"])
+        self.taken = sites.when_kept(site["id"])
+        p.start(sys.executable, ["-m", "assetloom.sitewindow", site["id"], self.elsewhere or site["url"]])
+        self.status.setText("Opening %s..." % site["name"])
+        self.watch.start()
+
+    def _window_closed(self, p: QProcess, failed: bool):
+        if p is not self.window_:
+            return
+        self._look_for_cards()
+        self.watch.stop()
+        self.window_ = None
+        p.deleteLater()
+        site = self._site()
+        if failed:
+            self.status.setText("The website window couldn't open or stopped. Press the button to try again.")
+        elif site and self.status.text().startswith("Opening"):
+            self.status.setText("No cards taken from %s." % site["name"])
+
+    def _look_for_cards(self):
+        """New cards were taken in the website window: show them."""
+        key = self.window_.property("site") if self.window_ is not None else ""
+        now = sites.when_kept(key) if key else 0.0
+        if now == self.taken:
+            return
+        self.taken = now
+        site = self._site()
+        if site is None or site["id"] != key:
+            return
+        for i in reversed(range(self.grid.count())):
+            if self.grid.item(i).data(Qt.UserRole) is None:
+                self.grid.takeItem(i)        # "Nothing found"
+        have = sites.kept(key)
+        self._add_cards(sites.matching(have, self.query.text()))
+        self.status.setText("%d cards taken from %s so far." % (len(have), site["name"]))
+
     # ---------------------------------------------------------- search
     def _src(self):
         return online.SOURCES.get(self.source.currentData())
@@ -176,10 +416,19 @@ class OnlineWindow(QDialog):
         }
         self.credit.setText(credits.get(key, ""))
         brave = self._brave()
-        for w in (self.type, self.go, self.split, self.status):
+        own = self._site() is not None
+        for w in (self.go, self.split, self.status):
             w.setVisible(not brave)
+        self.type.setVisible(not brave and not own)
+        for w in (self.edit, self.drop, self.mine):
+            w.setVisible(own)
+        for w in (self.res_label, self.res, self.dl, self.dl_b, self.dl_d):
+            w.setVisible(not own)
+        self.browse.setVisible(own and sitewindow.possible())
+        self.next.hide()
         self.cards.setVisible(brave)
         self.query.setPlaceholderText("Search title, artist, SKU, figure or website" if brave else
+                                      "Search this website, or leave empty for its first page" if own else
                                       "Search, e.g. brick, forest, sunset")
         self.search(open_site=open_site)
 
@@ -196,6 +445,10 @@ class OnlineWindow(QDialog):
             if open_site and self.query.text().strip():
                 QDesktopServices.openUrl(QUrl(online.Poliigon.search_url(self.query.text().strip(),
                                                                          self.type.currentData())))
+            return
+        site = self._site()
+        if site is not None:
+            self._read_site(site)
             return
         self.token += 1
         token = self.token
@@ -214,6 +467,9 @@ class OnlineWindow(QDialog):
 
     def _results(self, token, res):
         if token != self.token:
+            return
+        if isinstance(res, tuple):
+            self._site_results(*res)
             return
         if isinstance(res, Exception):
             name = self._src().name
@@ -238,14 +494,20 @@ class OnlineWindow(QDialog):
             it.setFlags(Qt.NoItemFlags)
             self.grid.addItem(it)
         self.status.setText("%d results" % len(res))
+        self._add_cards(res)
+
+    def _add_cards(self, res):
         ph = QPixmap(150, 150)
         ph.fill(QColor(45, 45, 45))
         for a in res:
+            key = a.source + ":" + a.id
+            if key in self.items:            # on two pages of a website
+                continue
             it = QListWidgetItem(QIcon(ph), a.name)
             it.setData(Qt.UserRole, a)
-            it.setToolTip("%s\n%s" % (a.name, ", ".join(a.tags[:8])))
+            under = ", ".join(a.tags[:8]) or a.extra.get("price", "")
+            it.setToolTip("<qt>%s<br>%s</qt>" % (html.escape(a.name), html.escape(under)))
             self.grid.addItem(it)
-            key = a.source + ":" + a.id
             self.items[key] = it
             self.pool.start(_Task(lambda a=a, key=key: self._load_thumb(a, key)))
 
@@ -269,7 +531,7 @@ class OnlineWindow(QDialog):
     def _select(self, cur, _prev):
         a = cur.data(Qt.UserRole) if cur else None
         self.current = a
-        for w in (self.dl, self.dl_b, self.dl_d, self.page, self.res):
+        for w in (self.dl, self.dl_b, self.dl_d, self.page, self.mine, self.res):
             w.setEnabled(a is not None and not self.busy)
         if a is None:
             self.name.setText("")
@@ -277,6 +539,13 @@ class OnlineWindow(QDialog):
             self.big.clear()
             return
         self.name.setText(a.name)
+        if a.type == "site":
+            self.meta.setText("\n".join(x for x in (a.extra["by"] and "By " + a.extra["by"], a.extra["price"],
+                                                    sites.host_of(a.page_url)) if x))
+            p = online.thumb_cache_path(a) + ".png"
+            self.big.setPixmap(fitted(QPixmap(p), QSize(280, 280), self.devicePixelRatioF(), grow=True)
+                               if os.path.exists(p) else QPixmap())
+            return
         self.meta.setText("%s  |  %s licence\n%s" % (a.source, a.license, ", ".join(a.tags[:12])))
         self.res.clear()
         self.res.addItems(a.resolutions)
