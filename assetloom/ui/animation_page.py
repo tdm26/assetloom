@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
 from types import SimpleNamespace
 
 from .. import animation_library as library
+from .. import animation_places as places
 from .. import animation_take as motion
 from .. import animation_words
 from .animation_cards import AnimationCards, SceneMaker
@@ -26,6 +27,7 @@ from .animation_connection import BlenderSession, blender_executable
 from .. import animation_rig
 from .animation_cues import CueEditor
 from .animation_rig_panel import RigPanel
+from .animation_scene_use import NearbyBar, SceneUse
 from .animation_shelf import AnimationShelf
 from .animation_viewport import AnimationViewport
 
@@ -45,7 +47,7 @@ _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "look
 _FITTING = object()          # who plays a card: the one that fits by itself
 
 
-class AnimationPage(QWidget):
+class AnimationPage(SceneUse, QWidget):
     def __init__(self, window, resources):
         super().__init__(window)
         self.window = window
@@ -102,6 +104,8 @@ class AnimationPage(QWidget):
         self._sent_place = self._shown_place = None     # where the directed character starts: as asked, and as shown
         self._want_rock = self._slick = False
         self._want_meet = None      # {"act", "with", "name", "duration"}, until Blender says where
+        self._want_scene = None     # a step of a script that uses the scene, until the character is shown where it begins
+        self._over = {}             # when each cue is over, as Blender said it last
         self._want_hold = None      # (thing, hand), until Blender says how the hand holds it
         self._hold_next = None      # the things that were there before one was dropped onto the character
         self._script = None         # what was written, while it is being worked out
@@ -310,6 +314,8 @@ class AnimationPage(QWidget):
         self.rig_button.setToolTip("Sliders for the whole body in the picture: face, body, arms, hands and every finger, legs and feet.\n"
                                    "They are added to what the animation does. Keyframe pose keeps a pose at a moment.")
         side.addWidget(self.rig_button)
+        self.nearby = NearbyBar(self.viewport)
+        self.nearby.chosen.connect(self._use_scene)
         self.rig_panel = RigPanel(self.viewport)
         self.rig_panel.began.connect(lambda: self.cue_editor._remember())
         self.rig_panel.edited.connect(self._set_dials)
@@ -807,6 +813,13 @@ class AnimationPage(QWidget):
                 self.things.addItem(f"Sit on the nearest seat of {one['name']}", ("sit", one["name"]))
                 if len(one["seats"]) > 1:
                     self.things.addItem(f"Sit on a seat of {one['name']} that you click", ("sit at", one["name"]))
+        if self.take and places.tables([one for one in self.metadata.get("things", ()) if one["name"] in here], {}):
+            self.things.addItem("Sit at the table", ("use", ("table",)))
+        for one in self.metadata.get("things", ()):
+            for number, door in enumerate(one.get("doors", ()) if one["name"] in here else ()):
+                named = one["name"] if len(one["doors"]) == 1 else f"{one['name']}, {number + 1}"
+                for what, label in (("open", "Open"), ("close", "Close"), ("through", "Walk through")):
+                    self.things.addItem(f"{label} the door · {named}", ("use", ("door", what, (one["name"], door["part"]))))
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
@@ -842,6 +855,9 @@ class AnimationPage(QWidget):
             self._seat_pick = (name, self.mode.currentIndex())
             self.mode.setCurrentIndex(self.mode.findData("go"))
             self._status(f"Click on the ground at the seat of {name} that it should sit on.")
+            return
+        if what == "use":
+            self._use_scene(name)
             return
         if what == "sit":
             self._sit_on(name)
@@ -1002,41 +1018,19 @@ class AnimationPage(QWidget):
         thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
         if about is None or thing is None:
             return
-        moved = self.take.things.get(name, {})
-        turn = thing["turn"] + moved.get("turn", 0.0)
-        at = moved.get("to") or thing["at"]
-        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
-
-        def middle(one):
-            return (at[0] + one["mid"][0] * math.cos(turn) - one["mid"][1] * math.sin(turn),
-                    at[1] + one["mid"][0] * math.sin(turn) + one["mid"][1] * math.cos(turn))
-
-        floor = float(thing.get("ground", 0.0))
-        if thing.get("seat") is None and thing.get("seats"):           # a world: the seat in it that is nearest
-            here = tuple(near[:2]) if near else (float(hips[0]), -float(hips[2])) if hips is not None else at
-            part = min(thing["seats"], key=lambda one: math.dist(middle(one), here))
-            floor += float(part.get("floor", 0.0))
-            thing, name = {**thing, **part}, part["name"] if part["name"] not in ("bench", "sofa", "chair") else f"the {part['name']}"
-        front = turn + thing["front"]
-        mid = middle(thing)
-        far = 0.15 * thing["deep"] + 0.23 * self.viewport.character_height     # the hips go that far back to sit
-        ahead = (math.cos(front), math.sin(front))
-        seat = [mid[0] + far * ahead[0], mid[1] + far * ahead[1], floor]
-        via = {}
-        if hips is not None:
-            before = (float(hips[0]) - seat[0]) * ahead[0] + (-float(hips[2]) - seat[1]) * ahead[1]
-            if before < 0.2 * self.viewport.character_height:      # it comes from behind: around the thing, not through it
-                out = 0.2 * self.viewport.character_height     # close by: a table can stand in front of a chair
-                side = (float(hips[0]) - seat[0]) * -ahead[1] + (-float(hips[2]) - seat[1]) * ahead[0]
-                wide = math.copysign(0.5 * max(thing.get("size", (0.6, 0.6))) + 0.3 * self.viewport.character_height, side or 1.0)
-                via = {"via": [seat[0] + out * ahead[0] - wide * ahead[1], seat[1] + out * ahead[1] + wide * ahead[0], seat[2]]}
-        if not any(cue.kind == "ground" for cue in self.take.cues):
-            self._use_ground()
-        self.dirty = self._take_news = True
-        self._walk_there(seat)
-        self._room_for(animation_words.SECONDS["sit"] + 8.0)
-        self._tell("gesture", animation_words.SECONDS["sit"], f"Sit · {name}", gesture="sit", seat=seat, face=front, **via)
-        self._status(f"It walks to {name}, sits down on it, and gets up again. Make the cue longer to keep it sitting.")
+        own = self.take.things.get(name, {})
+        seats = places.seats([thing], {name: {key: value for key, value in own.items() if key != "gone"}})
+        if not seats and thing.get("seat") is not None:         # a table: it can be sat on, when that is asked for
+            seats = [{"thing": name, "name": name, "part": None, "at": places.in_world(thing, own, thing["mid"]),
+                      "front": thing["turn"] + own.get("turn", 0.0) + thing["front"], "floor": float(thing.get("ground", 0.0)),
+                      "deep": thing["deep"], "size": thing.get("size", (0.6, 0.6))}]
+        if not seats:
+            return
+        here = tuple(near[:2]) if near else self._person() or seats[0]["at"]
+        seat = min(seats, key=lambda one: math.dist(one["at"], here))
+        called = self._the(seat["name"])
+        self._told_to(self._seat_cue({**seat, "name": called}),
+                      f"It walks to {called}, sits down on it, and gets up again. Make the cue longer to keep it sitting.")
 
     def show_cards(self):
         """Back to the cards. The animation that was open is closed."""
@@ -1388,7 +1382,11 @@ class AnimationPage(QWidget):
             self._displayed_time = self._sent_time
             self._shown_place = self._sent_place
             self._show_carried()
+            self._over = result.get("over") or {}
             self._performed(result)
+            if self._want_scene and self._displayed_time == self.position and not self._take_news:
+                self._scene_step()
+            self._offer_nearby()
             if self.stage.currentWidget() != self.viewport:
                 self.stage.setCurrentWidget(self.viewport)
                 self._scene_status(result.get("skipped", []))
@@ -1515,7 +1513,7 @@ class AnimationPage(QWidget):
                 self.position = self._end()
                 self._need_frame = True
             self._show_clock()
-        if self._script is not None and not self._take_news and not self._want_rock and not self._want_meet and "rock" not in self._script:
+        if self._script is not None and not self._take_news and not self._want_rock and not self._want_meet and not self._want_scene and "rock" not in self._script:
             self._next_step(result.get("over"))
         when = result["times"].get(self._go_to)
         if when is not None and not self._take_news:
@@ -1591,7 +1589,7 @@ class AnimationPage(QWidget):
         """Another character of the scene is in front now. Everything goes on at the same moment."""
         playing = self.playing
         self.pause()
-        self._selected, self._request, self._script, self._want_meet = False, None, None, None
+        self._selected, self._request, self._script, self._want_meet, self._want_scene = False, None, None, None, None
         self._pending_take = motion.directing(self.take, name)
         self._start_playing = playing
         self.viewport.focused_control = ""
@@ -2358,7 +2356,10 @@ class AnimationPage(QWidget):
                 return
             self._kick(ball, partner)
             return
-        steps, unknown = animation_words.read(text)
+        steps, unknown = animation_words.read(text, self._scene_words if self.metadata.get("things") else None)
+        if len(steps) == 1 and steps[0].kind == "scene" and not unknown:
+            self._use_scene(steps[0].live["use"])
+            return
         if len(steps) == 1 and steps[0].kind == "gesture" and steps[0].live.get("gesture") == "sit":
             seat = self._named_thing(text, "seat", ("chair", "seat", "bench", "sofa", "couch", "stool", "throne", "armchair"))
             if seat:                            # on the one that is in the scene
@@ -2433,6 +2434,13 @@ class AnimationPage(QWidget):
             self.position = at
             self._refresh_frame()
             return
+        if step.kind == "scene":                # a door, a table: from where it is by then
+            if cues:
+                self.cue_editor.add_many(cues, again=script.get("begun", False))
+                script["begun"] = True
+            self._want_scene, self.position = step, at
+            self._refresh_frame()
+            return
         if step.kind == "meet":
             if cues:
                 self.cue_editor.add_many(cues, again=script.get("begun", False))
@@ -2466,6 +2474,29 @@ class AnimationPage(QWidget):
         if step.obstacle:
             script["jump"] = cue.id
             self._want_rock, self._slick = True, False
+        self.cue_editor.add_many([*cues, cue], again=again)
+
+    def _scene_step(self):
+        """A step of a script that uses a door or a table, now that it is known where the character is."""
+        step, self._want_scene, script = self._want_scene, None, self._script
+        if script is None:
+            return
+        cue, said = self._scene_cue(step.live["use"])
+        if cue is None:
+            script["said"] = " ".join(filter(None, [script["said"], said]))
+            self._next_step()
+            return
+        cues = [] if any(one.kind == "ground" for one in self.take.cues) else [motion.Cue("ground", 0.0, 1.0, "Uses the scene's ground")]
+        cue.sequence, cue.beat = script["sequence"], script["beat"]
+        need = 16.0 - ((self._length if self._length is not None else self._extent()) - self.position)      # a walk, and what it does there
+        room = next((one for one in self.take.cues if one.kind == "extend" and one.enabled), None)
+        if need > 0 and room is not None:
+            room.duration += math.ceil(need)
+        elif need > 0:
+            cues.append(motion.Cue("extend", 0.0, float(math.ceil(need)), "Keep going"))
+        self._take_news = True
+        again, script["begun"] = script.get("begun", False), True
+        script["last"].append((cue.id, cue.name))
         self.cue_editor.add_many([*cues, cue], again=again)
 
     def _change_pace(self, step):

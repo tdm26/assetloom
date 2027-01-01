@@ -19,7 +19,7 @@ for key in animation_worlds.WORLDS:
     bpy.context.view_layer.update()
     parts = {child.name.replace(root.name + " ", ""): child for child in root.children}
     corners = [child.matrix_world @ Vector(corner) for child in root.children for corner in child.bound_box]
-    door = parts.get("door")
+    door = parts.get("door") or parts.get("door leaf")
     found[key] = {
         "name": root.name, "second": again.name, "world": root.get("assetloom_world"), "thing": root.get("assetloom_thing"),
         "at": [root.location.x, root.location.y], "parts": len(parts),

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import bpy
 import numpy as np
@@ -15,18 +16,43 @@ from mathutils.bvhtree import BVHTree
 import animation_loose
 
 KEY = "assetloom_thing"
+PART = "assetloom_part_home"                # where a part of a thing was before the take moved it
 HOME = "assetloom_home"
 SEATS = "assetloom_seats"                   # on a world of AssetLoom: what can be sat on in it, see animation_worlds
+TABLES = "assetloom_tables"                 # the same of its tables
 SEATS_MOST = 80
 SEAT = ("bench", "seat", "stool", "sofa", "couch", "chair", "ottoman", "pouf", "bed")
-NO_SEAT = ("trash", "garbage", "rubbish", "bin", "table", "desk", "counter", "shelf", "crate", "sink", "stove", "toilet")
+NO_SEAT = ("trash", "garbage", "rubbish", "bin", "table", "desk", "counter", "shelf", "crate", "sink", "stove", "toilet", "cycle", "bike", "balcony",
+           "railing", "fence", "planter")
+TABLE = re.compile(r"table(?!cloth|ware| ?lamp| ?top)|desk(?! ?lamp)|counter", re.I)
 BIG = 5.0                                   # metres: wider than this, a thing is a place with things in it
 WORLD = "assetloom_world"                   # on one that AssetLoom built itself, see animation_worlds
 PREFIX = "thing:"
 
 
 def roots(scene):
-    return [obj for obj in scene.objects if KEY in obj.keys()]
+    return [obj for obj in scene.objects if KEY in obj.keys() and not any(KEY in one.keys() for one in _above(obj))]
+
+
+def _above(obj):
+    while obj.parent is not None:               # the rig of a thing can say it too: that is no second thing
+        obj = obj.parent
+        yield obj
+
+
+def _back(points, low, size, seat):
+    """The angle to the front of a chair that stands at any angle: away from what is high above its seat. None: no back."""
+    if seat is None or not 0.25 <= seat <= 0.75:
+        return None
+    high = points[points[:, 2] > low[2] + seat + 0.22][:, :2]
+    if len(high) < 4:
+        return None
+    way = (low[:2] + size[:2] / 2) - (high.min(0) + high.max(0)) / 2
+    if np.linalg.norm(way) < 0.16 * max(size[0], size[1]):
+        return None                             # around it on all sides, like the walls of a booth
+    angle = math.atan2(way[1], way[0])
+    square = round(angle / (math.pi / 2)) * (math.pi / 2)
+    return square if abs(angle - square) < math.radians(14) else angle
 
 
 def _look(points, faces):
@@ -52,6 +78,9 @@ def _look(points, faces):
     front = max(sides, key=sides.get)           # the angle to the side across from the highest one
     backed = seat is not None and max(sides.values()) - low[2] > seat + 0.10
     front = front if backed else -math.pi / 2
+    turned = _back(points, low, size, seat) if backed or seat is not None else None
+    if turned is not None:                      # it stands at an angle, or the back has a side that is higher
+        front, backed = turned, True
     deep = float(size[0] if abs(math.cos(front)) > 0.5 else size[1]) / 2
     if seat is not None and not (0.20 <= seat <= 0.90 and min(size[0], size[1]) >= 0.25):
         seat = None
@@ -80,6 +109,28 @@ def _seats(parts):
     return found
 
 
+def _tables(parts, whole=""):
+    """What people sit at among the parts of a thing: called a table, as high as one and with a flat top. `whole`: the
+    name of the thing, when it is a table as a whole."""
+    found = []
+    for name, points, _faces in parts:
+        if not TABLE.search(whole or name):
+            continue
+        low, high = points.min(0), points.max(0)
+        size, flat = high - low, points[points[:, 2] > points[:, 2].max() - 0.45]
+        # the top, without a vase on it: the height at which the thing is widest
+        heights, edges = np.histogram(flat[:, 2], 30)
+        tops = [(np.ptp(flat[band][:, 0]) * np.ptp(flat[band][:, 1]), edges[k + 1]) for k in range(len(heights))
+                if (band := (flat[:, 2] >= edges[k]) & (flat[:, 2] <= edges[k + 1])).sum() > 2]
+        if not tops:
+            continue
+        most = max(area for area, _ in tops)
+        top = max(high for area, high in tops if area > 0.8 * most) - low[2]
+        if 0.55 <= top <= 1.15 and min(size[0], size[1]) >= 0.4 and max(size[0], size[1]) <= 6.0:
+            found.append({"name": name, "mid": [float(v) for v in (low + high)[:2] / 2], "size": [float(size[0]), float(size[1])]})
+    return found
+
+
 def shape(root):
     """What a character has to know to sit on it, in the thing's own directions: the middle of it, the angle to its
     front, how far it reaches there, and how high its seat is (None: nothing to sit on). `seats`: the same of each
@@ -87,16 +138,20 @@ def shape(root):
     back = root.matrix_world.inverted()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     nothing = {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0,
-               "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False, "seats": []}
+               "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False, "seats": [], "tables": []}
     if root.get(WORLD):                         # a whole world: not to sit on or to pick up as one, and its ring is under the character
         try:
             seats = json.loads(root.get(SEATS) or "[]")
         except (TypeError, ValueError):
             seats = []
-        return {**nothing, "world": True, "seats": seats}
+        try:
+            tables = json.loads(root.get(TABLES) or "[]")
+        except (TypeError, ValueError):
+            tables = []
+        return {**nothing, "world": True, "seats": seats, "tables": tables}
     parts = []
     for obj in root.children_recursive:
-        if obj.type == "MESH" and 0 < len(obj.data.polygons) < 400_000:
+        if obj.type == "MESH" and 0 < len(obj.data.polygons) < 400_000 and (obj.hide_viewport or obj.visible_get()):   # or taken out
             mesh = obj.evaluated_get(depsgraph)
             own = np.empty(len(mesh.data.vertices) * 3)
             mesh.data.vertices.foreach_get("co", own)
@@ -114,12 +169,17 @@ def shape(root):
     low, high, size, top, seat, front, deep, _backed = _look(points, faces)
     mid = (low + high) / 2
     seats = _seats(parts) if max(size[0], size[1]) > BIG and len(parts) > 1 else []
+    tables = _tables(parts) if len(parts) > 1 else []
+    if tables and not seats and (seats := _seats([part for part in parts if not TABLE.search(part[0])])):
+        seat = None                             # a table with its chairs: nobody sits down on the middle of that
+    if not tables and len(points) < 400_000:    # a table of many parts, or one that only the whole is named after
+        tables = [{**one, "name": root.name} for one in _tables([(root.name, points, faces)], root.name)]
     return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
             "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
             "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False,
-            "seats": seats}
+            "seats": seats, "tables": tables}
 
 
 class Things:
@@ -162,7 +222,8 @@ class Things:
         for name in self.home:
             if name not in self.shapes:
                 self.shapes[name] = shape(self.preview.scene.objects[name])
-        return [{"name": name, "at": [float(place.x), float(place.y)], "ground": float(place.z), "turn": turn, **self.shapes[name]}
+        return [{"name": name, "at": [float(place.x), float(place.y)], "ground": float(place.z), "turn": turn, **self.shapes[name],
+                 "doors": doors.about(name) if (doors := getattr(self.preview, "doors", None)) is not None else []}
                 for name, (place, turn) in sorted(self.home.items())]
 
     def use(self, wanted):
@@ -181,6 +242,14 @@ class Things:
             root.rotation_euler = (self.turned[name].x, self.turned[name].y, turn + float(want.get("turn", 0.0)))
             self.turned[name] = root.rotation_euler.copy()
             family = (root, *root.children_recursive)
+            for obj in family:                  # a part of it that was moved by itself, like a chair of a room
+                way = (want.get("parts") or {}).get(obj.name)
+                if obj is root or (way is None and PART not in obj):
+                    continue
+                if PART not in obj:
+                    obj[PART] = list(obj.location)
+                over = obj.parent.matrix_world.to_3x3().inverted_safe() @ root.matrix_world.to_3x3()
+                obj.location = Vector(obj[PART]) + over @ Vector((*(way or (0.0, 0.0)), 0.0))
             for obj in family:
                 obj.hide_viewport = obj.hide_render = bool(want.get("gone"))
             for mesh in self.preview.meshes:
@@ -323,7 +392,12 @@ class Things:
     def play(self, time, performers):
         """Shows the things that move where they are at this moment, and the others at their places."""
         paths = self.paths(performers)
-        changed = False
+        doors = getattr(self.preview, "doors", None)
+        turned = doors.play(time) if doors is not None else ()
+        for mesh in self.preview.meshes if turned else ():
+            if mesh.obj in turned:
+                mesh.dirty = True
+        changed = bool(turned)
         for name, placed in self.placed.items():
             path = paths.get(name)
             index = round(time / self.STEP) if path is not None else -1

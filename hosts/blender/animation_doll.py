@@ -18,6 +18,7 @@ import math
 
 import numpy as np
 
+import animation_route
 from animation_fall import Fall
 
 STEP = 1.0 / 60.0
@@ -105,10 +106,11 @@ GESTURES = {
                         "bow": 0.18 * ease((t - 0.40) / 0.2), "nod": -0.05},
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
+    "door": lambda t: {"bow": 0.05, "nod": 0.10},           # the hand on its handle is set by animation_doll_rig
     "sit": lambda t: {"bow": 0.10, "rise": 0.60, "aim": _both((0.55, 0.12, -0.85), (0.90, -0.10, -0.12))},
     "sit on the ground": lambda t: {"bow": -0.38, "nod": 0.15, "rise": 1.1, "settle": 1.0, "aim": _both((-0.80, 0.42, -0.66), (-0.62, 0.20, -0.80))},
 }
-STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground")       # it stops for these
+STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door")       # it stops for these
 RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
@@ -308,6 +310,7 @@ class State:
         self.rise = self.tuck = 0.0             # a jump: how fast it goes up, and how far the feet are pulled up
         self.leap = None                        # what is known of the jump that is going on
         self.done = ()                          # (id, time) of the directions that were followed
+        self.route = None, 0                    # the place it goes to, and the corner on the way there that is next
         self.bumps = 0                          # how often it ran into something
         self.turned = 0.0                       # how far it has turned for the place it is heading for
         self.aside = self.off = 0.0             # going around somebody: turned by this much, and this far beside its way
@@ -375,6 +378,7 @@ class Doll:
         someone 1.7 m tall. "own" with a push means that "push" is given that way.
         `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat."""
         self.ground = ground
+        self.routes = {}                        # the way to each place it walks to, see animation_route
         self.track = track
         self.H = track.height
         self.metre = self.H / 1.7
@@ -679,6 +683,7 @@ class Doll:
         s.twist += s.spin * STEP
 
     # ............................................................ the ground
+    STAIR = 0.17        # of the height: the highest step that it takes on its way to somewhere, rather than going around
     REACH = 0.36        # of the height: the highest step it can take
 
     def under(self, place, s):
@@ -1103,7 +1108,21 @@ class Doll:
         goal = {"place": plan["escape"]} if "escape" in plan else self._told(s, time, "go", "meet")
         meets = goal is not None and goal.get("kind") == "meet"
         wait = self._told(s, time, "wait")
+        led = goal is not None and "id" in goal and hasattr(self.ground, "near")
+        if led and goal.get("passing") and self._inside_something(s, goal["place"]):
+            s.done = (*s.done, (goal["id"], time))      # nobody can stand there: it finds its own way
+            return
         pace = float(np.linalg.norm(s.speed))
+        if goal is not None and goal.get("passing"):    # only a place on its way: it goes on to the next one without a stop
+            to = flat(goal["place"] - s.body)
+            if float(np.linalg.norm(to)) < 0.16 * self.H or (float(np.linalg.norm(to)) < 0.35 * self.H and float(to @ ahead) < 0.0):
+                s.done = (*s.done, (goal["id"], time))
+                goal = self._told(s, time, "go", "meet")
+                meets = goal is not None and goal.get("kind") == "meet"
+        if led and goal is not None and "id" in goal:       # around what stands in between
+            goal = self._led(s, goal, ahead)
+            led = self.routes[s.route[0]] is not None       # else it gropes its way along
+            meets = meets and not goal.get("led")
         if wait is not None:
             s.done = (*s.done, (wait["id"], time))
             self._halt_here(plan, s, wait["pause"], wait["id"])
@@ -1134,14 +1153,14 @@ class Doll:
                     s.done = (*s.done, (goal["id"], time))
                 self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
                 return
-            if (hasattr(self.ground, "wall") or self.company) and far > 0.3 * self.H and not meets:
+            if (self.company or (hasattr(self.ground, "wall") and not led)) and far > 0.3 * self.H and not meets:
                 angle, free = self._around(s, s.body, ahead, pace, angle)
                 if free < 0.10 * self.H and pace > 0.3 * self.metre:
                     self._bump(s, time, self._source(s)[0], ahead, pace)
                     return
             s.veer += (max(-2.4, min(2.4, angle * 3.0)) * (1.0 if "square" in plan else min(1.0, far / (0.2 * self.H))) - s.veer) * STEP / 0.12
             s.heading += (s.veer + self._wander(s) * min(1.0, pace / self.metre)) * STEP
-            want = min(most * max(0.12, math.cos(min(math.pi / 2, abs(angle)))), math.sqrt(2.0 * 1.6 * self.metre * far) * 0.8)
+            want = min(most * max(0.12, math.cos(min(math.pi / 2, abs(angle)))), math.sqrt(2.0 * 1.6 * self.metre * (far + (self.H if goal.get("passing") else 0.0))) * 0.8)
             self._watch(s, goal["place"] + UP * 0.6 * self.H, min(0.6, abs(angle)))
         if abs(s.veer) < 0.2 or goal is None:
             s.gaze = max(0.0, s.gaze - STEP / 0.5)
@@ -1202,6 +1221,32 @@ class Doll:
             joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]] = getattr(s, f"foot_{side}"), ball[side]
         joints[INDEX["pelvis"]] = s.body
         self._watch_feet(s, time, joints, np.stack([np.zeros(3)] * 3 + [ball[side] + ahead * 0.05 * self.H for side in SIDES]))
+
+    def _inside_something(self, s, place):
+        high = self.track.floor + s.level
+        found = self.ground(float(place[0]), float(place[1]), high + 0.62 * self.H)
+        return (found is not None and found > high + self.STAIR * self.H) or self.ground.near(
+            float(place[0]), float(place[1]), high + 0.45 * self.H, 0.06 * self.H)
+
+    def _led(self, s, goal, ahead):
+        """Where it goes now to get to a place: the next corner on the way there, or the place itself."""
+        key = goal["id"], tuple(float(v) for v in goal["place"])
+        if s.route[0] != key:
+            s.route = key, 0
+            if key not in self.routes:
+                self.routes[key] = animation_route.route(self.ground, s.body, goal["place"], self.track.floor + s.level,
+                                                         self.track.floor, self.H, self.STAIR * self.H)
+        line, number = self.routes[key] or (), s.route[1]
+        while number < len(line):
+            to = np.array((*line[number], goal["place"][2])) - s.body
+            far = float(np.linalg.norm(flat(to)))
+            if far > 0.10 * self.H and not (far < 0.2 * self.H and float(flat(to) @ ahead) < 0.0):
+                break
+            number += 1
+        s.route = key, number
+        if number == len(line):
+            return goal
+        return {**goal, "place": np.array((*line[number], goal["place"][2])), "passing": True, "led": True}
 
     def _reach_down(self, s, least):
         """The hips come down as far as the legs need to reach both feet."""

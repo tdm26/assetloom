@@ -1,0 +1,261 @@
+"""The character uses what is in the scene: opens and closes doors, goes through them, sits down at a table. Also the bar
+in the view that offers this when the character is near something."""
+from __future__ import annotations
+
+import math
+import re
+
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+
+from .. import animation_places as places
+from .. import animation_take as motion
+from .. import animation_words
+
+DOOR_TIME, THROUGH_TIME = 2.6, 1.6         # seconds at the door; it walks on while the leaf still swings a little
+_STYLE = """
+#nearby { background: rgba(24, 27, 33, 225); border: 1px solid #3a4150; border-radius: 10px; }
+#nearby QLabel { color: #98a2b3; background: transparent; }
+#nearby QPushButton { color: #ffffff; background: #2f3542; border: none; border-radius: 6px; padding: 6px 10px; }
+#nearby QPushButton:hover { background: #e8772e; }
+#nearby QPushButton:focus { border: 1px solid #e8772e; }
+"""
+
+
+class NearbyBar(QFrame):
+    """What the character can do with what is near it. Only offered: nothing happens until one is pressed."""
+    chosen = Signal(object)
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.view, self.offers = view, []
+        self.setObjectName("nearby")
+        self.setStyleSheet(_STYLE)
+        self.setCursor(Qt.ArrowCursor)
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(10, 6, 8, 6)
+        self.row.setSpacing(6)
+        self.row.addWidget(QLabel("Nearby"))
+        self.hide()
+        view.installEventFilter(self)
+
+    def offer(self, offers):
+        """`offers`: [(what the button says, its tip, what to do)]."""
+        if [one[0] for one in offers] != [one[0] for one in self.offers]:
+            while self.row.count() > 1:
+                old = self.row.takeAt(1).widget()
+                old.hide()
+                old.deleteLater()
+            for number, (label, tip, _) in enumerate(offers):
+                button = QPushButton(label)
+                button.setToolTip(tip)
+                button.clicked.connect(lambda _=False, number=number: self.chosen.emit(self.offers[number][2]))
+                self.row.addWidget(button)
+        self.offers = offers
+        self.setVisible(bool(offers))
+        if offers:
+            self.place()
+
+    def place(self):
+        self.adjustSize()
+        self.move(max(8, (self.view.width() - self.width()) // 2), max(8, self.view.height() - self.height() - 14))
+        self.raise_()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize and self.isVisible():
+            self.place()
+        return super().eventFilter(watched, event)
+
+
+class SceneUse:
+    """What AnimationPage does with doors, chairs and tables."""
+
+    def _person(self):
+        hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
+        return (float(hips[0]), -float(hips[2])) if hips is not None else None
+
+    def _everybody(self):
+        return (self.take, *self.take.others)
+
+    def _free_hands(self):
+        taken = {side for hold in self.take.holds.values() for side in (hold["hand"], hold.get("other", {}).get("hand")) if side}
+        return tuple(side for side in "rl" if side not in taken)
+
+    def _doors(self, far=None):
+        """[(how far, the door, its angle now)], the nearest first."""
+        person = self._person()
+        if person is None:
+            return []
+        return [(away, door, places.door_angle(self._everybody(), door, self._cue_time()))
+                for away, door in places.doors(self.metadata.get("things", ()), self.take.things, person, self.viewport.character_height, far)]
+
+    def _door_cue(self, what, door=None):
+        """(cue, what to say) for `what`: "open", "close" or "through"; of this door, or of the nearest that fits. The cue is
+        None when it can't be done."""
+        person, height = self._person(), self.viewport.character_height
+        near = self._doors()
+        if door is not None:
+            near = [one for one in near if (one[1]["thing"], one[1]["part"]) == door]
+        if not near:
+            return None, "There is no door in the scene that AssetLoom can open."
+        open_ = lambda angle: abs(angle) >= math.radians(20)     # noqa: E731
+        fit = near if what == "through" else [one for one in near if open_(one[2]) == (what == "close")]
+        if not fit:
+            return None, "No door is open at this moment." if what == "close" else "The door is open already."
+        _, door, angle = fit[0]
+        if what == "through" and door["wide"] < 0.35 * height:
+            return None, f"{door['thing']} is too narrow to walk through."
+        if what == "through" and open_(angle):
+            via, place = places.walk_through(door, person, height)
+            return motion.Cue("go", self._cue_time(), 0.001, f"Goes through · {door['thing']}", live={"place": place, "via": via}), (
+                f"It goes through {door['thing']}.")
+        use = places.use_door(door, angle, person, height, self._free_hands(), through=what == "through")
+        if use is None:
+            return None, ("Both hands hold something. Let go of it first." if not self._free_hands() else
+                          f"There is no place to stand where a hand gets to the handle of {door['thing']}.")
+        name = {"open": "Opens", "close": "Closes", "through": "Opens and goes through"}[what]
+        return motion.Cue("gesture", self._cue_time(), THROUGH_TIME if what == "through" else DOOR_TIME, f"{name} · {door['thing']}", live={"gesture": "door", **use}), {
+            "open": f"It walks to {door['thing']}, takes the handle and opens it. It stays open until somebody closes it.",
+            "close": f"It takes the handle of {door['thing']} and closes it.",
+            "through": f"It opens {door['thing']} and walks through."}[what]
+
+    def _seat_cue(self, seat, table=None):
+        """The cue to walk to a seat and sit down on it."""
+        height, person = self.viewport.character_height, self._person()
+        front, ahead = seat["front"], (math.cos(seat["front"]), math.sin(seat["front"]))
+        far = 0.15 * seat["deep"] + 0.23 * height       # the hips go that far back to sit
+        spot = [seat["at"][0] + far * ahead[0], seat["at"][1] + far * ahead[1], seat["floor"]]
+        via = {}
+        if person is not None:
+            before = (person[0] - spot[0]) * ahead[0] + (person[1] - spot[1]) * ahead[1]
+            side = (person[0] - spot[0]) * -ahead[1] + (person[1] - spot[1]) * ahead[0]
+            # it comes from behind, or the table is between them: around the chair, not through it
+            if before < 0.2 * height or table is not None:
+                out = (0.2 if table is None else 0.02) * height        # close by: a table can stand in front of a chair
+                wide = math.copysign(0.5 * max(seat["size"]) + 0.3 * height, side or 1.0)
+                via = {"via": [spot[0] + out * ahead[0] - wide * ahead[1], spot[1] + out * ahead[1] + wide * ahead[0], spot[2]]}
+        seconds = animation_words.SECONDS["sit"]
+        return motion.Cue("gesture", self._cue_time(), seconds, f"Sit · {seat['name']}",
+                          live={"gesture": "sit", "seat": spot, "face": front, **via})
+
+    def _table_cue(self, name=None):
+        """(cue, what to say): it sits down at a table, on the nearest chair that nobody else has."""
+        person, things = self._person() or (0.0, 0.0), self.metadata.get("things", ())
+        seat, why = places.free_chair(things, self.take.things, self._everybody(), self.take.rig, person, name)
+        if seat is None:
+            return None, why
+        table = min((one for one in places.tables(things, self.take.things) if places.at_table(seat, one) is not None),
+                    key=lambda one: places.at_table(seat, one))
+        said = f"It sits down at {self._the(table['name'])} on a chair that is free."
+        back = places.pull_out(seat, table, self.viewport.character_height)
+        if back > 0.01:                         # it stands close at the table: no legs fit in between
+            self._move_part(seat, back)
+            seat = {**seat, "at": (seat["at"][0] - back * math.cos(seat["front"]), seat["at"][1] - back * math.sin(seat["front"]))}
+            said += f" The chair is moved back {back * 100:.0f} cm, to make room."
+        return self._seat_cue(seat, table), said
+
+    @staticmethod
+    def _the(name):
+        return f"the {name}" if name.islower() else name
+
+    def _move_part(self, seat, back):
+        """A chair is moved away from where it looks to: the thing itself, or the part of a thing that it is."""
+        own = self.take.things.setdefault(seat["thing"], {})
+        way = (-back * math.cos(seat["front"]), -back * math.sin(seat["front"]))
+        if seat["part"] is None:
+            at = own.get("to") or next(one for one in self.metadata["things"] if one["name"] == seat["thing"])["at"]
+            own["to"] = [at[0] + way[0], at[1] + way[1]]
+        else:
+            turn = -next(one for one in self.metadata["things"] if one["name"] == seat["thing"])["turn"] - own.get("turn", 0.0)
+            way = (way[0] * math.cos(turn) - way[1] * math.sin(turn), way[0] * math.sin(turn) + way[1] * math.cos(turn))
+            old = own.setdefault("parts", {}).get(seat["name"], (0.0, 0.0))
+            own["parts"][seat["name"]] = [old[0] + way[0], old[1] + way[1]]
+        self.dirty = self._take_news = True
+
+    def _told_to(self, cue, said):
+        """Adds a cue of this kind, with the time it needs and the ground it walks on."""
+        if cue is None:
+            self._status(said)
+            return False
+        if not any(one.kind == "ground" for one in self.take.cues):
+            self._use_ground()
+        self.dirty = self._take_news = True
+        goal = cue.live.get("seat") or cue.live["place"]
+        self._walk_there(goal)
+        self._room_for(cue.duration + 8.0)
+        self.cue_editor.add(cue)
+        self._status(said)
+        if not self.playing:
+            self.toggle_play()
+        return True
+
+    def _use_scene(self, what):
+        """One of the offers, or a direction in words: ("door", "open", which) or ("table", name)."""
+        if self.take is None or not self._selected or self._job:
+            return
+        self._told_to(*self._scene_cue(what))
+
+    def _scene_cue(self, what):
+        if what[0] == "door":
+            return self._door_cue(what[1], what[2] if len(what) > 2 else None)
+        if what[0] == "table":
+            return self._table_cue(what[1] if len(what) > 1 else None)
+        seat = next((one for one in places.seats(self.metadata.get("things", ()), self.take.things) if (one["thing"], one["part"]) == what[1]), None)
+        if seat is None:
+            return None, "It is not in the scene any more."
+        return self._seat_cue(seat), f"It walks to {self._the(seat['name'])} and sits down. Make the cue longer to keep it sitting."
+
+    # ------------------------------------------------------------ the bar
+    def _offer_nearby(self):
+        """After every frame: what is near the character now."""
+        self.nearby.offer(self._offers())
+
+    def _offers(self):
+        person, height = self._person(), self.viewport.character_height
+        if self.take is None or not self._selected or person is None or not height or self._job or self.metadata.get("missing") or (
+                self.viewport.caption or self.original.isChecked() or self._script is not None or not self.metadata.get("things")):
+            return []
+        now = self._cue_time()                  # it is doing something like that already
+        if any(cue.enabled and cue.kind == "gesture" and "seat" in cue.live and cue.start <= now + 1e-6
+               and now < (self._over.get(cue.id) or cue.start + cue.duration) for cue in self.take.cues):
+            return []
+        offers = []
+        for away, door, angle in self._doors(1.1)[:1]:
+            which, opened = (door["thing"], door["part"]), abs(angle) >= math.radians(20)
+            if places.use_door(door, angle, person, height, self._free_hands()) is not None:
+                offers.append(("Close the door" if opened else "Open the door", f"{door['thing']}: it takes the handle.",
+                               ("door", "close" if opened else "open", which)))
+            if door["wide"] >= 0.35 * height and (opened or offers):
+                offers.append(("Walk through", f"Through {door['thing']}" + ("" if opened else ", which it opens first"), ("door", "through", which)))
+        things, moved = self.metadata["things"], self.take.things
+        near = [one for one in places.tables(things, moved) if math.dist(one["at"], person) < 0.8 * height + max(one["wide"])]
+        if near:
+            table = min(near, key=lambda one: math.dist(one["at"], person))
+            if places.free_chair(things, moved, self._everybody(), self.take.rig, person, table["name"])[0] is not None:
+                offers.append(("Sit at the table", f"{self._the(table['name'])}: on a chair that is free", ("table", table["name"])))
+        seats = [one for one in places.seats(things, moved) if math.dist(one["at"], person) < 0.9 * height + 0.5 * max(one["size"])
+                 and not places.taken([take for take in self.take.others], one)]
+        if seats:
+            seat = min(seats, key=lambda one: math.dist(one["at"], person))
+            label = seat["name"] if len(seat["name"]) <= 24 else "the seat"
+            offers.append((f"Sit on {self._the(label)}", "It turns its back to it and sits down.", ("seat", (seat["thing"], seat["part"]))))
+        return offers[:4]
+
+    # ------------------------------------------------------------ in words
+    @staticmethod
+    def _scene_words(text):
+        """What a part of a sentence says to do with the scene, or None."""
+        if re.search(r"\bdoors?\b|\bdoorway\b", text, re.I):
+            if re.search(r"\b(?:clos\w+|shuts?)\b", text, re.I):
+                return ("door", "close")
+            if re.search(r"\bthrough\b|\b(?:goes|walks?|steps?|comes?) (?:in|out)\b", text, re.I):
+                return ("door", "through")
+            if re.search(r"\bopen\w*\b", text, re.I):
+                return ("door", "open")
+        if re.fullmatch(r"\W*(?:(?:he|she|it|they) )?(?:walks?|goes|steps?|passes|comes?) (?:back )?through(?: it)?\W*", text, re.I):
+            return ("door", "through")
+        if re.fullmatch(r"\W*(?:(?:he|she|it|they) )?(?:closes|shuts) it(?: again| behind \w+)?\W*", text, re.I):
+            return ("door", "close")
+        if re.search(r"\b(?:sits?|sitting|sat|takes? a seat)\b.*\b(?:at|by)\b.*\b(?:table|desk)\b", text, re.I):
+            return ("table",)
+        return None

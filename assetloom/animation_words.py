@@ -189,8 +189,9 @@ def alone(steps):
             if step.kind == "meet" and step.live["act"] == "push" else step for step in steps]
 
 
-def read(text):
-    """(steps, parts that were not understood)"""
+def read(text, scene=None):
+    """(steps, parts that were not understood). `scene`: says what a part of the sentence does with the things of the scene,
+    like a door, or None."""
     steps, unknown = [], []
     # Save quoted names before splitting: a user can call a move "duck and turn".
     names = []
@@ -212,6 +213,8 @@ def read(text):
         label = re.fullmatch(r"@(\d+)@", clause.strip())
         if label and 1 <= int(label[1]) <= len(names):
             found = [Step("move", names[int(label[1]) - 1])]
+        elif scene is not None and (use := scene(clause)) is not None:
+            found = [Step("scene", clause.strip().capitalize(), 6.0, live={"use": use})]
         else:
             found = _clause(clause)
         before = steps[-1] if steps else None
