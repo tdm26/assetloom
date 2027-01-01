@@ -237,6 +237,7 @@ hammers with the {had} | | hit nail pound
 *holds the {held} to the ear | | call phone talk listen
 *holds the {held} to the mouth | | drink eat microphone sing
 *holds the {held} over the head | | lift raise up high win
+*holds the {held} up before the face | | lift raise look show both hands
 *looks at the {held} | | read see screen
 *lowers the {held} | | down stop
 *lowers it | held | down stop

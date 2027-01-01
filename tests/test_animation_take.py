@@ -296,3 +296,6 @@ def test_a_thing_that_both_hands_raise_is_saved_with_the_take():
     from assetloom.animation_take import _live
     for gesture in ("raise it", "lower it"):
         assert _live("gesture", {"gesture": gesture, "thing": "Play Ball"}, LIVE_VERSION) == {"gesture": gesture, "thing": "Play Ball"}
+    face = {"gesture": "raise it", "thing": "Play Ball", "level": 0.5}      # before the face, not over the head
+    assert _live("gesture", dict(face), LIVE_VERSION) == face
+    assert "level" not in _live("gesture", {**face, "level": 1.0}, LIVE_VERSION) and "level" not in _live("gesture", {**face, "gesture": "lower it"}, LIVE_VERSION)

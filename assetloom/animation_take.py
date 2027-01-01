@@ -481,6 +481,8 @@ def _live(kind, raw, version):
                 at["door"]["through"] = [[_number(axis, -1e9, 1e9) for axis in point] for point in door["through"]]
         if raw["gesture"] in ("open it", "close it", "raise it", "lower it") and isinstance(raw.get("thing"), str) and raw["thing"]:
             at["thing"] = raw["thing"][:200]    # what opens
+            if raw["gesture"] == "raise it" and isinstance(raw.get("level"), (int, float)) and not isinstance(raw["level"], bool) and raw["level"] < 1.0:
+                at["level"] = _number(raw["level"], 0.1, 1.0)       # not all the way over the head: before the face
         if raw["gesture"] == "switch hands" and isinstance(raw.get("thing"), str) and raw["thing"]:
             at["thing"] = raw["thing"][:200]    # what goes into the other hand
             if isinstance(raw.get("swap"), str) and raw["swap"]:

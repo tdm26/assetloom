@@ -485,7 +485,7 @@ class Performance:
         over = self.raised(cue.live.get("thing"), time) if up >= 1.0 else 0.0
         if over > 0.0:                          # over the head: the arms go up, the hands stay at its sides
             top = pose.tips[doll.TIPS.index("head")] + doll.UP * (0.07 * tall + 0.5 * size) + ahead * 0.04 * tall
-            way = high + (top - high) * over + ahead * 0.10 * tall * math.sin(math.pi * over)      # around the face, not through it
+            way = high + (top - high) * over + ahead * 0.16 * tall * math.sin(math.pi * over)      # around the face, not through it
             middle = way
         for side, out in (("r", right), ("l", -right)):
             place = middle + out * (0.5 * size + 0.022 * tall)
@@ -539,7 +539,7 @@ class Performance:
             over = self.raised(cue.live.get("thing"), min(time, self.duration)) * mine      # the body stops where its take ends
             if over > 0.0:                      # and up over the head with it, as with what it picked up itself
                 top = pose.tips[doll.TIPS.index("head")] + doll.UP * (0.07 * tall + 0.5 * size) + front * 0.04 * tall
-                middle = carried + (top - carried) * over + front * 0.10 * tall * math.sin(math.pi * over)
+                middle = carried + (top - carried) * over + front * 0.16 * tall * math.sin(math.pi * over)
             for side, out in (("r", right), ("l", -right)):
                 place = middle + out * (0.5 * size + 0.022 * tall - under) - doll.UP * under - front * under
                 shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
@@ -729,15 +729,17 @@ class Performance:
         return amount
 
     def raised(self, name, time):
-        """How far up over the head a thing is that both hands carry: 0 in front of the body, 1 over the head."""
+        """How far up a thing is that both hands carry: 0 in front of the body, 1 over the head, and a "raise it"
+        with a `level` of its own in between, before the face."""
         if self.doll is None or not name:
             return 0.0
         begun = dict(self.body(min(time, self.duration))[1].acts)
         amount = 0.0
-        for start, up in sorted((begun[one.id], one.live["gesture"] == "raise it") for one in self.take.cues
+        for start, up in sorted((begun[one.id], float(one.live.get("level", 1.0)) if one.live["gesture"] == "raise it" else 0.0)
+                                for one in self.take.cues
                                 if one.enabled and one.kind == "gesture" and one.live.get("gesture") in ("raise it", "lower it")
                                 and one.live.get("thing") == name and one.id in begun):
-            amount += ((1.0 if up else 0.0) - amount) * doll.ease((time - start) / doll.RAISES)
+            amount += (up - amount) * doll.ease((time - start) / doll.RAISES)
         return amount
 
     HANDING = 0.14             # seconds before and after a switch of hands in which the thing goes from grip to grip
