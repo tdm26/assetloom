@@ -1791,6 +1791,9 @@ def _loose_parts(ob):
     return list(parts.values())
 
 
+PRESSED = {}            # what _layers pressed under other clothes: {(the piece, what lies on it): {point: how far it was moved}}; whoever uses it empties it
+
+
 def _layers(rig, meshes):
     """Clothes over clothes: where underwear comes through the dress that lies on it, one of them gives way. Which one is
     on top is seen from where most of it lies. What is under goes in, but never into the skin; what is on top goes out where
@@ -1852,6 +1855,12 @@ def _layers(rig, meshes):
             total[i] = total[i] + d if i in total else d
         trees[ob.name] = tree_of(ob, points)
 
+    def press(low, top, by):
+        shift(low, by)
+        total = PRESSED.setdefault((low.name, top.name), {})
+        for i, d in by.items():
+            total[i] = total[i] + d if i in total else d.copy()
+
     for k, a in enumerate(worn):
         for b in worn[k + 1:]:
             if a not in new and b not in new or a.parent == b or b.parent == a:         # a buckle belongs on its shorts
@@ -1876,7 +1885,7 @@ def _layers(rig, meshes):
                     room = (co - on).dot(out) - 0.4 * mm            # as far as the skin lets it
                     if room > 0:
                         by[i] = -n * min(s + 2 * mm, room)
-            shift(low, by)
+            press(low, top, by)
             by, tree = {}, trees[top.name][0]
             for part in _loose_parts(low):                      # a bow on it: as a whole, also into the skin
                 if len(part) > 0.2 * len(at[low.name]):
@@ -1891,7 +1900,7 @@ def _layers(rig, meshes):
                         most, inward = high - hit + mm, -out
                 if inward is not None:
                     by.update((i, inward * most) for i in part)
-            shift(low, by)
+            press(low, top, by)
             for _ in range(3):
                 by, tris = {}, trees[top.name][1]
                 for s, n, t in over(at[low.name], top.name).values():
@@ -1966,6 +1975,8 @@ def _bend_along(top, low, under):
     much = np.minimum(much, _smooth(much, around, np.ones(n), 6))
     own, new = weights(low), np.zeros((n, len(names)))
     new[points] = (weights(top)[corners] * shares).sum(1)
+    if np.median(np.abs(new[points] - own[points]).sum(1)) > 1.2:
+        return                                  # a pack or a piece of armour hangs on a few bones: a shirt goes with the body
     new = own + much * (new - own)
     changed = np.flatnonzero(np.abs(new - own).max(1) > 0.004)
     groups = {}
@@ -2348,7 +2359,7 @@ def wear(context, rig, new, fit=True):
     rig_names, keys, note = [] if refitted else [o.name for o in rigs], 0, ""
     for o in others:
         o.hide_set(True)
-    for r in rigs:                              # an extra part that is off in the file: merging leaves out bones it can't see
+    for r in rigs if not refitted else ():      # an extra part that is off in the file: merging leaves out bones it can't see
         r.hide_viewport = False
         r.hide_set(False)
     try:

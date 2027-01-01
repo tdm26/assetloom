@@ -70,6 +70,7 @@ def _dress(daz, job):
             continue
         new = [o for o in bpy.data.objects if o not in before]
         _zippers(daz, new)
+        _types(daz, new)
         for ob in new:
             ob["assetloom_worn"] = name
         for one in ((done.get("detail") or {}).get("dialled") or []):
@@ -93,6 +94,20 @@ def _zippers(daz, objects):
                 obj.vertex_groups.new(name="AssetLoom zipper").add(sorted(points), 1.0, "REPLACE")
         except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
             print(f"AssetLoom: the zipper of {obj.name} can't be read: {exc!r}")
+
+
+def _types(daz, objects):
+    """What its maker says that a piece is ("Follower/Wardrobe/Footwear"), for clothes whose name says nothing, see animation_worn."""
+    for obj in objects:
+        if obj.type != "MESH":
+            continue
+        try:
+            nodes = (daz._read_url(daz._daz_file(obj)) or {}).get("node_library") or ()
+            kinds = [kind for one in nodes if (kind := (one.get("presentation") or {}).get("type"))]
+            if kinds:
+                obj["assetloom_type"] = str(kinds[0])
+        except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
+            print(f"AssetLoom: the type of {obj.name} can't be read: {exc!r}")
 
 
 def _go_on(job):
@@ -143,6 +158,7 @@ def _fit(daz, rig, done=None):
         if str(Path(__file__).resolve().parent) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
         import animation_fit
+        animation_fit.loosen(daz.PRESSED)
         told.append(animation_fit.said(animation_fit.repair(daz.main_mesh(rig), animation_fit.worn(rig))))
         # last: a skirt keeps the shape it has now when the character moves
         skirts = daz._beside("dazskirt").hang(rig, daz.main_mesh(rig), animation_fit.worn(rig))
@@ -151,6 +167,26 @@ def _fit(daz, rig, done=None):
     except Exception:                   # the clothes are on: a check that fails must not take them off again
         traceback.print_exc()
     return ". ".join(filter(None, told))
+
+
+def _ways(rig):
+    """Tries how each piece comes off, so that the scene knows it when it is opened. Leaves nothing else behind. For this the
+    character stands as it does in its animation: with the arms out, as it was loaded, a shirt does not come off well."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import animation_wear
+    had = {obj: {group.name for group in obj.vertex_groups} for obj in rig.children_recursive if obj.type == "MESH"}
+    for obj in had:
+        if animation_wear.WAY in obj:
+            del obj[animation_wear.WAY]
+    try:
+        animation_wear.Wardrobe(bpy.context.scene, bpy.context.view_layer).remove()
+    except Exception:                   # then it is tried when the scene is opened
+        traceback.print_exc()
+    for obj in [obj for obj in bpy.data.objects if animation_wear.COPY in obj or "assetloom_under_layer" in obj]:
+        bpy.data.objects.remove(obj)
+    for obj, names in had.items():
+        for group in [group for group in obj.vertex_groups if group.name not in names]:
+            obj.vertex_groups.remove(group)
 
 
 def _wear(job):
@@ -191,6 +227,7 @@ def _wear(job):
     import animation_colours
     animation_colours.paint(new)
     _zippers(daz, new)
+    _types(daz, new)
     for obj in new:
         obj["assetloom_worn"] = job["name"]
     job["note"] = _fit(daz, rig, done)
@@ -202,6 +239,7 @@ def _wear(job):
         rig[key] = value
     scene.frame_start, scene.frame_end = frames[:2]
     scene.frame_set(frames[2])
+    _ways(rig)
     job["scene"] = job["together"]
     _save(job["scene"])
 
@@ -310,6 +348,7 @@ def make(job):
         # A partial outfit can still be previewed or saved in a take, but must
         # never satisfy the next request for the complete outfit.
         job["scene"] = str(Path(job["scene"]).with_suffix(f".partial-{os.getpid()}.blend"))
+    _ways(rig)
     _save(job["scene"])
     if job.get("base"):
         _add(job)

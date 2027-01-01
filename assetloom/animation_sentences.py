@@ -316,8 +316,8 @@ NOUNS = {
               "lantern", "broom", "pen", "microphone", "pillow", "suitcase", "backpack", "bucket", "map", "letter", "card", "rose", "teddy"),
 }
 SEATS = ("chair", "bench", "sofa", "couch", "stool", "throne", "armchair")
-_PLURAL = {"glasses", "pants", "shoes", "socks", "gloves"}
-WORN = ("jacket", "hat", "glasses", "shirt", "dress", "pants", "skirt", "shoes", "socks", "gloves", "suit")
+_PLURAL = {"glasses", "pants", "shoes", "socks", "gloves", "stockings", "cuffs"}
+WORN = ("jacket", "hat", "glasses", "shirt", "dress", "pants", "skirt", "shoes", "socks", "gloves", "suit", "stockings", "belt", "necklace", "cuffs")
 
 # Words people use for what the sentences say in other words
 _SAME = {word: group.split(":")[1].split() for group in (
@@ -475,7 +475,7 @@ def _fillings(slot, scene, asked):
         if slot == "worn":
             for kind in WORN:
                 if kind not in scene.worn and kind not in scene.off and any(_match(one, {stem(kind)}) for one in asked):
-                    found.append((kind, f"Needs {'' if kind in _PLURAL else 'a '}{kind} on the character", ("Accessories" if kind in ("hat", "glasses") else "Clothing", kind)))
+                    found.append((kind, f"Needs {'' if kind in _PLURAL else 'a '}{kind} on the character", ("Accessories" if kind in ("hat", "glasses", "belt", "necklace", "cuffs") else "Clothing", kind)))
         return found
     found = [(_short(name, scene.things), why, ()) for name, why in scene.things.items()
              if name not in scene.held and (slot == "thing" or _kind(name) == slot)]

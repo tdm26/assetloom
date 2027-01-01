@@ -13,14 +13,18 @@ from .. import animation_take as motion
 from .. import animation_words
 
 WEAR_TIME = {"off": 2.4, "on": 2.2, "down": 2.4, "back": 3.8}
-CLOTH_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2, "shirt-zip": 5.7, "closed-zip": 5.7, "shirt-open": 4.2, "closed-open": 4.2, "dress-untie": 9.4, "shirt-untie": 9.4, "dress-tie": 10.6, "shirt-tie": 10.6, "suit-zip": 9.7, "suit-backzip": 10.2, "skirt-zip": 8.6, "dress-unzip": 9.0, "shirt-unzip": 9.0, "dress-zipup": 10.2, "shirt-zipup": 10.2}   # as in hosts/blender/animation_doll.py
-CLOTH_ROOM = {"closed": 0.42, "shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40, "suit": 0.85}             # how long it lies there, for a height of 1
-OVER = {"closed": ("hat", "glasses"), "shirt": ("jacket", "closed", "hat", "glasses"), "dress": ("jacket", "closed", "hat", "glasses"), "pants": ("shoes",), "socks": ("shoes",), "suit": ("jacket", "closed", "shoes")}      # what has to come off before
+CLOTH_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2, "shirt-zip": 5.7, "closed-zip": 5.7, "shirt-open": 4.2, "closed-open": 4.2, "dress-untie": 9.4, "shirt-untie": 9.4, "dress-tie": 10.6, "shirt-tie": 10.6, "suit-zip": 9.7, "suit-backzip": 10.2, "skirt-zip": 8.6, "stockings": 6.6, "cuffs": 5.0, "belt": 3.6, "necklace": 4.0, "accessory": 3.2, "piece": 3.2, "dress-unzip": 9.0, "shirt-unzip": 9.0, "dress-zipup": 10.2, "shirt-zipup": 10.2}   # as in hosts/blender/animation_doll.py
+CLOTH_ROOM = {"closed": 0.42, "shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40, "suit": 0.85, "stockings": 0.45, "belt": 0.20}             # how long it lies there, for a height of 1
+OVER = {"closed": ("hat", "glasses"), "shirt": ("jacket", "closed", "hat", "glasses"), "dress": ("jacket", "closed", "hat", "glasses"), "pants": ("shoes", "belt"), "skirt": ("belt",), "socks": ("shoes",), "stockings": ("shoes", "socks"), "suit": ("jacket", "closed", "shoes", "belt")}      # what has to come off before
 _KINDS = {"glasses": r"glasses|sunglasses|shades|goggles|spectacles", "jacket": r"jacket|coat|blazer|cardigan|parka|puffer|anorak",
           "hat": r"hat|cap|beanie|fedora|beret|helmet|headphones", "dress": r"dress(?! (?:shirt|shoe|pant|jacket))|gown|tunic|nightdress|bath ?robe|robe|kimono", "skirt": r"skirt|kilt",
           "pants": r"pants|jeans|trousers|shorts|leggings|slacks|joggers",
           "shirt": r"shirt|t-?shirt|tee|tank top|top(?= off)|(?<=her )top|(?<=his )top|(?<=their )top|blouse|sweater|sweatshirt|hoodie|sleepshirt|pullover|jumper|turtleneck",
-          "shoes": r"shoes?|sneakers?|boots?|sandals?|heels|pumps|loafers|slippers|trainers", "socks": r"socks?", "gloves": r"gloves?|mittens", "suit": r"jumpsuit|bodysuit|catsuit|onesie|romper|overalls?|dungarees|suit(?! ?(?:jacket|case))", "clothes": r"clothes|clothing|outfit"}
+          "shoes": r"shoes?|sneakers?|boots?|sandals?|heels|pumps|loafers|slippers|trainers", "socks": r"socks?", "gloves": r"gloves?|mittens", "suit": r"jumpsuit|bodysuit|catsuit|onesie|romper|overalls?|dungarees|suit(?! ?(?:jacket|case))", "stockings": r"stockings?|tights|leg ?warmers?|thigh ?highs|garters?",
+          "cuffs": r"cuffs?|bracelets?|bangles?|bracers?|arm ?bands?|arm ?warmers?|wrist ?bands?|bandage|watch", "belt": r"belt|sash",
+          "necklace": r"necklace|choker|collar|scarf|pendant|bandana", "clothes": r"clothes|clothing|outfit"}
+_SAID = re.compile(r"[^a-z0-9]+")
+_ONLY = r"genesis|mesh|base|female|male|for|the|and|dforce|g3f?m?|g8f?m?|g81f?m?|g9f?m?"       # says nothing about which piece it is
 _SHOULDERS = r"\boff (?:of )?(?:\w+ )?shoulders?\b"
 _WORN = "(?:" + "|".join(_KINDS.values()) + ")"
 DOOR_TIME, THROUGH_TIME = 2.6, 1.6         # seconds at the door; it walks on while the leaf still swings a little
@@ -386,21 +390,36 @@ class SceneUse:
     # ------------------------------------------------------------ in words
     def _is_on(self, piece):
         """Whether a piece of this kind is worn. What is in the hand can be dropped too, which is no undressing."""
-        return any("no" not in one and piece == one["kind"] and self._wearing().get(one["name"], {}).get("state", "worn") == "worn" for one in self._wears())
+        return any("no" not in one and piece in (one["kind"], one["name"]) and self._wearing().get(one["name"], {}).get("state", "worn") == "worn" for one in self._wears())
+
+    def _by_its_name(self, text):
+        """The piece that a text names as the library does ("Upscale", "the Rider Outfit Boots"), the one with most of its words."""
+        said, found = f" {_SAID.sub(' ', text.casefold()).strip()} ", []
+        for one in self._wears():
+            own = [word for word in _SAID.sub(" ", one["label"].casefold()).split() if not re.fullmatch(rf"{_ONLY}|\d+", word)]
+            if own and len("".join(own)) > 3 and not re.fullmatch(_WORN, " ".join(own)) and f" {' '.join(own)} " in said:
+                found.append((len(own), one["name"]))
+        return max(found)[1] if found else None
+
+    def _one_called(self, word):
+        """The name of a piece that is called so, when it is made like something else: stockings that go up to the waist."""
+        kind = next(kind for kind, known in _KINDS.items() if re.fullmatch(known, word, re.I))
+        every = [one for one in self._wears() if kind != "clothes" and re.search(rf"\b{re.escape(word)}", one["label"], re.I)]
+        return every[0]["name"] if len(every) == 1 and not any(one["kind"] == kind for one in self._wears()) else None
 
     def _wear_words(self, text, about):
         """What a part of a sentence says to do with something that is worn, or None. `about`: the whole sentence, which says what
         "it" is."""
         if not self._wears():
             return None
-        named = re.search(rf"\b{_WORN}\b", text, re.I)
-        if not named and not (re.search(r"\b(?:it|them)\b", text, re.I) and (
-                re.search(rf"\b{_WORN}\b", about, re.I) or any(one["state"] != "worn" for one in self._wearing().values()))):
+        named, own = re.search(rf"\b{_WORN}\b", text, re.I), self._by_its_name(text)
+        if not named and not own and not (re.search(r"\b(?:it|them)\b", text, re.I) and (
+                re.search(rf"\b{_WORN}\b", about, re.I) or self._by_its_name(about) or any(one["state"] != "worn" for one in self._wearing().values()))):
             return None
-        if not named:                           # "it" is what was named last before this part
+        if not named and not own:               # "it" is what was named last before this part
             before = about[:max(0, about.lower().find(text.lower().strip()))]
-            named = next(reversed(list(re.finditer(rf"\b{_WORN}\b", before, re.I))), None)
-        piece = None if not named else next(kind for kind, known in _KINDS.items() if re.compile(rf"(?:{known})\b", re.I).match(named.string, named.start()))
+            named, own = next(reversed(list(re.finditer(rf"\b{_WORN}\b", before, re.I))), None), self._by_its_name(before)
+        piece = own or None if own or not named else self._one_called(named[0]) or next(kind for kind, known in _KINDS.items() if re.compile(rf"(?:{known})\b", re.I).match(named.string, named.start()))
         if re.search(r"\b(?:takes?|taking|pulls?|lifts?|slips?|strips?) (?:[\w-]+ ){0,4}?off\b|\bremov(?:es?|ing)\b", text, re.I):
             over = re.search(r"\bover (?:\w+ )?head\b", text, re.I)
             return ("wear", "off", piece, "over") if over else ("wear", "off", piece, "down") if re.search(rf"{_SHOULDERS}|\bdrops?\b", text, re.I) else ("wear", "off", piece)

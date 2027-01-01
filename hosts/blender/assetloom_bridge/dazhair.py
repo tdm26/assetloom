@@ -6,6 +6,7 @@ curves with the thickness that DAZ gives them, and a hair material with the colo
 object of their own that hangs on the edges and reads them after the bones (Geometry Nodes), so they follow every pose: Blender
 only draws curves as hair when they belong to a curves object."""
 import json
+import os
 import re
 
 HAIR = "assetloom_hair"             # on the mesh: how each surface looks, so that another color can be laid over it
@@ -73,7 +74,10 @@ def laid_over(now, doc, read):
 def _shell():
     try:
         from . import dazshell
-    except ImportError:
+    except ImportError:                         # loaded by itself, as the Animation tab does
+        import sys
+        if (here := os.path.dirname(os.path.abspath(__file__))) not in sys.path:
+            sys.path.append(here)
         import dazshell
     return dazshell
 
