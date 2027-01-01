@@ -281,3 +281,12 @@ def test_switching_hands_keeps_which_thing_goes_into_the_other_hand():
     from assetloom.animation_take import _live
     assert _live("gesture", {"gesture": "switch hands", "thing": "Smartphone"}, LIVE_VERSION) == {"gesture": "switch hands", "thing": "Smartphone"}
     assert _live("gesture", {"gesture": "switch hands"}, LIVE_VERSION) == {"gesture": "switch hands"}
+
+
+def test_two_things_that_change_places_and_an_umbrella_that_opens_are_saved_with_the_take():
+    from assetloom.animation_take import _live
+    swap = {"gesture": "switch hands", "thing": "Bottle", "swap": "Hammer"}
+    assert _live("gesture", swap, LIVE_VERSION) == swap
+    for gesture in ("open it", "close it"):
+        assert _live("gesture", {"gesture": gesture, "thing": "Umbrella", "side": "l"}, LIVE_VERSION) == {
+            "gesture": gesture, "thing": "Umbrella", "side": "l"}

@@ -12,6 +12,7 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
+import animation_props
 import animation_rig_controls
 
 KINDS = ("handle", "pistol", "ball", "panel")
@@ -453,7 +454,7 @@ def take_hold(preview, name, side, kind, before, both=False):
     if preview._dials is None:
         preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
     controls = preview._dials
-    found = grip(surface(*cloud(root)), kind if kind in KINDS else named(name))
+    found = animation_props.hold(root) or grip(surface(*cloud(root)), kind if kind in KINDS else named(name))
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
     wide = both and found["kind"] in ("ball", "panel")
     posed = arm(preview, controls, side, "both" if wide else found["kind"], before, preview.layer.update) or {}
@@ -584,6 +585,10 @@ def lift(preview, name, hold, where, before):
     top = points[height >= np.percentile(height, 92)].mean(0) if where in ("mouth", "up") else (
         points[height >= np.percentile(height, 70)].mean(0) if where == "ear" else points.mean(0))
     upright = Vector(np.linalg.inv(held[:3, :3]) @ np.array((0.0, 0.0, 1.0))).normalized()     # the thing's own "up"
+    under = animation_props.over(root) if where == "up" else None
+    if under is not None:                       # an umbrella: the head goes under its cloth, the stick stands upright
+        top = under
+        upright = Vector(animation_props.hold(root)["up"])     # also when it hangs from the hand now
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
     undialled = {**(getattr(preview, "undialled", None) or {}),
                  **({bone: basis for bone, (basis, _) in stays({name: hold}).items()} if hold.get("at") else {})}
@@ -719,10 +724,14 @@ _NOD = math.radians(32.0)   # the most the head turns to a thing that is held up
 _AIM = math.radians(40.0)   # the most the upper arm turns after the head
 
 
+FREED = "assetloom_limit_off"               # on a pose bone: AssetLoom turned its limit off, it still says what the joint can do
+
+
 def _limits(bone):
-    """The turns this joint's limit allows, as DAZ gave them: (euler order, [(low, high) or None for x, y, z])."""
+    """The turns this joint's limit allows, as DAZ gave them: (euler order, [(low, high) or None for x, y, z]). Also
+    from a limit that the doll turned off (animation_doll_rig._free_joints): an arm that is placed stays inside it."""
     for limit in bone.constraints:
-        if limit.type == "LIMIT_ROTATION" and not limit.mute and limit.influence > 0.99:
+        if limit.type == "LIMIT_ROTATION" and (not limit.mute or bone.get(FREED)) and limit.influence > 0.99:
             order = limit.euler_order if limit.euler_order != "AUTO" else (
                 bone.rotation_mode if bone.rotation_mode not in ("QUATERNION", "AXIS_ANGLE") else "XYZ")
             return order, [(low, high) if use else None for use, low, high in (
@@ -1017,6 +1026,13 @@ def carried(preview, performance, time, things=None):
         if bone is None:
             continue
         there = preview.rig.matrix_world @ bone.matrix @ found[0]
+        over = performance.handing(name, time) if hasattr(performance, "handing") else None
+        if over is not None:                    # between the two hands: from the one grip to the other, not at once
+            grips = [performance.grip_in(name, one) for one in over[:2]]
+            bones = [preview._dials.bone("hand", one) for one in over[:2]]
+            if all(grips) and all(bones):
+                a, b = (preview.rig.matrix_world @ bone_.matrix @ grip_[0] for bone_, grip_ in zip(bones, grips))
+                there = _between(performance, name, time, a, b, over[2])
         root.matrix_world = there if part >= 1.0 else root.matrix_world.lerp(there, part)
         if things is not None:
             things._shown.pop(name, None)       # Things puts it anew next time: this is on top of that
@@ -1027,6 +1043,22 @@ def carried(preview, performance, time, things=None):
     if moved:
         preview.layer.update()
     return moved
+
+
+def _between(performance, name, time, a, b, part):
+    """From one grip to the other: it turns around one axis all the way. Two grips can be half a turn apart, and the
+    shorter way around would then change sides from one frame to the next."""
+    turn = (a.to_quaternion().inverted() @ b.to_quaternion()).normalized()
+    axis, angle = turn.to_axis_angle()
+    last = getattr(performance, "_turning", None)
+    if last is None:
+        last = performance._turning = {}
+    before = last.get(name)
+    if before is not None and abs(before[0] - time) < 0.25 and axis.dot(before[1]) < 0.0:
+        axis, angle = -axis, 2.0 * math.pi - angle
+    last[name] = (time, axis.copy())
+    rotation = a.to_quaternion() @ Quaternion(axis, angle * part)
+    return Matrix.LocRotScale(a.translation.lerp(b.translation, part), rotation, a.to_scale().lerp(b.to_scale(), part))
 
 
 def carried_keyed(scene, actors, first, last, fps, turning=()):

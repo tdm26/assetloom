@@ -154,3 +154,13 @@ def test_a_thing_going_into_the_other_hand_is_understood():
         assert [step.live.get("gesture") for step in steps if step.kind == "gesture"] == ["switch hands"] and not unknown, (said, steps, unknown)
         assert steps[-1].live["said"] == said
     assert [step.live.get("gesture") for step in read("shakes hands")[0] if step.kind == "gesture"] != ["switch hands"]
+
+
+def test_an_umbrella_is_opened_and_closed():
+    from assetloom.animation_words import opens
+    for said, gesture in (("opens the umbrella", "open it"), ("puts up her umbrella", "open it"), ("unfolds the parasol", "open it"),
+                          ("closes the umbrella", "close it"), ("folds up his umbrella", "close it"), ("shuts the red umbrella", "close it")):
+        steps, unknown = read(said)
+        assert [step.live.get("gesture") for step in steps if step.kind == "gesture"] == [gesture] and not unknown, (said, steps, unknown)
+        assert opens(said)
+    assert not opens("opens the door") and not opens("picks up the umbrella")

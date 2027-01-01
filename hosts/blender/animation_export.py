@@ -354,6 +354,8 @@ def export_take(preview, take, source, request, publish):
                                      turning=set(things._turns))
             if doors is not None:
                 all_bound.callback(doors.keyed(first, last, take.fps))
+            import animation_props
+            all_bound.callback(animation_props.keyed(scene, list(acting.values()), first, last, take.fps))
             import animation_hold
             all_bound.callback(animation_hold.keyed(scene, [(actor, part.holds) for actor, part, _, _ in cast], first, last))
             wardrobe = getattr(preview, "wardrobe", None)

@@ -282,6 +282,7 @@ class Performance:
         if self.missing:
             raise ValueError("This character has no bones AssetLoom knows for: " + ", ".join(self.missing))
         self.take, self.live_kinds, self._happen = take, model.LIVE, ("rock", "push", *model.DIRECTIONS)
+        self._free_joints()
         extra = sum(cue.duration for cue in take.cues if cue.enabled and cue.kind == "extend")
         key = self._source_key(take)
         if key != self._read:
@@ -626,7 +627,7 @@ class Performance:
         begun = dict(state.acts)
         return sorted(begun[one.id] + doll.SWITCH for one in self.take.cues
                       if one.enabled and one.kind == "gesture" and one.live.get("gesture") == "switch hands"
-                      and one.live.get("thing") == cue.live.get("thing") and one.id in begun)
+                      and cue.live.get("thing") in (one.live.get("thing"), one.live.get("swap")) and one.id in begun)
 
     def side_at(self, cue, time, state=None):
         """The hand that has what this cue picked up at a moment."""
@@ -645,6 +646,42 @@ class Performance:
             if found is not None and found[0] <= change:
                 return self._let_go(cue, since, state, side)
             since, side = change, "l" if side == "r" else "r"
+        return None
+
+    def opened(self, name, time):
+        """How far a thing that opens, an umbrella, is open at a moment because of what this character does with it:
+        0 to 1, or None when it does nothing with it up to then."""
+        if self.doll is None:
+            return None
+        begun = dict(self.body(min(time, self.duration))[1].acts)
+        events = sorted((begun[one.id], one.live["gesture"] == "open it") for one in self.take.cues
+                        if one.enabled and one.kind == "gesture" and one.live.get("gesture") in ("open it", "close it")
+                        and one.live.get("thing") == name and one.id in begun)
+        if not events:
+            return None
+        amount = 0.0 if events[0][1] else 1.0   # what is closed first was open
+        wait, long = doll.OPENS
+        for start, opens in events:
+            amount += ((1.0 if opens else 0.0) - amount) * doll.ease((time - start - wait) / long)
+        return amount
+
+    HANDING = 0.14             # seconds before and after a switch of hands in which the thing goes from grip to grip
+
+    def handing(self, name, time):
+        """While a picked-up thing goes from one hand into the other: (the hand it leaves, the hand that takes it, how
+        far it is over, 0 to 1). None at any other moment."""
+        cue = next((cue for cue in self.take.cues if cue.enabled and cue.kind == "rock"
+                    and cue.live.get("carry") and cue.live.get("thing") == name), None)
+        if cue is None:
+            return None
+        side = self._side(cue)
+        for change in self._switched(cue, self.body(min(time, self.duration))[1]):
+            other = "l" if side == "r" else "r"
+            if abs(time - change) < self.HANDING:
+                part = (time - change + self.HANDING) / (2.0 * self.HANDING)
+                return side, other, part * part * (3.0 - 2.0 * part)
+            if change <= time:
+                side = other
         return None
 
     def hand_of(self, name, time=None):
@@ -693,6 +730,9 @@ class Performance:
         side), or None when it is too big for a hand. Worked out once for each hand that has it."""
         if (name, side) not in self._sided:
             import animation_hold
+            bones = self.preview.rig.pose.bones     # trying the grip moves the arm and the fingers: the pose of this
+            was = [(bone, bone.rotation_quaternion.copy(), bone.rotation_euler.copy(), bone.location.copy())    # moment
+                   for bone in bones]               # is put back, or the frame that asks first would show the trial
             try:                                # the arm is where the cue has it: only the grip and the fingers
                 hold, fingers = animation_hold.take_hold(self.preview, name, side, None, {f"arms.elbow.{side}": 1e-3})
                 if hold["kind"] == "panel":     # flat on the open palm it would fall from a hand that hangs:
@@ -704,6 +744,10 @@ class Performance:
                                            {dial: value for dial, value in fingers.items() if dial.startswith("hands.")}, side)
             except ValueError:                  # too big for a hand, or not there: it goes along as before
                 self._sided[name, side] = None
+            finally:
+                for bone, turn, euler, place in was:
+                    bone.rotation_quaternion, bone.rotation_euler, bone.location = turn, euler, place
+                self.preview.layer.update()
         return self._sided[name, side]
 
     def _with_carried(self, time, dials):
@@ -722,6 +766,9 @@ class Performance:
                     dials[f"hands.grip.{hand}"] = max(dials.get(f"hands.grip.{hand}", 0.0), 0.15 * part)
                 continue
             self.grips[name] = self.grip_in(name, side)
+            if any(one.enabled and one.kind == "gesture" and one.live.get("gesture") == "switch hands"
+                   and name in (one.live.get("thing"), one.live.get("swap")) for one in self.take.cues):
+                self.grip_in(name, "l" if side == "r" else "r")     # now, with the first: trying a grip later would show
             if self.grips[name] is not None:
                 for dial, value in self.grips[name][1].items():
                     dials[dial] = max(dials.get(dial, 0.0), value * part)
@@ -1335,6 +1382,25 @@ class Performance:
             self._roll(side, wanted, doll.ease(reaching[side] * 3.0))
         if arms:
             preview.layer.update()
+
+    def _free_joints(self):
+        """A DAZ rig comes with limits on how far each joint turns. The doll says where every bone is, and a limit
+        that turns one back puts the hand somewhere else for single frames: an arm that does something in a fast run
+        jumped by a hand's width. So the limits of the bones the doll moves are off, here and in the saved copy."""
+        if getattr(self, "_freed", None) is self.preview.rig:
+            return
+        self._freed = self.preview.rig
+        import animation_hold
+        bones = {bone.name: bone for bone in self.preview.roles.values() if bone is not None}
+        for side in doll.SIDES:
+            for bone in self._wrist(side) or ():
+                bones[bone.name] = bone
+        for bone in bones.values():
+            for limit in bone.constraints:
+                if limit.type == "LIMIT_ROTATION" and not limit.mute:
+                    limit.mute = True
+                    bone[animation_hold.FREED] = True
+        self.preview.layer.update()
 
     def _wrist(self, side):
         """(bone that rolls the forearm, hand) of a DAZ arm. There the hand itself can hardly roll. None on other rigs."""

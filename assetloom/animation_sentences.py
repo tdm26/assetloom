@@ -189,6 +189,8 @@ picks up the {thing}, goes 3 meters, then puts it down | | grab carry bring walk
 *picks up the {thing}, then holds it over the head | | grab lift raise up high win
 picks up the {thing}, then shakes it | | grab
 picks up the {thing}, then switches hands | | grab other hand change swap left right
+opens the umbrella | | rain parasol unfold put up
+closes the umbrella | | rain parasol fold shut
 kicks the {ball} | | foot soccer football shoot goal
 kicks the {ball}, then cheers | | foot soccer football shoot goal win
 kicks the {ball}, then runs faster | | foot soccer football shoot goal

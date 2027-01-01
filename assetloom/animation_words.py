@@ -42,6 +42,8 @@ _MOODS = (
     ("normal", r"\b(normal\w*|recovers?|feels? (?:better|fine)|shakes? it off|as before)\b"),
 )
 _GESTURES = (
+    ("open it", r"\b(?:opens?|opening|unfolds?|puts? up) (?:up )?(?:the|her|his|their|an?|that|this) (?:\w+ )?(?:umbrella|parasol|brolly|sunshade)\b"),
+    ("close it", r"\b(?:closes?|closing|shuts?|folds?(?: up)?|takes? down) (?:up )?(?:the|her|his|their|an?|that|this) (?:\w+ )?(?:umbrella|parasol|brolly|sunshade)\b"),
     ("switch hands", r"\b(?:switch|chang|swap)\w* hands?\b|\b(?:in|into|to) (?:the|her|his|their) other hand\b"
                      r"|\bfrom one hand (?:in)?to the other\b"),
     ("wave", r"\b(wav(?:e|es|ing)|greets?|says? (?:hi|hello|goodbye))\b"),
@@ -78,7 +80,12 @@ TOGETHER = (
     # somebody else gets it: "is pushed" and "a push from behind" happen to the character itself
     ("push", "Pushes", 1.5, r"(?<!\ba )(?<!\bis )(?<!\bgets )\b(?:push(?:es|ing)?|shov(?:es?|ing)|knocks?)\b(?! from)"),
 )
-SECONDS = {"put it down": 2.6, "drop it": 1.0, "throw": 1.3, "swing": 1.3, "hammer": 2.0, "shake it": 1.6, "switch hands": 1.3, "nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
+def opens(text: str) -> bool:
+    """Whether the words open or close something that is in the hand: an umbrella."""
+    return any(re.search(words, text, re.I) for name, words in _GESTURES if name in ("open it", "close it"))
+
+
+SECONDS = {"put it down": 2.6, "drop it": 1.0, "throw": 1.3, "swing": 1.3, "hammer": 2.0, "shake it": 1.6, "switch hands": 1.3, "open it": 1.5, "close it": 1.5, "nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continu(?:es?|ing)|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
@@ -151,7 +158,7 @@ def _clause(text):
     gesture = next((name for name, words in _GESTURES if has(words)), "")
     if gesture:
         # at whom, and which of the things it carries: the scene knows
-        at = {"said": text} if gesture in ("put it down", "drop it", "throw", "swing", "hammer", "shake it", "switch hands") else {}
+        at = {"said": text} if gesture in ("put it down", "drop it", "throw", "swing", "hammer", "shake it", "switch hands", "open it", "close it") else {}
         found.append(Step("gesture", gesture.capitalize(), _seconds(text, SECONDS.get(gesture, 1.8)),
                           live={"gesture": gesture, **({"side": "l"} if side == "left" else {}), **at}))
     if gesture not in ("check the time", "sit on the ground") and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):

@@ -1,4 +1,4 @@
-# AssetLoom 0.13.81
+# AssetLoom 0.13.82
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,14 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.82
+
+- **An umbrella that opens.** None of the umbrellas in the library can open, so AssetLoom builds one: **Things in the scene… → Build an umbrella that opens**. "Picks up the umbrella", "opens the umbrella", "holds it over the head", "closes the umbrella": one hand holds it at the handle, the other pushes it open, the ribs and the cloth come out. Closing it brings it down first. The saved Blender copy has it opening and closing. An umbrella of your library that has a morph called open or closed is opened the same way.
+- **A thing no longer jumps when it changes hands.** It moves from one grip to the other over a moment.
+- **A thing in each hand: they change places.** "Switches hands" with both hands full swaps the two.
+- **Arms no longer jump in a fast run.** An arm that did something during a sprint could jump by a hand's width in single frames. The joint limits of the DAZ rig turned bones back. They are off for the bones AssetLoom moves; arms that are placed still stay inside them.
+- **Over the head** is in the list for a thing that was picked up.
 
 ## New in 0.13.81
 

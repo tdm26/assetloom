@@ -279,6 +279,20 @@ def world(key: str, base: str, scene: str, at=None, height: float = 0.0) -> dict
             "height": float(height), "scene": together, "together": together}
 
 
+PROPS = {"umbrella": "Umbrella"}            # things AssetLoom builds itself because they do something: see animation_props
+
+
+def prop(key: str, base: str, scene: str, at=None, height: float = 0.0) -> dict:
+    """What Blender has to do to build one of AssetLoom's own things into the scene file `base`, at `at` on the ground
+    and for somebody as tall as `height`."""
+    if key not in PROPS:
+        raise ValueError("There is no such thing.")
+    file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
+    together = os.path.join(FOLDER, f"{file_name(file)} {uuid4().hex[:10]}.blend")
+    return {"prop": key, "name": PROPS[key], "base": base, "base_scene": scene, "at": list(at) if at else None,
+            "height": float(height), "scene": together, "together": together}
+
+
 def onto(job: dict, base: str, scene: str, rig: str, name: str) -> dict:
     """The same job, for a character that is in the scene file `base` already: it gets this animation to go on with."""
     file = re.sub(r" [0-9a-f]{10}$", "", os.path.splitext(os.path.basename(base))[0])
