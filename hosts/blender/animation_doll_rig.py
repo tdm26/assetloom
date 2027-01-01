@@ -319,7 +319,8 @@ class Performance:
                 events += [{"id": f"{cue.id}{GOES}", "kind": "go", "start": cue.start, "amount": 1.0, "pause": 2.7,
                             "place": self._beside(cue)},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
-                            "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}"}]
+                            "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}",
+                            **({"side": "l"} if cue.live.get("side") == "l" else {})}]
         for event in events:                    # its hat or glasses
             if event["kind"] == "gesture" and "wear" in event:
                 event["gesture"] = f"wear {event['wear']['do']}"
@@ -377,7 +378,7 @@ class Performance:
             self._poses.clear()
 
     def _beside(self, cue):
-        """Where it stands to pick a thing up: a little before it, with the thing in front of its right hand."""
+        """Where it stands to pick a thing up: a little before it, with the thing in front of the hand that takes it."""
         at = np.asarray(cue.live["place"], float)
         joints = self.track.at(min(cue.start, self.track.duration))[0]
         to = doll.flat(at - joints[doll.INDEX["pelvis"]])
@@ -385,11 +386,11 @@ class Performance:
         if far < 0.05 * self.preview.height:
             return at.tolist()
         ahead = to / far
-        right = np.array((ahead[1], -ahead[0], 0.0))
+        right = np.array((ahead[1], -ahead[0], 0.0)) * (-1.0 if cue.live.get("side") == "l" else 1.0)
         return (at - ahead * REACH[0] * self.preview.height - right * REACH[1] * self.preview.height).tolist()
 
     def _reaches(self, time):
-        """The right hand goes down to the thing that is picked up: `hands` for the doll."""
+        """The hand goes down to the thing that is picked up: `hands` for the doll."""
         found = {}
         for cue in self.take.cues:
             if cue.enabled and cue.kind == "rock" and cue.live.get("carry"):
@@ -399,12 +400,13 @@ class Performance:
                 if weight <= 0.0:
                     continue
                 ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
-                right = np.array((ahead[1], -ahead[0], 0.0))
+                side = self._side(cue)
+                right = np.array((ahead[1], -ahead[0], 0.0)) * (-1.0 if side == "l" else 1.0)     # to the hand's own side
                 top = np.asarray(cue.live["place"], float) + doll.UP * 0.75 * float(cue.live["size"])
-                shoulder = pose.joints[doll.INDEX["upper_arm_r"]]
+                shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
                 if np.linalg.norm(top - shoulder) > 0.42 * self.preview.height:     # too far: it takes what it can reach
                     top = shoulder + (top - shoulder) * 0.42 * self.preview.height / np.linalg.norm(top - shoulder)
-                found["r"] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
+                found[side] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
         return found
 
     def _with_piece(self, time):
@@ -486,7 +488,8 @@ class Performance:
         if begun is None or time < begun + GRASP:
             return np.zeros(3)
         size, place = float(cue.live["size"]), np.asarray(cue.live["place"], float)
-        gone = self._let_go(cue, begun + GRASP + 0.3, state)
+        side = self._side(cue)
+        gone = self._let_go(cue, begun + GRASP + 0.3, state, side)
         given = min((meeting for meeting in self.meetings.values() if meeting.act == "give" and not meeting.gets
                      and meeting.begin > begun + GRASP), key=lambda meeting: meeting.begin, default=None)
         if given is not None and (gone is None or given.begin + together.HAND_OVER < gone[0]):
@@ -496,16 +499,26 @@ class Performance:
                 theirs = partner._let_go(cue, given.begin + together.HAND_OVER, partner.body(time)[1])
                 if theirs is not None and time > theirs[0]:
                     return partner._flies(theirs, time, size) - place
-                mine = self._in_hand(self.posed(time), size) if share < 1.0 else 0.0
+                mine = self._in_hand(self.posed(time), size, side) if share < 1.0 else 0.0
                 return mine * (1.0 - share) + self._in_hand(given.partner.posed(time), size) * share - place
         if gone is not None and time > gone[0]:
             return self._flies(gone, time, size) - place
         if time < self.duration:
             pose = self.posed(time)
-        return (self._in_hand(pose, size) - place) * doll.ease((time - begun - GRASP) / 0.22)
+        return (self._in_hand(pose, size, side) - place) * doll.ease((time - begun - GRASP) / 0.22)
+
+    @staticmethod
+    def _side(cue):
+        """The hand that picks a thing up and carries it: the right one, unless the cue says the left."""
+        return "l" if cue.live.get("side") == "l" else "r"
+
+    def hand_of(self, name):
+        """The hand in which this character carries a thing of the scene that it picked up."""
+        return next((self._side(cue) for cue in self.take.cues if cue.enabled and cue.kind == "rock"
+                     and cue.live.get("carry") and cue.live.get("thing") == name), "r")
 
     def in_hand(self, time):
-        """The things of the scene that this character has picked up and has in its right hand at this moment:
+        """The things of the scene that this character has picked up and has in its hand at this moment:
         (name, how much, 0 to 1). It comes in as the hand closes and goes out when the thing is put down, dropped,
         thrown or given away."""
         time = min(time, self.duration)
@@ -518,7 +531,7 @@ class Performance:
             if begun is None or time < begun + GRASP:
                 continue
             part = doll.ease((time - begun - GRASP) / 0.22)
-            gone = self._let_go(cue, begun + GRASP + 0.3, state)
+            gone = self._let_go(cue, begun + GRASP + 0.3, state, self._side(cue))
             ends = [gone[0]] if gone is not None else []
             ends += [meeting.begin + together.HAND_OVER - 0.10 for meeting in self.meetings.values()
                      if meeting.act == "give" and not meeting.gets and meeting.begin > begun + GRASP]
@@ -537,11 +550,12 @@ class Performance:
         import animation_hold
         dials = dict(dials)
         for name, part in carried:
-            if name not in self.grips:
+            side = self.hand_of(name)
+            if name not in self.grips or self.grips[name] is not None and self.grips[name][2] != side:
                 try:                            # the arm is where the cue has it: only the grip and the fingers
-                    hold, fingers = animation_hold.take_hold(self.preview, name, "r", None, {"arms.elbow.r": 1e-3})
+                    hold, fingers = animation_hold.take_hold(self.preview, name, side, None, {f"arms.elbow.{side}": 1e-3})
                     self.grips[name] = (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]),
-                                        {dial: value for dial, value in fingers.items() if dial.startswith("hands.")})
+                                        {dial: value for dial, value in fingers.items() if dial.startswith("hands.")}, side)
                 except ValueError:              # too big for a hand, or not there: it goes along as before
                     self.grips[name] = None
             if self.grips[name] is not None:
@@ -566,27 +580,28 @@ class Performance:
         return self.doll.pose(time, acts=acts, look=look, hands=hands)[1]
 
     @staticmethod
-    def _in_hand(pose, size):
-        hand, tip = pose.joints[doll.INDEX["hand_r"]], pose.tips[doll.TIPS.index("hand_r")]
+    def _in_hand(pose, size, side="r"):
+        hand, tip = pose.joints[doll.INDEX[f"hand_{side}"]], pose.tips[doll.TIPS.index(f"hand_{side}")]
         return hand + (tip - hand) * 0.55 - doll.UP * 0.4 * size
 
-    def _let_go(self, cue, since, state):
+    def _let_go(self, cue, since, state, side="r"):
         """(when, what, where the thing was then, which way the character looked) for the first time it puts down, drops
-        or throws what it has, or None."""
+        or throws what it has in the hand of this `side`, or None."""
         begun = dict(state.acts)
         found = min(((begun[one.id] + doll.RELEASE[one.live["gesture"]], one) for one in self.take.cues
                      if one.enabled and one.kind == "gesture" and one.live["gesture"] in doll.RELEASE
-                     and one.live.get("side") != "l" and begun.get(one.id, -1.0) >= since), key=lambda item: item[0], default=None)
+                     and (one.live.get("side") or "r") == side and begun.get(one.id, -1.0) >= since),
+                    key=lambda item: item[0], default=None)
         if found is None:
             return None
         when, one = found
         aimed = self.cast.get(one.live.get("at"))
-        key = cue.id, one.id, round(when * 1000), self.doll.serial, aimed.doll.serial if aimed is not None else None
+        key = cue.id, one.id, round(when * 1000), self.doll.serial, aimed.doll.serial if aimed is not None else None, side
         if key not in self._gone:
             if len(self._gone) > 32:
                 self._gone.clear()
             pose, then = self.body(when)
-            start = self._in_hand(pose, float(cue.live["size"]))
+            start = self._in_hand(pose, float(cue.live["size"]), side)
             self._gone[key] = (when, one.live["gesture"], start,
                                np.array((math.cos(then.heading), math.sin(then.heading), 0.0)), min(1.0, one.amount), cue.id,
                                self._aim(one, when, start))
@@ -611,7 +626,7 @@ class Performance:
             pick = begun.get(f"{cue.id}{PICKS}")
             if not (cue.enabled and cue.kind == "rock" and cue.live.get("carry")) or pick is None:
                 continue
-            gone = self._let_go(cue, pick + GRASP + 0.3, state)
+            gone = self._let_go(cue, pick + GRASP + 0.3, state, self._side(cue))
             given = min((meeting.begin for meeting in self.meetings.values() if meeting.act == "give" and not meeting.gets
                          and meeting.begin > pick + GRASP), default=None)
             if gone is not None and gone[1] == "throw" and (given is None or gone[0] <= given + together.HAND_OVER):

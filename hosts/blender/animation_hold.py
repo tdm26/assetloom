@@ -758,7 +758,7 @@ def carried(preview, performance, time, things=None):
             continue
         if preview._dials is None:
             preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
-        bone = preview._dials.bone("hand", "r")
+        bone = preview._dials.bone("hand", performance.hand_of(name))
         if bone is None:
             continue
         there = preview.rig.matrix_world @ bone.matrix @ found[0]
