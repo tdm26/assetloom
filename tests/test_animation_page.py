@@ -830,3 +830,50 @@ def test_a_sentence_uses_the_door_and_then_the_table(page):
         page._over = {}
     names = [cue.name for cue in page.take.cues if cue.kind in ("gesture", "go")]
     assert names[:4] == ["Opens · Room", "Goes through · Room", "Sit · chair", "Wave"], names
+
+
+def test_a_held_thing_is_lifted_to_the_ear_and_lowered_again(page):
+    """Blender finds what the arm has to do; the take keeps what the arm did before, so that lowering gives it back."""
+    select(page)
+    page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"] + [
+        f"r_{f}{n}" for f in ("thumb", "index", "mid", "ring", "pinky") for n in (1, 2, 3)]
+    page.metadata["things"] = [{"name": "Phone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0}]
+    page._fill_things()
+    answer(page)
+    page._hold_thing("Phone", "r")
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    page._received({"kind": "held", "serial": page._request, "thing": "Phone", "hold": {"hand": "r", "kind": "panel", "grip": grip},
+                    "dials": {"hands.own.r": 1.0, "hands.index.r": 0.4, "arms.elbow.r": 0.5, "arms.forward.r": 0.3}})
+    answer(page)
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Hold Phone to the ear" in offered and "Lift Phone to the mouth" in offered and "Lower Phone" not in offered
+    page.words.setText("She holds the phone to her ear")
+    page._act_out()
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["thing"] == "Phone" and payload["to"] == "ear" and payload["hold"]["hand"] == "r"
+    assert payload["dials"]["arms.elbow.r"] == 0.5
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01,
+                    "dials": {"arms.elbow.r": 0.9, "arms.forward.r": 1.0, "arms.twist.r": 0.4}})
+    hold = page.take.holds["Phone"]
+    assert hold["at"] == "ear" and hold["carry"] == {"arms.elbow.r": 0.5, "arms.forward.r": 0.3}
+    base = page.take.pose["base"]
+    assert base["arms.elbow.r"] == 0.9 and base["arms.forward.r"] == 1.0 and base["hands.index.r"] == 0.4
+    assert "at the ear" in page.message.text()
+    answer(page)
+    again = motion.from_dict(motion.to_dict(page.take))
+    assert again.holds == page.take.holds                               # a saved take knows it is lifted
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Lower Phone" in offered and "Hold Phone to the ear" not in offered
+    page.words.setText("lowers it")
+    page._act_out()
+    base = page.take.pose["base"]
+    assert "at" not in page.take.holds["Phone"] and "carry" not in page.take.holds["Phone"]
+    assert base["arms.elbow.r"] == 0.5 and base["arms.forward.r"] == 0.3 and "arms.twist.r" not in base
+    answer(page)
+    page.cue_editor.undo.click()                                        # Undo lifts it again
+    assert page.take.holds["Phone"].get("at") == "ear" and page.take.pose["base"]["arms.elbow.r"] == 0.9
+    answer(page)
+    page._lift_thing("Phone", "mouth")
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "mouth",
+                    "error": "The arm can't bring it to the mouth from here."})
+    assert page.take.holds["Phone"]["at"] == "ear" and "stays where it is" in page.message.text()

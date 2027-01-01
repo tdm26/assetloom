@@ -175,6 +175,15 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     preview.things.hold(preview.things.held | {request["thing"]})
                     preview.things.hold(preview.things.held - {request["thing"]})
                     publish("held", {"thing": request["thing"], "error": str(exc)}, serial=serial)
+            elif command == "lift":
+                import animation_hold
+                try:
+                    dials, away = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
+                                                      request.get("to"), _dials(request) or {})
+                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away},
+                            serial=serial)
+                except ValueError as exc:       # the arm can't: nothing changes
+                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "error": str(exc)}, serial=serial)
             elif command == "spot":
                 live = _performance(preview, request, _take_loader(take_module),
                                     lambda text: publish("progress", {"message": text}, serial=serial))

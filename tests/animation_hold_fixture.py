@@ -87,6 +87,13 @@ def thing(name, radius, length):
 
 for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
     rig = build(kind, lowered)
+    bpy.ops.object.mode_set(mode="EDIT")            # a head: ears and the corners of the mouth
+    for side, x in (("l", 1.0), ("r", -1.0)):
+        for name, head in ((("{s}_ear", "{s}Ear")[kind == "g8"], (x * 0.075, 0.0, 1.72)),
+                           (("{s}_lipcorner", "{s}LipCorner")[kind == "g8"], (x * 0.025, -0.09, 1.66))):
+            made = rig.data.edit_bones.new(name.format(s=side))
+            made.head, made.tail, made.parent = head, (head[0], head[1] - 0.01, head[2]), rig.data.edit_bones["hip"]
+    bpy.ops.object.mode_set(mode="OBJECT")
     preview = Preview(rig)
     root = thing("Water Bottle", 0.02, 0.2)
     for side in "lr":
@@ -120,4 +127,31 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
         for bone in rig.pose.bones:
             bone.matrix_basis.identity()
         bpy.context.view_layer.update()
+        # it goes to the mouth and to the ear: the dials are found from the arm without its dials, not on top of them
+        for where in ("mouth", "ear"):
+            preview.undialled = {name: rig.pose.bones[name].matrix_basis.copy() for name in controls.bones(dials)}
+            controls.apply(dials, lambda bone: None)
+            bpy.context.view_layer.update()
+            posed = {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones}
+            lifted, away = animation_hold.lift(preview, root.name, hold, where, dials)
+            assert all(max(abs(v) for row in (bone.matrix_basis - posed[bone.name]) for v in row) < 1e-5
+                       for bone in rig.pose.bones), "the pose is left as it was"
+            assert away < 0.09 and set(lifted) <= {f"{dial}.{side}" for dial, _, _ in animation_hold._LIFT_DIALS}, (kind, side, where, away)
+            for bone in rig.pose.bones:
+                bone.matrix_basis.identity()
+            controls.apply({**dials, **lifted}, lambda bone: None)
+            bpy.context.view_layer.update()
+            assert animation_hold.follow(preview, {root.name: hold})
+            ear, mouth, middle, radius = animation_hold._head(preview, controls, side)
+            ends = [root.matrix_world @ Vector((0, 0, z)) for z in (-0.1, 0.1)]
+            assert min((end - (mouth if where == "mouth" else ear)).length for end in ends) < 0.12, (kind, side, where)
+            assert min((end - middle).length for end in ends) > radius - 0.025, (kind, side, where, "not in the head")
+            for bone in rig.pose.bones:
+                bone.matrix_basis.identity()
+            bpy.context.view_layer.update()
+    try:
+        animation_hold.lift(preview, root.name, {**hold, "hand": "x"}, "ear", {})
+        raise AssertionError("no hand, no lift")
+    except ValueError:
+        pass
 print("HOLD OK")

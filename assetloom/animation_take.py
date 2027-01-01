@@ -557,6 +557,11 @@ def from_dict(data: dict) -> Take:
                 raise ValueError("Invalid held thing.")
             take.holds[str(name)]["other"] = {"hand": other["hand"], "at": [_number(v, -1e3, 1e3) for v in other["at"]],
                                               "palm": [_number(v, -1.0, 1.0) for v in other["palm"]]}
+        if hold.get("at") in ("ear", "mouth"):  # lifted there: what the arm did before is kept, to lower it again
+            carry = hold.get("carry") or {}
+            if len(carry) > 16 or any(len(str(dial)) > 40 for dial in carry):
+                raise ValueError("Invalid held thing.")
+            take.holds[str(name)].update(at=hold["at"], carry={str(dial): _number(value, -2.0, 2.0) for dial, value in carry.items()})
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

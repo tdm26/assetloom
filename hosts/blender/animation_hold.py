@@ -484,6 +484,113 @@ def take_hold(preview, name, side, kind, before, both=False):
     return hold, dials
 
 
+PLACES = ("ear", "mouth")
+_LIFT_DIALS = (("arms.forward", -1.0, 1.0), ("arms.raise", -1.0, 1.0), ("arms.elbow", 0.0, 1.0), ("arms.twist", -1.0, 1.0),
+               ("arms.forearm", -1.0, 1.0), ("arms.wrist", -1.0, 1.0), ("arms.wrist_side", -1.0, 1.0))
+
+
+def _head(preview, controls, side):
+    """Where this character's ear and mouth are now, and the ball its head fills: (ear, mouth, middle, radius)."""
+    world = preview.rig.matrix_world
+    ears = [controls.bone("ear", s) for s in ("l", "r")]
+    lips = [controls.bone("lip_corner", s) for s in ("l", "r")]
+    if not all(ears) or not all(lips):
+        raise ValueError("This character has no ear and mouth bones to find its head by.")
+    left, right = (world @ bone.head for bone in ears)
+    mouth = (world @ lips[0].head).lerp(world @ lips[1].head, 0.5)
+    between = left.lerp(right, 0.5)
+    across = (left - right).normalized()
+    ahead = mouth - between
+    ahead = (ahead - across * ahead.dot(across)).normalized()
+    above = across.cross(ahead) * (1.0 if across.cross(ahead).z > 0 else -1.0)
+    wide = (left - right).length
+    ear = (left if side == "l" else right) + across * (0.25 * wide if side == "l" else -0.25 * wide)
+    return ear, mouth + ahead * 0.2 * wide, between + above * 0.25 * wide + ahead * 0.1 * wide, 0.72 * wide
+
+
+def lift(preview, name, hold, where, before):
+    """Arm dials that bring a thing this character holds to its ear or to its mouth, from the pose it has now. The
+    thing's upper end goes there: a phone's earpiece, a cup's rim. It stays out of the head. ValueError: the arm
+    can't bring it there."""
+    root = preview.scene.objects.get(name)
+    side = hold.get("hand")
+    if root is None or side not in ("l", "r") or where not in PLACES:
+        raise ValueError("This thing is not in a hand.")
+    if preview._dials is None:
+        preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
+    controls = preview._dials
+    hand = controls.bone("hand", side)
+    grip_ = Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)])
+    world = preview.rig.matrix_world
+    points, _ = cloud(root)
+    rng = np.random.default_rng(7)
+    sample = points[rng.choice(len(points), min(len(points), 160), replace=False)]
+    held = np.array(world @ hand.matrix @ grip_)           # the thing as it is held now: which end of it is up
+    height = (points @ held[:3, :3].T)[:, 2]
+    top = points[height >= np.percentile(height, 92)].mean(0) if where == "mouth" else (
+        points[height >= np.percentile(height, 70)].mean(0))
+    upright = Vector(np.linalg.inv(held[:3, :3]) @ np.array((0.0, 0.0, 1.0))).normalized()     # the thing's own "up"
+    was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
+    undialled = getattr(preview, "undialled", None) or {}
+    start = {bone.name: undialled.get(bone.name, bone.matrix_basis).copy() for bone in
+             (controls.bone(joint, side) for joint in ("collar", "upperarm", "upperarm_twist", "forearm", "forearm_twist", "hand"))
+             if bone}                               # the arm without the dials: the tries are put on that, not on top of them
+    lifting = {f"{dial}.{side}" for dial, _, _ in _LIFT_DIALS}
+    other = {dial: value for dial, value in before.items() if dial not in lifting and abs(value) > 1e-6
+             and controls.bones({dial: value}) & set(start)}        # other dials of this arm stay as they are
+    values = {dial: float(before.get(f"{dial}.{side}", 0.0)) for dial, _, _ in _LIFT_DIALS}
+    ear, mouth, middle, radius = _head(preview, controls, side)
+    target = ear if where == "ear" else mouth
+    found = {}
+
+    def cost(trial):
+        for bone_name, basis in start.items():
+            preview.rig.pose.bones[bone_name].matrix_basis = basis
+        controls.apply({**other, **{f"{dial}.{side}": value for dial, value in trial.items()}}, lambda bone: None)
+        preview.layer.update()
+        matrix = world @ hand.matrix @ grip_
+        now = np.array(matrix)
+        away = float((matrix @ Vector(top) - target).length)
+        spread = np.linalg.norm(sample @ now[:3, :3].T + now[:3, 3] - np.array(middle), axis=1)
+        inside = max(0.0, radius - float(spread.min()), radius + 0.02 - float((world @ hand.head - middle).length))
+        lean = (matrix.to_3x3() @ upright).normalized().angle(Vector((0, 0, 1)))
+        found["away"], found["inside"] = away, inside
+        return away + 3.0 * inside + (0.04 if where == "mouth" else 0.015) * lean
+
+    def search(values):
+        best = cost(values)
+        for width in (1.0, 0.5, 1.0, 0.5, 0.25, 0.12, 0.06):
+            for dial, low, high in _LIFT_DIALS:
+                for step in np.linspace(-0.5, 0.5, 5) * width:
+                    trial = {**values, dial: float(min(high, max(low, values[dial] + step)))}
+                    tried = cost(trial)
+                    if tried < best - 1e-4:
+                        best, values = tried, trial
+        return best, values
+
+    raised = {**{dial: 0.0 for dial, _, _ in _LIFT_DIALS}, "arms.forward": 0.7, "arms.elbow": 0.9}
+    starts = [values, raised] + [{**raised, "arms.twist": twist, "arms.forearm": turn}
+                                 for twist in (-0.5, 0.5) for turn in (-0.5, 0.5)]
+    skins = [modifier for obj in preview.scene.objects if obj.type == "MESH" for modifier in obj.modifiers
+             if modifier.type == "ARMATURE" and modifier.object == preview.rig and modifier.show_viewport]
+    for modifier in skins:                      # only the bones are asked here: the skin need not follow every try
+        modifier.show_viewport = False
+    try:
+        _, values = min((search(start_) for start_ in starts), key=lambda tried: tried[0])
+        cost(values)
+    finally:
+        for modifier in skins:
+            modifier.show_viewport = True
+    away, inside = found["away"], found["inside"]
+    for bone in preview.rig.pose.bones:         # the pose is as it was: the dials say what the arm does from now on
+        if bone.matrix_basis != was[bone.name]:
+            bone.matrix_basis = was[bone.name]
+    preview.layer.update()
+    if away > 0.09 or inside > 0.02:
+        raise ValueError(f"The arm can't bring it to the {where} from here.")
+    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away
+
+
 def follow(preview, holds, things=None):
     """Puts every thing this character holds into its hand as the hand is now. Returns whether one moved."""
     if not holds:
