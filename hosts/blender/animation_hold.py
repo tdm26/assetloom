@@ -531,7 +531,7 @@ def lift(preview, name, hold, where, before):
         points[height >= np.percentile(height, 70)].mean(0))
     upright = Vector(np.linalg.inv(held[:3, :3]) @ np.array((0.0, 0.0, 1.0))).normalized()     # the thing's own "up"
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
-    undialled = getattr(preview, "undialled", None) or {}
+    undialled = {**(getattr(preview, "undialled", None) or {}), **(stays({name: hold}) if hold.get("at") else {})}
     start = {bone.name: undialled.get(bone.name, bone.matrix_basis).copy() for bone in
              (controls.bone(joint, side) for joint in ("collar", "upperarm", "upperarm_twist", "forearm", "forearm_twist", "hand"))
              if bone}                               # the arm without the dials: the tries are put on that, not on top of them
@@ -588,7 +588,20 @@ def lift(preview, name, hold, where, before):
     preview.layer.update()
     if away > 0.09 or inside > 0.02:
         raise ValueError(f"The arm can't bring it to the {where} from here.")
-    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away
+    arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
+    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_
+
+
+def stays(holds):
+    """What the arms that hold a thing at the ear or the mouth do before their dials: bone -> matrix. Such an arm
+    doesn't swing with the animation any more, or the thing would leave the ear with every step."""
+    found = {}
+    for hold in (holds or {}).values():
+        if isinstance(hold, dict) and hold.get("at") in PLACES and isinstance(hold.get("arm"), dict):
+            for name, basis in hold["arm"].items():
+                if len(basis) == 16:
+                    found[str(name)] = Matrix([basis[i:i + 4] for i in (0, 4, 8, 12)])
+    return found
 
 
 def follow(preview, holds, things=None):

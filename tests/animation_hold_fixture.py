@@ -133,7 +133,8 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             controls.apply(dials, lambda bone: None)
             bpy.context.view_layer.update()
             posed = {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones}
-            lifted, away = animation_hold.lift(preview, root.name, hold, where, dials)
+            lifted, away, stay = animation_hold.lift(preview, root.name, hold, where, dials)
+            assert animation_hold.stays({"x": {**hold, "at": where, "arm": stay}}).keys() == stay.keys() and stay, stay
             assert all(max(abs(v) for row in (bone.matrix_basis - posed[bone.name]) for v in row) < 1e-5
                        for bone in rig.pose.bones), "the pose is left as it was"
             assert away < 0.09 and set(lifted) <= {f"{dial}.{side}" for dial, _, _ in animation_hold._LIFT_DIALS}, (kind, side, where, away)

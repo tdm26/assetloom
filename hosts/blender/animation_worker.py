@@ -162,6 +162,8 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                                       "things": preview.things.about(), "wears": wardrobe.about()}, serial=serial)
             elif command == "frame":
                 extra = {}
+                import animation_hold
+                preview.stays = animation_hold.stays(request.get("holds"))
                 if "time" in request:
                     live = _performance(preview, request, _take_loader(take_module),
                                         lambda text: publish("progress", {"message": text}, serial=serial))
@@ -215,9 +217,9 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
             elif command == "lift":
                 import animation_hold
                 try:
-                    dials, away = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
-                                                      request.get("to"), _dials(request) or {})
-                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away},
+                    dials, away, arm = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
+                                                           request.get("to"), _dials(request) or {})
+                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away, "arm": arm},
                             serial=serial)
                 except ValueError as exc:       # the arm can't: nothing changes
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "error": str(exc)}, serial=serial)

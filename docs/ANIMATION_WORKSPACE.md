@@ -221,7 +221,9 @@ the ear or the mouth, by coordinate descent from six starts. The ear and the mou
 (`_head`), and so does a ball around the head that neither the thing nor the hand may enter. The tries are put on the arm
 without its dials (`ScenePreview.undialled`, set each time the dials are applied), never on top of them. The page stores
 `at` ("ear" or "mouth") and `carry` (the arm dials from before) in the hold, so **Lower** gives them back. Worker
-command `"lift"` answers `"lifted"` with `dials` and `away`, or `error`.
+command `"lift"` answers `"lifted"` with `dials` and `away`, or `error`. The answer also has `arm`: what the arm's bones did
+before the dials at that moment. It is kept in the hold, and `ScenePreview.dials` puts it on those bones before the dials
+(`preview.stays`, from `animation_hold.stays(holds)`), so the arm stops swinging with the animation while the thing is up.
 
 ## Doors, tables and what is near
 

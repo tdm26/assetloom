@@ -572,6 +572,11 @@ def from_dict(data: dict) -> Take:
             if len(carry) > 16 or any(len(str(dial)) > 40 for dial in carry):
                 raise ValueError("Invalid held thing.")
             take.holds[str(name)].update(at=hold["at"], carry={str(dial): _number(value, -2.0, 2.0) for dial, value in carry.items()})
+            arm = hold.get("arm") or {}         # what the arm does before its dials: it no longer swings with the animation
+            if len(arm) > 8 or any(len(str(bone)) > 80 or len(basis) != 16 for bone, basis in arm.items()):
+                raise ValueError("Invalid held thing.")
+            if arm:
+                take.holds[str(name)]["arm"] = {str(bone): [_number(v, -1e3, 1e3) for v in basis] for bone, basis in arm.items()}
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

@@ -852,9 +852,11 @@ def test_a_held_thing_is_lifted_to_the_ear_and_lowered_again(page):
     command, payload = page.asked[-1]
     assert command == "lift" and payload["thing"] == "Phone" and payload["to"] == "ear" and payload["hold"]["hand"] == "r"
     assert payload["dials"]["arms.elbow.r"] == 0.5
-    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01,
+    still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "arm": still,
                     "dials": {"arms.elbow.r": 0.9, "arms.forward.r": 1.0, "arms.twist.r": 0.4}})
     hold = page.take.holds["Phone"]
+    assert hold["arm"] == still                                         # the arm no longer swings with the animation
     assert hold["at"] == "ear" and hold["carry"] == {"arms.elbow.r": 0.5, "arms.forward.r": 0.3}
     base = page.take.pose["base"]
     assert base["arms.elbow.r"] == 0.9 and base["arms.forward.r"] == 1.0 and base["hands.index.r"] == 0.4
@@ -868,6 +870,7 @@ def test_a_held_thing_is_lifted_to_the_ear_and_lowered_again(page):
     page._act_out()
     base = page.take.pose["base"]
     assert "at" not in page.take.holds["Phone"] and "carry" not in page.take.holds["Phone"]
+    assert "arm" not in page.take.holds["Phone"]
     assert base["arms.elbow.r"] == 0.5 and base["arms.forward.r"] == 0.3 and "arms.twist.r" not in base
     answer(page)
     page.cue_editor.undo.click()                                        # Undo lifts it again

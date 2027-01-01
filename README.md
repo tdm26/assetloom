@@ -31,7 +31,7 @@ The stage shows solid materials and evaluates the saved scene in a private Blend
 
 - **A held thing goes to the ear or to the mouth.** With a thing in one hand, **Things in the scene…** offers **Hold … to the ear** and **Lift … to the mouth**, and **Lower …** brings the arm back to where it was. In **Act it out** you can write "holds the phone to her ear", "makes a call", "drinks", "takes a sip", "lowers it" or "hangs up".
 - AssetLoom finds what the arm has to do for this character and this thing: the upper end of the thing, a phone's earpiece or a cup's rim, goes there and the thing stays out of the head. When the arm can't bring it there, nothing changes and the tab says so.
-- The arm is set with the sliders of **Advanced Rig Controls**, so you can change it there. It is in the saved take and in the saved Blender copy.
+- While the thing is up there, that arm no longer swings with the animation, so a phone stays at the ear while the character walks. The arm is set with the sliders of **Advanced Rig Controls**, so you can change it there. It is in the saved take and in the saved Blender copy.
 - Tried with a phone, a bottle and a cup on Genesis 9. The head doesn't turn or tilt toward the thing, and the other characters of a scene can't do this yet.
 
 ## New in 0.13.46
