@@ -2801,7 +2801,15 @@ class AnimationPage(SceneUse, QWidget):
             return
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
-        if said is not None and self.take.others:           # thrown at one of the others
+        if said is not None and "side" not in live and live.get("gesture") in self._RELEASES:
+            words = set(re.findall(r"[a-z]{4,}", said.casefold()))      # "drops the bottle": the hand that has the bottle
+            named = script.get("thing") if script.get("thing") in self._picked_up() else next(
+                (name for name in self._picked_up()
+                 if any(part in words for part in re.findall(r"[a-z]{4,}", name.casefold()))), None)
+            if named is not None and self._picked_hand(named) == "l":
+                live["side"] = "l"
+        if (said is not None and self.take.others and live.get("gesture") == "throw"
+                and re.search(r"\b(?:at|to|towards?)\b", said, re.I)):        # thrown at one of the others
             live["at"] = self._partner(said)
             step.name = f"Throw at · {live['at']}"
             if re.search(r"\bto\b", said, re.I) and not re.search(r"\bat\b", said, re.I):      # thrown to somebody: that one catches it

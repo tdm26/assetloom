@@ -517,6 +517,12 @@ class Performance:
         return next((self._side(cue) for cue in self.take.cues if cue.enabled and cue.kind == "rock"
                      and cue.live.get("carry") and cue.live.get("thing") == name), "r")
 
+    def catches_with(self, when):
+        """The hand a caught thing ends in: the right one, unless that hand carries something at that moment and the
+        left one doesn't."""
+        busy = {self.hand_of(name) for name, part in self.in_hand(when) if part > 0.5}
+        return "l" if busy == {"r"} else "r"
+
     def gives_with(self, cue):
         """The hand that gives something away at this cue: the one that picked up last before it."""
         had = [one for one in self.take.cues if one.enabled and one.kind == "rock" and one.live.get("carry") and one.start <= cue.start]
@@ -653,7 +659,7 @@ class Performance:
                     if gone is not None and gone[1] == "throw":
                         found.append((cue, gone))
         for when, _, _, _, cue in self.catches.values():       # and what it caught
-            gone = self._let_go(cue, when + 0.6, state)
+            gone = self._let_go(cue, when + 0.6, state, self.catches_with(when))
             if gone is not None and gone[1] == "throw":
                 found.append((cue, gone))
         return found
@@ -669,12 +675,13 @@ class Performance:
             catcher = self.caught.get(mark)
             if catcher is not None:             # or it was caught: from the two hands into the one that carries it
                 cue = catcher.catches[mark][4]
-                theirs = catcher._let_go(cue, stop[0] + 0.6, catcher.body(min(time, catcher.duration))[1])
+                with_ = catcher.catches_with(stop[0])
+                theirs = catcher._let_go(cue, stop[0] + 0.6, catcher.body(min(time, catcher.duration))[1], with_)
                 if theirs is not None and time > theirs[0]:     # who caught it can let go of it like anybody
                     return catcher._flies(theirs, time, size)
                 share = doll.ease((t - 0.25) / 0.45)
                 front = -np.asarray(catcher.catches[mark][2], float) * 0.16 * catcher.preview.height * math.sin(math.pi * share)
-                return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size) * share + front      # around the body
+                return stop[1] * (1.0 - share) + catcher._in_hand(catcher.posed(time), size, with_) * share + front     # around the body
             back = ahead * 0.22 * self.preview.height / 1.7 * (1.0 - math.exp(-4.0 * t))
             return stop[1] - back - doll.UP * min(stop[1][2] - floor, 0.5 * g * t * t)
         if how == "put it down":

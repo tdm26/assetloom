@@ -270,4 +270,10 @@ free = Matrix.Rotation(0.5, 4, "X")
 assert max(abs(v) for row in animation_hold._within(free, ("XYZ", [(-1.0, 1.0), None, None])) - free for v in row) < 1e-6
 assert abs(animation_hold._within(Matrix.Rotation(1.4, 4, "X"), ("XYZ", [(-1.0, 1.0), None, None])).to_euler("XYZ").x - 1.0) < 1e-5
 assert abs(animation_hold._within(Matrix.Rotation(-2.9, 4, "X"), ("XYZ", [(-0.7, 1.9), None, None])).to_euler("XYZ").x - 1.9) < 1e-5
+# a thing that is thrown to somebody ends in the hand that is free
+import animation_doll_rig  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+for carried, hand in (([], "r"), ([("Cup", 1.0)], "l"), ([("Cup", 0.2)], "r"), ([("Cup", 1.0), ("Left", 1.0)], "r")):
+    catcher = SimpleNamespace(in_hand=lambda when, carried=carried: carried, hand_of=lambda name: "l" if name == "Left" else "r")
+    assert animation_doll_rig.Performance.catches_with(catcher, 1.0) == hand, (carried, hand)
 print("HOLD OK")

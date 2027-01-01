@@ -109,7 +109,7 @@ def test_what_it_carries_can_be_put_down_dropped_or_thrown():
     names = lambda text: [step.live.get("gesture", step.kind) for step in read(text)[0]]     # noqa: E731
     assert names("picks up a rock, then throws it") == ["rock", "throw"]
     plain, at = (read(text)[0][-1].live for text in ("picks up a rock, then throws it", "picks up a rock and throws it at Genesis 9"))
-    assert "said" not in plain and "Genesis 9" in at["said"] and at["gesture"] == "throw"
+    assert plain["said"] == "throws it" and "Genesis 9" in at["said"] and at["gesture"] == "throw"     # the scene knows at whom, and which thing
     assert names("picks up the stone and puts it down") == ["rock", "put it down"]
     assert names("grabs the ball, then drops it") == ["rock", "drop it"]
     assert names("puts hands on hips") == ["hands on hips"]
