@@ -678,3 +678,20 @@ def test_what_it_does_at_a_place_begins_when_it_stands_there_not_where_it_came_t
     begun = next(dict(state.acts)["p"] for state in actor.states if "p" in dict(state.acts))
     off = np.linalg.norm((hips(actor, begun + 0.6) - np.array(place))[:2])
     assert off < 0.30, f"it picks the thing up {off:.2f} m from where it was sent to"
+
+
+def test_it_takes_a_thing_from_another_side_when_somebody_stands_where_it_would_take_it_from():
+    track = runner(speed=1.3, extra=20.0)
+    thing, place = np.array((2.5, 0.2, 0.0)), [2.0, 0.2, 0.0]
+    other = np.array((1.95, 0.35, 0.0))                  # right on the place it would stand at
+    actor = doll.Doll(track, [{"id": "g", "kind": "go", "start": 0.5, "amount": 1.0, "pause": 2.7, "place": place,
+                               "around": [2.5, 0.2]},
+                              {"id": "p", "kind": "gesture", "gesture": "pick something up", "start": 0.5, "amount": 1.0,
+                               "pause": 2.6, "after": "g"}])
+    actor.company = [(lambda time: other, 0.16 * track.height, 1)]
+    actor.duration
+    begun = next((dict(state.acts)["p"] for state in actor.states if "p" in dict(state.acts)), None)
+    assert begun is not None and begun < 14.0, "it never gets to the thing"
+    stands = hips(actor, begun + 0.6)
+    assert np.linalg.norm((stands - other)[:2]) > 0.3 * track.height         # not in the other one
+    assert np.linalg.norm((stands - thing)[:2]) < 0.45 * track.height        # and as near to the thing as it would have been

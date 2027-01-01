@@ -509,6 +509,7 @@ class Doll:
         self.kicked = {}                        # rock id -> (time, speed it got)
         self.met = {}                           # rock id -> time it was hit
         self.company = []                       # the others it goes around, see _free_of_others
+        self.tried = {}                         # how long it has walked to a place it was sent to
         self.beside = {}                        # go -> where it goes instead, because somebody stands there
         self.waited = {}                        # go -> how often it stopped behind somebody
         self.holds = []                         # (from, until, where or None): it stands and waits for somebody who comes down the stairs
@@ -629,6 +630,7 @@ class Doll:
         other.physics = self.physics
         other.company, other.holds, other.beside = self.company, self.holds, dict(self.beside)
         other.waited = dict(self.waited)
+        other.tried = dict(self.tried)
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
         other.kicked = {key: kick for key, kick in self.kicked.items() if key in other.met}
         return other
@@ -1291,6 +1293,8 @@ class Doll:
                 self._halt_here(plan, s, till - s.clock, None)
                 return
             goal, led, meets = {"place": np.asarray(place, float)}, False, False     # out of the way first
+        if goal is not None and "around" in goal and self.company:
+            goal = self._other_side(s, goal)
         if led and goal is not None and "id" in goal:       # around what stands in between
             goal = self._led(s, self._beside(s, goal) if not meets else goal, ahead)
             led = self.routes[s.route[0]] is not None       # else it gropes its way along
@@ -1320,7 +1324,7 @@ class Doll:
                     self._halt_here(plan, s, goal["pause"], goal["id"])
                     plan["met"] = goal.get("clear", 0.22)      # how far it steps aside before it goes on, of its height
                     return
-            elif not meets and (far < 0.05 * self.H or (
+            elif not meets and (far < 0.05 * self.H or self._long_enough(goal, far) or (
                     far < (NEAR if goal.get("pause") else 0.3) * self.H and abs(angle) > 1.2 and not goal.get("led"))):
                 if "id" in goal:
                     s.done = (*s.done, (goal["id"], time))
@@ -1434,6 +1438,29 @@ class Doll:
             joints[INDEX[f"foot_{side}"]], joints[INDEX[f"toe_{side}"]] = getattr(s, f"foot_{side}"), ball[side]
         joints[INDEX["pelvis"]] = s.body
         self._watch_feet(s, time, joints, np.stack([np.zeros(3)] * 3 + [ball[side] + ahead * 0.05 * self.H for side in SIDES]))
+
+    def _other_side(self, s, goal):
+        """It came for a thing, and somebody stands where it would take it from: it takes it from another side."""
+        if goal["id"] not in self.beside:
+            def free(place):
+                return all(abs(float(now[2]) - s.level) > 0.5 * self.H or np.linalg.norm(flat(now - place)) > wide + 0.22 * self.H
+                           for now, wide in ((where(s.clock), wide) for where, wide, _ in self.company))
+            middle = np.array((goal["around"][0], goal["around"][1], 0.0))
+            self.beside[goal["id"]] = goal["place"]
+            if not free(goal["place"]):
+                for turn in (60, -60, 100, -100, 140, -140, 180):
+                    place = middle + yaw(math.radians(turn)) @ flat(goal["place"] - middle) + UP * goal["place"][2]
+                    if free(place) and (not hasattr(self.ground, "near") or self._room(place, s)):
+                        self.beside[goal["id"]] = place
+                        break
+        return {**goal, "place": np.asarray(self.beside[goal["id"]], float)}
+
+    def _long_enough(self, goal, far):
+        """It has walked around a place it can't get onto, with somebody right beside it: as near as it is now will do."""
+        if not goal.get("pause") or "id" not in goal or goal.get("led"):
+            return False
+        tried = self.tried[goal["id"]] = self.tried.get(goal["id"], 0.0) + STEP
+        return tried > (5.0 if far < 0.3 * self.H else 12.0)
 
     def _inside_something(self, s, place):
         high = self.track.floor + s.level

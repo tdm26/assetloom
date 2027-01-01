@@ -323,7 +323,7 @@ class Performance:
             if cue.enabled and cue.kind == "rock" and cue.live.get("carry"):
                 high = float(cue.live["place"][2])      # on a table or a shelf it stands on the floor before it: see below
                 events += [{"id": f"{cue.id}{GOES}", "kind": "go", "start": cue.start, "amount": 1.0, "pause": 2.7,
-                            "place": self._beside(cue), "lies": high},
+                            "place": self._beside(cue), "lies": high, "around": [float(v) for v in cue.live["place"][:2]]},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
                             "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}", "lies": high,
                             **({"side": "l"} if cue.live.get("side") == "l" else {})}]
