@@ -228,7 +228,12 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     if hold.get("carried"):     # picked up by a cue: how the hand holds it was worked out then
                         live = getattr(preview, "performance", None)
                         found = live.grips.get(str(request["thing"])) if live is not None and live.doll is not None else None
-                        part = dict(live.in_hand(float(request.get("time", 0.0)))).get(str(request["thing"]), 0.0) if found else 0.0
+                        both = live is not None and live.doll is not None and any(
+                            cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == str(request["thing"])
+                            and live._both(cue) for cue in live.take.cues)
+                        part = dict(live.in_hand(float(request.get("time", 0.0)))).get(str(request["thing"]), 0.0) if found or both else 0.0
+                        if both and part >= 0.99:   # no grip of one hand to lift it by: the page raises both arms
+                            raise ValueError("both hands carry it.")
                         if part < 0.99:
                             raise ValueError("it is not in the hand at this moment. Go to a moment after it was picked up.")
                         hold = {"hand": live.hand_of(str(request["thing"])), "kind": "", "carried": True,
