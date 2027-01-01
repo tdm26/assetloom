@@ -135,6 +135,10 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             posed = {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones}
             lifted, away, stay = animation_hold.lift(preview, root.name, hold, where, dials)
             assert animation_hold.stays({"x": {**hold, "at": where, "arm": stay}}).keys() == stay.keys() and stay, stay
+            sips = {"x": {**hold, "sips": [[1.0, 3.2]], "sip": {"dials": lifted, "arm": stay}}}
+            assert not animation_hold.stays(sips, 0.9) and not animation_hold.stays(sips) and not animation_hold.stays(sips, 3.3)
+            assert all(part == 1.0 for _, part in animation_hold.stays(sips, 2.0).values())
+            assert all(abs(part - 0.5) < 1e-6 for _, part in animation_hold.stays(sips, 1.3).values())
             assert all(max(abs(v) for row in (bone.matrix_basis - posed[bone.name]) for v in row) < 1e-5
                        for bone in rig.pose.bones), "the pose is left as it was"
             assert away < 0.09 and set(lifted) <= {f"{dial}.{side}" for dial, _, _ in animation_hold._LIFT_DIALS}, (kind, side, where, away)

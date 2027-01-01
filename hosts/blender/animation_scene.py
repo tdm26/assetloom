@@ -515,7 +515,7 @@ class ScenePreview:
             bone = self.rig.pose.bones.get(name)
             if bone is not None:
                 self._remember_pose(bone)
-                bone.matrix_basis = basis
+                bone.matrix_basis = basis[0] if basis[1] >= 1.0 else bone.matrix_basis.lerp(basis[0], basis[1])
         if not values:
             if getattr(self, "stays", None):
                 self.layer.update()

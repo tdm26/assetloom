@@ -163,7 +163,7 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
             elif command == "frame":
                 extra = {}
                 import animation_hold
-                preview.stays = animation_hold.stays(request.get("holds"))
+                preview.stays = animation_hold.stays(request.get("holds"), request.get("time", request.get("moment")))
                 if "time" in request:
                     live = _performance(preview, request, _take_loader(take_module),
                                         lambda text: publish("progress", {"message": text}, serial=serial))

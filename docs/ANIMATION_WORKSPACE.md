@@ -225,6 +225,12 @@ command `"lift"` answers `"lifted"` with `dials` and `away`, or `error`. The ans
 before the dials at that moment. It is kept in the hold, and `ScenePreview.dials` puts it on those bones before the dials
 (`preview.stays`, from `animation_hold.stays(holds)`), so the arm stops swinging with the animation while the thing is up.
 
+**A sip (0.13.48).** A hold can have `sips` (spans `[start, end]` in take seconds) and `sip` (`dials` and `arm` as
+`lift` found them for the mouth). `animation_take.sip_part(hold, time)` is how far the thing is up, 0 to 1
+(`SIP_BLEND` 0.6 s in and out); `Take.dials_at` mixes the sip's dials in by it, and `animation_hold.stays(holds, time)`
+gives each arm bone with that weight, which `ScenePreview.dials` blends with what the animation does. The first sip
+asks Blender (`"lift"`); later ones only add a span.
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.

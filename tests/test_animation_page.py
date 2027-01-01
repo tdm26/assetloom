@@ -936,3 +936,56 @@ def test_words_for_a_hat(page, text, wanted):
 def test_it_is_only_the_hat_when_a_hat_was_named(page):
     with_hat(page)
     assert page._scene_reader("picks up the box, puts it down")("puts it down") is None
+
+
+def test_a_sip_lifts_the_held_thing_for_a_moment_and_more_sips_need_no_new_search(page):
+    select(page)
+    page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"] + [
+        f"r_{f}{n}" for f in ("thumb", "index", "mid", "ring", "pinky") for n in (1, 2, 3)]
+    page.metadata["things"] = [{"name": "Cup", "size": [0.1, 0.1], "at": [1, 0], "mid": [0, 0], "turn": 0.0}]
+    page._fill_things()
+    answer(page)
+    page._hold_thing("Cup", "r")
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    page._received({"kind": "held", "serial": page._request, "thing": "Cup", "hold": {"hand": "r", "kind": "handle", "grip": grip},
+                    "dials": {"hands.own.r": 1.0, "arms.elbow.r": 0.4}})
+    answer(page)
+    assert "Take a sip from Cup here" in [page.things.itemText(i) for i in range(page.things.count())]
+    page.seek(0.5)
+    answer(page)
+    page.position = 1.0
+    page._lift_thing("Cup", "mouth", True)                              # one second before the end: no room for it
+    assert "too soon" in page.message.text() and page._want_lift is None
+    page.position = 0.5
+    page._extent = lambda: 9.0
+    page.words.setText("She takes a sip")
+    page._act_out()
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["to"] == "mouth"
+    still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Cup", "to": "mouth", "away": 0.01, "arm": still,
+                    "dials": {"arms.elbow.r": 1.0, "arms.forward.r": 0.8}})
+    hold = page.take.holds["Cup"]
+    assert "at" not in hold and hold["sips"] == [[0.5, 2.7]] and hold["sip"]["arm"] == still
+    assert page.take.pose.get("base", {}).get("arms.elbow.r") == 0.4    # what holds for the whole animation stays
+    at = page.take.dials_at
+    assert at(0.4)["arms.elbow.r"] == 0.4 and "arms.forward.r" not in at(0.4)
+    assert abs(at(0.8)["arms.elbow.r"] - 0.7) < 1e-6                     # half way up
+    assert at(1.5)["arms.elbow.r"] == 1.0 and at(1.5)["arms.forward.r"] == 0.8 and at(1.5)["hands.own.r"] == 1.0
+    assert at(2.8)["arms.elbow.r"] == 0.4
+    assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    answer(page)
+    asked = len(page.asked)
+    page.seek(1.0)
+    answer(page)
+    page._lift_thing("Cup", "mouth", True)
+    assert "already" in page.message.text() and hold["sips"] == [[0.5, 2.7]]
+    page.position = 3.0                                                 # a later moment
+    page._lift_thing("Cup", "mouth", True)                              # the arm knows the way: Blender is not asked again
+    assert hold["sips"] == [[0.5, 2.7], [3.0, 5.2]] and not [c for c, _ in page.asked[asked:] if c == "lift"]
+    page.cue_editor.undo.click()
+    assert page.take.holds["Cup"]["sips"] == [[0.5, 2.7]]
+    page._fill_things()
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    page._do_thing(offered.index("No more sips from Cup"))
+    assert "sips" not in page.take.holds["Cup"] and "sip" not in page.take.holds["Cup"]
