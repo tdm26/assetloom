@@ -47,6 +47,16 @@ def run():
         _serve(source, take_module, None)
 
 
+def _dials(request):
+    """The rig controls the window shows now: dial -> value. None when it sent none."""
+    raw = request.get("dials")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or len(raw) > 400:
+        raise ValueError("Invalid rig controls.")
+    return {str(dial): min(2.0, max(-2.0, float(value))) for dial, value in raw.items() if float(value) == float(value)}
+
+
 def _take_loader(path):
     name = "_assetloom_animation_take"
     if name not in sys.modules:
@@ -100,13 +110,14 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                 if "time" in request:
                     live = _performance(preview, request, _take_loader(take_module),
                                         lambda text: publish("progress", {"message": text}, serial=serial))
-                    extra = live.play(float(request["time"]), request.get("draft"))
+                    extra = live.play(float(request["time"]), request.get("draft"), _dials(request))
                     preview.cast.show(float(request["time"]))
                     preview.things.play(float(request["time"]),
                                         [live, *(who.performance for who in preview.cast.playing() if who.performance)])
                 else:
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
+                    preview.dials(_dials(request) or {})
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 preview.things.handles(payload)
                 payload.update(extra)

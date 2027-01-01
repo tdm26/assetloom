@@ -691,9 +691,9 @@ class Performance:
             found[draft["role"]] = found.get(draft["role"], 0.0) + np.asarray(draft["value"], float) * self.preview.height
         return list(found.items())
 
-    def play(self, time, draft=None):
+    def play(self, time, draft=None, dials=None):
         """One frame for the window: what it shows besides the picture."""
-        inside, state = self.evaluate(time, draft)
+        inside, state = self.evaluate(time, draft, dials)
         hand = {"pulled": self._hand[1]["points"]} if draft and self._hand else {}
         return {**hand, "clock": inside, "duration": self.duration, "times": self.times, "over": self.over, "floor": self.track.floor,
                 "level": state.level, "waiting": state.waiting,
@@ -806,8 +806,9 @@ class Performance:
             pull["points"][-1] = (time - start, value)
         return actor
 
-    def evaluate(self, time, draft=None):
-        """Puts the scene and the rig into the pose of this moment. Returns (clock of the older cues, state)."""
+    def evaluate(self, time, draft=None, dials=None):
+        """Puts the scene and the rig into the pose of this moment. Returns (clock of the older cues, state).
+        `dials`: the rig controls as the window shows them now, instead of those the take has."""
         preview, take = self.preview, self.source
         actor = self._held(time, draft) if draft and draft["kind"] == "grab" else None
         pins = {}
@@ -852,6 +853,7 @@ class Performance:
         self._soften(inside)
         for meeting in self.meetings.values():
             self._close(meeting.fingers(time))
+        preview.dials(self.take.dials_at(time) if dials is None else dials)     # last: nothing above may undo them
         return inside, state
 
     def _put(self, pose, angle, move, source, reaching=None):

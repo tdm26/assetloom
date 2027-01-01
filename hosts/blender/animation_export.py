@@ -273,6 +273,8 @@ def _perform(preview, take, live, first, folder, label, cancelled, say):
                 raise ValueError(f"The saved clip {cue.clip.action} is missing from this Blender scene.")
             extra.append(clip)
     extra_controls = {cue.role[5:] for cue in take.cues if cue.enabled and cue.role.startswith("bone:")}
+    posed = take.pose.get("base", {}) | {dial: 1.0 for key in take.pose.get("keys", ()) for dial in key["values"]}
+    extra_controls |= preview.dial_bones(posed)
     if live:
         extra_controls |= live.controls()
     if any(preview.rig.pose.bones.get(name) is None for name in extra_controls):
@@ -368,6 +370,7 @@ def _sample_motion(preview, take, live, frames, channels, samples, cancelled, sa
             else:
                 frame, controls = take.sample(seconds)
                 preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+                preview.dials(take.dials_at(seconds))
             if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
                 released += 1
             rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
