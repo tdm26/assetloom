@@ -1214,6 +1214,25 @@ def test_a_thing_that_the_left_hand_picks_up_is_lifted_and_let_go_with_that_hand
     assert page.take.holds["Phone"]["sips"][0][1] == 8.0                # and the arm comes down before
 
 
+def test_with_a_thing_in_each_hand_the_one_that_is_named_is_let_go(page):
+    select(page)
+    page.metadata["things"] = [{"name": name, "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}
+                               for name in ("Phone", "Water Bottle")]
+    page._extent = lambda: 12.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
+    page.take.cues.append(motion.Cue("rock", 2.0, 1.5, "Picks up Water Bottle",
+                                     live={"place": [2.0, 0.0, 0.0], "size": 0.05, "carry": True, "side": "l", "thing": "Water Bottle"}))
+    page._fill_things()
+    for at, words, side in ((6.0, "drops the bottle", "l"), (8.0, "throws the phone", None)):
+        page.position = page._displayed_time = at
+        page.words.setText(words)
+        page._act_out()
+        answer(page)
+        let = [cue for cue in page.take.cues if cue.kind == "gesture"][-1]
+        assert let.live.get("side") == side and "said" not in let.live, (words, let.live)
+
+
 def test_a_picked_up_thing_goes_from_one_place_to_another(page):
     select(page)
     page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"]

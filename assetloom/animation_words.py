@@ -143,7 +143,8 @@ def _clause(text):
         found.append(Step("jump", "Jump", 0.8, hard))
     gesture = next((name for name, words in _GESTURES if has(words)), "")
     if gesture:
-        at = {"said": text} if gesture == "throw" and has(r"\b(?:at|to|towards?)\b") else {}    # at whom, the scene knows
+        # at whom, and which of the things it carries: the scene knows
+        at = {"said": text} if gesture in ("put it down", "drop it", "throw") else {}
         found.append(Step("gesture", gesture.capitalize(), _seconds(text, SECONDS.get(gesture, 1.8)),
                           live={"gesture": gesture, **({"side": "l"} if side == "left" else {}), **at}))
     if gesture not in ("check the time", "sit on the ground") and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):
