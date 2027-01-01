@@ -126,8 +126,8 @@ class Controls:
         Returns whether anything changed."""
         lib, turns, rest, own, moves = library(), {}, 0.0, {}, {}
         scale = max(self.rig.matrix_world.to_scale().x, 1e-6)
-        for ident, value in values.items():
-            value = min(2.0, max(-2.0, float(value)))
+        for ident, value in sorted(values.items()):    # always in one order: two turns of one bone don't commute, and
+            value = min(2.0, max(-2.0, float(value)))  # a pose that was found with these dials must come out the same
             if abs(value) < 1e-6:
                 continue
             for joint, side, motion, degrees in lib.joints(ident):
