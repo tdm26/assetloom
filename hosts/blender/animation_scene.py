@@ -272,7 +272,7 @@ class ScenePreview:
             context.window.scene = self.scene
         self.layer = context.view_layer
         self.motion_name, self.display_name = _sources(self.scene)
-        rigs = [obj for obj in self.layer.objects if obj.type == "ARMATURE"]
+        rigs = [obj for obj in self.layer.objects if obj.type == "ARMATURE" and "assetloom_worn_copy" not in obj]
         available = {obj.name: obj for obj in rigs}
         active = self.layer.objects.active
         if rig_name and rig_name not in available:

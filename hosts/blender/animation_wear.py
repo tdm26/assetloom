@@ -11,6 +11,8 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+import animation_coat
+
 KINDS = {"glasses": r"(?:sun|eye)?glass(?:es)?\d*|goggles?|spectacles|shades|aviators?",
          "hat": r"(?:\w*hat|cap|ballcap|beanie|fedora|beret|helmet|headphones?|headset|crown|tiara|bonnet|sombrero|visor|hood ?band)\d*"}
 NOT = r"hair\w*|scalp|brows?|eyebrows?|lash\w*|eyelash\w*|beard|moustache|mustache|teeth|mouth|tongue|tears?|eyes?|horns?|ears?|hoodie|mask|kneecaps?|shoulder ?caps?"
@@ -52,6 +54,10 @@ def _on_head(obj, rig, head):
     return here > 0.0 and away < 0.05 * here
 
 
+def _label(name):
+    return re.sub(r" Mesh(?=\.\d+$|$)", "", name).strip()
+
+
 class Piece:
     def __init__(self, rig, bone, name, kind, objects):
         self.rig, self.bone, self.name, self.kind, self.objects = rig, bone, name, kind, objects
@@ -82,6 +88,11 @@ class Piece:
             bpy.data.objects.remove(copy)
             bpy.data.meshes.remove(mesh)
 
+    def put(self, wears, plan, time):
+        matrix, state = wears.where(self, plan, time)
+        self.place(matrix)
+        return {**state, "at": [float(v) for v in matrix @ Vector(self.points.mean(0))]}
+
     def place(self, matrix):
         for copy in self.copies:
             copy.matrix_world = matrix
@@ -102,7 +113,7 @@ class Wardrobe:
     """The pieces of every character of a scene. Made when a scene is opened, before its meshes are listed."""
 
     def __init__(self, scene, layer):
-        self.scene, self.layer, self.pieces, self.states = scene, layer, {}, {}
+        self.scene, self.layer, self.pieces, self.states, self.refused = scene, layer, {}, {}, []
         for rig in [obj for obj in layer.objects if obj.type == "ARMATURE"]:
             bone = next((b for b in rig.data.bones if b.name.lower() in ("head", "spine.006")), None)
             if bone is None or rig.parent is not None and rig.parent.type == "ARMATURE":
@@ -124,8 +135,29 @@ class Wardrobe:
                     piece.remove()
                 else:
                     self.pieces[rig.name, name] = piece
+            self._jackets(rig)
         if self.pieces:
             layer.update()
+
+    def _jackets(self, rig):
+        bones = animation_coat.roles(rig)
+        worn = [obj for obj in rig.children_recursive if obj.type == "MESH" and obj.parent == rig and obj.visible_get(view_layer=self.layer)
+                and any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers) and COPY not in obj.keys()]
+        jackets = [obj for obj in worn if animation_coat.is_jacket(obj.name)]
+        if not bones or not jackets:
+            return
+        ahead = [obj for obj in worn if obj not in jackets]
+        body = max((obj for obj in ahead if re.match(r"(?i)genesis ?\d.*", obj.name)), key=lambda obj: len(obj.data.vertices), default=None) or max(
+            ahead, key=lambda obj: len(obj.data.vertices), default=None)
+        for obj in jackets:
+            graph = bpy.context.evaluated_depsgraph_get()
+            parts = [obj, *(one for one in obj.children_recursive if one.type == "MESH" and one.visible_get(view_layer=self.layer))]
+            others = [one for one in worn if one not in (obj, body) and not (one in jackets)]
+            why = animation_coat.why_not(rig, parts, bones, body, others, graph) if len(jackets) == 1 else "is worn with another jacket"
+            if why:
+                self.refused.append({"rig": rig.name, "name": obj.name, "label": _label(obj.name), "kind": "jacket", "no": why})
+            else:
+                self.pieces[rig.name, obj.name] = animation_coat.Coat(rig, obj.name, parts, bones)
 
     def choose(self):
         """After the meshes were listed: only the pieces themselves are seen."""
@@ -135,8 +167,7 @@ class Wardrobe:
             self.layer.update()
 
     def about(self):
-        return [{"rig": rig, "name": name, "label": re.sub(r" Mesh(?=\.\d+$|$)", "", name).strip(), "kind": piece.kind}
-                for (rig, name), piece in self.pieces.items()]
+        return [{"rig": rig, "name": name, "label": _label(name), "kind": piece.kind} for (rig, name), piece in self.pieces.items()] + self.refused
 
     def show(self, players, time, pose):
         """Puts every piece where it is at this moment, when everybody has the pose of it. `players`: the performances;
@@ -146,16 +177,14 @@ class Wardrobe:
         for (rig, name), piece in self.pieces.items():
             wears = by_rig[rig].wears if rig in by_rig else None
             plan = wears.plan(name) if wears is not None else ()
-            if plan and wears.learn(piece, plan, pose):
+            if plan and wears.learn(piece, plan, pose, time):
                 again = True
         for (rig, name), piece in self.pieces.items():
             wears = by_rig[rig].wears if rig in by_rig else None
             plan = wears.plan(name) if wears is not None else ()
-            changed |= piece.show(bool(plan))
+            changed |= piece.show(bool(plan) and (piece.kind != "jacket" or wears.off(piece, plan, time)))
             if plan and not again:
-                matrix, state = wears.where(piece, plan, time)
-                piece.place(matrix)
-                self.states[rig, name] = {**state, "at": [float(v) for v in matrix @ Vector(piece.points.mean(0))]}
+                self.states[rig, name] = piece.put(wears, plan, time)
                 changed = True
         if changed:
             self.layer.update()
@@ -175,20 +204,31 @@ class Wardrobe:
             scene.frame_set(math.floor(frame), subframe=frame - math.floor(frame))
         if self.pieces:
             self.show(players, 0.0, pose)
-        used, spare = [], []
-        for piece in self.pieces.values():
-            (used if piece.shown else spare).extend(piece.copies)
+        used, spare, coats = [], [], []
+        plans = {one.preview.rig.name: one.wears for one in players}
+        for (rig, name), piece in self.pieces.items():
+            if piece.kind == "jacket":
+                coats += [piece] if rig in plans and plans[rig].plan(name) else []
+                spare.extend([] if piece in coats else [*piece.copies, piece.frame])
+            else:
+                (used if piece.shown else spare).extend(piece.copies)
+        films = [animation_coat.Film(coat) for coat in coats]
         homes = {copy: list(copy.users_collection) for copy in spare}
         for copy, home in homes.items():        # the saved copy gets only what it needs
             for box in home:
                 box.objects.unlink(copy)
         last_turn = {}
-        heavy = [obj for obj in scene.objects if used and obj.type in ("MESH", "CURVES", "CURVE") and not obj.hide_viewport and obj not in used]
+        heavy = [obj for obj in scene.objects if (used or coats) and obj.type in ("MESH", "CURVES", "CURVE") and not obj.hide_viewport and obj not in used
+                 and not any(obj in coat.objects or obj in coat.copies for coat in coats)]
         for obj in heavy:                       # only the bones are needed: the skin takes most of the time of a frame
             obj.hide_viewport = True
-        for index in range(last - first + 1 if used else 0):
+        for index in range(last - first + 1 if used or coats else 0):
             scene.frame_set(first + index)
-            self.show(players, index / fps, pose)
+            if self.show(players, index / fps, pose):
+                scene.frame_set(first + index)
+                self.show(players, index / fps, pose)
+            for film in films:
+                film.key(first + index)
             for copy in used:
                 copy.rotation_mode = "QUATERNION"
                 copy.matrix_world = copy.matrix_world.copy()
@@ -197,11 +237,15 @@ class Wardrobe:
                 last_turn[copy] = copy.rotation_quaternion.copy()
                 copy.keyframe_insert("location", frame=first + index)
                 copy.keyframe_insert("rotation_quaternion", frame=first + index)
+        for film in films:
+            film.finish()
         for obj in heavy:
             obj.hide_viewport = False
         scene.frame_set(now)
 
         def undo():
+            for film in films:
+                film.undo()
             for copy, home in homes.items():
                 for box in home:
                     box.objects.link(copy)
