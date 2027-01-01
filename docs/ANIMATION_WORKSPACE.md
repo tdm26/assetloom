@@ -224,3 +224,7 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 `assetloom/animation_places.py` (no Blender, no Qt) chooses the place to stand: outside the sweep of the leaf, off the wall, within reach, with a free hand, rather pushing than pulling. It also finds tables, the chairs that look to them, who sits where, and how far a chair goes back (`Take.things[name]["parts"]`). `assetloom/ui/animation_scene_use.py` is the page's part: the bar, the cues, the words. In a sentence such a step waits until the character is shown where it will be (`_want_scene`).
 
 `hosts/blender/animation_route.py` finds the way of a character that walks (`Doll._led`): A* over the ground, asked only where needed, then straight lines from corner to corner. A cue event with `passing` is gone by without a stop. `hosts/blender/animation_repeats.py` makes real objects of the collection instances in a thing; they share the mesh.
+
+### Soles and seats
+
+The joints of a foot lie above its sole, and how far differs between figures and shoes. `Performance._soles` reads the lowest point of everything that moves with the foot bones in three frames where the feet are low, and `Track` takes it as `floor` (`ankle` grows by the same). `Performance._seated` bends the legs as on a chair and measures how far the body goes down below the hips (`Track.sits`, a share of the height, less `GIVES`). Without a mesh both are worked out from the bones as before. Look at new movements on a dressed Genesis figure: a figure of simple shapes doesn't show such faults.

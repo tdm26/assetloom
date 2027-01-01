@@ -601,3 +601,16 @@ def test_a_hand_that_lifts_it_right_now_has_physics_too():
     assert state.hang > 0.4 * track.height
     assert min(foot[2] for foot in feet) - track.floor > 0.3 * track.height        # both feet off the ground
     assert abs(feet[0][2] - feet[1][2]) < 0.05 * track.height                      # hanging side by side, not in a stride
+
+
+def test_the_soles_and_the_seat_are_measured_on_the_body():
+    plain = runner()
+    low = plain.floor - 0.05
+    track = doll.Track(30, plain.joints, plain.tips, plain.turns, plain.rest, plain.rest_tips, (0, -1, 0), 1.7, sole=low, sits=0.1)
+    assert track.floor == pytest.approx(low) and track.ankle == pytest.approx(plain.ankle + 0.05) and track.sits == 0.1
+    hips = doll.INDEX["pelvis"]
+    for one, high in ((plain, plain.floor), (track, low)):
+        stands = doll.Doll(one, [], lambda x, y, z: high)       # on ground as high as its own soles nothing changes
+        assert stands.pose(1.0)[1].joints[hips][2] == pytest.approx(one.at(1.0)[0][hips][2], abs=0.02)
+    wild = doll.Track(30, plain.joints, plain.tips, plain.turns, plain.rest, plain.rest_tips, (0, -1, 0), 1.7, sole=-5.0, sits=3.0)
+    assert plain.floor - wild.floor == pytest.approx(0.08 * 1.7) and wild.sits == 0.17      # a train on the ground is no shoe
