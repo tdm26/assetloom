@@ -1,4 +1,5 @@
 """The sentences offered in "Act it out": each one works, and is found by what people type."""
+import math
 import os
 import re
 
@@ -12,6 +13,7 @@ from PySide6.QtTest import QTest                          # noqa: E402
 from assetloom import animation_rig                       # noqa: E402
 from assetloom import animation_sentences as sentences    # noqa: E402
 from assetloom import animation_take as motion            # noqa: E402
+from assetloom import animation_words                     # noqa: E402
 from assetloom.animation_sentences import Scene, ideas, suggest     # noqa: E402
 from tests.test_animation_page import page, select        # noqa: E402,F401
 
@@ -56,7 +58,8 @@ def test_a_sentence_goes_on_after_then():
     assert all(one.text.startswith("waves, then ") for one in found)
     after = texts("picks up the bottle, then ", FULL, 12)
     assert "picks up the bottle, then takes a sip" in after and "picks up the bottle, then throws it" in after
-    assert not any("kicks" in text for text in texts("waves, then kick", FULL))     # that one works alone only
+    assert "waves, then kicks the ball" in texts("waves, then kick", FULL)
+    assert not any("drinks" in text for text in texts("waves, then drink", FULL))   # that one works alone only
     assert sentences.parted("sits down and wa") == ("sits down and ", "wa")
 
 
@@ -201,3 +204,34 @@ def test_what_it_does_not_know_points_to_the_animations(page):    # noqa: F811
     page._act_out()
     assert page.suggest.list.item(0).data(Qt.UserRole) == ("find", "breakdance")
     assert page.suggest.mapTo(page, QPoint(0, 0)).x() >= 0
+
+
+def test_a_kick_is_one_step_of_a_longer_sentence(page):    # noqa: F811
+    furnish(page)
+    page.viewport.handles["pelvis"], page._here = (-3.0, 1.0, 0.0), {**page._here, "facing": 0.0}     # the ball is ahead
+    steps = []
+    page._next_step = lambda over=None: steps.append([(step.kind, step.live.get("use", ("",))[0]) for step in page._script["steps"]])
+    for text, expected in (("kicks the ball, then cheers", [("scene", "kick"), ("gesture", "")]),
+                           ("walks to the volleyball, then kicks it", [("scene", "kick")]), ("walks to the ball, then picks it up", [("rock", "")]),
+                           ("walks to the ball and waves", [("scene", "walk to"), ("gesture", "")]),
+                           ("after 2 seconds kicks the ball to Anna", [("scene", "kick")])):
+        steps.clear()
+        page.words.setText(text)
+        page._act_out()
+        assert steps == [expected], text
+        assert "Not understood" not in page.message.text()
+    assert page.take.physics                            # or the ball would not move
+    page.viewport.handles["pelvis"] = (0.0, 1.0, 0.0)
+    cue, _ = page._ball_cue(("walk to", "Volleyball 2"))
+    assert 0.3 < cue.live["place"][0] < 0.8             # short of it, not on it
+    page._here["facing"] = math.pi                      # it is behind it now: it goes around first
+    page._script = {"steps": [], "sequence": "s", "beat": 1, "last": [], "said": ""}
+    page._want_scene, made = animation_words.Step("scene", "Kick", live={"use": ("kick", "Volleyball 2", None)}), []
+    page.cue_editor.add_many = lambda cues, again=False: made.extend(cues)
+    page._scene_step()
+    assert made[-1].live["gesture"] == "line up" and page._script["steps"][0].live["use"][0] == "kick"
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.0, "Picks it up", live={"place": [1.0, 0.0, 0.0], "size": 0.1, "carry": True, "thing": "Volleyball 2"}))
+    page._in_hand_now = lambda: []
+    assert "picked up before" in page._ball_cue(("kick", "Volleyball 2", None))[1]
+    page._in_hand_now = lambda: ["Volleyball 2"]
+    assert page._ball_cue(("kick", "Volleyball 2", None))[0] is None

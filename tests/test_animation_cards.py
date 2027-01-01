@@ -481,6 +481,9 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     told.clear()
     tab.words.setText("Kicks the ball")
     tab._act_out()
+    assert not told and "can't be kicked" in tab.message.text()     # it was told to pick it up
+    tab.take.cues = [cue for cue in tab.take.cues if cue.kind != "rock"]
+    tab._act_out()
     (kind, name, live), = told
     assert (kind, name) == ("go", "Kicks Ball") and tab.take.physics
     assert live["place"] == pytest.approx([1.5, 1.0 + 0.7 * tab.viewport.character_height, 0.0], abs=1e-4)

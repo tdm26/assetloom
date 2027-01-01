@@ -113,6 +113,7 @@ GESTURES = {
                            "nod": 0.10},
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
+    "line up": lambda t: {"nod": 0.12},                     # it stands before a thing and looks down at it, for a kick
     "door": lambda t: {"bow": 0.05, "nod": 0.10},           # the hand on its handle is set by animation_doll_rig
     # with its hat or glasses, see animation_wear: the hands are set there
     "wear off": lambda t: {"nod": 0.16 * ease(t / 0.6) * ease((1.5 - t) / 0.5)},
@@ -164,7 +165,7 @@ for _kind in ("shirt", "dress", "pants", "skirt", "shoes", "socks", "gloves", "s
     GESTURES[f"wear {_kind} off"] = lambda t, kind=_kind: _undress(kind, t)
     GESTURES[f"wear {_kind} on"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - t)
     GESTURES[f"wear {_kind} back"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - max(0.0, t - PICK_UP))
-STANDING = (*(name for name in GESTURES if name.startswith("wear ") and name.count(" ") == 2), "bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back", "wear jacket")       # it stops for these
+STANDING = (*(name for name in GESTURES if name.startswith("wear ") and name.count(" ") == 2), "line up", "bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back", "wear jacket")       # it stops for these
 RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")

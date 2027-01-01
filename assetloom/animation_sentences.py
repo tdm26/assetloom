@@ -188,8 +188,15 @@ picks up the {thing}, goes 3 meters, then puts it down | | grab carry bring walk
 *picks up the {thing}, then looks at it | | grab see
 *picks up the {thing}, then holds it over the head | | grab lift raise up high win
 picks up the {thing}, then shakes it | | grab
-*kicks the {ball} | | foot soccer football shoot goal
-*kicks the {ball} to {other} | | foot soccer football pass
+kicks the {ball} | | foot soccer football shoot goal
+kicks the {ball}, then cheers | | foot soccer football shoot goal win
+kicks the {ball}, then runs faster | | foot soccer football shoot goal
+kicks the {ball} to {other} | | foot soccer football pass
+kicks the {ball} to {other}, then waves | | foot soccer football pass
+walks to the {ball}, then kicks it | | foot soccer football shoot go
+walks to the {thing} | | go come near
+walks to the {thing}, then looks around | | go come near
+walks to the {thing}, then picks it up | | go grab take
 picks up the {ball}, then throws it to {other} | | catch pass toss play
 picks up the {ball}, then throws it at {other} | | hit toss
 picks up the {thing}, then gives it to {other} | | hand pass share
