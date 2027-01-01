@@ -517,6 +517,11 @@ class Performance:
         return next((self._side(cue) for cue in self.take.cues if cue.enabled and cue.kind == "rock"
                      and cue.live.get("carry") and cue.live.get("thing") == name), "r")
 
+    def gives_with(self, cue):
+        """The hand that gives something away at this cue: the one that picked up last before it."""
+        had = [one for one in self.take.cues if one.enabled and one.kind == "rock" and one.live.get("carry") and one.start <= cue.start]
+        return self._side(max(had, key=lambda one: one.start)) if had else "r"
+
     def in_hand(self, time):
         """The things of the scene that this character has picked up and has in its hand at this moment:
         (name, how much, 0 to 1). It comes in as the hand closes and goes out when the thing is put down, dropped,

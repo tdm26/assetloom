@@ -49,6 +49,7 @@ class Meeting:
         self.gets = cue.live.get("part") == "other"         # a push: this one is pushed
         self.begin, self.end = begin, end
         self.smaller = smaller                  # than the partner, of its height: whoever is smaller looks up over the shoulder
+        self.side = "r"                         # the hand that gives: the one that has the thing
 
     def _weight(self, time, come, go, early=0.0):
         return ease((time - self.begin + early) / come) * ease((self.end - time) / go)
@@ -86,6 +87,7 @@ class Meeting:
         if self.act == "give":                  # one hand lets go when the other one has it
             taken = ease((time - self.begin - HAND_OVER + 0.10) / 0.20)
             closed = 0.45 * (taken if self.gets else 1.0 - taken)
+            return {"r" if self.gets else self.side: (closed, w)}
         return {"r": (closed, w)}
 
     def hands(self, me, time):
@@ -124,7 +126,9 @@ class Meeting:
             t = time - self.begin - 0.40
             if self.act == "give":              # palm up under it, and the other hand comes from above
                 middle[2] = me.track.floor + (0.335 if self.gets else 0.325) * (height + tall)
-                return {"r": (middle + ahead * 0.030 * height, ahead - UP * 0.05, -UP if not self.gets else UP, -UP - left * 0.35, w)}
+                side = "r" if self.gets else self.side
+                return {side: (middle + ahead * 0.030 * height, ahead - UP * 0.05, -UP if not self.gets else UP,
+                               -UP - left * (0.35 if side == "r" else -0.35), w)}
             if self.act == "shake hands":
                 middle[2] = me.track.floor + 0.325 * (height + tall)
                 shaken = max(0.0, min(1.0, t / 0.15)) * ease((self.end - 0.40 - time) / 0.3)
@@ -367,6 +371,8 @@ def settle(performances):
         for who, at, its, partner in ((one, there[0], cue, other), (other, there[1], same, one)):
             who.pauses[cue.id] = end - at + (0.35 if cue.live["act"] == "hug" else 0.0)
             who.meetings[cue.id] = Meeting(its, partner, begin, end, 1.0 - who.preview.height / partner.preview.height)
+            if cue.live["act"] == "give":
+                who.meetings[cue.id].side = who.gives_with(its)
     for one in performances.values():
         one.build()
     _give_way(performances)
