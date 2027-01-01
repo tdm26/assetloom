@@ -116,7 +116,44 @@ GESTURES = {
     "sit": lambda t: {"bow": 0.10, "rise": 0.60, "aim": _both((0.55, 0.12, -0.85), (0.90, -0.10, -0.12))},
     "sit on the ground": lambda t: {"bow": -0.38, "nod": 0.15, "rise": 1.1, "settle": 1.0, "aim": _both((-0.80, 0.42, -0.66), (-0.62, 0.20, -0.80))},
 }
-STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back", "wear jacket")       # it stops for these
+# the whole body while it takes off clothes, by how far that is; putting them on is the same backwards. "step": for each foot
+# how far it goes ahead, out and up, "shift": the hips over the foot that stands (to the left is more than 0), all of its height
+WEAR_LONG = {"jacket": 4.2, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0}
+
+
+def _up_and_back(tau, begins, ends, go=0.5):
+    return ease((tau - begins) / go) * ease((ends - tau) / go)
+
+
+def _arc(tau, begins, long=0.75):
+    """(how far on the way, how high) of a step."""
+    x = min(1.0, max(0.0, (tau - begins) / long))
+    return ease(x), math.sin(math.pi * x)
+
+
+def _undress(kind, tau):
+    if kind in ("shirt", "dress"):
+        over = _up_and_back(tau, 1.5, 3.4, 0.7)
+        return {"bow": 0.10 * _up_and_back(tau, 0.1, 1.9), "nod": 0.30 * over}
+    if kind in ("pants", "skirt"):
+        deep = ease((tau - 0.55) / 1.1) * ease((4.7 - tau) / 1.0)
+        found, shift = {}, 0.0
+        for side, sign, begins, home in (("l", 1.0, 1.95, 4.75), ("r", -1.0, 2.80, 5.55)):
+            (out, high), (back, low) = _arc(tau, begins), _arc(tau, home, 0.6)
+            found[side] = (-0.17 * (out - back), 0.0, 0.12 * high + 0.03 * low)
+            shift -= sign * 0.045 * max(high, 0.6 * low)
+        return {"bow": 1.0 * deep, "drop": 0.17 * deep, "nod": 0.10 * deep, "step": found, "shift": shift}
+    first, second = _up_and_back(tau, 0.1, 2.3, 0.75), _up_and_back(tau, 2.4, 4.6, 0.75)        # shoes: one foot, then the other
+    return {"bow": 0.80 * max(first, second), "drop": 0.04 * max(first, second), "nod": 0.15 * max(first, second), "shift": 0.045 * (second - first),
+            "step": {"l": (0.13 * first, 0.0, 0.20 * first), "r": (0.13 * second, 0.0, 0.20 * second)}}
+
+
+PICK_UP = 2.0                                               # seconds until clothes that lay somewhere are held
+for _kind in ("shirt", "dress", "pants", "skirt", "shoes"):
+    GESTURES[f"wear {_kind} off"] = lambda t, kind=_kind: _undress(kind, t)
+    GESTURES[f"wear {_kind} on"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - t)
+    GESTURES[f"wear {_kind} back"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - max(0.0, t - PICK_UP))
+STANDING = (*(name for name in GESTURES if name.startswith("wear ") and name.count(" ") == 2), "bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back", "wear jacket")       # it stops for these
 RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
@@ -2071,6 +2108,7 @@ class Doll:
         acting = self._acting(s)
         style = s.style * (1.0 - s.lie) if s.style.any() or acting else None
         droop = s.nod
+        steps, over = dict.fromkeys(SIDES, np.zeros(3)), 0.0
         if style is not None:
             feel = dict(zip(STYLE, style.tolist()), back=0.0, settle=0.0, upright=0.0)
             shake, aims = 0.0, []
@@ -2080,6 +2118,9 @@ class Doll:
                 shake += act.get("shake", 0.0) * weight
                 for side, goal in act.get("aim", {}).items():
                     aims.append(({"l": "r", "r": "l"}[side] if left_handed else side, goal, weight))
+                for side, way in act.get("step", {}).items():
+                    steps[side] = steps[side] + weight * self.H * (ahead * way[0] + left * way[1] * (1.0 if side == "l" else -1.0) + UP * way[2])
+                over += act.get("shift", 0.0) * weight
             bow, tip, look_ = self._carriage(s, feel)
             lean = lean + left * bow + ahead * tip
             droop = droop + feel["nod"] + 0.35 * bow * 0.4
@@ -2135,7 +2176,7 @@ class Doll:
             place = away if s.away >= 1.0 else joints[body] * (1 - s.away) + away * s.away
         place = place + UP * (s.level - s.drop + s.hang)
         if style is not None:                   # the hips stay under a trunk that leans
-            place = place - UP * (feel["drop"] * self.H) - (ahead * bow - left * tip) * 0.07 * self.H - ahead * (feel["back"] * self.H)
+            place = place - UP * (feel["drop"] * self.H) - (ahead * bow - left * tip) * 0.07 * self.H - ahead * (feel["back"] * self.H) + left * (over * self.H)
         pose.joints[body] = place
 
         feet = {}
@@ -2148,6 +2189,7 @@ class Doll:
             if style is not None and feel["lift"]:
                 off = max(0.0, joints[INDEX[f"toe_{side}"], 2] - self.track.floor - self.ball - 0.01 * self.H)
                 feet[side] = feet[side] + UP * (min(0.07 * self.H, off * feel["lift"]) * (1 - hold))
+            feet[side] = feet[side] + steps[side]
             if s.hang > 0.0:                    # in the air the legs hang down from the hips
                 loose = ease(s.hang / (0.07 * self.H))
                 swing = 0.03 * self.H * math.sin(2.4 * s.clock + (0.0 if side == "l" else 1.3))
@@ -2189,7 +2231,7 @@ class Doll:
                 act = GESTURES[name](t)
                 if one.get("low"):              # the thing lies on the ground, not on a table
                     deep = ease(t / 0.9) * ease((2.1 - t) / 0.8)
-                    act.update(drop=0.31 * deep, bow=0.95 * deep)
+                    act.update(drop=max(act.get("drop", 0.0), 0.31 * deep), bow=max(act.get("bow", 0.0), 0.95 * deep))
                 if name.startswith("sit"):
                     act.update(self._seat(s, name == "sit"))
                     act["bow"] += act["rise"] * 6.75 * (1.0 - weight) ** 2     # most at a third of the way

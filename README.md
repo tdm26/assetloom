@@ -1,4 +1,4 @@
-# AssetLoom 0.13.65
+# AssetLoom 0.13.66
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.66
+
+- **Characters take off their clothes like a person would.** Shirts and sweaters go over the head, pants and skirts slide down and the character steps out of them, and shoes and boots come off one foot at a time. Dresses go over the head too.
+- **On the ground and back on.** The character holds the piece, lays it on the floor or on a table with room for it, and later goes back to it, picks it up and puts it on again. Write it in **Act it out**: `takes off her shoes and puts them on the ground`, then `picks up the shoes and puts them on`. Or choose it under **Things in the scene…**.
+- **The body stays covered.** AssetLoom shows a plain undershirt and shorts under what comes off. Nothing comes off unless you name it, and underwear stays on.
+- **The order makes sense.** A jacket or hat comes off before the shirt, and shoes before pants. AssetLoom says so when something is in the way.
+- The exported Blender copy has the whole movement.
+- Tried on dressed Genesis 9 and Genesis 8 Female figures with two shirts, two pairs of pants, a skirt, a dress, sneakers and boots. Suits in one piece, gloves and socks can't be taken off yet.
 
 ## New in 0.13.65
 

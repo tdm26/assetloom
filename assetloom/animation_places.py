@@ -188,9 +188,9 @@ def stairs(things, moved):
     return found
 
 
-def lay_on(table, chairs, person, height, deep=None):
+def lay_on(table, chairs, person, height, deep=None, long=0.0):
     """(where a hat or glasses go on a table, where the character stands for it, the angle it looks to): the nearest place
-    at its edge where no chair stands. None when there is no such place."""
+    at its edge where no chair stands. `long`: clothes need that much of the table. None when there is no such place."""
     if table.get("high") is None:
         return None
     c, s = math.cos(table["turn"]), math.sin(table["turn"])
@@ -200,6 +200,8 @@ def lay_on(table, chairs, person, height, deep=None):
         across, along = side % 2, 1 - side % 2              # out over the long or the short edge
         sign = 1.0 if side < 2 else -1.0
         half, wide = table["wide"][across], table["wide"][along]
+        if 2 * half < long:
+            continue
         inside = min(deep or 0.13 * height / 1.7 + 0.06, half)         # how far its middle is from the edge
         for k in range(-4, 5):
             at = [0.0, 0.0]
