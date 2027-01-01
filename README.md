@@ -1,4 +1,4 @@
-# AssetLoom 0.13.76
+# AssetLoom 0.13.77
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.77
+
+- **Act it out finishes your sentence.** Type a word in the text box of the Animation tab, like `ball`, and a list shows whole sentences for it: "kicks the ball", "picks up the ball, then throws it". Click one, or choose it with the arrow keys and Enter, and it goes into the box. Press **Act it out** to do it.
+- **Wrong spelling and other words.** `piks up teh bal` shows "picks up the ball" first, `soccer` finds kicking the ball, `upstairs` finds the stairs. A mistyped sentence is no longer acted out by half: AssetLoom shows what you probably meant, and does what you wrote when you press Enter again.
+- **It knows your scene.** The list speaks of the things, clothes and characters that are there. A sentence that needs something else says so, and a click looks for it in the side menu.
+- **After "then".** Write `waves, then` and the list shows how it can go on.
+- **Ideas…** above the box shows all of the more than 200 sentences by kind: falling, moods, gestures, things, doors, clothes and more. What you acted out before is offered again.
+- **Fixed:** "opens the hands" and "relaxes the hands" were not understood.
 
 ## New in 0.13.76
 
