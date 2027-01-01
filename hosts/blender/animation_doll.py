@@ -113,6 +113,11 @@ GESTURES = {
                            "nod": 0.10},
     # what one hand carries goes into the other one, see SWITCH: the two hands meet before the chest
     "switch hands": lambda t: {"aim": _both((0.50, 0.10, -0.90), (0.85, -0.60, 0.30)), "nod": 0.14},
+    # an umbrella opens or closes, see OPENS: the hand that has it holds it out ahead and up, the other one is at its stick
+    "open it": lambda t: {"aim": {"r": ((0.70, 0.22, -0.62), (0.80, -0.05, 0.60)), "l": ((0.55, 0.05, -0.80), (0.80, -0.55, 0.42 + 0.30 * ease((t - 0.40) / 0.45)))},
+                          "nod": -0.10},
+    "close it": lambda t: {"aim": {"r": ((0.70, 0.22, -0.62), (0.80, -0.05, 0.60)), "l": ((0.55, 0.05, -0.80), (0.80, -0.55, 0.72 - 0.30 * ease((t - 0.40) / 0.45)))},
+                           "nod": -0.05},
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
     "line up": lambda t: {"nod": 0.12},                     # it stands before a thing and looks down at it, for a kick
@@ -169,6 +174,7 @@ for _kind in ("shirt", "dress", "pants", "skirt", "shoes", "socks", "gloves", "s
     GESTURES[f"wear {_kind} back"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - max(0.0, t - PICK_UP))
 STANDING = (*(name for name in GESTURES if name.startswith("wear ") and name.count(" ") == 2), "line up", "bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back", "wear jacket")       # it stops for these
 SWITCH = 0.60       # seconds into "switch hands", the other hand has it
+OPENS = (0.40, 0.50)  # seconds into "open it" and "close it" at which the thing begins to open, and how long that takes
 RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")

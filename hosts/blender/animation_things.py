@@ -179,7 +179,8 @@ def shape(root):
     if not tables and len(points) < 400_000:    # a table of many parts, or one that only the whole is named after
         tables = [{**one, "name": root.name} for one in _tables([(root.name, points, faces)], root.name)]
     return {"mid": [float(mid[0]), float(mid[1])], "front": front, "deep": deep, "seat": seat,
-            "loose": bool(size.max() < 0.6),    # small enough to fall, bounce and be kicked when physics is on
+            # small enough to fall, bounce and be kicked when physics is on; a stick or a closed umbrella may be longer
+            "loose": bool(size.max() < 0.6 or (size.max() < 1.3 and float(np.sort(size)[1]) < 0.2)),
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
             "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False,
@@ -418,6 +419,9 @@ class Things:
             for mesh in self.preview.meshes:
                 if mesh.obj is root or mesh.obj in root.children_recursive:
                     mesh.dirty = True
+            changed = True
+        import animation_props
+        if animation_props.play(self.preview, [one for one in performers if one.doll is not None], time):
             changed = True
         if changed:
             self.preview.layer.update()

@@ -240,9 +240,25 @@ def _world(job):
     _save(job["scene"])
 
 
+def _prop(job):
+    """A thing that AssetLoom builds itself, an umbrella that opens, comes into the scene that is open in AssetLoom."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import animation_props
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=False)
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    say("progress", f"Building {job['name']}…")
+    animation_props.build(job["prop"], scene, job.get("height") or animation_props.PERSON, job.get("at") or (0.0, 0.0), job["name"])
+    job["scene"] = job["together"]
+    _save(job["scene"])
+
+
 def make(job):
     if job.get("world"):
         _world(job)
+        return ""
+    if job.get("prop"):
+        _prop(job)
         return ""
     if job.get("thing"):
         _thing(job)

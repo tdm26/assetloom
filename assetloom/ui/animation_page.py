@@ -818,6 +818,26 @@ class AnimationPage(SceneUse, QWidget):
         self._making(f"Building {job['name']} at the character's size…")
         self._update_controls()
 
+    def _bring_prop(self, key):
+        """One of AssetLoom's own things, an umbrella that opens, is built next to the character."""
+        if self.take is None or self._job:
+            return
+        self.pause()
+        hips = self.viewport.handles.get("pelvis")
+        tall = self.viewport.character_height or 1.7
+        at = [float(hips[0]) + 0.5 * tall, -float(hips[2])] if hips is not None else None
+        try:
+            job = library.prop(key, self.source, self.take.scene, at, tall)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._thing_name, self._world_name = True, job["name"], ""
+        self._job = "add"
+        self.pages.setCurrentWidget(self.work)
+        self._making(f"Building {job['name']}…")
+        self._update_controls()
+
     def _move_thing(self, name, spot):
         if self.take is None:
             return
@@ -870,6 +890,7 @@ class AnimationPage(SceneUse, QWidget):
                 self.things.addItem(f"From here: {name} to the ear", ("lift", (name, "ear")))
                 self.things.addItem(f"From here: {name} to the mouth", ("lift", (name, "mouth")))
                 self.things.addItem(f"From here: look at {name}", ("lift", (name, "eyes")))
+                self.things.addItem(f"From here: {name} over the head", ("lift", (name, "up")))
                 self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
                 self.things.addItem(f"From here: lower {name}", ("lower", name))
                 self.things.addItem(f"{name} no longer goes to the ear or mouth", ("no sips", name))
@@ -890,6 +911,7 @@ class AnimationPage(SceneUse, QWidget):
                 self.things.addItem(f"From here: {name} to the ear", ("lift", (name, "ear")))
                 self.things.addItem(f"From here: {name} to the mouth", ("lift", (name, "mouth")))
                 self.things.addItem(f"From here: look at {name}", ("lift", (name, "eyes")))
+                self.things.addItem(f"From here: {name} over the head", ("lift", (name, "up")))
                 self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
             else:
                 self.things.addItem(f"Hold {name} in the right hand", ("hold", (name, "r")))
@@ -902,7 +924,9 @@ class AnimationPage(SceneUse, QWidget):
             self.things.addItem(f"Take {name} out", ("gone", name))
         for name in gone:
             self.things.addItem(f"Bring {name} back", ("back", name))
-        self.things.setVisible(bool(here or gone or wears))
+        for key, called in library.PROPS.items():      # what AssetLoom builds itself: it can do something
+            self.things.addItem(f"Build an {called.lower()} that opens", ("build", key))
+        self.things.setVisible(self.take is not None)
 
     def _do_thing(self, index):
         chosen = self.things.itemData(index)
@@ -923,6 +947,9 @@ class AnimationPage(SceneUse, QWidget):
             return
         if what in ("pick", "pick left"):
             self._pick_up(name, "l" if what == "pick left" else "r")
+            return
+        if what == "build":
+            self._bring_prop(name)
             return
         if what == "kick":
             self._kick(*(name if isinstance(name, tuple) else (name,)))
@@ -1075,7 +1102,7 @@ class AnimationPage(SceneUse, QWidget):
                      if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == name), "r")
         if at is not None:
             changes = sum(1 for cue in self.take.cues if cue.enabled and cue.kind == "gesture" and cue.live.get("gesture") == "switch hands"
-                          and cue.live.get("thing") == name and cue.start + 0.6 <= at)
+                          and name in (cue.live.get("thing"), cue.live.get("swap")) and cue.start + 0.6 <= at)
             side = side if changes % 2 == 0 else "l" if side == "r" else "r"
         return side
 
@@ -2916,6 +2943,8 @@ class AnimationPage(SceneUse, QWidget):
             self._remember_said(written)
             return
         ball, spoken = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball")), None
+        if ball and animation_words.opens(text):    # "opens the umbrella": read as it is written
+            ball = None
         if ball:                                # its name reads as "ball" to the words
             for part in sorted({word for word in _name_words(text) if _called(ball, [word])}, key=len, reverse=True):
                 spoken = spoken or next(iter(re.findall(rf"\b{re.escape(part)}\b", text, flags=re.I)), None)
@@ -3060,7 +3089,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
-        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT, "switch hands"):
+        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT, *self._OPENS, "switch hands"):
             words = set(_name_words(said))      # "drops the bottle": the hand that has the bottle
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
                 (name for name in self._picked_up() if _called(name, words)), None)
@@ -3072,6 +3101,17 @@ class AnimationPage(SceneUse, QWidget):
                 if named is not None:
                     live["thing"] = named
                     step.name = f"Switch hands · {named}"
+                    other = next((name for name in self._in_hand_now() if name != named
+                                  and self._picked_hand(name, at) != self._picked_hand(named, at)), None)
+                    if other is not None:       # the other hand is full too: the two things change places
+                        live["swap"] = other
+                        step.name = f"Switch hands · {named} and {other}"
+            elif live.get("gesture") in self._OPENS:
+                if named is not None:           # the hand that has it holds it out, the other one opens it
+                    live["thing"] = named
+                    step.name = f"{'Open' if live['gesture'] == 'open it' else 'Close'} · {named}"
+                    if self._picked_hand(named, at) == "l":
+                        live["side"] = "l"
             elif named is not None and self._picked_hand(named, at) == "l":
                 live["side"] = "l"
         if (said is not None and self.take.others and live.get("gesture") == "throw"
@@ -3377,6 +3417,7 @@ class AnimationPage(SceneUse, QWidget):
 
     _RELEASES = ("put it down", "drop it", "throw")
     _WITH_IT = ("swing", "hammer", "shake it")  # done with the hand that has the thing
+    _OPENS = ("open it", "close it")            # an umbrella in the hand
 
     def _lower_before_release(self):
         """A thing that is up at the ear or mouth "from here on" comes down before it is put down, dropped, thrown or
@@ -3403,7 +3444,8 @@ class AnimationPage(SceneUse, QWidget):
                         if cue.enabled and cue.start > span[0] and (
                             (cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES
                              and (cue.live.get("side") or "r") == hold.get("hand", "r"))
-                            or (cue.kind == "gesture" and cue.live.get("gesture") == "switch hands" and cue.live.get("thing") == thing)
+                            or (cue.kind == "gesture" and cue.live.get("gesture") == "switch hands" and thing in (cue.live.get("thing"), cue.live.get("swap")))
+                            or (cue.kind == "gesture" and cue.live.get("gesture") == "close it" and cue.live.get("thing") == thing)
                             or (cue.kind == "meet" and cue.live.get("act") == "give" and cue.live.get("part") != "other"))]
                 if ends:
                     span[1] = round(max(min(ends), span[0] + 2.0 * motion.SIP_BLEND), 3)

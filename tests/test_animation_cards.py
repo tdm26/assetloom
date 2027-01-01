@@ -401,7 +401,8 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     tab.metadata = {"things": [{"name": "Chair", "at": [0.0, 0.0]}]}
     tab._move_thing("Chair", (2.0, -1.0))
     tab._fill_things()
-    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Turn Chair a quarter", "Take Chair out"]
+    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Turn Chair a quarter", "Take Chair out",
+                                                                                 "Build an umbrella that opens"]
     tab._do_thing(1)
     assert tab.take.things == {"Chair": {"to": [2.0, -1.0], "turn": 1.570796}}
     again = motion.from_dict(motion.to_dict(tab.take))
@@ -410,7 +411,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     assert front.things == tab.take.things and front.others[0].things == {}
     tab._do_thing(2)
     assert tab.take.things["Chair"]["gone"] is True
-    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Bring Chair back"]
+    assert [tab.things.itemText(i) for i in range(tab.things.count())] == ["Things in the scene…", "Bring Chair back", "Build an umbrella that opens"]
     tab._do_thing(1)                            # and back again: it was only switched off
     assert "gone" not in tab.take.things["Chair"] and tab.things.itemText(2) == "Take Chair out"
     # a world is switched off and on under World…, and a thing as big as a house counts as one

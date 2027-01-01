@@ -166,7 +166,8 @@ def plan_recovery(preview, take, impact, ground_obj, obstacle_obj, cancelled, mo
 
 def _refine_knee(preview, thigh, shin, world, inverse, ankle, target):
     """Match leg length using the dominant axis of the rig's local knee limit."""
-    constraint = next((item for item in shin.constraints if item.type == "LIMIT_ROTATION" and not item.mute
+    constraint = next((item for item in shin.constraints if item.type == "LIMIT_ROTATION"
+                       and (not item.mute or shin.get("assetloom_limit_off"))     # the doll turned it off: it still says the axis
                        and item.influence >= 0.999 and item.owner_space == "LOCAL"), None)
     if constraint is None:
         return False

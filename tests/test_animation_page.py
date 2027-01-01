@@ -1419,3 +1419,28 @@ def test_a_thing_that_changed_hands_is_lifted_again_by_the_hand_that_has_it_now(
     assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
     now = page.take.dials_at(14.0)
     assert abs(now["arms.elbow.l"] - 0.5) < 1e-6 and "arms.elbow.r" not in now
+
+
+def test_two_things_change_places_and_closing_an_umbrella_brings_it_down(page):
+    select(page)
+    page.metadata["things"] = [{"name": name, "size": [0.3, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}
+                               for name in ("Bottle", "Umbrella")]
+    page._extent = lambda: 30.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Bottle",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Bottle"}))
+    page.take.cues.append(motion.Cue("rock", 3.0, 1.5, "Picks up Umbrella",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Umbrella", "side": "l"}))
+    page.take.cues.append(motion.Cue("gesture", 9.0, 1.3, "Switch hands · Bottle and Umbrella",
+                                     live={"gesture": "switch hands", "thing": "Bottle", "swap": "Umbrella"}))
+    assert (page._picked_hand("Bottle", 8.0), page._picked_hand("Umbrella", 8.0)) == ("r", "l")
+    assert (page._picked_hand("Bottle", 12.0), page._picked_hand("Umbrella", 12.0)) == ("l", "r")
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    page.take.holds["Umbrella"] = {"hand": "r", "kind": "", "grip": grip, "carried": True,
+                                   "sip": {"dials": {"arms.elbow.r": 0.9}, "arm": still, "where": "up"}, "sips": [[14.0, page._LASTS]]}
+    page.take.cues.append(motion.Cue("gesture", 20.0, 1.5, "Close · Umbrella", live={"gesture": "close it", "thing": "Umbrella"}))
+    page._changed()
+    assert page.take.holds["Umbrella"]["sips"] == [[14.0, 20.0]]
+    page._fill_things()
+    texts = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Build an umbrella that opens" in texts and "From here: Umbrella over the head" in texts
