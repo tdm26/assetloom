@@ -185,3 +185,7 @@ Revision 9 extends the thigh correction to figures with two thigh bones (Genesis
 ## The side menu
 
 `animation_shelf.KINDS` lists what the menu can show and what each is to a scene (`animation_library.sort_of`): an animation, something to wear (job `wear`, `_wear` in the Blender maker: put on at rest, action restored), a thing, or a character (comes in with the open animation). **Everything** merges them, and what is found under two kinds counts as the first.
+
+## The fit of clothes
+
+`daztransfer.own_dials` reads the morph values a wearable preset saves for its own pieces (`scene.modifiers` with a `.dsf` url and a `current_value`) and adds each as a shape key of the piece whose file the morph names as parent. `animation_fit.repair(body, garments)` runs after each item is put on (`_wear`, `_dress`), with the character at rest: for each pair of pieces the one nearer the skin is the inner one; points of it that are further out than the outer piece around them, and are not joined to uncovered cloth, move under the outer piece in a key "AssetLoom under <outer>". Worn meshes carry `assetloom_worn`. The maker's done message tells what was set and tucked in. Cache revision 10.

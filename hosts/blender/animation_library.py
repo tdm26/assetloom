@@ -51,7 +51,7 @@ def _open(daz, job, path):
 
 def _dress(daz, job):
     """Put the clothes and hair on. What doesn't fit is left out. Returns the names of that."""
-    left = []
+    left, dialled = [], []
     for number, path in enumerate(job["wears"], 1):
         name = os.path.splitext(os.path.basename(path))[0]
         say("progress", f"Putting on {name} ({number} of {len(job['wears'])})…")
@@ -66,6 +66,12 @@ def _dress(daz, job):
             left.append(name)
             for ob in [o for o in bpy.data.objects if o not in before]:
                 bpy.data.objects.remove(ob)
+            continue
+        for ob in [o for o in bpy.data.objects if o not in before]:
+            ob["assetloom_worn"] = name
+        for one in ((done.get("detail") or {}).get("dialled") or []):
+            dialled.append(one)
+    job["note"] = _fit(daz, daz.find_rig(bpy.context), {"detail": {"dialled": dialled}})
     return left
 
 
@@ -107,6 +113,22 @@ def _go_on(job):
     return new.name
 
 
+def _fit(daz, rig, done=None):
+    """The fit is checked each time something is put on, and repaired where it can be. Returns what to tell."""
+    told = []
+    dialled = ((done or {}).get("detail") or {}).get("dialled") or []
+    if dialled:
+        told.append("Set as the outfit was saved: " + ", ".join(sorted({f"{name} {value:g}" for _mesh, name, value in dialled})))
+    try:
+        if str(Path(__file__).resolve().parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import animation_fit
+        told.append(animation_fit.said(animation_fit.repair(daz.main_mesh(rig), animation_fit.worn(rig))))
+    except Exception:                   # the clothes are on: a check that fails must not take them off again
+        traceback.print_exc()
+    return ". ".join(filter(None, told))
+
+
 def _wear(job):
     """Clothes, hair or an accessory of the library for a character of the scene that is open in AssetLoom. It is put
     on while the character stands as it was loaded, and what the character does stays."""
@@ -146,6 +168,7 @@ def _wear(job):
     animation_colours.paint(new)
     for obj in new:
         obj["assetloom_worn"] = job["name"]
+    job["note"] = _fit(daz, rig, done)
     if before:
         data.action = before[0]
         if before[0] is not None and before[1] is not None:
@@ -221,7 +244,7 @@ def make(job):
         return ""
     if job.get("wear"):
         _wear(job)
-        return ""
+        return job.get("note", "")
     if job.get("rig"):
         job["action"] = _go_on(job)
         return ""
@@ -249,7 +272,7 @@ def make(job):
     _save(job["scene"])
     if job.get("base"):
         _add(job)
-    return "Could not be put on: " + ", ".join(left) if left else ""
+    return ". ".join(filter(None, ["Could not be put on: " + ", ".join(left) if left else "", job.get("note", "")]))
 
 
 def _add(job):
