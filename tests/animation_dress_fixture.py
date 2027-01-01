@@ -172,31 +172,50 @@ rig.location = 0.0, 0.0, 0.0
 layer.update()
 
 
-def zipped(obj, low, high):
-    """The faces beside the middle of its front get a material of their own."""
+def zipped(obj, low, high, face_=1):
+    """The faces beside the middle of its front, or of its back with -1, get a material of their own."""
     for name in ("Cloth", "Zipper"):
         obj.data.materials.append(bpy.data.materials.new(name))
     for face in obj.data.polygons:
         middle = face.center
-        face.material_index = int(abs(middle.x) < .03 and middle.y < -.05 and low < middle.z < high)
+        face.material_index = int(abs(middle.x) < .03 and middle.y * face_ < -.05 and low < middle.z < high)
     return obj
 
 
 vest = zipped(worn("Vest", trunk(1.0, 1.45, .012)), 1.0, 1.45)
 half = zipped(worn("Flight Suit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), 1.1, 1.45)
 neck = [((.08 * x, -.10, 1.3), (.08 * x, 0, 1.48), .012, .006, "chestUpper") for x in (1, -1)] + [((.08 * x, 0, 1.48), (.0, .07, 1.5), .012, .006, "chestUpper") for x in (1, -1)]
+zipped(worn("Dive Suit", trunk(.9, 1.45, .017), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), 1.0, 1.45, -1)
+zipped(worn("Party Dress", trunk(.6, 1.45, .022)), .9, 1.45, -1)
+zipped(worn("Office Dress", trunk(.6, 1.45, .024)), .9, 1.45)
+zipped(worn("Pencil Skirt", trunk(.55, 1.05, .03, "hip")), .7, 1.05, -1)
+camisole = zipped(worn("Camisole Dress", trunk(.6, 1.45, .026)), .7, 1.25, -1)        # it ends below the neck: it does not let anybody out
+lost = worn("Mini Dress", trunk(.6, 1.45, .028))             # its name is gone, only the group of its points is there, see animation_library
+lost.data.materials.append(bpy.data.materials.new("ZipPull"))
+lost.vertex_groups.new(name="AssetLoom zipper").add([v.index for v in lost.data.vertices if abs(v.co.x) < .03 and v.co.y > .05 and v.co.z > .9], 1.0, "REPLACE")
 halter = worn("Halter Dress", trunk(.6, 1.3, .02), *neck)
 mask = body.vertex_groups.new(name="Hidden under Vest")
 mask.add([v.index for v in body.data.vertices if 1.1 < v.co.z < 1.3], 1.0, "REPLACE")
 hide = body.modifiers.new("Hidden under Vest", "MASK")
 hide.vertex_group, hide.invert_vertex_group = mask.name, True
 layer.update()
+import animation_library as library  # noqa: E402
+import types  # noqa: E402
+plain = worn("Lost Zipper", trunk(.6, 1.45, .03))
+plain.data.materials.append(bpy.data.materials.new("ZipPull"))
+shape = {"vertices": {"count": len(plain.data.vertices)}, "polygon_material_groups": {"values": ["ZipPull", "Cloth", "Back_Zipper"]}, "polylist": {"values": [[0, 1, 0, 1, 2], [0, 2, 7, 8, 9]]}}
+library._zippers(types.SimpleNamespace(_read_url=lambda url: {"geometry_library": [shape]} if url == "it" else None, _daz_file=lambda obj: "it" if obj == plain else ""), [plain, halter])
+assert "AssetLoom zipper" not in halter.vertex_groups and {v.index for v in plain.data.vertices if any(g.group == plain.vertex_groups["AssetLoom zipper"].index for g in v.groups)} == {7, 8, 9}
+bpy.data.objects.remove(plain)
+layer.update()
 wardrobe = Wardrobe(scene, layer)
 assert {one["name"]: (one["kind"], one.get("way")) for one in wardrobe.about()} == {
-    "Vest": ("shirt", "zip"), "Flight Suit": ("suit", "zip"), "Halter Dress": ("dress", "untie")}, wardrobe.about()
+    "Vest": ("shirt", "zip"), "Flight Suit": ("suit", "zip"), "Halter Dress": ("dress", "untie"), "Dive Suit": ("suit", "backzip"),
+    "Party Dress": ("dress", "unzip"), "Office Dress": ("dress", "unzip"), "Mini Dress": ("dress", "unzip"), "Camisole Dress": ("dress", "down"), "Pencil Skirt": ("skirt", "zip")}, wardrobe.about()
 wardrobe.choose()
 assert hide.show_viewport
-for name, ways in (("Vest", ("zip",)), ("Flight Suit", ("zip",)), ("Halter Dress", ("untie", "tie", "over"))):
+for name, ways in (("Vest", ("zip",)), ("Flight Suit", ("zip",)), ("Dive Suit", ("backzip",)), ("Pencil Skirt", ("zip",)),
+                   ("Party Dress", ("over", "down", "zipup", "unzip")), ("Office Dress", ("zipup", "unzip")), ("Mini Dress", ("unzip",)), ("Halter Dress", ("untie", "tie", "over"))):
     piece = wardrobe.pieces["April", name]
     for way in ways:
         if not piece.opens:
@@ -215,8 +234,9 @@ for name, ways in (("Vest", ("zip",)), ("Flight Suit", ("zip",)), ("Halter Dress
         assert np.linalg.norm(before[held] - hand) < 0.06, (name, way, before[held])
     first = piece.bent(piece.coming_off(1.5, hand, face)[0])
     if name != "Halter Dress":                  # cut open along the zipper: the two sides of it part
-        front = (np.abs(home[:, 0]) < 1e-4) & (home[:, 1] < -.05) & (home[:, 2] > 1.38)
-        assert np.ptp(first[front, 0]) > 0.05 and len(piece.copies[0].data.vertices) > len(piece.objects[0].data.vertices), (name, np.ptp(first[front, 0]))
+        front = (np.abs(home[:, 0]) < 1e-4) & (home[:, 1] * piece.zipped["face"] < -.05) & (home[:, 2] > home[:, 2].max() - .07)
+        behind = (np.abs(home[:, 0]) < 1e-4) & (home[:, 1] * piece.zipped["face"] > .05) & (home[:, 2] > home[:, 2].max() - .07)
+        assert np.ptp(first[front, 0]) > 0.03 and np.ptp(first[behind, 0]) < 0.02 and len(piece.copies[0].data.vertices) > len(piece.objects[0].data.vertices), (name, np.ptp(first[front, 0]))
 piece.comes("untie")
 piece.bind((0.0, -1.0))
 strap = (home[:, 2] > 1.47) & (home[:, 1] > .05)

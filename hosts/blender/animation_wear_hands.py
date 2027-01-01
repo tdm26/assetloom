@@ -284,7 +284,7 @@ class Wears:
         when = max((one[0] for one in plan if one[1] == "off" and one[0] <= time), default=None)
         if when is None or piece.key == (key := (self._key(when), way := self._way(plan, time))):
             return False
-        if piece.film is not None and not (piece.key and piece.key[0] == key[0] and any({piece.key[1], way} <= same for same in ({"down", "up"}, {"untie", "tie"}))):
+        if piece.film is not None and not (piece.key and piece.key[0] == key[0] and any({piece.key[1], way} <= same for same in ({"down", "up"}, {"untie", "tie"}, {"unzip", "zipup"}))):
             piece.film.cut()                    # those two bind it in the same way
         if not piece.opens:
             piece.comes(way)

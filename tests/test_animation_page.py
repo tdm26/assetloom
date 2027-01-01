@@ -1099,8 +1099,23 @@ def test_a_zipper_is_opened_and_a_halter_neck_untied_first(page):
     assert page._way_off(hoodie, 99.0) == "zip"
     for text, wanted in (("unzips her hoodie and takes it off", "takes off her hoodie"), ("unties the dress at the neck, then slips it off", "slips off the dress"),
                          ("waves, then unzips the jacket, and pulls it off, then sits", "waves, then pulls off the jacket, then sits"), ("opens the door and takes it off", "opens the door and takes it off"),
+                         ("unzips the dress in the back and lets it drop to the floor, then waves", "takes off the dress, then waves"),
                          ("unzips her hoodie", "unzips her hoodie")):
         assert page._opened_first(text) == wanted, (text, page._opened_first(text))
+
+
+def test_a_dress_with_a_zipper_drops_when_it_is_open_and_is_closed_again(page):
+    with_hat(page)
+    page.metadata["wears"] = [{"rig": "Actor", "name": "Gown", "label": "Gown", "kind": "dress", "way": "unzip"}, {"rig": "Actor", "name": "Scuba", "label": "Scuba", "kind": "suit", "way": "backzip"},
+                              {"rig": "Actor", "name": "Skirt", "label": "Skirt", "kind": "skirt", "way": "zip"}, {"rig": "Actor", "name": "Cap", "label": "Cap", "kind": "hat"}]
+    page._here["wears"] = {}
+    for kind, way, back in (("dress", "unzip", "zipup"), ("suit", "backzip", "backzip"), ("skirt", "zip", "zip")):
+        cue, said = page._wear_cue("off", kind)
+        assert cue.live["wear"]["way"] == way and "zipper" in said, "nothing of it goes over the head, so the cap can stay"
+        page.take.cues.append(cue)
+        again = motion.Take.from_dict(page.take.to_dict()) if hasattr(motion.Take, "from_dict") else page.take
+        assert again.cues[-1].live["wear"]["way"] == way
+        assert page._way_off(next(one for one in page.metadata["wears"] if one["kind"] == kind), 99.0) == back
 
 
 def test_the_times_of_clothes_are_those_of_the_doll():

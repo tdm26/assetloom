@@ -206,7 +206,9 @@ class Wardrobe:
                     one.get("assetloom_worn", 0) == obj.get("assetloom_worn", 1) or animation_dress.words(one.name).split()[:2] == first)]
                 made = self._in_front(rig, obj, parts, bones, body) if kind == "shirt" else None
                 made = self.pieces[rig.name, obj.name] = made or animation_dress.MAKES[kind](rig, obj.name, parts, bones, kind)
-                if kind in ("dress", "shirt") and not made.opens and animation_dress.Falling.suits(rig, obj, bones, kind):
+                if kind in ("dress", "shirt") and not made.opens and made.zipped:
+                    made.comes_by_itself = "unzip"
+                elif kind in ("dress", "shirt") and not made.opens and animation_dress.Falling.suits(rig, obj, bones, kind):
                     made.comes_by_itself = "down"
                 elif getattr(made, "tied", None):
                     made.comes_by_itself = "untie"
@@ -263,7 +265,7 @@ class Wardrobe:
 
     def about(self):
         return [{"rig": rig, "name": name, "label": self._called(piece), "kind": piece.kind,
-                 **({"way": way} if (way := getattr(piece, "comes_by_itself", "")) in ("down", "zip", "open", "untie") else {})} for (rig, name), piece in self.pieces.items()] + self.refused
+                 **({"way": way} if (way := getattr(piece, "comes_by_itself", "")) in ("down", "zip", "backzip", "open", "untie", "unzip") else {})} for (rig, name), piece in self.pieces.items()] + self.refused
 
     @staticmethod
     def _called(piece):

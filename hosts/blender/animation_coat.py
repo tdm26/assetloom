@@ -102,19 +102,36 @@ def made_at(obj):
     return _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices]).reshape(-1, 3))
 
 
-def zipper(rig, objects, bones):
-    """Where a zipper runs down the front of something, or None: {"z", "x": its line, "top", "low", "points": of the first
-    object, "whole": it opens it from the neck to the hem}. By the names of materials and meshes, as the cloth was made."""
+def faces(cloth, left, ahead, face, points):
+    """How far points lie in front (`face` 1) or in the back (-1) of a piece. The small of the back is ahead of the shoulders
+    for many a body: there it is how far they lie behind the middle of the piece at their height."""
+    if face > 0:
+        return points @ ahead
+    strip = cloth[np.abs(cloth @ left) < 0.06]
+    levels = np.arange(strip[:, 2].min(), strip[:, 2].max() + 0.02, 0.02)
+    line = [(level, (near.min() + near.max()) / 2) for level in levels if len(near := (strip @ ahead)[np.abs(strip[:, 2] - level) < 0.03]) > 1 and np.ptp(near) > 0.08]
+    if not line:
+        return -(points @ ahead)
+    return np.interp(points[:, 2], *np.array(line).T) - points @ ahead
+
+
+def zipper(rig, objects, bones, face=1):
+    """Where a zipper runs down the front of something, or with `face` -1 down its back, or None: {"z", "x": its line, "top",
+    "low", "points": of the first object, "neck": where the cloth ends above it, "whole": it opens it from the neck to the hem,
+    "face"}. By the names of materials and meshes and by `_zippers` of animation_library, as the cloth was made."""
     middle, left, ahead = frame_of(rig, bones)
-    found, mine = [], np.zeros(0, int)
+    found, mine, whole = [], np.zeros(0, int), made_at(objects[0]) - middle
     for obj in objects:
         slots = {number for number, slot in enumerate(obj.material_slots) if re.search(r"zip", slot.name, re.I)}
-        picked = np.array(sorted({v for face in obj.data.polygons if face.material_index in slots for v in face.vertices}), int)
+        known = obj.vertex_groups.get("AssetLoom zipper")
+        picked = [v.index for v in obj.data.vertices if any(g.group == known.index for g in v.groups)] if known else sorted(
+            {v for one in obj.data.polygons if one.material_index in slots for v in one.vertices})
+        picked = np.array(picked, int)
         if re.search(r"zip", obj.name, re.I) and obj is not objects[0]:
             picked = np.arange(len(obj.data.vertices))
         if len(picked):
             points = made_at(obj)[picked] - middle
-            near = (points @ ahead > 0.03) & (np.abs(points @ left) < 0.03)
+            near = (faces(whole, left, ahead, face, points) > (0.03 if face > 0 else 0.0)) & (np.abs(points @ left) < 0.03)
             found.append(points[near])
             if obj is objects[0]:
                 mine = picked[near]
@@ -124,12 +141,12 @@ def zipper(rig, objects, bones):
     levels = np.arange(points[:, 2].min(), points[:, 2].max() + 0.02, 0.02)
     line = [(level, (near.min() + near.max()) / 2) for level in levels if len(near := (points @ left)[np.abs(points[:, 2] - level) < 0.015])]
     z, x = np.array(line).T
-    cloth = made_at(objects[0]) - middle
-    front = cloth[(cloth @ ahead > 0.02) & (np.abs(cloth @ left - np.interp(cloth[:, 2], z, x)) < 0.02) & (cloth[:, 2] < 0.06)]
+    cloth = whole
+    front = cloth[(faces(cloth, left, ahead, face, cloth) > 0.02) & (np.abs(cloth @ left - np.interp(cloth[:, 2], z, x)) < 0.02) & (cloth[:, 2] < (0.06 if face > 0 else 0.20))]
     if not len(front):
         return None
     low, high, hem, neck = points[:, 2].min(), points[:, 2].max(), front[:, 2].min(), front[:, 2].max()
-    return {"z": z, "x": x, "low": low, "top": high, "points": mine, "whole": low < hem + 0.07 and high > neck - 0.10}
+    return {"z": z, "x": x, "low": low, "top": high, "points": mine, "neck": neck, "face": face, "whole": low < hem + 0.07 and high > neck - 0.10}
 
 
 def parted(mesh, rest, beside, region):
@@ -293,7 +310,7 @@ class Coat:
         beside = rest @ left - np.interp(rest[:, 2], self.zipped["z"], self.zipped["x"])
         if obj is self.objects[0]:
             self.beside = np.where(beside > 0.0, 1, -1)
-        return rest, beside, (np.abs(beside) < 0.06) & (rest @ ahead > 0.0) & (rest[:, 2] < self.zipped["top"] + 0.08)
+        return rest, beside, (np.abs(beside) < 0.06) & (faces(made_at(self.objects[0]) - middle, left, ahead, self.zipped["face"], rest) > 0.0) & (rest[:, 2] < self.zipped["top"] + 0.08)
 
     def _own_side(self, share, sides):
         """What lies on one side of the cut does not go with the bones of the other side."""
@@ -343,6 +360,35 @@ class Coat:
             hold = low + out * 0.045 * H + ahead * 0.015 * H, -out * 0.7 + ahead * 0.5 - UP * 0.3, ahead * 0.7 + out * 0.7
             pull = [(spot + out * 0.01 * H + ahead * 0.015 * H, -out * 0.8 + UP * 0.25 + ahead * 0.2, ahead) for spot in (top, low)]
             found[one] = [(0.0, 0.1, pull[0]), (0.45, 0.85, pull[1])] if one == side else [(0.0, 0.1, hold)]
+        return found
+
+    def unzips_behind(self, side, chest, ahead, right, H):
+        """The same in the back: one hand runs it down from the neck as far as an arm gets over the shoulder, and the other
+        one goes on from below. A zipper that begins lower is for one hand, while the other one holds the cloth."""
+        top, low = (self.with_chest(end, chest, ahead) for end in self.bound["zip"])
+        other, found = "l" if side == "r" else "r", {}
+        high = top[2] > chest[2] + 0.06 * H             # within reach over the shoulder
+        between = top + (low - top) * min(1.0, 0.10 * H / max(1e-6, top[2] - low[2]))
+
+        def above(spot, one):
+            out = right if one == "r" else -right
+            return spot + out * 0.030 * H - ahead * 0.020 * H + UP * 0.01 * H, -UP * 0.45 - out * 0.85, -ahead * 0.9 + out * 0.3
+
+        def below(spot, one, aside=0.030):
+            out = right if one == "r" else -right
+            return spot + out * aside * H - ahead * 0.025 * H, UP * 0.35 - out * 0.9, -ahead * 0.95 - UP * 0.2
+
+        for one in "lr":
+            out = right if one == "r" else -right
+            around = low + out * 0.17 * H - ahead * 0.03 * H, -UP * 0.5 - ahead * 0.7, out
+            if high and one == side:
+                found[one] = [(0.0, 0.1, above(top, one)), (0.45, 0.5, above(between, one))]
+            elif high:
+                found[one] = [(0.0, 0.1, around), (0.35, 0.5, below(between, one)), (0.95, 0.7, below(low, one))]
+            elif one == side:
+                found[one] = [(0.0, 0.1, around), (0.1, 0.5, below(top, one)), (0.75, 0.8, below(low, one))]
+            else:
+                found[one] = [(0.0, 0.1, around), (0.1, 0.5, below(top, one, 0.05))]
         return found
 
     def _chest(self):
@@ -397,7 +443,8 @@ class Coat:
                       "wide": float(np.linalg.norm(joints["l"] - joints["r"])), "points": cloth[self.cuts[0][0]]}
         if self.zipped is not None:
             teeth = cloth[self.zipped["points"]] if len(self.zipped["points"]) else cloth[np.abs((cloth - middle) @ left) < 0.02]
-            teeth = teeth[(teeth - middle) @ ahead > 0.0] if ((teeth - middle) @ ahead > 0.0).any() else teeth
+            there = (teeth - middle) @ ahead * self.zipped["face"] > 0.0
+            teeth = teeth[there] if there.any() else teeth
             self.bound["zip"] = [teeth[teeth[:, 2] >= np.percentile(teeth[:, 2], 95)].mean(0), teeth[teeth[:, 2] <= np.percentile(teeth[:, 2], 5)].mean(0)]
         self.sleeve = {side: [lines[side].frame(along).copy() for along in self.stops[side]] for side, _ in SIDES} if "sleeve0_l" in self.names else {}
         self.copy_side = whole.argmax(1)
