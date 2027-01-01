@@ -1214,6 +1214,14 @@ class AnimationPage(SceneUse, QWidget):
             self._lift_after_pick()
             return
         self._then_lift = None
+        if "both hands" in str(result.get("error")) and asked and asked[0] == name and asked[1] == "up" and not asked[2]:
+            if self._raised_now(name):
+                self._status(f"{name} is over the head at this moment already.")
+            else:                               # both arms take it up: a step in the list
+                self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Raise · {name}", live={"gesture": "raise it", "thing": name}))
+                self._status(f'From here {self.take.rig} holds {name} over the head with both hands. Write "lowers it" at a later moment to bring it down again.')
+            self._refresh_frame()
+            return
         if "both hands" in str(result.get("error")):    # a ball: no hand has a grip on it that an arm could lift it by
             self._status(f"{name} is carried with both hands, so it stays in front of the body. "
                          f"It can't go {self._at(where).replace('at the', 'to the')}.")
@@ -1264,8 +1272,19 @@ class AnimationPage(SceneUse, QWidget):
         self._status(f"{self.take.rig} holds {name} {self._at(where)}. The arm is set in Advanced Rig Controls, where you can "
                      "change it. Lower it again under Things in the scene…")
 
+    def _raised_now(self, name):
+        """Whether both hands have this thing over the head at this moment."""
+        steps = [cue for cue in self.take.cues if cue.enabled and cue.kind == "gesture" and cue.live.get("thing") == name
+                 and cue.live.get("gesture") in ("raise it", "lower it") and cue.start <= self.position]
+        return bool(steps) and max(steps, key=lambda cue: cue.start).live["gesture"] == "raise it"
+
     def _lower_thing(self, name):
         hold = self.take.holds.get(name) if self.take is not None else None
+        if self.take is not None and self._raised_now(name):
+            self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Lower · {name}", live={"gesture": "lower it", "thing": name}))
+            self._status(f"{self.take.rig} lowers {name} from here.")
+            self._refresh_frame()
+            return
         if hold and hold.get("carried"):        # it comes down from this moment on
             lasting = [span for way in motion.ways(hold) for span in way.get("sips", [])
                        if span[0] <= self.position and span[1] >= self._LASTS]
@@ -1348,6 +1367,11 @@ class AnimationPage(SceneUse, QWidget):
         if up:
             self._lift_thing(one, *up)
         elif re.fullmatch(r"(?:lowers|puts down) (?:it|the .*|her .*|his .*|its .*)|stops drinking|hangs up|lowers the (?:arm|hand)", said):
+            high = [name for name in (named or held) if self._raised_now(name)]
+            if high:                            # both hands have it over the head: it comes down
+                self._lower_thing(high[0])
+                self.words.clear()
+                return True
             up = [name for name in (named or held) if any(span[0] <= self.position and span[1] >= self._LASTS
                                                           for way in motion.ways(self.take.holds.get(name, {}))
                                                           for span in way.get("sips", []))]

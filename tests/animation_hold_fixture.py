@@ -293,7 +293,7 @@ def picks(size, **more):
 
 ball, phone, left = picks(0.22), picks(0.07), picks(0.22, side="l")
 me = SimpleNamespace(preview=SimpleNamespace(height=1.7), take=SimpleNamespace(cues=[ball]), meetings={},
-                     _lets_go_at=lambda *asked: None, _wide=lambda name: None)
+                     _lets_go_at=lambda *asked: None, _wide=lambda name: None, raised=lambda name, time: 0.0)
 assert rigged._both(me, ball)
 me._wide = lambda name: (0.07, 0.07)                    # long, but thin where the hand goes around it: a bottle is for one hand
 assert not rigged._both(me, picks(0.3))
@@ -332,6 +332,14 @@ for hands, height in ((down, 0.11), (carries, 1.4 - 0.17 * 1.7)):
     assert right[1] < 0.0 < other[1] and abs(right[1] + other[1]) < 1e-6          # one at each side of it
     assert abs((other[1] - right[1]) - (0.22 + 2 * 0.022 * 1.7)) < 1e-6 and abs(right[2] - height) < 1e-6, (right, other)
 assert carries["r"][0][0] > 0.2                                                   # in front of the body
+stands.tips = np.zeros((len(figure.TIPS), 3))
+stands.tips[figure.TIPS.index("head")] = (0.0, 0.0, 1.7)
+me.raised = lambda name, time: 1.0                                                # "holds it over the head": both arms take it up
+over = rigged._between(me, ball, grasp + 2.0, stands, None, 0.0, ahead)
+assert set(over) == {"r", "l"} and over["r"][0][1] < 0.0 < over["l"][0][1]        # still one hand at each side
+assert all(over[side][0][2] > 1.7 for side in "rl") and abs(over["r"][0][0]) < 0.2, over["r"][0]   # above the head, not before the chest
+assert over["r"][1][2] > 0.9                                                      # and the fingers point up
+me.raised = lambda name, time: 0.0
 me._lets_go_at = lambda *asked: grasp + 1.0
 assert rigged._between(me, ball, grasp + 2.0, stands, None, 0.0, ahead) == {}    # dropped: the hands are free again
 held = SimpleNamespace(joints=np.zeros((len(figure.INDEX), 3)), tips=np.zeros((len(figure.TIPS), 3)))

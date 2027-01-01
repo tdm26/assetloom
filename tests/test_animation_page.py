@@ -1469,3 +1469,32 @@ def test_two_things_change_places_and_closing_an_umbrella_brings_it_down(page):
     page._act_out = lambda: said.append(page.words.text())
     page._do_thing(texts.index("Open Umbrella here"))
     assert said == ["opens the umbrella"]
+
+
+def test_a_ball_that_both_hands_carry_goes_over_the_head_and_comes_down(page):
+    select(page)
+    page.metadata["things"] = [{"name": "Ball", "size": [0.3, 0.3], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 30.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Ball",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.3, "carry": True, "thing": "Ball"}))
+    page.position = 8.0
+    page._asked_lift = ("Ball", "up", False)
+    page._thing_lifted({"thing": "Ball", "error": "both hands carry it."})
+    raised = [cue for cue in page.take.cues if cue.kind == "gesture"]
+    assert [(cue.live["gesture"], cue.live["thing"], cue.start) for cue in raised] == [("raise it", "Ball", 8.0)]
+    assert "over the head with both hands" in page.message.text()
+    page.position = 7.0
+    assert not page._raised_now("Ball")
+    page.position = 11.0
+    assert page._raised_now("Ball")
+    page._asked_lift = ("Ball", "up", False)
+    page._thing_lifted({"thing": "Ball", "error": "both hands carry it."})
+    assert len([cue for cue in page.take.cues if cue.kind == "gesture"]) == 1 and "already" in page.message.text()
+    page.words.setText("lowers it")
+    assert page._say_lift("lowers it")
+    assert [cue.live["gesture"] for cue in sorted(page.take.cues, key=lambda cue: cue.start) if cue.kind == "gesture"] == ["raise it", "lower it"]
+    page.position = 12.0
+    assert not page._raised_now("Ball")
+    page._asked_lift = ("Ball", "ear", False)       # to the ear it still can't go
+    page._thing_lifted({"thing": "Ball", "error": "both hands carry it."})
+    assert "stays in front of the body" in page.message.text()

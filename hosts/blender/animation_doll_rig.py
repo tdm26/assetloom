@@ -482,13 +482,19 @@ class Performance:
         low = np.asarray(cue.live["place"], float) + doll.UP * 0.5 * size
         high = shoulders + ahead * (0.13 * tall + 0.5 * size) - doll.UP * 0.17 * tall
         middle, right, found = low * (1.0 - up) + high * up, np.array((ahead[1], -ahead[0], 0.0)), {}
+        over = self.raised(cue.live.get("thing"), time) if up >= 1.0 else 0.0
+        if over > 0.0:                          # over the head: the arms go up, the hands stay at its sides
+            top = pose.tips[doll.TIPS.index("head")] + doll.UP * (0.07 * tall + 0.5 * size) + ahead * 0.04 * tall
+            way = high + (top - high) * over + ahead * 0.10 * tall * math.sin(math.pi * over)      # around the face, not through it
+            middle = way
         for side, out in (("r", right), ("l", -right)):
             place = middle + out * (0.5 * size + 0.022 * tall)
             shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
             far = float(np.linalg.norm(place - shoulder))
             if far > 0.42 * tall:
                 place = shoulder + (place - shoulder) * 0.42 * tall / far
-            found[side] = place, ahead * 0.8 - doll.UP * (0.6 - 0.3 * up), out, out - doll.UP * 0.3, weight
+            found[side] = (place, ahead * (0.8 - 0.6 * over) - doll.UP * (0.6 - 0.3 * up) * (1.0 - over) + doll.UP * over, out,
+                           out - doll.UP * 0.3 * (1.0 - over), weight)
         return found
 
     def _held_between(self, pose, size):
@@ -664,6 +670,18 @@ class Performance:
         wait, long = doll.OPENS
         for start, opens in events:
             amount += ((1.0 if opens else 0.0) - amount) * doll.ease((time - start - wait) / long)
+        return amount
+
+    def raised(self, name, time):
+        """How far up over the head a thing is that both hands carry: 0 in front of the body, 1 over the head."""
+        if self.doll is None or not name:
+            return 0.0
+        begun = dict(self.body(min(time, self.duration))[1].acts)
+        amount = 0.0
+        for start, up in sorted((begun[one.id], one.live["gesture"] == "raise it") for one in self.take.cues
+                                if one.enabled and one.kind == "gesture" and one.live.get("gesture") in ("raise it", "lower it")
+                                and one.live.get("thing") == name and one.id in begun):
+            amount += ((1.0 if up else 0.0) - amount) * doll.ease((time - start) / doll.RAISES)
         return amount
 
     HANDING = 0.14             # seconds before and after a switch of hands in which the thing goes from grip to grip
