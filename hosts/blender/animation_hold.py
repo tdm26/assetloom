@@ -323,11 +323,12 @@ def fit(rig, controls, side, root, kind, before, update):
 
 # where the arm goes for each kind of hold: (forearm, upper arm), as parts of (forward, up, out to the side)
 ARMS = {"pistol": ((0.95, 0.2, 0.1), (0.25, -0.95, 0.15)), "panel": ((0.8, 0.4, -0.15), (0.2, -0.95, 0.1)),
-        "handle": ((0.85, -0.35, 0.1), (0.1, -1.0, 0.1)), "ball": ((0.95, 0.0, 0.1), (0.15, -0.95, 0.15))}
+        "handle": ((0.85, -0.35, 0.1), (0.1, -1.0, 0.1)), "ball": ((0.95, 0.0, 0.1), (0.15, -0.95, 0.15)),
+        "both": ((0.9, 0.1, -0.25), (0.3, -0.9, 0.2))}         # a big thing between both hands, in front of the body
 _ARM_DIALS = (("arms.forward", -0.5, 0.9), ("arms.raise", -0.7, 0.4), ("arms.elbow", 0.0, 1.0))
 _TURN_DIALS = (("arms.forearm", -1.0, 1.0), ("arms.twist", -0.6, 0.6))
 # where the palm looks for a thing that lies on it, as parts of (forward, up, out to the side)
-PALMS = {"ball": (0.0, 1.0, 0.0), "panel": (-0.55, 0.8, 0.0)}
+PALMS = {"ball": (0.0, 1.0, 0.0), "panel": (-0.55, 0.8, 0.0), "both": (0.0, 0.1, -1.0)}
 
 
 def arm(preview, controls, side, kind, before, update):
@@ -376,9 +377,52 @@ def arm(preview, controls, side, kind, before, update):
     return {f"{dial}.{side}": round(value, 3) for dial, value in values.items() if abs(value) > 1e-6 or dial in dict((d, 0) for d, _, _ in _ARM_DIALS)}
 
 
-def take_hold(preview, name, side, kind, before):
+def reach(preview, controls, side, target, want):
+    """The other hand goes to a thing: its palm's middle to `target`, looking along `want`. Returns how far it stays
+    away. On top of the pose the rig has now, like the doll's own reaching."""
+    role = f"hand_{side}"
+    for _ in range(3):
+        hand = Hand(preview.rig, controls, side)
+        preview._reach(role, preview.rig.matrix_world.inverted().to_3x3() @ (Vector(target) - hand.middle))
+        preview.layer.update()
+        hand = Hand(preview.rig, controls, side)
+        preview._turn(hand.bone, preview.rig.matrix_world.to_quaternion().inverted() @ hand.palm.rotation_difference(Vector(want))
+                      @ preview.rig.matrix_world.to_quaternion())
+        preview.layer.update()
+    return (Hand(preview.rig, controls, side).middle - Vector(target)).length
+
+
+def _second(root, found, hand, world_points):
+    """Where the other hand takes a thing that the first one holds: (middle of its palm, where the palm looks), or None
+    when one hand is all it needs."""
+    turn, scale = root.matrix_world.to_3x3(), root.matrix_world.to_scale().x
+    origin = root.matrix_world @ Vector(found["origin"])
+    pad = 0.004 * scale + 0.004
+    if found["kind"] in ("handle", "pistol"):
+        axis = (turn @ Vector(found["up" if found["kind"] == "handle" else "out"])).normalized()
+        along = (world_points - np.array(origin)) @ np.array(axis)
+        best = None
+        for way, free in ((1.0, float(along.max())), (-1.0, float(-along.min()))):
+            if free >= 0.24 and (best is None or free > best[1]):
+                best = way, free
+        if best is None:
+            return None
+        at = origin + axis * best[0] * min(0.32, best[1] - 0.08)
+        near = np.abs(along - (Vector(at) - origin).dot(axis)) < 0.04
+        side = world_points[near] - np.array(origin) - np.outer(along[near], np.array(axis))
+        radius = float(np.linalg.norm(side - side.mean(0), axis=1).max()) if near.any() else found["radius"] * scale
+        at = at + Vector(side.mean(0)) if near.any() else at
+        return at + hand.palm * (radius + pad), -hand.palm       # from the other side of it
+    far = float(((world_points - np.array(origin)) @ np.array(hand.palm)).max())         # how far it goes on, past the palm
+    if far + found["radius"] * scale < 0.2:             # narrow enough for one hand
+        return None
+    return Vector(origin) + hand.palm * (far + pad), -hand.palm
+
+
+def take_hold(preview, name, side, kind, before, both=False):
     """Works out how this character holds this thing with the pose it has now. Returns what the take keeps:
-    {"hand", "kind", "grip": the thing's matrix in the hand's frame} and the finger dials."""
+    {"hand", "kind", "grip": the thing's matrix in the hand's frame} and the finger dials. `both`: the other hand
+    takes it as well where the thing is long or big enough; the hold then has "other"."""
     root = preview.scene.objects.get(name)
     if root is None or side not in ("l", "r"):
         raise ValueError("This thing is not in the scene.")
@@ -387,17 +431,33 @@ def take_hold(preview, name, side, kind, before):
     controls = preview._dials
     found = grip(surface(*cloud(root)), kind if kind in KINDS else named(name))
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
-    posed = arm(preview, controls, side, found["kind"], before, preview.layer.update) or {}
+    wide = both and found["kind"] in ("ball", "panel")
+    posed = arm(preview, controls, side, "both" if wide else found["kind"], before, preview.layer.update) or {}
     hand = Hand(preview.rig, controls, side)
     root.matrix_world = place(root, hand, found)
     preview.layer.update()
     inside = hand.matrix.inverted() @ root.matrix_world
     dials = {**posed, **fit(preview.rig, controls, side, root, found["kind"], before, preview.layer.update)}
+    hold = {"hand": side, "kind": found["kind"], "grip": [round(v, 6) for row in inside for v in row]}
+    if both:
+        controls.apply(dials, lambda bone: None)        # the first hand as it will be
+        preview.layer.update()
+        points, _ = cloud(root)
+        world = np.array(root.matrix_world)
+        second = _second(root, found, Hand(preview.rig, controls, side), points @ world[:3, :3].T + world[:3, 3])
+        other = "l" if side == "r" else "r"
+        if second is not None and reach(preview, controls, other, *second) < 0.05:
+            back = root.matrix_world.inverted()
+            hold["other"] = {"hand": other, "at": [round(v, 5) for v in back @ second[0]],
+                             "palm": [round(v, 5) for v in (back.to_3x3() @ second[1]).normalized()]}
+            dials.update(fit(preview.rig, controls, other, root, "ball" if wide else "handle", before, preview.layer.update))
     for bone in preview.rig.pose.bones:         # the pose is as it was: the dials say what arm and fingers do from now on
         if bone.matrix_basis != was[bone.name]:
             bone.matrix_basis = was[bone.name]
     preview.layer.update()
-    return {"hand": side, "kind": found["kind"], "grip": [round(v, 6) for row in inside for v in row]}, dials
+    if both and "other" not in hold:            # one hand after all: then the way one hand holds it
+        return take_hold(preview, name, side, kind, before)
+    return hold, dials
 
 
 def follow(preview, holds, things=None):
@@ -414,6 +474,10 @@ def follow(preview, holds, things=None):
             continue
         grip_ = hold["grip"]
         root.matrix_world = preview.rig.matrix_world @ bone.matrix @ Matrix([grip_[i:i + 4] for i in (0, 4, 8, 12)])
+        if other := hold.get("other"):                  # the other hand stays on it, whatever the first one does
+            preview.layer.update()
+            reach(preview, preview._dials, other["hand"], root.matrix_world @ Vector(other["at"]),
+                  (root.matrix_world.to_3x3() @ Vector(other["palm"])).normalized())
         if things is not None:
             things._shown.pop(name, None)
         for mesh in preview.meshes:

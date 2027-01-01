@@ -822,6 +822,8 @@ class AnimationPage(QWidget):
             else:
                 self.things.addItem(f"Hold {name} in the right hand", ("hold", (name, "r")))
                 self.things.addItem(f"Hold {name} in the left hand", ("hold", (name, "l")))
+                if max(one.get("size", (0, 0))) >= 0.2:
+                    self.things.addItem(f"Hold {name} with both hands", ("hold", (name, "r", True)))
         for name in here:
             self.things.addItem(f"Turn {name} a quarter", ("turn", name))
         for name in here:
@@ -857,9 +859,9 @@ class AnimationPage(QWidget):
             self.cue_editor._remember()
             hold = self.take.holds.pop(name, None)
             if hold:                            # the hand opens and the arm goes back to what the animation does
-                side = "." + hold["hand"]
+                sides = tuple("." + hand for hand in (hold["hand"], hold.get("other", {}).get("hand")) if hand)
                 base = self.take.pose.get("base", {})
-                for dial in [dial for dial in base if dial.endswith(side) and dial.split(".")[0] in ("hands", "arms")]:
+                for dial in [dial for dial in base if dial.endswith(sides) and dial.split(".")[0] in ("hands", "arms")]:
                     del base[dial]
             self._status(f"{self.take.rig} lets go of {name}. It is back at its place, and hand and arm do what the "
                          "animation does again.")
@@ -885,17 +887,20 @@ class AnimationPage(QWidget):
     # Smart holding: the thing goes into the hand where its shape says, and the fingers close around it
     _HELD = {"pistol": "by its grip", "handle": "by its handle", "panel": "flat in the hand", "ball": "in the open hand"}
 
-    def _hold_thing(self, name, side=""):
+    def _hold_thing(self, name, side="", both=False):
         if self.take is None or not self._selected or self._job:
+            return
+        if both and self.take.holds:
+            self._status("Both hands are needed for this. Let go of what is held first.")
             return
         if not side:                            # the right hand, unless it has something already
             taken = {hold["hand"] for hold in self.take.holds.values()}
             side = "r" if "r" not in taken else "l"
-        if any(hold["hand"] == side for thing, hold in self.take.holds.items() if thing != name):
+        if any(side in (hold["hand"], hold.get("other", {}).get("hand")) for thing, hold in self.take.holds.items() if thing != name):
             self._status(f"The {'right' if side == 'r' else 'left'} hand holds something already. Let go of it first, or use the other hand.")
             return
         self.pause()
-        self._want_hold = (name, side)
+        self._want_hold = (name, side, both)
         self._status(f"{self.take.rig} takes {name}…")
         self._refresh_frame()
 
@@ -911,11 +916,16 @@ class AnimationPage(QWidget):
         self.take.holds[name] = hold
         change = dict(result.get("dials") or {})
         change[f"hands.grip.{side}"] = 0.0      # each finger has its own value now
+        other = hold.get("other", {}).get("hand")
+        if other:
+            change[f"hands.grip.{other}"] = 0.0
         can = animation_rig.available(self.metadata.get("bones", []))
         self._set_dials({dial: value for dial, value in change.items() if dial in can}, True)
         self._fill_things()
-        self._status(f"{self.take.rig} holds {name} {how} in the {'right' if side == 'r' else 'left'} hand. Fingers and arm are set "
-                     "in Advanced Rig Controls, where you can change them. Let go under Things in the scene…")
+        where = "with both hands" if other else f"{how} in the {'right' if side == 'r' else 'left'} hand"
+        short = " One hand holds it: the other is not needed or does not reach." if result.get("both") and not other else ""
+        self._status(f"{self.take.rig} holds {name} {where}.{short} Fingers and arm are set in Advanced Rig Controls, where you "
+                     "can change them. Let go under Things in the scene…")
 
     def _thing_to_carry(self, name):
         """What a cue needs to pick up this thing in place of a rock."""
@@ -1469,7 +1479,7 @@ class AnimationPage(QWidget):
         before, self._hold_next = self._hold_next, None
         new = [one for one in result.get("things", ()) if before is not None and one["name"] not in before]
         if len(new) == 1 and not new[0].get("world") and max(new[0].get("size", (9, 9))) <= 1.6:
-            self._hold_thing(new[0]["name"])
+            self._hold_thing(new[0]["name"], both=max(new[0]["size"]) >= 0.45 and not self.take.holds)      # a big one: both hands
         self._show_clock()
         self._need_frame = True
 
@@ -1684,8 +1694,8 @@ class AnimationPage(QWidget):
             return
         focus = self.viewport.focused_control.removeprefix(motion.BONE_PREFIX) if self.viewport.mode == "rotate" else ""
         if self._want_hold and self._displayed_time == self.position and not self._take_news:
-            (name, side), self._want_hold = self._want_hold, None       # with the pose that is shown now
-            self._request = self.session.send("hold", thing=name, hand=side, dials=self.take.dials_at(self.position))
+            (name, side, both), self._want_hold = self._want_hold, None # with the pose that is shown now
+            self._request = self.session.send("hold", thing=name, hand=side, both=both, dials=self.take.dials_at(self.position))
             return
         if self._is_live():
             news = {}

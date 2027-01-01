@@ -542,6 +542,12 @@ def from_dict(data: dict) -> Take:
             raise ValueError("Invalid held thing.")
         take.holds[str(name)] = {"hand": hold["hand"], "kind": str(hold.get("kind", ""))[:20],
                                  "grip": [_number(value, -1e6, 1e6) for value in hold["grip"]]}
+        if other := hold.get("other"):          # the other hand is on it too: where its palm is, in the thing's frame
+            if other.get("hand") not in ("l", "r") or other["hand"] == hold["hand"] or len(other.get("at", ())) != 3 \
+                    or len(other.get("palm", ())) != 3:
+                raise ValueError("Invalid held thing.")
+            take.holds[str(name)]["other"] = {"hand": other["hand"], "at": [_number(v, -1e3, 1e3) for v in other["at"]],
+                                              "palm": [_number(v, -1.0, 1.0) for v in other["palm"]]}
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}
