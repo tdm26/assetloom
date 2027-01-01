@@ -1040,6 +1040,12 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert hold["carried"] and hold["grip"] == grip and hold["sip"]["where"] == "ear" and hold["sips"] == [[5.0, 100000.0]]
     assert "arms.elbow.r" not in page.take.dials_at(4.9) and page.take.dials_at(6.0)["arms.elbow.r"] == 1.0
     assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    throw = motion.Cue("gesture", 7.0, 1.0, "Throw", live={"gesture": "throw"})
+    page.take.cues.append(throw)                # thrown away later: the arm is down by then, by itself
+    page._changed()
+    assert hold["sips"] == [[5.0, 7.0]]
+    page.take.cues.remove(throw)
+    hold["sips"] = [[5.0, 100000.0]]
     page.position = 8.0
     page.words.setText("lowers it")
     page._act_out()
@@ -1081,6 +1087,38 @@ def test_stairs_up_and_down(page):
 def test_stairs_in_words(page, text, use):
     with_stairs(page)
     assert page._scene_reader(text)(text) == ("stairs", use)
+
+
+def test_the_rest_of_picks_up_then_holds_it_to_the_ear_waits_until_the_thing_is_in_the_hand(page):
+    select(page)
+    page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"]
+    page.metadata["things"] = [{"name": "Phone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 12.0
+    assert page._lift_kind("holds it to her ear") == ("ear", False) and page._lift_kind("takes a sip") == ("mouth", True)
+    assert page._lift_kind("lifts it to the mouth") == ("mouth", False) and page._lift_kind("looks around") is None
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
+    answer(page, duration=12.0)
+    page._then_lift = {"kind": ("ear", False), "at": 1.0, "back": 0.0, "left": 40}
+    page._lift_after_pick()
+    while page.asked[-1][0] != "lift":          # the frame of that moment first, then the question
+        answer_once(page, duration=12.0)
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["time"] == 1.0
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear",
+                    "error": "it is not in the hand at this moment. Go to a moment after it was picked up."})
+    while page.asked[-1][0] != "lift":
+        answer_once(page, duration=12.0)
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["time"] == 1.5 and page._then_lift["left"] == 38
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "grip": grip,
+                    "arm": {"r_forearm": grip}, "aim": [0, 0, 0.07], "dials": {"arms.elbow.r": 1.0}})
+    assert page._then_lift is None and page.take.holds["Phone"]["sips"] == [[1.5, 100000.0]] and page.position == 0.0
+    page.pause()
+    page._then_lift = {"kind": ("ear", False), "at": 11.8, "back": 0.0, "left": 40}     # never in the hand: it says so
+    page._lift_after_pick()
+    assert page._then_lift is None and "not in the hand in time" in page.message.text()
 
 
 def test_other_steps_are_no_stairs(page):
