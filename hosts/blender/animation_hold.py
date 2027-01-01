@@ -590,7 +590,7 @@ def lift(preview, name, hold, where, before):
     if away > 0.09 or inside > 0.02:
         raise ValueError(f"The arm can't bring it to the {where} from here.")
     arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
-    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_
+    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_, [round(float(v), 5) for v in top]
 
 
 SIP_BLEND = 0.6            # as in assetloom/animation_take.py
@@ -609,17 +609,83 @@ def stays(holds, time=None):
     """What the arms that hold a thing at the ear or the mouth do before their dials: bone -> (matrix, how much of
     it, 0 to 1). Such an arm doesn't swing with the animation any more, or the thing would leave the ear with every
     step. For a sip it comes in and goes out again."""
-    found = {}
+    found = Stays()
     for hold in (holds or {}).values():
         if not isinstance(hold, dict):
             continue
-        for arm_, part in ((hold.get("arm"), 1.0 if hold.get("at") in PLACES else 0.0),
-                           ((hold.get("sip") or {}).get("arm"), sip_part(hold, time))):
+        sip = hold.get("sip") or {}
+        for arm_, part, where, top in ((hold.get("arm"), 1.0 if hold.get("at") in PLACES else 0.0, hold.get("at"), hold.get("aim")),
+                                       (sip.get("arm"), sip_part(hold, time), "mouth", sip.get("aim"))):
             if part > 0.0 and isinstance(arm_, dict):
                 for name, basis in arm_.items():
                     if len(basis) == 16:
                         found[str(name)] = (Matrix([basis[i:i + 4] for i in (0, 4, 8, 12)]), part)
+                if top and len(top) == 3 and len(hold.get("grip", ())) == 16 and hold.get("hand") in ("l", "r"):
+                    found.aims.append((hold["hand"], Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), Vector(top), where, part))
     return found
+
+
+class Stays(dict):
+    """bone -> (matrix, part), and `aims`: (hand, grip, the thing's upper end in its own frame, "ear" or "mouth", part)."""
+
+    def __init__(self):
+        super().__init__()
+        self.aims = []
+
+
+_AIM = math.radians(40.0)   # the most the upper arm turns after the head
+
+
+def aim(preview, aims):
+    """The head has moved since the arm was set: the elbow bends or opens until the thing's upper end is as far from
+    the shoulder as the ear or the mouth of this moment, and the upper arm turns it there. Returns whether a bone
+    was turned."""
+    if not aims:
+        return False
+    if preview._dials is None:
+        preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
+    controls, world, turned = preview._dials, preview.rig.matrix_world, False
+    for side, grip_, top, where, part in aims:
+        upper, hand = controls.bone("upperarm", side), controls.bone("hand", side)
+        if upper is None or hand is None:
+            continue
+        try:
+            ear, mouth, _, _ = _head(preview, controls, side)
+        except ValueError:
+            continue
+        shoulder = world @ upper.head
+        target = ear if where == "ear" else mouth
+        fore = controls.bone("forearm", side)
+        if fore is not None:                    # first how far from the shoulder it is: the elbow bends or opens
+            elbow, at = world @ fore.head, world @ hand.matrix @ grip_ @ top
+            normal = (elbow - shoulder).cross(at - elbow)
+            if normal.length > 1e-6:
+                far = (target - shoulder).length
+                bend = min(np.linspace(-0.5, 0.5, 41), key=lambda angle: abs(
+                    (elbow + Matrix.Rotation(angle, 3, normal) @ (at - elbow) - shoulder).length - far)) * part
+                if abs(bend) > 1e-4:
+                    matrix = Matrix.Rotation(bend, 4, (world.to_3x3().inverted() @ normal).normalized()) @ fore.matrix
+                    matrix.translation = fore.head
+                    preview._remember_pose(fore)
+                    fore.matrix = matrix
+                    preview.layer.update()
+                    turned = True
+        now, want = world @ hand.matrix @ grip_ @ top - shoulder, target - shoulder
+        if now.length < 1e-4 or want.length < 1e-4:
+            continue
+        turn = now.rotation_difference(want)
+        angle = min(turn.angle, _AIM) * part
+        if angle < 1e-4:
+            continue
+        axis = (world.to_3x3().inverted() @ Vector(turn.axis)).normalized()     # in the rig's own frame
+        matrix = Matrix.Rotation(angle, 4, axis) @ upper.matrix
+        matrix.translation = upper.head
+        preview._remember_pose(upper)
+        upper.matrix = matrix
+        turned = True
+    if turned:
+        preview.layer.update()
+    return turned
 
 
 def follow(preview, holds, things=None):
