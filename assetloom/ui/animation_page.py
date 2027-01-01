@@ -1144,16 +1144,26 @@ class AnimationPage(SceneUse, QWidget):
 
     def _lift_given(self, name, giver, up):
         """"Holds it over the head" for a thing that was given: both arms take a ball or a box up."""
-        if up != ("up", False):
+        if up not in (("up", False), ("eyes", False)):
             self._status(f"{self.take.rig} got {name} from {giver} and holds it with both hands, so it stays in front of the body. "
-                         f"It can go over the head.")
-        elif self._raised_now(name):
-            self._status(f"{name} is over the head at this moment already.")
+                         f"It can go over the head or up before the face.")
         else:
-            self._room_for(2.0)             # also after the end of its own animation, while others go on
-            self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Raise · {name}", live={"gesture": "raise it", "thing": name}))
-            self._status(f'From here {self.take.rig} holds {name} over the head with both hands. Write "lowers it" at a later moment to bring it down again.')
+            self._raise(name, up[0])
         self._refresh_frame()
+
+    _FACE = 0.5             # how far up "before the face" is for what both hands carry: 1 is over the head
+
+    def _raise(self, name, where):
+        """Both arms take a thing that they carry up: over the head, or ("eyes") before the face. A step in the list."""
+        level = self._FACE if where == "eyes" else 1.0
+        if abs(self._raised_now(name) - level) < 0.01:
+            self._status(f"{name} is {'before the face' if level < 1.0 else 'over the head'} at this moment already.")
+            return
+        self._room_for(2.0)                 # also after the end of its own animation, while others go on
+        self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"{'Hold up' if level < 1.0 else 'Raise'} · {name}",
+                                       live={"gesture": "raise it", "thing": name, **({"level": level} if level < 1.0 else {})}))
+        self._status(f'From here {self.take.rig} holds {name} {"up before the face" if level < 1.0 else "over the head"} with both hands. '
+                     'Write "lowers it" at a later moment to bring it down again.')
 
     def _picked_hand(self, name, at=None):
         """The hand that a cue picks this thing up with, or the one that has it at a moment: "switches hands" changes it."""
@@ -1263,13 +1273,8 @@ class AnimationPage(SceneUse, QWidget):
             self._lift_after_pick()
             return
         self._then_lift = None
-        if "both hands" in str(result.get("error")) and asked and asked[0] == name and asked[1] == "up" and not asked[2]:
-            if self._raised_now(name):
-                self._status(f"{name} is over the head at this moment already.")
-            else:                               # both arms take it up: a step in the list
-                self._room_for(2.0)             # also after the end of its own animation, while others go on
-                self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Raise · {name}", live={"gesture": "raise it", "thing": name}))
-                self._status(f'From here {self.take.rig} holds {name} over the head with both hands. Write "lowers it" at a later moment to bring it down again.')
+        if "both hands" in str(result.get("error")) and asked and asked[0] == name and asked[1] in ("up", "eyes") and not asked[2]:
+            self._raise(name, asked[1])         # both arms take it up: a step in the list
             self._refresh_frame()
             return
         if "both hands" in str(result.get("error")):    # a ball: no hand has a grip on it that an arm could lift it by
@@ -1323,10 +1328,11 @@ class AnimationPage(SceneUse, QWidget):
                      "change it. Lower it again under Things in the scene…")
 
     def _raised_now(self, name):
-        """Whether both hands have this thing over the head at this moment."""
+        """How far up both hands have this thing at this moment: 0 not, 1 over the head, in between before the face."""
         steps = [cue for cue in self.take.cues if cue.enabled and cue.kind == "gesture" and cue.live.get("thing") == name
                  and cue.live.get("gesture") in ("raise it", "lower it") and cue.start <= self.position]
-        return bool(steps) and max(steps, key=lambda cue: cue.start).live["gesture"] == "raise it"
+        last = max(steps, key=lambda cue: cue.start).live if steps else {}
+        return float(last.get("level", 1.0)) if last.get("gesture") == "raise it" else 0.0
 
     def _lower_thing(self, name):
         hold = self.take.holds.get(name) if self.take is not None else None
@@ -1375,8 +1381,10 @@ class AnimationPage(SceneUse, QWidget):
                 or re.fullmatch(r"(?:holds|lifts|raises) (?:it|(?:the |her |his |its |their |a )\w+(?: \w+)?) (?:up|high)", said)
                 or re.fullmatch(r"(?:raises|lifts up|holds up high) (?:it|(?:the |her |his |its |their |a )\w+(?: \w+)?)", said)):
             return "up", False
-        if re.fullmatch(r"(?:looks at|reads|checks|holds up|shows) (?:it|(?:the |her |his |its |their |a )"
-                        r"(?:phone|smartphone|screen|book|map|letter|tablet|paper|note|label|card|photo|picture|watch))", said):
+        if (re.fullmatch(r"(?:looks at|reads|checks|holds up|shows) (?:it|(?:the |her |his |its |their |a )"
+                        r"(?:phone|smartphone|screen|book|map|letter|tablet|paper|note|label|card|photo|picture|watch"
+                        r"|ball|volleyball|football|basketball|box|crate|basket|globe|parcel|package))", said)
+                or re.search(r"\b(?:before|in front of) (?:the |her |his |its |their )?(?:face|eyes)\b", said)):
             return "eyes", False
         return None
 
@@ -3151,6 +3159,8 @@ class AnimationPage(SceneUse, QWidget):
         cues = []
         if need > 0:
             room = script.get("room")
+            if room is None or room not in self.take.cues:      # the one that is there already goes on: no second one
+                room = script["room"] = next((one for one in self.take.cues if one.kind == "extend" and one.enabled), None)
             if room is not None and room in self.take.cues:
                 room.duration += max(5.0, math.ceil(need))
             else:

@@ -1575,6 +1575,11 @@ def test_a_ball_that_was_given_goes_over_the_head_of_who_got_it(page):
     assert page._say_lift("holds the ball to the ear") and "stays in front of the body" in page.message.text()
     assert page._say_lift("lowers it")
     assert [cue.live["gesture"] for cue in sorted(page.take.cues, key=lambda cue: cue.start) if cue.kind == "gesture"] == ["raise it", "lower it"]
+    page.position = 11.5
+    assert page._say_lift("holds the ball up before the face") and page._raised_now("Ball") == 0.5     # not all the way up
+    assert [cue.name for cue in page.take.cues if cue.live.get("level")] == ["Hold up · Ball"]
+    assert page._say_lift("looks at the ball") and "already" in page.message.text()
+    page.take.cues = [cue for cue in page.take.cues if not cue.live.get("level")]
     page.take.cues.append(motion.Cue("gesture", 12.0, 1.3, "Throw", live={"gesture": "throw"}))
     page.position = 13.0
     assert page._given_now() == []                                                      # thrown away: it has nothing
