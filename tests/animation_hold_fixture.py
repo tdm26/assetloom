@@ -41,6 +41,10 @@ assert hammer["kind"] == "handle" and hammer["origin"][0] < -0.03 and hammer["up
 sword = animation_hold.grip(np.concatenate([tube(.015, .14, 2, at=(0, 0, -.45)), box((-.02, -.003, -.38), (.02, .003, .5)),
                                             box((-.08, -.01, -.39), (.08, .01, -.37))]), "handle")
 assert sword["origin"][2] < -0.4 and sword["up"][2] > 0.99, sword                               # the hilt, blade at the thumb
+wine = animation_hold.grip(np.concatenate([tube(.036, .18, 2, at=(0, 0, -.05)), tube(.013, .10, 2, at=(0, 0, .09))]), "handle")
+assert wine["kind"] == "handle" and wine["radius"] > 0.03 and -0.09 < wine["origin"][2] < -0.01 and wine["up"][2] > 0.99, wine  # body, neck up
+cup = animation_hold.grip(np.concatenate([tube(.045, .07, 2, at=(0, 0, .04)), box((-.08, -.08, 0), (.08, .08, .005))]), "handle")
+assert cup["kind"] == "ball" and cup["radius"] < 0.06 and abs(np.cross(cup["up"], cup["out"])[2]) > 0.99, cup    # it lies on the palm
 ball = rng.normal(size=(2000, 3))
 assert animation_hold.grip(ball / np.linalg.norm(ball, axis=1)[:, None] * .105)["kind"] == "ball"
 assert animation_hold.grip(box((-.075, -.035, -.004), (.075, .035, .004)))["kind"] == "panel"

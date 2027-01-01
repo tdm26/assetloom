@@ -132,7 +132,13 @@ def _handle(points, middle, axes, size):
     thin = float(np.percentile(known, 15)) if len(known) else float(size[1]) / 2
     thick = np.flatnonzero(radius > max(thin * 1.8, thin + 0.012))
     at, up = 0.0, axes[0].copy()
-    if len(thick) and len(thick) < 0.8 * count:
+    body = len(thick) >= 0.4 * count and float(np.median(radius[thick])) <= 0.055
+    if body and len(thick) < 0.95 * count:              # a bottle: around its body, the neck at the thumb
+        at = ((thick.min() + thick.max() + 1) / 2 / count - 0.5) * size[0]
+        rest = np.setdiff1d(np.arange(count), thick)
+        if (rest.mean() + 0.5) / count * size[0] - 0.5 * size[0] < at:
+            up = -up
+    elif len(thick) and len(thick) < 0.8 * count:
         ends = [(thick.min(), 0, 1.0), (count - 1 - thick.max(), count, -1.0)]     # free stretch at each end
         fit = [end for end in ends if end[0] * size[0] / count > 0.07]      # a handle is the shorter of them
         free, edge, toward = min(fit) if fit else (0, 0, 1.0)
@@ -141,12 +147,29 @@ def _handle(points, middle, axes, size):
             from_end = min(length / 2, 0.10)
             at = (-0.5 * size[0] + from_end) if edge == 0 else (0.5 * size[0] - from_end)
             up = up * toward                            # the thick part stands out of the hand at the thumb
-    if at == 0.0 and up[2] < 0:
+    if (at == 0.0 or body) and abs(up[2]) > 0.5 and up[2] < 0 and not (body and len(thick) < 0.95 * count):
         up = -up                                        # a bottle stays upright
     near = np.abs(t - at) < max(0.045, size[0] / count)
     centre = side[near].mean(0) if near.any() else np.zeros(3)
     held = float(np.linalg.norm(side[near] - centre, axis=1).max()) if near.any() else thin
     return middle + axes[0] * at + centre, up, axes[1], held
+
+
+def surface(points, faces, count=6000):
+    """Points spread evenly over the faces. A long smooth part has corners only at its ends: its shape is in between."""
+    if not len(faces):
+        return points
+    a, b, c = (points[faces[:, i]] for i in range(3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    if area.sum() <= 0:
+        return points
+    rng = np.random.default_rng(7)
+    chosen = rng.choice(len(faces), count, p=area / area.sum())
+    u, v = rng.random(count), rng.random(count)
+    over = u + v > 1
+    u[over], v[over] = 1 - u[over], 1 - v[over]
+    spread = a[chosen] + (b[chosen] - a[chosen]) * u[:, None] + (c[chosen] - a[chosen]) * v[:, None]
+    return np.concatenate([points, spread])
 
 
 def grip(points, kind=None):
@@ -162,8 +185,13 @@ def grip(points, kind=None):
         found = _pistol(points, middle, axes, size)
         if found is not None:
             kind = "pistol"
-    if found is None and (kind == "ball" or (kind is None and round_)):
-        kind, found = "ball", (middle, axes[0], axes[1], float(size.max() / 2))
+    squat = size[0] < 1.5 * size[1] and size[1] > 0.11         # a cup on its saucer, a bowl: it lies on the open hand
+    if found is None and (kind == "ball" or (kind in (None, "handle") and (round_ or squat))):
+        lying = axes[2] if abs(axes[2][2]) > 0.5 else None      # what stood upright stays upright on the palm
+        if squat and not round_ and lying is not None:
+            kind, found = "ball", (middle, axes[0] * (1.0 if lying[2] > 0 else -1.0), axes[1], float(size[2] / 2))
+        else:
+            kind, found = "ball", (middle, axes[0], axes[1], float(size.max() / 2))
     if found is None and (kind == "panel" or (kind is None and flat)) and not round_:
         normal = axes[2]
         kind, found = "panel", (middle - axes[0] * size[0] * 0.12, np.cross(axes[0], normal), axes[0], float(size[2] / 2))
@@ -294,9 +322,12 @@ def fit(rig, controls, side, root, kind, before, update):
 
 
 # where the arm goes for each kind of hold: (forearm, upper arm), as parts of (forward, up, out to the side)
-ARMS = {"pistol": ((0.95, 0.2, 0.1), (0.25, -0.95, 0.15)), "panel": ((0.6, 0.65, -0.3), (0.2, -0.95, 0.1)),
+ARMS = {"pistol": ((0.95, 0.2, 0.1), (0.25, -0.95, 0.15)), "panel": ((0.8, 0.4, -0.15), (0.2, -0.95, 0.1)),
         "handle": ((0.85, -0.35, 0.1), (0.1, -1.0, 0.1)), "ball": ((0.95, 0.0, 0.1), (0.15, -0.95, 0.15))}
 _ARM_DIALS = (("arms.forward", -0.5, 0.9), ("arms.raise", -0.7, 0.4), ("arms.elbow", 0.0, 1.0))
+_TURN_DIALS = (("arms.forearm", -1.0, 1.0), ("arms.twist", -0.6, 0.6))
+# where the palm looks for a thing that lies on it, as parts of (forward, up, out to the side)
+PALMS = {"ball": (0.0, 1.0, 0.0), "panel": (-0.55, 0.8, 0.0)}
 
 
 def arm(preview, controls, side, kind, before, update):
@@ -304,7 +335,7 @@ def arm(preview, controls, side, kind, before, update):
     is set already."""
     upper, fore, hand = (controls.bone(joint, side) for joint in ("upperarm", "forearm", "hand"))
     if kind not in ARMS or not (upper and fore and hand) or any(abs(before.get(f"{dial}.{side}", 0.0)) > 1e-6
-                                                                 for dial in ("arms.forward", "arms.raise", "arms.elbow", "arms.twist")):
+                                                                 for dial in ("arms.forward", "arms.raise", "arms.elbow", "arms.twist", "arms.forearm")):
         return None
     out = controls.left * (1.0 if side == "l" else -1.0)
     turn = preview.rig.matrix_world.to_3x3()
@@ -312,9 +343,11 @@ def arm(preview, controls, side, kind, before, update):
     def way(parts):
         return (turn @ (controls.forward * parts[0] + controls.up * parts[1] + out * parts[2])).normalized()
     want_fore, want_upper = (way(parts) for parts in ARMS[kind])
-    bones = [controls.bone(joint, side) for joint in ("collar", "upperarm", "upperarm_twist", "forearm")]
+    bones = [controls.bone(joint, side) for joint in ("collar", "upperarm", "upperarm_twist", "forearm", "forearm_twist")]
     start = {bone.name: bone.matrix_basis.copy() for bone in bones if bone}
-    values = {dial: 0.0 for dial, _, _ in _ARM_DIALS}
+    dials = _ARM_DIALS + (_TURN_DIALS if kind in PALMS else ())
+    values = {dial: 0.0 for dial, _, _ in dials}
+    want_palm = way(PALMS[kind]) if kind in PALMS else None
 
     def cost(trial):
         for name, basis in start.items():
@@ -323,11 +356,14 @@ def arm(preview, controls, side, kind, before, update):
         update()
         world = preview.rig.matrix_world
         a, b, c = world @ upper.head, world @ fore.head, world @ hand.head
-        return (c - b).normalized().angle(want_fore) + 0.6 * (b - a).normalized().angle(want_upper)
+        found = (c - b).normalized().angle(want_fore) + 0.6 * (b - a).normalized().angle(want_upper)
+        if want_palm is not None:
+            found += 0.7 * Hand(preview.rig, controls, side).palm.angle(want_palm)
+        return found
 
     best = cost(values)
     for width in (1.0, 0.5, 0.25):
-        for dial, low, high in _ARM_DIALS:
+        for dial, low, high in dials:
             for step in np.linspace(-0.4, 0.4, 5) * width:
                 trial = {**values, dial: float(min(high, max(low, values[dial] + step)))}
                 found = cost(trial)
@@ -337,7 +373,7 @@ def arm(preview, controls, side, kind, before, update):
         preview.rig.pose.bones[name].matrix_basis = basis
     controls.apply({f"{dial}.{side}": value for dial, value in values.items()}, lambda bone: None)      # stays for the fit
     update()
-    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}
+    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items() if abs(value) > 1e-6 or dial in dict((d, 0) for d, _, _ in _ARM_DIALS)}
 
 
 def take_hold(preview, name, side, kind, before):
@@ -349,8 +385,7 @@ def take_hold(preview, name, side, kind, before):
     if preview._dials is None:
         preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
     controls = preview._dials
-    points, _ = cloud(root)
-    found = grip(points, kind if kind in KINDS else named(name))
+    found = grip(surface(*cloud(root)), kind if kind in KINDS else named(name))
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
     posed = arm(preview, controls, side, found["kind"], before, preview.layer.update) or {}
     hand = Hand(preview.rig, controls, side)
