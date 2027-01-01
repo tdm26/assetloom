@@ -358,7 +358,7 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
     # a world with seats in it: the character goes to the nearest one
     told = []
     with monkeypatch.context() as patch:
-        patch.setattr(tab, "_tell", lambda kind, seconds, name, **live: told.append((kind, name, live)))
+        patch.setattr(tab.cue_editor, "add", lambda cue: told.append((cue.kind, cue.name, cue.live)))
         patch.setattr(tab, "_walk_there", lambda place: None)
         patch.setattr(tab, "_use_ground", lambda: None)
         patch.setattr(tab, "_room_for", lambda seconds: None)
@@ -435,8 +435,9 @@ def test_a_thing_of_the_library_is_put_into_the_scene_that_is_open(tab, monkeypa
                     "cast": [{"rig": tab.take.rig, "start": [0.0, 0.0, 1.0], "heading": 0.0}]}
     tab._fill_things()
     assert tab.things.itemText(1) == "Sit on Chair"
-    tab._tell = lambda kind, duration, name, **live: told.append((kind, name, live))
-    told = []
+    told, add = [], tab.cue_editor.add
+    tab.cue_editor.add = lambda cue: (cue.kind in ("ground", "extend") or told.append((cue.kind, cue.name, cue.live)), add(cue))
+    tab.toggle_play = lambda: None
     tab.cue_editor.use_take(tab.take)
     tab._do_thing(1)
     far = 0.15 * 0.3 + 0.23 * tab.viewport.character_height

@@ -1,4 +1,4 @@
-# AssetLoom 0.13.42
+# AssetLoom 0.13.43
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,16 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.43
+
+- **The character uses doors.** It walks to the door, takes the handle, opens or closes it, and can walk on through. Choose it under **Things in the scene…**, or write it in **Act it out**: "opens the door, walks through, then closes the door".
+- **Doors of your library work too**, when the door has a leaf of its own. Of 20 real ones 18 do; two have leaf and frame in one piece and are not offered. AssetLoom's **Living room** has a real door now, with a hall behind it. Build it again to get it in an older scene.
+- **"Sits at the table"** finds the nearest chair that looks to the table and that nobody else has. A chair that stands too close is moved back to make room.
+- **Nearby.** A small bar in the view offers what the character can do where it is: open or close the door, walk through, sit at the table, sit on a chair. Nothing happens until you press one.
+- **It finds its way.** A character that walks somewhere goes through doorways and around furniture. One with an animation that already walks still steers as before.
+- **Chairs, lamps and plants that a library scene shows several times** were missing in the picture, and one could be "sat on" where nothing was. They are there now.
+- Tried with Genesis 9 in the living room, at one library door and in The Blue Loft. Not done: a character can still walk through a door that it closed itself, and a hand pushes flat on a handle rather than turning it.
 
 ## New in 0.13.42
 

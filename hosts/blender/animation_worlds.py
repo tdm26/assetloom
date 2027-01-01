@@ -17,13 +17,14 @@ from mathutils import Matrix, Vector
 
 WORLDS = {"street": "City street", "park": "Park", "room": "Living room", "court": "Basketball court"}
 KEY = "assetloom_world"
+TABLES = "assetloom_tables"                 # the same for the tables they stand at
 SEATS = "assetloom_seats"                   # on a world: what can be sat on in it, as json
 PERSON = 1.72
 
 COLOURS = {
     "asphalt": (0.10, 0.10, 0.11), "paving": (0.52, 0.51, 0.49), "kerb": (0.40, 0.40, 0.39), "line": (0.90, 0.89, 0.84),
     "brick": (0.47, 0.25, 0.19), "plaster": (0.72, 0.68, 0.60), "concrete": (0.56, 0.56, 0.55), "stone": (0.38, 0.36, 0.34),
-    "glass": (0.24, 0.36, 0.44), "door": (0.20, 0.13, 0.09), "metal": (0.16, 0.17, 0.18), "lamp": (0.98, 0.93, 0.74),
+    "glass": (0.24, 0.36, 0.44), "door": (0.20, 0.13, 0.09), "door leaf": (0.36, 0.23, 0.14), "metal": (0.16, 0.17, 0.18), "lamp": (0.98, 0.93, 0.74),
     "wood": (0.44, 0.29, 0.17), "dark wood": (0.25, 0.16, 0.10), "grass": (0.20, 0.36, 0.14), "gravel": (0.60, 0.55, 0.45),
     "leaves": (0.14, 0.30, 0.11), "bark": (0.24, 0.17, 0.11), "water": (0.14, 0.30, 0.40), "wall": (0.84, 0.82, 0.76),
     "floor": (0.50, 0.36, 0.22), "fabric": (0.30, 0.36, 0.44), "rug": (0.50, 0.20, 0.18), "white": (0.92, 0.92, 0.90),
@@ -36,6 +37,7 @@ class Kit:
 
     def __init__(self, size):
         self.size, self.parts = size, {}
+        self.tables = []
         self.seats = []                         # what can be sat on, as animation_things.shape tells it of a thing
 
     def seat(self, name, at, front, deep, high, wide):
@@ -43,6 +45,11 @@ class Kit:
         size = self.size
         self.seats.append({"name": name, "mid": [at[0] * size, at[1] * size], "front": front, "deep": deep * size,
                            "seat": high * size, "size": [wide[0] * size, wide[1] * size], "floor": 0.0})
+
+    def table(self, name, low, high):
+        """Something to sit at, from one corner to the other."""
+        self.tables.append({"name": name, "mid": [(a + b) / 2 * self.size for a, b in zip(low, high)],
+                            "size": [(b - a) * self.size for a, b in zip(low, high)]})
 
     def _mesh(self, colour):
         if colour not in self.parts:
@@ -220,15 +227,22 @@ def room(kit, rng):
     0.82 m, a window from 0.9 m up, a sofa with its seat at 0.42 m, a table of 0.75 m with chairs of 0.45 m."""
     kit.box("floor", (-3.0, -2.5, -0.10), (3.0, 2.5, 0.0))
     kit.box("wall", (-3.12, -2.5, 0.0), (-3.0, 2.62, 2.5))        # left
-    kit.box("wall", (3.0, -2.5, 0.0), (3.12, 2.62, 2.5))          # right
+    kit.box("wall", (3.0, -2.5, 0.0), (3.12, -1.6, 2.5))          # right, with the doorway
+    kit.box("wall", (3.0, -0.78, 0.0), (3.12, 2.62, 2.5))
+    kit.box("wall", (3.0, -1.6, 2.03), (3.12, -0.78, 2.5))
+    kit.box("floor", (3.0, -2.5, -0.10), (5.4, 0.6, 0.0))         # the hall behind it
+    kit.box("wall", (5.4, -2.5, 0.0), (5.52, 0.6, 2.5))
     kit.box("wall", (-3.0, 2.5, 0.0), (3.0, 2.62, 2.5))           # back
-    for low, high in (((-2.99, -2.5, 0.0), (-2.97, 2.5, 0.09)), ((2.97, -2.5, 0.0), (2.99, 2.5, 0.09)), ((-3.0, 2.47, 0.0), (3.0, 2.49, 0.09))):
+    for low, high in (((-2.99, -2.5, 0.0), (-2.97, 2.5, 0.09)), ((2.97, -2.5, 0.0), (2.99, -1.68, 0.09)), ((2.97, -0.70, 0.0), (2.99, 2.5, 0.09)), ((-3.0, 2.47, 0.0), (3.0, 2.49, 0.09))):
         kit.box("white", low, high)                               # skirting
-    kit.box("door", (2.96, -1.6, 0.0), (3.0, -0.78, 2.03))
+    kit.box("door leaf", (3.0, -1.595, 0.008), (3.04, -0.785, 2.025))       # opens, see animation_doors
+    kit.box("door leaf", (2.95, -0.90, 0.99), (3.0, -0.88, 1.01))           # its handle, at 1 m, on both sides
+    kit.box("door leaf", (2.94, -1.00, 0.985), (2.96, -0.88, 1.015))
+    kit.box("door leaf", (3.04, -0.90, 0.99), (3.09, -0.88, 1.01))
+    kit.box("door leaf", (3.08, -1.00, 0.985), (3.10, -0.88, 1.015))
     kit.box("white", (2.95, -1.68, 0.0), (3.0, -1.6, 2.11))
     kit.box("white", (2.95, -0.78, 0.0), (3.0, -0.70, 2.11))
     kit.box("white", (2.95, -1.68, 2.03), (3.0, -0.70, 2.11))
-    kit.box("metal", (2.92, -0.90, 0.98), (2.96, -0.86, 1.04))    # the handle, at 1 m
     kit.box("glass", (-1.6, 2.46, 0.9), (0.2, 2.5, 2.1))
     kit.box("white", (-1.7, 2.44, 0.82), (0.3, 2.5, 0.9))
     kit.box("white", (-0.73, 2.45, 0.9), (-0.67, 2.5, 2.1))
@@ -243,6 +257,7 @@ def room(kit, rng):
     for x, y in ((-1.45, 0.25), (-0.55, 0.25), (-1.45, 0.95), (-0.55, 0.95)):
         kit.post("dark wood", (x, y, 0), 0.025, 0.38, sides=6)
     kit.box("wood", (1.0, 0.9, 0.71), (2.4, 1.8, 0.75))           # the table
+    kit.table("table", (1.0, 0.9), (2.4, 1.8))
     for x, y in ((1.06, 0.96), (2.34, 0.96), (1.06, 1.74), (2.34, 1.74)):
         kit.box("wood", (x - 0.03, y - 0.03, 0.0), (x + 0.03, y + 0.03, 0.71))
     for x, back in ((1.35, -1), (2.05, -1)):                      # two chairs on this side of the table, pulled out to sit down
@@ -309,6 +324,7 @@ def build(key, scene, height=PERSON, at=(0.0, 0.0), name=None):
     root["assetloom_thing"] = wanted
     root[KEY] = key
     root[SEATS] = json.dumps(kit.seats)
+    root[TABLES] = json.dumps(kit.tables)
     scene.collection.objects.link(root)
     for obj in kit.objects(name):
         scene.collection.objects.link(obj)

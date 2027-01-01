@@ -42,6 +42,7 @@ class Member:
 
     def __init__(self, main, rig):
         self.preview = ScenePreview(main.scene.name, rig.name, False, main._responsive)
+        self.preview.doors = getattr(main, "doors", None)
         self.lame = missing(self.preview)
         self.performance = None if self.lame else Performance(self.preview)
         self.rig = rig
@@ -174,6 +175,9 @@ class Cast:
         if main is not None:
             acting[self.main.rig.name] = main
         together.settle(acting)
+        doors = getattr(self.main, "doors", None)
+        if doors is not None:
+            doors.players = list(acting.values())
         if main is not None:
             main.finish()
         for member in here:
@@ -181,6 +185,7 @@ class Cast:
             company = [(name, repr(one.take)) for name, one in acting.items()] if meets else []
             if member.performance is not None:  # and those it goes around
                 company.append(member.performance._seen)
+            company += [(key, repr(doors.turns(key))) for key in sorted(doors.used)] if doors is not None else []
             member.bake(company, progress, cancelled)
 
     def suggest(self, main, name, time):

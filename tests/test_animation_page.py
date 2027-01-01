@@ -1,4 +1,5 @@
 """The Animation tab, with a stand-in for the Blender process."""
+from copy import deepcopy
 import os
 
 import pytest
@@ -759,3 +760,73 @@ def test_a_face_is_made_with_words(page):
     page.metadata["bones"] = ["lLipCorner", "rLipCorner"]              # a rig without lid bones
     assert page._say_pose("closes the eyes") and "no bones" in page.message.text() and not any(page.take.pose["base"].values())
     assert not page._say_pose("walks to the door")
+
+
+# ------------------------------------------------------------ doors, tables and what is near
+ROOM = {"name": "Room", "at": [0.0, 0.0], "turn": 0.0, "ground": 0.0, "mid": [0.0, 0.0], "seat": None, "world": True, "size": [1, 1],
+        "tables": [{"name": "table", "mid": [5.0, 5.0], "size": [1.4, 0.8]}],
+        "seats": [{"name": "chair", "mid": [5.0, 4.45], "front": 1.5708, "deep": 0.2, "size": [0.4, 0.4], "seat": 0.45}],
+        "doors": [{"part": "leaf", "hinge": [0.5, -1.0], "way": 3.14159, "wide": 0.9, "grip": 0.8, "high": 1.0, "out": 0.05, "low": 0.0,
+                   "tall": 2.0, "most": [-1.5, 1.5]}]}
+
+
+def in_room(page):
+    select(page)
+    page.metadata["things"] = [deepcopy(ROOM)]
+    page._fill_things()
+    answer(page)
+
+
+def test_it_offers_what_is_near_and_does_nothing_by_itself(page):
+    in_room(page)
+    assert [one[0] for one in page.nearby.offers] == ["Open the door", "Walk through"] and page.take.cues == []
+    page.nearby.row.itemAt(2).widget().click()
+    cue = next(cue for cue in page.take.cues if cue.kind == "gesture")
+    assert cue.live["gesture"] == "door" and len(cue.live["door"]["through"]) == 3 and abs(cue.live["door"]["to"]) == 1.5
+    assert any(cue.kind == "ground" for cue in page.take.cues) and page.playing
+    page.pause()
+    answer(page, 20.0)
+    assert page.nearby.offers == []                 # it is at it
+
+
+def test_the_door_is_closed_after_it_was_opened(page):
+    in_room(page)
+    page._use_scene(("door", "close"))
+    assert page.take.cues == [] and "open" in page.message.text()
+    page._use_scene(("door", "open"))
+    page.pause()
+    answer(page, 20.0)
+    page.seek(10.0)
+    answer(page, 20.0)
+    page._use_scene(("door", "close"))
+    assert [cue.live["door"]["to"] == 0.0 for cue in page.take.cues if cue.kind == "gesture"] == [False, True]
+
+
+def test_hands_that_are_full_do_not_open_a_door(page):
+    in_room(page)
+    page.take.holds = {"Box": {"hand": "r", "other": {"hand": "l"}}}
+    page._use_scene(("door", "open"))
+    assert page.take.cues == [] and "Both hands" in page.message.text()
+
+
+def test_the_chair_is_moved_back_from_the_table(page):
+    in_room(page)
+    page.words.setText("sits at the table")
+    page._act_out()
+    cue = next(cue for cue in page.take.cues if cue.kind == "gesture")
+    back = -page.take.things["Room"]["parts"]["chair"][1]
+    assert 0.1 < back < 0.8 and cue.live["seat"][1] < 4.6 and "moved back" in page.message.text()
+    assert motion.from_dict(motion.to_dict(page.take)).things == page.take.things
+
+
+def test_a_sentence_uses_the_door_and_then_the_table(page):
+    in_room(page)
+    page.words.setText("opens the door, walks through, then sits at the table and waves")
+    page._act_out()
+    for _ in range(12):
+        if page._script is None:
+            break
+        answer(page, 60.0, times={}, doing="")
+        page._over = {}
+    names = [cue.name for cue in page.take.cues if cue.kind in ("gesture", "go")]
+    assert names[:4] == ["Opens · Room", "Goes through · Room", "Sit · chair", "Wave"], names
