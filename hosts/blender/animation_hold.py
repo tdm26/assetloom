@@ -149,6 +149,30 @@ def _handle(points, middle, axes, size):
             up = up * toward                            # the thick part stands out of the hand at the thumb
     if (at == 0.0 or body) and abs(up[2]) > 0.5 and up[2] < 0 and not (body and len(thick) < 0.95 * count):
         up = -up                                        # a bottle stays upright
+    across = np.stack([side @ axes[1], side @ axes[2]], axis=1)
+
+    def loop(chosen):
+        """A hook, a loop or a strap: too wide for a hand to close around, and flat."""
+        if chosen.sum() < 3:
+            return False
+        wide, narrow = sorted(np.ptp(across[chosen], axis=0), reverse=True)
+        return wide > 0.07 and narrow < 0.45 * wide
+
+    if loop(np.abs(t - at) < 0.02):                     # a folded umbrella's hook: the hand goes around its body,
+        fine = np.array([0.0 < radius[b] <= 0.055 and not loop(bins == b) for b in range(count)])      # the hook at the thumb
+        runs, start = [], None
+        for b in range(count + 1):
+            if b < count and fine[b]:
+                start = b if start is None else start
+            elif start is not None:
+                runs.append((b - start, start, b))
+                start = None
+        if runs and max(runs)[0] * size[0] / count >= 0.08:
+            _, first, last = max(runs)
+            low, high = (first / count - 0.5) * size[0], (last / count - 0.5) * size[0]
+            inward = min(0.06, (high - low) / 2)
+            was, at = at, (high - inward if at > (low + high) / 2 else low + inward)
+            up = axes[0] * (1.0 if was > at else -1.0)
     near = np.abs(t - at) < max(0.045, size[0] / count)
     centre = side[near].mean(0) if near.any() else np.zeros(3)
     held = float(np.linalg.norm(side[near] - centre, axis=1).max()) if near.any() else thin
