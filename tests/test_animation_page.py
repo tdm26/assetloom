@@ -744,6 +744,23 @@ def test_a_big_thing_is_held_with_both_hands(page):
     page._hold_thing("Pen", "l")                                        # the left hand is on the box
     assert "holds something already" in page.message.text() and page.asked[-1][0] != "hold"
     offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Lift Box to the mouth" in offered and "Hold Box up to look at it" in offered
+    assert "Hold Box to the ear" not in offered                        # the ear takes one hand
+    page._lift_thing("Box", "ear")
+    assert "One hand is needed" in page.message.text() and page.asked[-1][0] != "lift"
+    page._lift_thing("Box", "eyes")                                     # with both hands on it, it goes up all the same
+    while page.asked[-1][0] != "lift":
+        answer(page)
+    assert page.asked[-1][1]["to"] == "eyes" and page.asked[-1][1]["hold"]["other"]["hand"] == "l"
+    still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Box", "to": "eyes", "away": 0.02, "arm": still,
+                    "aim": [0.0, 0.0, 0.1], "dials": {"arms.elbow.r": 0.8}})
+    assert page.take.holds["Box"]["at"] == "eyes" and page.take.holds["Box"]["other"]["hand"] == "l"
+    answer(page)
+    page._lower_thing("Box")
+    answer(page)
+    assert not page.take.holds["Box"].get("at")
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
     page._do_thing(offered.index("Let go of Box"))
     assert page.take.holds == {} and not page.take.pose.get("base")     # both hands are free again
 
