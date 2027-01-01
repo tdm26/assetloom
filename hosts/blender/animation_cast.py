@@ -43,6 +43,7 @@ class Member:
     def __init__(self, main, rig):
         self.preview = ScenePreview(main.scene.name, rig.name, False, main._responsive)
         self.preview.doors = getattr(main, "doors", None)
+        self.preview.wardrobe = getattr(main, "wardrobe", None)
         self.lame = missing(self.preview)
         self.performance = None if self.lame else Performance(self.preview)
         self.rig = rig

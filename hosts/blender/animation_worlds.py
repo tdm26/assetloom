@@ -46,10 +46,10 @@ class Kit:
         self.seats.append({"name": name, "mid": [at[0] * size, at[1] * size], "front": front, "deep": deep * size,
                            "seat": high * size, "size": [wide[0] * size, wide[1] * size], "floor": 0.0})
 
-    def table(self, name, low, high):
-        """Something to sit at, from one corner to the other."""
+    def table(self, name, low, high, top):
+        """Something to sit at, from one corner to the other, and how high its top is."""
         self.tables.append({"name": name, "mid": [(a + b) / 2 * self.size for a, b in zip(low, high)],
-                            "size": [(b - a) * self.size for a, b in zip(low, high)]})
+                            "size": [(b - a) * self.size for a, b in zip(low, high)], "high": top * self.size})
 
     def _mesh(self, colour):
         if colour not in self.parts:
@@ -257,7 +257,7 @@ def room(kit, rng):
     for x, y in ((-1.45, 0.25), (-0.55, 0.25), (-1.45, 0.95), (-0.55, 0.95)):
         kit.post("dark wood", (x, y, 0), 0.025, 0.38, sides=6)
     kit.box("wood", (1.0, 0.9, 0.71), (2.4, 1.8, 0.75))           # the table
-    kit.table("table", (1.0, 0.9), (2.4, 1.8))
+    kit.table("table", (1.0, 0.9), (2.4, 1.8), 0.75)
     for x, y in ((1.06, 0.96), (2.34, 0.96), (1.06, 1.74), (2.34, 1.74)):
         kit.box("wood", (x - 0.03, y - 0.03, 0.0), (x + 0.03, y + 0.03, 0.71))
     for x, back in ((1.35, -1), (2.05, -1)):                      # two chairs on this side of the table, pulled out to sit down

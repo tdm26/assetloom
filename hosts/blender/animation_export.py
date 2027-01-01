@@ -353,6 +353,9 @@ def export_take(preview, take, source, request, publish):
                 all_bound.callback(doors.keyed(first, last, take.fps))
             import animation_hold
             all_bound.callback(animation_hold.keyed(scene, [(actor, part.holds) for actor, part, _, _ in cast], first, last))
+            wardrobe = getattr(preview, "wardrobe", None)
+            if wardrobe is not None and wardrobe.pieces:
+                all_bound.callback(wardrobe.keyed(list(acting.values()), first, last, take.fps))
             _write_new(destination, cancelled)
     finally:
         for one in done:
