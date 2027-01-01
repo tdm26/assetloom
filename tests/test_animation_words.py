@@ -145,3 +145,12 @@ def test_swinging_hammering_and_shaking_what_is_in_the_hand_are_understood():
     assert not [step for step in steps if step.kind == "gesture"]
     steps, unknown = read("shakes her hand")    # for two: nothing is shaken in the hand
     assert not [step for step in steps if step.live.get("gesture") == "shake it"]
+
+
+def test_a_thing_going_into_the_other_hand_is_understood():
+    for said in ("switches hands", "changes hands", "swaps hands", "takes it in the other hand", "puts the phone into her other hand",
+                 "passes it from one hand to the other"):
+        steps, unknown = read(said)
+        assert [step.live.get("gesture") for step in steps if step.kind == "gesture"] == ["switch hands"] and not unknown, (said, steps, unknown)
+        assert steps[-1].live["said"] == said
+    assert [step.live.get("gesture") for step in read("shakes hands")[0] if step.kind == "gesture"] != ["switch hands"]

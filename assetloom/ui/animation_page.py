@@ -1059,18 +1059,23 @@ class AnimationPage(SceneUse, QWidget):
         at, now = self.position, []
         for cue in sorted((cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
                            and cue.live.get("thing") and cue.start <= at), key=lambda cue: -cue.start):
-            side = "l" if cue.live.get("side") == "l" else "r"
             gone = any(one.enabled and one.kind == "gesture" and one.live.get("gesture") in self._RELEASES
-                       and cue.start < one.start <= at and ("l" if one.live.get("side") == "l" else "r") == side
+                       and cue.start < one.start <= at
+                       and ("l" if one.live.get("side") == "l" else "r") == self._picked_hand(cue.live["thing"], one.start)
                        for one in self.take.cues)
             if not gone and cue.live["thing"] not in now:
                 now.append(cue.live["thing"])
         return now
 
-    def _picked_hand(self, name):
-        """The hand that a cue picks this thing up with."""
-        return next(("l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
+    def _picked_hand(self, name, at=None):
+        """The hand that a cue picks this thing up with, or the one that has it at a moment: "switches hands" changes it."""
+        side = next(("l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
                      if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == name), "r")
+        if at is not None:
+            changes = sum(1 for cue in self.take.cues if cue.enabled and cue.kind == "gesture" and cue.live.get("gesture") == "switch hands"
+                          and cue.live.get("thing") == name and cue.start + 0.6 <= at)
+            side = side if changes % 2 == 0 else "l" if side == "r" else "r"
+        return side
 
     def _lift_carried(self, name, where, sip):
         """The same for a thing that a cue picked up: from this moment on, or for a sip. Blender says whether it is in
@@ -1172,7 +1177,7 @@ class AnimationPage(SceneUse, QWidget):
         if carried:
             self.cue_editor._remember()
             also = (hold or {}).get("also")
-            hold = self.take.holds[name] = {"hand": self._picked_hand(name), "kind": "", "grip": result["grip"], "carried": True,
+            hold = self.take.holds[name] = {"hand": self._picked_hand(name, self.position), "kind": "", "grip": result["grip"], "carried": True,
                                             **({"also": also} if also else {})}
         if self._lift_sip or carried:
             can = animation_rig.available(self.metadata.get("bones", []))
@@ -2151,7 +2156,7 @@ class AnimationPage(SceneUse, QWidget):
             self._plain = None
             hold = self.take.holds.get(name)
             if hold is None or hold.get("carried"):
-                hold = {"hand": self._picked_hand(name), "carried": True} if name in self._picked_up() else None
+                hold = {"hand": self._picked_hand(name, self.position), "carried": True} if name in self._picked_up() else None
             if hold is not None:
                 self._request = self.session.send("lift", thing=name, to=where, hold=hold, time=self.position,
                                                   dials=self._plain_dials() if plain else self.take.dials_at(self.position))
@@ -3039,7 +3044,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
-        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT):
+        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT, "switch hands"):
             words = set(_name_words(said))      # "drops the bottle": the hand that has the bottle
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
                 (name for name in self._picked_up() if _called(name, words)), None)
@@ -3047,7 +3052,11 @@ class AnimationPage(SceneUse, QWidget):
                 had = [cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
                        and cue.live.get("thing") and cue.start <= at]
                 named = max(had, key=lambda cue: cue.start).live["thing"] if had else None
-            if named is not None and self._picked_hand(named) == "l":
+            if live.get("gesture") == "switch hands":
+                if named is not None:
+                    live["thing"] = named
+                    step.name = f"Switch hands · {named}"
+            elif named is not None and self._picked_hand(named, at) == "l":
                 live["side"] = "l"
         if (said is not None and self.take.others and live.get("gesture") == "throw"
                 and re.search(r"\b(?:at|to|towards?)\b", said, re.I)):        # thrown at one of the others
@@ -3361,7 +3370,8 @@ class AnimationPage(SceneUse, QWidget):
         picked = self._picked_up()
         hands = {"l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
                  if cue.enabled and cue.kind == "rock" and cue.live.get("carry")}
-        if hands == {"l"}:                      # all it carries is in the left hand: that is the hand that lets go
+        switched = any(cue.enabled and cue.kind == "gesture" and cue.live.get("gesture") == "switch hands" for cue in self.take.cues)
+        if hands == {"l"} and not switched:     # all it carries is in the left hand: that is the hand that lets go
             for cue in self.take.cues:
                 if cue.kind == "gesture" and cue.live.get("gesture") in (*self._RELEASES, *self._WITH_IT) and cue.live.get("side") != "l":
                     cue.live = {**cue.live, "side": "l"}

@@ -236,7 +236,7 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
     # picked up by a cue: it comes into the hand by the same grip, as much as it is in the hand
     class Live:
         doll = True
-        grips = {root.name: (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), {})}
+        grips = {root.name: (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), {}, hold["hand"])}
 
         def __init__(self, part):
             self.part = part
@@ -244,7 +244,7 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
         def in_hand(self, time):
             return [(root.name, self.part)] if self.part else []
 
-        def hand_of(self, name):                # the hand that picked it up
+        def hand_of(self, name, time=None):     # the hand that picked it up
             return hold["hand"]
     preview.meshes = ()
     there = rig.matrix_world @ controls.bone("hand", hold["hand"]).matrix @ Live.grips[root.name][0]
@@ -280,7 +280,7 @@ assert abs(animation_hold._within(Matrix.Rotation(-2.9, 4, "X"), ("XYZ", [(-0.7,
 import animation_doll_rig  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 for carried, hand in (([], "r"), ([("Cup", 1.0)], "l"), ([("Cup", 0.2)], "r"), ([("Cup", 1.0), ("Left", 1.0)], "r")):
-    catcher = SimpleNamespace(in_hand=lambda when, carried=carried: carried, hand_of=lambda name: "l" if name == "Left" else "r")
+    catcher = SimpleNamespace(in_hand=lambda when, carried=carried: carried, hand_of=lambda name, when=None: "l" if name == "Left" else "r")
     assert animation_doll_rig.Performance.catches_with(catcher, 1.0) == hand, (carried, hand)
 # a thing that is too big for one hand is picked up and carried between both
 rigged, figure = animation_doll_rig.Performance, animation_doll_rig.doll

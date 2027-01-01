@@ -275,3 +275,9 @@ def test_that_somebody_catches_what_is_thrown_to_them_is_saved_with_the_take():
     take.cues.append(motion.Cue("gesture", 2.0, 1.3, "Throw", live={"gesture": "throw", "catch": True}))
     again = motion.from_dict(motion.to_dict(take))
     assert again.cues[0].live == {"gesture": "throw", "at": "Friend", "catch": True} and again.cues[1].live == {"gesture": "throw"}
+
+
+def test_switching_hands_keeps_which_thing_goes_into_the_other_hand():
+    from assetloom.animation_take import _live
+    assert _live("gesture", {"gesture": "switch hands", "thing": "Smartphone"}, LIVE_VERSION) == {"gesture": "switch hands", "thing": "Smartphone"}
+    assert _live("gesture", {"gesture": "switch hands"}, LIVE_VERSION) == {"gesture": "switch hands"}
