@@ -130,3 +130,18 @@ def test_laying_something_on_the_ground_and_dropping_everything_are_understood()
                           ("drops everything", "drop it"), ("drops both", "drop it")):
         steps, unknown = read(text)
         assert [step.live.get("gesture") for step in steps] == [gesture] and not unknown, (text, steps, unknown)
+
+
+def test_swinging_hammering_and_shaking_what_is_in_the_hand_are_understood():
+    for said, gesture in (("swings the ball", "swing"), ("she strikes", "swing"), ("hammers on the table", "hammer"),
+                          ("bangs on the door", "hammer"), ("shakes the ball", "shake it"), ("shakes it", "shake it")):
+        steps, unknown = read(said)
+        assert [step.live.get("gesture") for step in steps if step.kind == "gesture"] == [gesture] and not unknown, (said, steps, unknown)
+        assert steps[-1].live["said"] == said
+    for said, gesture in (("shakes the head", "shake the head"), ("picks up the hammers", "pick something up")):
+        steps, unknown = read(said)
+        assert [step.live.get("gesture") for step in steps if step.kind == "gesture"] == [gesture], (said, steps)
+    steps, unknown = read("shakes it off")      # a mood, no gesture
+    assert not [step for step in steps if step.kind == "gesture"]
+    steps, unknown = read("shakes her hand")    # for two: nothing is shaken in the hand
+    assert not [step for step in steps if step.live.get("gesture") == "shake it"]

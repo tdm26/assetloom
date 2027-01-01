@@ -60,6 +60,9 @@ _GESTURES = (
                 r"|\blets? (?:\w+ ){1,3}?(?:go|fall)\b"),
     ("throw", r"\b(?:throws?|tosses|toss|hurls?|flings?)\b"),
     ("pick something up", r"\bpick(?:s|ing)? (?:\w+ ){0,3}?up\b|\bpick(?:s|ing)? up\b"),
+    ("swing", r"\b(?:swings?|swinging|strikes?|chops?)\b|\bhits (?:with|out)\b"),
+    ("hammer", r"\b(?:hammers|hammering|pounds?|pounding|bangs?|banging)\b"),
+    ("shake it", r"\bshak(?:es?|ing) (?:it|(?:the|a|that|this|her|his|their) \w+)\b(?! off)(?!.*\bhands?\b)"),
     ("sit on the ground", r"\b(?:sit\w*|sat|rests?|flops?)\b.*\b(?:ground|floor|grass|earth|sand)\b"),
     ("sit", r"\b(sits?|sitting|sat|takes? a seat)\b"),
     ("crouch", r"\b(crouch\w*|squat\w*|kneel\w*)\b"),
@@ -73,7 +76,7 @@ TOGETHER = (
     # somebody else gets it: "is pushed" and "a push from behind" happen to the character itself
     ("push", "Pushes", 1.5, r"(?<!\ba )(?<!\bis )(?<!\bgets )\b(?:push(?:es|ing)?|shov(?:es?|ing)|knocks?)\b(?! from)"),
 )
-SECONDS = {"put it down": 2.6, "drop it": 1.0, "throw": 1.3, "nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
+SECONDS = {"put it down": 2.6, "drop it": 1.0, "throw": 1.3, "swing": 1.3, "hammer": 2.0, "shake it": 1.6, "nod": 1.4, "shrug": 1.3, "pick something up": 2.6, "bow": 1.8, "duck": 1.2, "sit": 5.0, "sit on the ground": 6.0}     # how long a gesture takes
 _EXTRA = re.compile(r"\b(the|he|she|they|it|him|her|them|self|character|person|runner|girl|boy|man|woman|again|just|really|very|bit|little|"
                     r"suddenly|slightly|almost|nearly|up|down|on|goes|go|keeps?|going|continu(?:es?|ing)|running|run|runs|walk|walks|walking|"
                     r"gets|get|becomes|feels|starts|to|is|a|an|with|of|in|at|for|his|their|by|from|moment|second|seconds)\b|[^a-z]", re.I)
@@ -146,7 +149,7 @@ def _clause(text):
     gesture = next((name for name, words in _GESTURES if has(words)), "")
     if gesture:
         # at whom, and which of the things it carries: the scene knows
-        at = {"said": text} if gesture in ("put it down", "drop it", "throw") else {}
+        at = {"said": text} if gesture in ("put it down", "drop it", "throw", "swing", "hammer", "shake it") else {}
         found.append(Step("gesture", gesture.capitalize(), _seconds(text, SECONDS.get(gesture, 1.8)),
                           live={"gesture": gesture, **({"side": "l"} if side == "left" else {}), **at}))
     if gesture not in ("check the time", "sit on the ground") and has(r"\blook\w*|\bglanc\w*|\bstar(?:es?|ing)\b|\bchecks? (?:left|right|behind|around)\b"):

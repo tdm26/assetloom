@@ -53,6 +53,12 @@ def _name_words(name):
     return [word for word in re.findall(r"[a-z]{3,}", name.casefold()) if word not in _NO_NAME]
 
 
+def _called(name, words):
+    """Whether one of the written words names this thing: a word of its name, or the end of one ("phone" for a
+    Smartphone, "light" for a Flashlight)."""
+    return any(part == word or (len(word) >= 4 and part.endswith(word)) for part in _name_words(name) for word in words)
+
+
 class AnimationPage(SceneUse, QWidget):
     def __init__(self, window, resources):
         super().__init__(window)
@@ -1035,6 +1041,20 @@ class AnimationPage(SceneUse, QWidget):
         return [cue.live["thing"] for cue in self.take.cues
                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")]
 
+    def _in_hand_now(self):
+        """The picked-up things that are still in a hand at this moment, the one picked up last first: what "it" is
+        in "drinks" or "holds it up"."""
+        at, now = self.position, []
+        for cue in sorted((cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
+                           and cue.live.get("thing") and cue.start <= at), key=lambda cue: -cue.start):
+            side = "l" if cue.live.get("side") == "l" else "r"
+            gone = any(one.enabled and one.kind == "gesture" and one.live.get("gesture") in self._RELEASES
+                       and cue.start < one.start <= at and ("l" if one.live.get("side") == "l" else "r") == side
+                       for one in self.take.cues)
+            if not gone and cue.live["thing"] not in now:
+                now.append(cue.live["thing"])
+        return now
+
     def _picked_hand(self, name):
         """The hand that a cue picks this thing up with."""
         return next(("l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
@@ -1050,11 +1070,16 @@ class AnimationPage(SceneUse, QWidget):
             there = way["sip"].get("where", "mouth")
             lasting = any(span[0] <= self.position and span[1] >= self._LASTS for span in way.get("sips", []))
             if there == where or sip or not lasting:    # only from a place where it stays it goes on to another one
-                self._status(f"{name} is {self._at(there)} at this moment already.")
+                self._status(f"{name} is {self._at(there)} at this moment already." if there == where or lasting else
+                             f"{name} is still on its way {self._at(there).replace('at the ', 'from the ', 1)} at this moment. "
+                             "Go to a moment where it is down again.")
                 return
         if sip and self._extent() - self.position < 1.4:
-            self._status("The animation ends too soon after this moment for a sip. Go a little earlier.")
-            return
+            if self._then_lift is not None:     # looked for the moment the hand has it, up to the end
+                self._status(f"{name} is not in the hand before the animation ends. Make it longer with Keep going, or go to an earlier moment.")
+                self._then_lift = None
+                return
+            self._room_for(2.0)                 # the take goes on for the sip
         if hold and hold.get("sip") and hold["sip"].get("where", "mouth") != where and hold.get("sips"):
             known = next((one for one in hold.get("also") or () if one.get("sip", {}).get("where", "mouth") == where), None)
             if known is None and len(hold.get("also") or ()) >= 2:
@@ -1072,7 +1097,7 @@ class AnimationPage(SceneUse, QWidget):
             self._sip(name)
             return
         self.pause()
-        self._want_lift = (name, where, sip)
+        self._want_lift = self._asked_lift = (name, where, sip)
         self._status(f"{self.take.rig} lifts {name}…")
         self._refresh_frame()
 
@@ -1097,14 +1122,13 @@ class AnimationPage(SceneUse, QWidget):
             self._status(f"{self.take.rig} is taking a sip from {name} at this moment already.")
             return
         if sip and self._extent() - self.position < 1.4:       # up and down again take 1.2 seconds
-            self._status("The animation ends too soon after this moment for a sip. Go a little earlier.")
-            return
+            self._room_for(2.0)
         if sip and hold.get("sip"):             # the arm knows the way already
             self._lift_sip = True
             self._sip(name)
             return
         self.pause()
-        self._want_lift = (name, where, sip)
+        self._want_lift = self._asked_lift = (name, where, sip)
         self._status(f"{self.take.rig} lifts {name}…")
         self._refresh_frame()
 
@@ -1115,6 +1139,12 @@ class AnimationPage(SceneUse, QWidget):
         then = self._then_lift
         if then is not None and "not in the hand" in str(result.get("error")):
             then["at"] += 0.5                   # not yet: a little later
+            self._lift_after_pick()
+            return
+        asked = getattr(self, "_asked_lift", None)
+        if (then is None and "not in the hand" in str(result.get("error")) and asked and asked[0] == name
+                and name in self._in_hand_now()):   # it is being picked up: done at the first moment the hand has it
+            self._then_lift = {"kind": asked[1:], "at": self.position + 0.5, "back": self.position, "left": 40, "name": name}
             self._lift_after_pick()
             return
         self._then_lift = None
@@ -1213,13 +1243,13 @@ class AnimationPage(SceneUse, QWidget):
         if then is None or not picked or then["left"] <= 0 or then["at"] > self._extent() - 0.5:
             self._then_lift = None
             if then is not None:
-                self._status(f"{picked[-1] if picked else 'It'} was not in the hand in time, so it stays down. "
+                self._status(f"{then.get('name') or (picked[-1] if picked else 'It')} was not in the hand in time, so it stays down. "
                              "Go to a moment after it was picked up and write the rest there.")
                 self._set_position(then["back"])
             return
         then["left"] -= 1
         self.seek(then["at"])
-        self._lift_carried(picked[-1], *then["kind"])
+        self._lift_carried(then.get("name") or picked[-1], *then["kind"])
         if self._want_lift is None:             # not asked: said why
             self._then_lift = None
 
@@ -1230,8 +1260,8 @@ class AnimationPage(SceneUse, QWidget):
             return False
         said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
         said = re.sub(r"^(?:he|she|it|they) ", "", said)
-        named = [name for name in held if any(part in said.split() for part in _name_words(name))]
-        one = (named or [name for name in held if "other" not in self.take.holds.get(name, {})] or held)[0]
+        named = [name for name in held if _called(name, said.split())]
+        one = (named or self._in_hand_now() or [name for name in held if "other" not in self.take.holds.get(name, {})] or held)[0]
         up = self._lift_kind(said)
         if not up and named and re.match(r"(?:looks at|reads|checks|holds up|shows) ", said):
             up = "eyes", False                  # "looks at the flashlight": a thing that is in the hand, by its name
@@ -2637,7 +2667,7 @@ class AnimationPage(SceneUse, QWidget):
         said = set(_name_words(text))
         for one in fit:
             parts = _name_words(one["name"])
-            if any(part in said or any(word in part for word in said & set(words)) for part in parts):
+            if _called(one["name"], said) or any(word in part for word in said & set(words) for part in parts):
                 return one["name"]
         return fit[0]["name"] if len(fit) == 1 and said & set(words) else None
 
@@ -2690,7 +2720,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         ball, spoken = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball")), None
         if ball:                                # its name reads as "ball" to the words
-            for part in sorted(_name_words(ball), key=len, reverse=True):
+            for part in sorted({word for word in _name_words(text) if _called(ball, [word])}, key=len, reverse=True):
                 spoken = spoken or next(iter(re.findall(rf"\b{re.escape(part)}\b", text, flags=re.I)), None)
                 text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
             text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
@@ -2815,10 +2845,10 @@ class AnimationPage(SceneUse, QWidget):
             return
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
-        if said is not None and "side" not in live and live.get("gesture") in self._RELEASES:
+        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT):
             words = set(_name_words(said))      # "drops the bottle": the hand that has the bottle
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
-                (name for name in self._picked_up() if any(part in words for part in _name_words(name))), None)
+                (name for name in self._picked_up() if _called(name, words)), None)
             if named is None:                   # "drops it": what it picked up last
                 had = [cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
                        and cue.live.get("thing") and cue.start <= at]
@@ -2955,10 +2985,11 @@ class AnimationPage(SceneUse, QWidget):
                         for take in (self.take, *self.take.others) for cue in take.cues)
             if step.live.get("carry") and script.get("thing") and not taken:       # the thing of the scene that was named
                 live, name = {**live, **self._thing_to_carry(script["thing"])}, f"Picks up {script['thing']}"
+                self._walk_there(live["place"])  # it can lie far behind a runner: time to get to it
             cue = motion.Cue("rock", self.position if step.live.get("carry") else 0.0, step.duration, name, amount=step.amount,
                              sequence=script["sequence"], beat=script["beat"], live=live)
             again, script["begun"] = script.get("begun", False), True
-            script["last"].append((cue.id, step.name))
+            script["last"].append((cue.id, name))
             self.cue_editor.add_many([cue], again=again)
             return
         self.cue_editor.add(motion.Cue("rock", 0.0, 1.5, "Slippery spot" if self._slick else "Rock", live={
@@ -3115,6 +3146,7 @@ class AnimationPage(SceneUse, QWidget):
             self._status("No close foot contact found from here to the end of the source motion.")
 
     _RELEASES = ("put it down", "drop it", "throw")
+    _WITH_IT = ("swing", "hammer", "shake it")  # done with the hand that has the thing
 
     def _lower_before_release(self):
         """A thing that is up at the ear or mouth "from here on" comes down before it is put down, dropped, thrown or
@@ -3126,7 +3158,7 @@ class AnimationPage(SceneUse, QWidget):
                  if cue.enabled and cue.kind == "rock" and cue.live.get("carry")}
         if hands == {"l"}:                      # all it carries is in the left hand: that is the hand that lets go
             for cue in self.take.cues:
-                if cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES and cue.live.get("side") != "l":
+                if cue.kind == "gesture" and cue.live.get("gesture") in (*self._RELEASES, *self._WITH_IT) and cue.live.get("side") != "l":
                     cue.live = {**cue.live, "side": "l"}
         for name in [name for name, hold in self.take.holds.items() if isinstance(hold, dict) and hold.get("carried") and name not in picked]:
             del self.take.holds[name]           # it is not picked up any more: nothing to lift

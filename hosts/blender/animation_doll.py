@@ -104,6 +104,13 @@ GESTURES = {
     "throw": lambda t: {"aim": {"r": (_between((-0.45, 0.50, 0.45), (0.90, 0.20, 0.30), ease((t - 0.40) / 0.16)),
                                       _between((-0.25, 0.15, 1.0), (1.0, 0.0, -0.05), ease((t - 0.40) / 0.16)))},
                         "bow": 0.18 * ease((t - 0.40) / 0.2), "nod": -0.05},
+    # with what is in the hand, or with the empty hand
+    "swing": lambda t: {"aim": {"r": (_between((-0.35, 0.35, 0.85), (0.85, 0.15, -0.30), ease((t - 0.42) / 0.26)),
+                                      _between((-0.30, 0.10, 1.0), (1.0, 0.0, -0.25), ease((t - 0.42) / 0.26)))},
+                        "bow": 0.15 * ease((t - 0.45) / 0.2), "nod": 0.08},
+    "hammer": lambda t: {"aim": {"r": ((0.55, 0.15, -0.70), (0.85, 0.0, 0.25 + 0.55 * math.sin(11.0 * t)))}, "bow": 0.10, "nod": 0.20},
+    "shake it": lambda t: {"aim": {"r": ((0.45, 0.25, -0.75), (0.80, 0.12 * math.sin(22.0 * t), 0.45 + 0.18 * math.sin(22.0 * t)))},
+                           "nod": 0.10},
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
     "door": lambda t: {"bow": 0.05, "nod": 0.10},           # the hand on its handle is set by animation_doll_rig
