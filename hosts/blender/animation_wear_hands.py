@@ -264,7 +264,7 @@ class Wears:
             lies = piece.lies(cue.live["wear"]["place"], cue.live["face"])
             share = float(doll.ease((t - 0.55) / 0.75)) if do == "down" else 1.0 - float(doll.ease((t - BACK["takes"]) / 0.9))
             flat = 1.0 - (1.0 - piece.flat) * share, cue.live["wear"]["place"][2]
-            made = {name: piece.between(one, lies[name], share) for name, one in made.items()}
+            made = piece.between(made, lies, share)
             if do == "down" and t >= DOWN["lets"] or do == "back" and t < BACK["takes"]:
                 state = {"state": "lies"}
         at = (made[piece.anchor] @ np.append(piece.bound["collar"], 1.0))[:3]

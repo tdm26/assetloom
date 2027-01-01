@@ -52,13 +52,17 @@ def _put(matrix, points):
     return points @ matrix[:3, :3].T + matrix[:3, 3]
 
 
-def _mix(a, b, share):
-    """Between two placings: the turn on the short way, the place in a line."""
+def _mix(a, b, share, about):
+    """Between two placings: the turn on the short way, and the point `about` (as it was bound) in a line. Without such a
+    point it would turn around the middle of the scene, and swing out wide for who stands far from there."""
     if share <= 0.0:
         return a
     if share >= 1.0:
         return b
-    return np.array(Matrix(a.tolist()).lerp(Matrix(b.tolist()), share))
+    made = np.array(Matrix(a.tolist()).lerp(Matrix(b.tolist()), share))
+    about = np.asarray(about, float)
+    made[:3, 3] = (a[:3, :3] @ about + a[:3, 3]) * (1.0 - share) + (b[:3, :3] @ about + b[:3, 3]) * share - made[:3, :3] @ about
+    return made
 
 
 def _places(obj, graph):
@@ -376,7 +380,7 @@ class Coat:
         share = float(ease((tau - 2.55) / 1.2))
         if share > 0.0:
             held = self._hanging(hand, face)
-            made = {name: _mix(one, held[name], share) for name, one in made.items()}
+            made = {name: _mix(one, held[name], share, bound["collar"]) for name, one in made.items()}
         grip = float(ease((tau - 2.3) / 0.45))
         if grip > 0.0:                          # the hand that keeps it has it at the shoulder first, then at the collar
             at = bound["joints"][side] * (1.0 - share) + bound["collar"] * share
@@ -400,7 +404,12 @@ class Coat:
         for key, value in zip(self.under, self.pressed):
             key.value = value * (1.0 - off)
 
-    between = staticmethod(_mix)
+    def between(self, made, other, share):
+        """On the way from the one to the other, as between the hand and the floor."""
+        return {name: _mix(one, other[name], share, self._held_at(name)) for name, one in made.items()}
+
+    def _held_at(self, name):
+        return self.bound["collar"]
 
     def put(self, wears, plan, time):
         made, off, flat, state, at = wears.coat(self, plan, time)

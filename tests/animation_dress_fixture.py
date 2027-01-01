@@ -15,7 +15,7 @@ import animation_dress as dress  # noqa: E402
 from animation_wear import Wardrobe  # noqa: E402
 
 NAMES = {"BD Lorei Slouch TShirt Mesh": "shirt", "Angie Jeans Mesh": "pants", "Crossroads Dress G9": "dress", "BD Odessa Skirt": "skirt", "SOA Sneakers": "shoes",
-         "Crossroads Boots G9": "shoes", "Dress Shirt": "shirt", "Skirt Suit": "whole", "Sports Bra": "stays", "dForce Petticoat": "stays", "Belt": None, "Hair": None}
+         "Crossroads Boots G9": "shoes", "Dress Shirt": "shirt", "3DL Crew Socks G9": "socks", "MI Uniform Gloves": "gloves", "Sports Bra": "stays", "dForce Petticoat": "stays", "Belt": None, "Hair": None}
 assert {name: dress.kind_of(name) for name in NAMES} == NAMES, {name: dress.kind_of(name) for name in NAMES}
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -75,7 +75,8 @@ body = worn("Genesis 8 Female Mesh", trunk(.9, 1.45, 0), *limbs(.03, "ShldrBend"
             ((0, 0, 1.5), (0, 0, 1.75), .08, .09, "head"))
 made = {"Shirt": worn("Shirt", trunk(.9, 1.45, .01), *limbs(.045, "ShldrBend")), "Dress": worn("Dress", trunk(.6, 1.45, .02)),
         "Jeans": worn("Jeans", trunk(.88, 1.05, .008, "hip"), *limbs(.075, "ThighBend", "Shin")), "Skirt": worn("Skirt", trunk(.55, 1.05, .03, "hip")),
-        "Boots": worn("Boots", *feet(.055, .14)), "Panties": worn("Panties", trunk(.9, 1.0, .005, "hip"))}
+        "Boots": worn("Boots", *feet(.055, .14)), "Socks": worn("Socks", *feet(.046, .16)), "Gloves": worn("Gloves", *limbs(.04, "Hand")),
+        "Jumpsuit": worn("Jumpsuit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), "Panties": worn("Panties", trunk(.9, 1.0, .005, "hip"))}
 mask = body.vertex_groups.new(name="Hidden under Boots")
 mask.add([v.index for v in body.data.vertices if v.co.z < .1 and abs(v.co.x) > .03], 1.0, "REPLACE")
 hide = body.modifiers.new("Hidden under Boots", "MASK")
@@ -84,7 +85,7 @@ layer.update()
 
 wardrobe = Wardrobe(scene, layer)
 assert {name: piece.kind for (_, name), piece in wardrobe.pieces.items()} == {
-    "Shirt": "shirt", "Dress": "dress", "Jeans": "pants", "Skirt": "skirt", "Boots": "shoes"}, wardrobe.about()
+    "Shirt": "shirt", "Dress": "dress", "Jeans": "pants", "Skirt": "skirt", "Boots": "shoes", "Socks": "socks", "Gloves": "gloves", "Jumpsuit": "suit"}, wardrobe.about()
 assert [one["name"] for one in wardrobe.about() if "no" in one] == ["Panties"], "underwear stays on"
 assert {part for _, part in wardrobe.layers} == {"top", "bottom", "feet"}
 wardrobe.choose()
@@ -94,8 +95,11 @@ for (_, part), one in wardrobe.layers.items():
     low, high = {"top": (.85, 1.47), "bottom": (.7, 1.2), "feet": (-.01, .11)}[part]
     assert z and low < min(z) and max(z) < high, (part, min(z), max(z))
 
-hand, face = np.array((-.3, -.3, 1.1)), -math.pi / 2
-for (_, name), piece in wardrobe.pieces.items():
+face = -math.pi / 2
+for (_, name), piece, stands in [(*one, stands) for stands in ((0.0, 0.0, 0.0), (7.0, -5.0, 0.0)) for one in wardrobe.pieces.items()]:
+    rig.location = stands                       # far from the middle of the scene it has to look the same
+    layer.update()
+    hand = np.array((-.3, -.3, 1.1)) + stands
     assert piece.long == doll.WEAR_LONG[piece.kind]
     piece.bind((0.0, -1.0))
     piece.show(True)
@@ -104,6 +108,9 @@ for (_, name), piece in wardrobe.pieces.items():
         piece.set(made, 1.0, *flat)
         layer.update()
         return coat._places(piece.copies[0], bpy.context.evaluated_depsgraph_get())
+    for copy in piece.copies if name == "Jumpsuit" else ():
+        for one in [m for m in copy.modifiers if m.type == "SHRINKWRAP"]:
+            one.show_viewport = False           # the flat ends of these tubes throw it about; no Genesis body does
     home, before = piece.bound["points"], None
     start = np.abs(cloth(piece.coming_off(0.0, hand, face)[0]) - home).max(1)
     assert np.percentile(start, 85) < 2e-3 and start.max() < 0.08, (name, "begins as it was worn")
@@ -114,6 +121,10 @@ for (_, name), piece in wardrobe.pieces.items():
         before = now
     held = np.argmin(((home - piece.bound["collar"]) ** 2).sum(1))
     assert np.linalg.norm(before[held] - hand) < 0.06, (name, before[held], "the hand has it")
+    held = piece.coming_off(piece.long, hand, face)[0]
+    there = np.array((*(hand + (.5, .3, 0))[:2], 0.0))
+    ends, half = [cloth(made) for made in (held, piece.lies(there, 1.0))], cloth(piece.between(held, piece.lies(there, 1.0), 0.5))
+    assert np.abs(half.mean(0) - (ends[0].mean(0) + ends[1].mean(0)) / 2).max() < 0.6, (name, stands, "it goes straight to the floor")
     flat = cloth(piece.lies((1.0, 2.0, 0.5), 0.0), piece.flat, 0.5)
     assert abs(flat[:, 2].min() - 0.5) < 0.03 and flat[:, 2].max() < 0.72 and np.abs(flat[:, :2].mean(0) - (1, 2)).max() < 0.5, (name, flat.min(0), flat.max(0))
     piece.show(False)
@@ -121,6 +132,10 @@ for (_, name), piece in wardrobe.pieces.items():
 under = wardrobe.layers["April", "top"]
 under.show(True)
 assert not under.obj.hide_viewport and under.sunk.strength < 0.0, "the skin is a little lower, so that it never comes through"
+folded = wardrobe.layers["April", "bottom"]
+folded.show(True)
+assert folded.folds is None or folded.folds.show_viewport, "skin in a fold isn't drawn under the cloth"
 wardrobe.leave()
+assert folded.folds is None or not folded.folds.show_viewport
 assert under.obj.hide_viewport and under.sunk.strength == 0.0
 print("DRESS OK")

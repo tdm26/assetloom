@@ -183,8 +183,11 @@ class Wardrobe:
                 self.refused.append({"rig": rig.name, "name": obj.name, "label": _label(obj.name), "kind": kind, "no": why})
             elif kind:
                 parts = [obj, *(one for one in obj.children_recursive if one.type == "MESH" and one.visible_get(view_layer=self.layer))]
+                first = animation_dress.words(obj.name).split()[:2]     # its buttons and buckles, which are meshes of their own
+                parts += [one for one in worn if one not in parts and one != body and max(one.dimensions) < 0.2 and (
+                    one.get("assetloom_worn", 0) == obj.get("assetloom_worn", 1) or animation_dress.words(one.name).split()[:2] == first)]
                 made = self.pieces[rig.name, obj.name] = animation_dress.MAKES[kind](rig, obj.name, parts, bones, kind)
-                if kind != "shoes":
+                if kind not in ("shoes", "socks", "gloves"):
                     made.keep_out(body)
         kinds = {piece.kind for (one, _), piece in self.pieces.items() if one == rig.name}
         for part, covered in animation_dress.COVERS.items():

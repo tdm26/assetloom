@@ -12,6 +12,7 @@ import traceback
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import animation_turns
 import animation_repeats
 from animation_doll_rig import Performance, RockPreview, missing
 from animation_cast import Cast
@@ -37,6 +38,7 @@ def run():
         raise RuntimeError("AssetLoom Animation requires Blender 5 or newer.")
     source, take_module, *transport = sys.argv[sys.argv.index("--") + 1:]
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
+    animation_turns.steady()
     refreshed = None
     if transport:
         refresh = Path(transport[0]).with_name("refresh.json")
