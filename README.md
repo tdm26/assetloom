@@ -1,4 +1,4 @@
-# AssetLoom 0.13.88
+# AssetLoom 0.13.89
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,10 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.89
+
+- **A ball or a box is given with both hands, and taken with both.** When a character that carries a big thing with both hands gives it away (**Give what it carries** under **Together…**, or "gives it to Genesis 9"), the other one now reaches under it with both hands, takes it, and carries it in front of the body. Before, a ball ended up in one hand. It can throw it, drop it or put it down afterwards. A small thing still goes from hand to hand.
 
 ## New in 0.13.88
 
