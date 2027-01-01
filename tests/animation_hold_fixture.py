@@ -295,9 +295,9 @@ ball, phone, left = picks(0.22), picks(0.07), picks(0.22, side="l")
 me = SimpleNamespace(preview=SimpleNamespace(height=1.7), take=SimpleNamespace(cues=[ball]), meetings={},
                      _lets_go_at=lambda *asked: None, _wide=lambda name: None)
 assert rigged._both(me, ball)
-me._wide = lambda name: 0.07                    # long, but thin where the hand goes around it: a bottle is for one hand
+me._wide = lambda name: (0.07, 0.07)                    # long, but thin where the hand goes around it: a bottle is for one hand
 assert not rigged._both(me, picks(0.3))
-me._wide = lambda name: 0.3                     # and a box that is wide both ways is for two, whatever its size says
+me._wide = lambda name: (0.3, 0.3)                     # and a box that is wide both ways is for two, whatever its size says
 assert rigged._both(me, ball)
 # the shape says how wide: the second of the three sizes
 stick = bpy.data.objects.new("StickRoot", None)
@@ -310,7 +310,11 @@ bpy.context.scene.collection.objects.link(part)
 part.parent = stick
 bpy.context.view_layer.update()
 sees = SimpleNamespace(_wides={}, preview=SimpleNamespace(scene=bpy.context.scene))
-assert abs(rigged._wide(sees, "StickRoot") - 0.08) < 1e-4 and rigged._wide(sees, "Nothing there") is None
+assert abs(rigged._wide(sees, "StickRoot")[1] - 0.08) < 1e-4 and abs(rigged._wide(sees, "StickRoot")[0] - 0.04) < 1e-4 and rigged._wide(sees, "Nothing there") is None
+me._wide = lambda name: (0.074, 0.166)          # a cup on its saucer: thin enough to take at the rim
+assert not rigged._both(me, ball)
+me._wide = lambda name: (0.02, 0.45)            # a tray: both hands
+assert rigged._both(me, ball)
 me._wide = lambda name: None
 for cues, cue in (([phone], phone), ([left], left), ([ball, phone], ball)):     # small, a named hand, the other hand busy
     me.take.cues = cues

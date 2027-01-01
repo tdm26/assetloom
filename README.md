@@ -1,4 +1,4 @@
-# AssetLoom 0.13.71
+# AssetLoom 0.13.72
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,14 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.72
+
+- **A cup is taken with one hand.** In 0.13.70 the Coffee Mug on its saucer was still carried between both hands, so no sip was possible. A hand now takes anything it can close around somewhere, and only a ball, a box or a wide tray takes both hands.
+- **"Picks up the phone" takes the Smartphone.** It did the phone-call gesture instead. A thing is also known by the end of its name: "phone" for a Smartphone, "light" for a Flashlight.
+- **"It" is what is in the hand now.** "Takes a sip" or "holds it up" meant the thing that was picked up first, also after it was put down again.
+- **Written too early, done at the right moment.** "Holds the flashlight up" while the hand still reaches for it is done at the first moment the hand has it.
+- **More time by itself.** A sip near the end makes the animation go on. A thing that lies far behind a runner gets the time the walk to it takes; before, "did not happen in time" was the answer.
 
 ## New in 0.13.71
 

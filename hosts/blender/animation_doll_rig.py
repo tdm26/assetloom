@@ -206,6 +206,8 @@ def _travel(hips, fps):
 GOES, PICKS = ":to", ":pick"                # after a cue's id: it goes to the thing, and picks it up
 GRASP = 0.9                                 # seconds into picking up: the hand is down and closes around the thing
 BOTH = 0.18                                 # a thing wider than this (for a body of 1.7 m) is carried between both hands
+ONE_HAND = 0.11     # a hand closes around a thing that is this thin somewhere, for a figure of 1.7 m
+FLAT = 0.32         # and holds a flat thing at its rim up to this width
 REACH = (0.30, 0.09)                        # of its height: how far before the thing it stands, and how far to its left
 _HAPPENED = ("", "catching", "gathering", "looking", "going on", "falling", "")
 _TOLD = ("", "stopping", "stopping", "waiting", "going on", "", "walking")
@@ -419,16 +421,20 @@ class Performance:
         return found
 
     def _both(self, cue):
-        """Whether a thing is carried between both hands: it is too big for one hand, no hand was named for it, and the
-        other hand has nothing of its own."""
-        wide = self._wide(cue.live["thing"]) if cue.live.get("thing") else None
-        return ("side" not in cue.live and (float(cue.live["size"]) if wide is None else wide) > BOTH * self.preview.height / 1.7
+        """Whether the thing of this cue is carried between both hands: one that no hand can close around (a ball, a
+        box), or a flat one that is too wide to hold at its rim (a tray). A rock that is no thing of the scene goes
+        by its size."""
+        sizes = self._wide(cue.live["thing"]) if cue.live.get("thing") else None
+        scale = self.preview.height / 1.7
+        big = (float(cue.live["size"]) > BOTH * scale if sizes is None
+               else sizes[0] > ONE_HAND * scale or sizes[1] > FLAT * scale)
+        return ("side" not in cue.live and big
                 and not any(one is not cue and one.enabled and one.kind == "rock" and one.live.get("carry")
                             for one in self.take.cues))
 
     def _wide(self, name):
-        """How wide a thing of the scene is where a hand goes around it: the second of its three sizes. A bottle, a
-        hammer or an umbrella is long and still fits in one hand; a ball or a box does not. None: not known."""
+        """The two smaller of the three sizes of a thing of the scene. A hand closes around the smallest: a bottle, a
+        hammer, an umbrella or a cup on its saucer fits in one hand, a ball or a box does not. None: not known."""
         if name not in self._wides:
             self._wides[name] = None
             root = self.preview.scene.objects.get(name) if getattr(self.preview, "scene", None) is not None else None
@@ -438,7 +444,7 @@ class Performance:
                     points, _ = animation_hold.cloud(root)
                     points = (points - points.mean(0)) * np.array(root.matrix_world.to_scale())
                     _, axes = np.linalg.eigh(np.cov(points.T))
-                    self._wides[name] = float(sorted(np.ptp(points @ axes, axis=0))[1])
+                    self._wides[name] = tuple(float(size) for size in sorted(np.ptp(points @ axes, axis=0))[:2])
                 except (ValueError, np.linalg.LinAlgError):
                     pass
         return self._wides[name]

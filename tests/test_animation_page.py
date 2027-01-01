@@ -976,12 +976,17 @@ def test_a_sip_lifts_the_held_thing_for_a_moment_and_more_sips_need_no_new_searc
     page.seek(0.5)
     answer(page)
     page.position = 1.0
-    page._lift_thing("Cup", "mouth", True)                              # one second before the end: no room for it
-    assert "too soon" in page.message.text() and page._want_lift is None
+    page._lift_thing("Cup", "mouth", True)                              # one second before the end: the take goes on for it
+    assert page._want_lift == ("Cup", "mouth", True) and any(cue.kind == "extend" for cue in page.take.cues)
+    page._want_lift = None
+    page.take.cues[:] = [cue for cue in page.take.cues if cue.kind != "extend"]
+    answer(page)
     page.position = 0.5
     page._extent = lambda: 9.0
     page.words.setText("She takes a sip")
     page._act_out()
+    if page.asked[-1][0] == "frame":            # the take without the longer end goes to Blender first
+        answer_once(page, duration=9.0)
     command, payload = page.asked[-1]
     assert command == "lift" and payload["to"] == "mouth"
     still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
@@ -1080,7 +1085,12 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert command == "lift" and payload["hold"] == {"hand": "r", "carried": True} and payload["time"] == 5.0
     page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear",
                     "error": "it is not in the hand at this moment. Go to a moment after it was picked up."})
-    assert "Phone" not in page.take.holds and "not in the hand" in page.message.text()
+    assert "Phone" not in page.take.holds and page._then_lift["name"] == "Phone"     # it is being picked up: half a second later
+    answer_once(page, duration=12.0)
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["time"] == 5.5, page.asked[-1]
+    page._then_lift = page._want_lift = None
+    page.position = page._displayed_time = 5.0
     answer(page)
     page._lift_thing("Phone", "ear")
     grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
@@ -1283,6 +1293,28 @@ def test_a_thing_is_known_by_a_short_word_of_its_name_and_said_back_by_it(page):
     page.words.setText("juggles the hammer")
     page._act_out()
     assert page.message.text() == "Not understood: juggles the hammer.", page.message.text()
+
+
+def test_a_thing_is_known_by_the_end_of_its_name_and_it_is_the_one_in_the_hand_now(page):
+    from assetloom.ui.animation_page import _called
+    assert _called("Smartphone", ["phone"]) and _called("Flashlight 2", ["light"]) and _called("Coffee Mug", ["mug"])
+    assert not _called("Smartphone", ["one"]) and not _called("Claw Hammer", ["ham"])       # no short ends, no beginnings
+    select(page)
+    page.metadata["things"] = [{"name": "Smartphone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True},
+                               {"name": "Claw Hammer", "size": [0.3, 0.1], "at": [2, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 20.0
+    page._fill_things()
+    assert page._named_thing("picks up the phone", "loose", ()) == "Smartphone"
+    for name, start in (("Claw Hammer", 0.0), ("Smartphone", 6.0)):
+        page.take.cues.append(motion.Cue("rock", start, 1.5, f"Picks up {name}",
+                                         live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": name}))
+    page.take.cues.append(motion.Cue("gesture", 4.0, 1.0, "Put it down", live={"gesture": "put it down"}))
+    page.position = 3.0
+    assert page._in_hand_now() == ["Claw Hammer"]
+    page.position = 5.0                         # put down again: nothing is in the hand
+    assert page._in_hand_now() == []
+    page.position = 9.0                         # "it" is the phone now, not the hammer that was picked up first
+    assert page._in_hand_now() == ["Smartphone"]
 
 
 def test_a_picked_up_thing_goes_from_one_place_to_another(page):
