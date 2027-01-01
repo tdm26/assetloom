@@ -70,8 +70,13 @@ class NearbyBar(QFrame):
         return super().eventFilter(watched, event)
 
 
+def on_stairs(cue):
+    return cue.kind == "go" and "stairs" in cue.name
+
+
 class SceneUse:
-    """What AnimationPage does with doors, chairs and tables."""
+    """What AnimationPage does with doors, stairs, chairs and tables."""
+    _stairs_time = 0.0                      # seconds for the stairs of the last cue that goes there
 
     def _person(self):
         hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
@@ -122,6 +127,25 @@ class SceneUse:
             "open": f"It walks to {door['thing']}, takes the handle and opens it. It stays open until somebody closes it.",
             "close": f"It takes the handle of {door['thing']} and closes it.",
             "through": f"It opens {door['thing']} and walks through."}[what]
+
+    def _stairs_cue(self, way=None, thing=None):
+        """(cue, what to say): it walks up or down the nearest stairs. `way`: "up", "down", or None for the other end."""
+        person, stands = self._person() or (0.0, 0.0), self._here.get("stands", 0.0)
+        every = [one for one in places.stairs(self.metadata.get("things", ()), self.take.things) if thing in (None, one["thing"])]
+        if not every:
+            return None, "There are no stairs in the scene that AssetLoom can find."
+        above = lambda one: stands > (one["low"][2] + one["high"][2]) / 2    # noqa: E731
+        fit = [one for one in every if way is None or above(one) == (way == "down")]
+        if not fit:
+            return None, "It is at the top of the stairs already." if way == "up" else "It is at the bottom of the stairs already."
+        one = min(fit, key=lambda one: math.dist(one["high" if above(one) else "low"][:2], person))
+        down = above(one)
+        begin, end = (one["high"], one["low"]) if down else (one["low"], one["high"])
+        self._stairs_time = 0.7 * one["steps"]
+        name = one["thing"]
+        via = {} if math.dist(begin[:2], person) < 0.25 * self.viewport.character_height else {"via": [begin]}
+        return motion.Cue("go", self._cue_time(), 0.001, f"Goes {'down' if down else 'up'} the stairs · {name}", live={"place": end, **via}), (
+            f"It goes {'down' if down else 'up'} the stairs, one step at a time.")
 
     def _seat_cue(self, seat, table=None):
         """The cue to walk to a seat and sit down on it."""
@@ -253,7 +277,7 @@ class SceneUse:
         goal = cue.live.get("seat") or cue.live.get("place")
         if goal is not None:
             self._walk_there(goal)
-        self._room_for(cue.duration + 8.0)
+        self._room_for(cue.duration + 8.0 + (self._stairs_time if on_stairs(cue) else 0.0))
         self.cue_editor.add(cue)
         self._status(said)
         if not self.playing:
@@ -271,6 +295,8 @@ class SceneUse:
             return self._door_cue(what[1], what[2] if len(what) > 2 else None)
         if what[0] == "wear":
             return self._wear_cue(*what[1:])
+        if what[0] == "stairs":
+            return self._stairs_cue(*what[1:])
         if what[0] == "table":
             return self._table_cue(what[1] if len(what) > 1 else None)
         seat = next((one for one in places.seats(self.metadata.get("things", ()), self.take.things) if (one["thing"], one["part"]) == what[1]), None)
@@ -301,6 +327,13 @@ class SceneUse:
             if door["wide"] >= 0.35 * height and (opened or offers):
                 offers.append(("Walk through", f"Through {door['thing']}" + ("" if opened else ", which it opens first"), ("door", "through", which)))
         things, moved = self.metadata["things"], self.take.things
+        stands = self._here.get("stands", 0.0)
+        steps = [(math.dist(one[end][:2], person), one, end) for one in places.stairs(things, moved) for end in ("low", "high")
+                 if abs(one[end][2] - stands) < 0.15 * height]
+        if steps and (nearest := min(steps, key=lambda one: one[0]))[0] < 1.1 * height:
+            _, one, end = nearest
+            offers.append(("Go up the stairs" if end == "low" else "Go down the stairs", f"{one['thing']}: {one['steps']} steps, one at a time",
+                           ("stairs", "up" if end == "low" else "down", one["thing"])))
         near = [one for one in places.tables(things, moved) if math.dist(one["at"], person) < 0.8 * height + max(one["wide"])]
         if near:
             table = min(near, key=lambda one: math.dist(one["at"], person))
@@ -356,6 +389,10 @@ class SceneUse:
             return ("door", "through")
         if re.fullmatch(r"\W*(?:(?:he|she|it|they) )?(?:closes|shuts) it(?: again| behind \w+)?\W*", text, re.I):
             return ("door", "close")
+        if re.search(r"\b(?:stairs|staircase|stairway|steps)\b|\b(?:up|down)stairs\b", text, re.I) and re.search(
+                r"\b(?:climb\w*|walk\w*|go|goes|going|run\w*|com(?:es?|ing)|tak(?:es?|ing)|descend\w*|ascend\w*|head\w*|steps? (?:up|down))\b", text, re.I):
+            down = re.search(r"\bdown(?:stairs)?\b|\bdescend", text, re.I)
+            return ("stairs", "down" if down else "up" if re.search(r"\bup(?:stairs)?\b|\bclimb|\bascend", text, re.I) else None)
         if re.search(r"\b(?:sits?|sitting|sat|takes? a seat)\b.*\b(?:at|by)\b.*\b(?:table|desk)\b", text, re.I):
             return ("table",)
         return None

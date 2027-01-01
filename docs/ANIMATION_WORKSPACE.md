@@ -253,6 +253,14 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 
 Nothing comes off by itself: the bar of what is near never offers it. `animation_places.lay_on` chooses the edge of a table where no chair stands. Clothes that bend with the body can't be done this way.
 
+### Stairs and shut doors
+
+`animation_stairs.find` (numpy only) looks for flat pieces that lie next to each other, each 7 to 26 cm higher; three make stairs. `shape()` gives them as `stairs` with the place before them (`low`) and on top (`high`), and `SceneUse._stairs_cue` sends the character from one to the other.
+
+In `Doll._walk`, `_steps` reads the ground along the way before each step, and `_next_step` says between where the ankle comes down: on the next step, with the toes before the riser. On a step shorter than the foot the heel stands over its edge, so the height is that of the step and not of the ground below the ankle. The pace is one step of the stairs for each step of the legs. The source motion of a walking animation is not slowed down like that; its feet only find the steps. `animation_route.route` takes the height of the goal (`high`), so that a place on a bridge is not one below it, and keeps away from a drop. A corner is turned on the spot where a step ahead would be one into the air.
+
+`Ground` is read without any door. `Doors.leaves` gives each leaf as a line with its `turns`, and `Doll._shut` says at every moment which ones are shut: they are walls for the rays and the route (`_Shut`). When there is only a way through a shut door, it ends before that door (`_before_door`). Doors of a rig count too.
+
 ### Jackets
 
 `hosts/blender/animation_coat.py`. `why_not` decides: a jacket by name, a gap in front at nearly every height, and another garment over at least 90% of the chest and back (rays out of the skin). Otherwise it isn't offered and `no` tells the page why, so the body is never uncovered. The copy (`Coat`) hangs on a skeleton of its own: eight bones along each sleeve, two for the back, two for the fronts. `bind` takes the evaluated cloth and its weights in the pose in which the jacket begins to come off, so nothing jumps. `coming_off` gives the bones for 0 to `LONG` seconds: the fronts turn around the armholes, the sleeves slide along the arms (`Line`), the trunk goes with the top of the sleeves, and one hand brings it to the front, folded in half. Putting it on is the same backwards. Lying, the skeleton as a whole is pressed flat (`FLAT`); single bones can't be, they lose the shear.

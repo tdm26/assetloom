@@ -41,8 +41,10 @@ class _Map:
         wide = 0.05 * self.H if tight else WIDE * self.H
         if any(self.ground.near(x, y, here + up * self.H, wide) for up in (0.45, 0.72)):
             return None
-        if not tight and any(self.high(x + dx * wide, y + dy * wide, here) > here + self.step for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
-            return None
+        if not tight:
+            beside = [self.high(x + dx * wide, y + dy * wide, here) - here for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+            if max(beside) > self.step or min(beside) < -1.5 * self.step:       # a wall, or the open side of stairs
+                return None
         return here
 
     def straight(self, a, b, level):
@@ -57,51 +59,57 @@ class _Map:
         return level
 
 
-def route(ground, start, goal, level, floor, height, step):
+def route(ground, start, goal, level, floor, height, step, high=None):
     """The places to go by from `start` to `goal` (x, y), without these two: [] when it can go straight. None: there
-    is no way."""
+    is no way. `high`: how high the goal is, where there is something below it as well, like under stairs."""
     start, goal = (float(start[0]), float(start[1])), (float(goal[0]), float(goal[1]))
     map_ = _Map(ground, start, goal, floor, height, step)
-    if math.dist(start, goal) < 0.2 * height or map_.straight(start, goal, level) is not None:
+    there = lambda at: at is not None and (high is None or abs(at - high) < 0.25 * height)      # noqa: E731
+    if there(level) and math.dist(start, goal) < 0.2 * height or there(map_.straight(start, goal, level)):
         return []
     end = round((goal[0] - start[0]) / map_.size), round((goal[1] - start[1]) / map_.size)
     far = lambda cell: math.dist(cell, end)     # noqa: E731
-    open_, came, cost, levels = [(far((0, 0)), (0, 0))], {(0, 0): None}, {(0, 0): 0.0}, {(0, 0): level}
-    looked, closed = 0, set()
+    storey = lambda at: round(at / (0.5 * height))      # noqa: E731   over and under each other: two places
+    first = (0, 0), storey(level)
+    open_, came, cost, levels = [(far((0, 0)), first)], {first: None}, {first: 0.0}, {first: level}
+    looked, closed, last = 0, set(), None
     while open_ and looked < MOST:
-        _, cell = heapq.heappop(open_)
-        if cell in closed:
+        _, node = heapq.heappop(open_)
+        if node in closed:
             continue
-        closed.add(cell)
+        closed.add(node)
         looked += 1
-        if cell == end:
+        cell = node[0]
+        if cell == end and there(levels[node]):
+            last = node
             break
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-            other = cell[0] + dx, cell[1] + dy
-            new = cost[cell] + math.hypot(dx, dy)
+            at = cell[0] + dx, cell[1] + dy
+            up = map_.level(at, levels[node])
+            if up is None:
+                continue
+            other, new = (at, storey(up)), cost[node] + math.hypot(dx, dy)
             if other in closed or new >= cost.get(other, math.inf):
                 continue
-            there = map_.level(other, levels[cell])
-            if there is None:
-                continue
-            cost[other], came[other], levels[other] = new, cell, there
-            heapq.heappush(open_, (new + far(other), other))
-    if end not in closed:
+            cost[other], came[other], levels[other] = new, node, up
+            heapq.heappush(open_, (new + far(at), other))
+    if last is None:
         return None
-    line, cell = [], end
-    while cell is not None:
-        line.append(cell)
-        cell = came[cell]
+    line = []
+    while last is not None:
+        line.append(last)
+        last = came[last]
     line.reverse()
     places, at = [], 0
     while at < len(line) - 1:                   # as far as it sees from each corner
-        low, high = at + 1, len(line) - 1
-        while low < high:
-            mid = (low + high + 1) // 2
-            if map_.straight(map_.at(line[at]), map_.at(line[mid]), levels[line[at]]) is not None:
+        low, top = at + 1, len(line) - 1
+        while low < top:
+            mid = (low + top + 1) // 2
+            seen = map_.straight(map_.at(line[at][0]), map_.at(line[mid][0]), levels[line[at]])
+            if seen is not None and abs(seen - levels[line[mid]]) < 0.1 * height:
                 low = mid
             else:
-                high = mid - 1
+                top = mid - 1
         at = low
-        places.append(map_.at(line[at]))
+        places.append(map_.at(line[at][0]))
     return places[:-1]

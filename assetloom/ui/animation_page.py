@@ -27,7 +27,7 @@ from .animation_connection import BlenderSession, blender_executable
 from .. import animation_rig
 from .animation_cues import CueEditor
 from .animation_rig_panel import RigPanel
-from .animation_scene_use import NearbyBar, SceneUse
+from .animation_scene_use import NearbyBar, SceneUse, on_stairs
 from .animation_shelf import AnimationShelf
 from .animation_viewport import AnimationViewport
 
@@ -2642,7 +2642,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         cues = [] if any(one.kind == "ground" for one in self.take.cues) else [motion.Cue("ground", 0.0, 1.0, "Uses the scene's ground")]
         cue.sequence, cue.beat = script["sequence"], script["beat"]
-        need = 16.0 - ((self._length if self._length is not None else self._extent()) - self.position)      # a walk, and what it does there
+        need = 16.0 + (self._stairs_time if on_stairs(cue) else 0.0) - ((self._length if self._length is not None else self._extent()) - self.position)      # a walk, and what it does there
         room = next((one for one in self.take.cues if one.kind == "extend" and one.enabled), None)
         if need > 0 and room is not None:
             room.duration += math.ceil(need)

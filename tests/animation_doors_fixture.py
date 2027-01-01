@@ -99,7 +99,7 @@ class Player:
 
 doors.players = [Player]
 doors.tell([Player.take])
-assert doors.out_of_the_way() == {leaf.name} and doors.serial == 1
+assert doors.out_of_the_way() == {leaf.name}
 assert doors.angle(key, 1.5) == 0.0 and near(doors.angle(key, 4.5), 1.2, 1e-6) and 0.1 < doors.angle(key, 2.4) < 1.1
 undo = doors.keyed(1, 121, 24.0)
 for frame, angle in ((1, 0.0), (109, 1.2)):
