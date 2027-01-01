@@ -288,6 +288,14 @@ class Track:
         self.wanted = max(0.0, float(extra))
         if self.wanted and self.count > 6:
             self.loop = self._find_loop()
+        self.seam = None                        # what the last moment of a round has that the first one has not
+        if self.loop is not None:
+            first, last, turn = self.loop
+            back = yaw(turn).T
+            step = flat(joints[last, INDEX["pelvis"]] - yaw(turn) @ joints[first, INDEX["pelvis"]])
+            self.seam = ((joints[last] - step) @ back.T - joints[first], (tips[last] - step) @ back.T - tips[first],
+                         [turn_of(back @ turns[last, role] @ turns[first, role].T) for role in range(turns.shape[1])],
+                         min(0.3, 0.4 * (last - first) / self.fps))
 
     @property
     def duration(self):
@@ -340,7 +348,10 @@ class Track:
             angle += turn
         return inside, angle, move
 
-    def at(self, tau):
+    def at(self, tau, raw=False):
+        """Joints, tips and turns at this moment. "Keep going" plays a stretch again and again, and its last moment
+        never is quite its first one: in a sprint both hands jumped by a hand's width each round. So a new round
+        begins as the last one ended and eases into its own motion. `raw`: without that, as the rig has it."""
         inside, angle, move = self.clock(tau)
         x = min(self.count - 1.0, max(0.0, inside * self.fps))
         i = min(self.count - 2, int(x)) if self.count > 1 else 0
@@ -355,10 +366,21 @@ class Track:
             y_ = turns[:, :, 1] - x_ * (x_ * turns[:, :, 1]).sum(1, keepdims=True)
             y_ /= np.linalg.norm(y_, axis=1, keepdims=True)
             turns = np.stack((x_, y_, np.cross(x_, y_)), axis=2)
+        left = self.eased(tau) if not raw else 0.0
+        if left > 1e-4:
+            more, more_tips, more_turns, _ = self.seam
+            joints, tips = joints + left * more, tips + left * more_tips
+            turns = np.stack([rotation(turn * left) @ turns[role] for role, turn in enumerate(more_turns)])
         if angle or move.any():
             r = yaw(angle)
             joints, tips, turns = joints @ r.T + move, tips @ r.T + move, r @ turns
         return joints, tips, turns
+
+    def eased(self, tau):
+        """How much of the last round's end is still in the pose: 1 where a round begins, 0 a moment later."""
+        if self.seam is None or tau <= self.loop[1] / self.fps or self.seam[3] <= 0.0:
+            return 0.0
+        return 1.0 - ease((self.clock(tau)[0] - self.loop[0] / self.fps) / self.seam[3])
 
     def velocity(self, tau, role="pelvis", window=0.10):
         a, b = max(0.0, tau - window / 2), min(self.duration, tau + window / 2)
@@ -1025,16 +1047,17 @@ class Doll:
         s.level += (min(sum(high) / 2, min(high) + 0.13 * self.H) - s.level) * STEP / 0.13
 
     # ............................................................ walking along
-    def _source(self, s, tau=None):
-        joints, tips, turns = self.track.at(s.tau if tau is None else tau)
+    def _source(self, s, tau=None, raw=False):
+        joints, tips, turns = self.track.at(s.tau if tau is None else tau, raw)
         if s.turn:
             turned = yaw(s.turn)
             joints, tips, turns = joints @ turned.T, tips @ turned.T, turned @ turns
         return joints + s.move, tips + s.move, turns
 
     def source(self, s):
-        """Where the source motion has the joints at this moment, on the ground as it was moved."""
-        return self._source(s)[0]
+        """Where the source motion has the joints at this moment, on the ground as it was moved: as the rig has them,
+        without the easing where a round begins."""
+        return self._source(s, raw=True)[0]
 
     def _velocity(self, s, window=0.10):
         """How fast the source motion carries the body along the ground."""
@@ -2163,6 +2186,11 @@ class Doll:
                 pulls = [(role, offset if role.startswith(("foot", "toe", "shin", "thigh")) else offset - UP * min(hang, max(0.0, float(offset[2])))) for role, offset in pulls]
         if not quiet or pulls or pins or hands or s.hang > 0.0:
             self._shape(pose, s, joints, tips, turns, pulls, pins, hands)
+        if self.track.eased(s.tau) > 1e-4:      # a round begins: the rig has the first moment, the pose still eases into it
+            rig = self._source(s, raw=True)[2]
+            for role in ROLES:
+                pose.turns[role] = pose.turns[role] @ turns[INDEX[role]] @ rig[INDEX[role]].T
+            pose.changed = True
         return inside, pose, angle + s.turn, s
 
     def _shape(self, pose, s, joints, tips, turns, pulls, pins=None, hands=None):

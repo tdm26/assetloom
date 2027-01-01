@@ -707,3 +707,27 @@ def test_it_takes_a_thing_from_another_side_when_somebody_stands_where_it_would_
     stands = hips(actor, begun + 0.6)
     assert np.linalg.norm((stands - other)[:2]) > 0.3 * track.height         # not in the other one
     assert np.linalg.norm((stands - thing)[:2]) < 0.45 * track.height        # and as near to the thing as it would have been
+
+
+def test_a_new_round_begins_as_the_last_one_ended():
+    plain = runner()
+    joints = plain.joints.copy()
+    hand = doll.INDEX["hand_l"]
+    joints[:, hand, 2] += np.linspace(0.0, 0.3, len(joints))     # the hand drifts up: the end of a round is not its beginning
+    track = doll.Track(plain.fps, joints, plain.tips, plain.turns, plain.rest, plain.rest_tips, plain.forward, plain.height, extra=4.0)
+    assert track.loop is not None and track.seam is not None
+
+    def steps(raw):
+        times = np.arange(3.0, 7.5, 1 / 60)
+        hands = np.array([track.at(t, raw)[0][hand] - track.at(t, raw)[0][doll.INDEX["pelvis"]] for t in times])
+        return np.linalg.norm(np.diff(hands, axis=0), axis=1)
+
+    assert steps(True).max() > 0.05             # the rig's own animation jumps there
+    assert steps(False).max() < 0.02            # the doll's does not
+    end = track.loop[1] / track.fps
+    assert np.allclose(track.at(end + 1e-4)[0], track.at(end)[0], atol=2e-3)
+    assert track.eased(end + 1.0) == 0.0 and np.allclose(track.at(end + 0.4)[0], track.at(end + 0.4, True)[0])
+    figure = doll.Doll(track)
+    state = figure.state(end + 0.05)
+    _, pose, _, _ = figure.pose(end + 0.05)
+    assert pose.changed and not np.allclose(figure.source(state), pose.joints, atol=1e-3)   # the rig is moved to where the pose is
