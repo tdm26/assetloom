@@ -1007,9 +1007,12 @@ def carried(preview, performance, time, things=None):
         root = preview.scene.objects.get(name)
         if not found or root is None or root.hide_viewport:
             continue
+        side = performance.hand_of(name, time)
+        if found[2] != side:                    # it changed hands: as that hand holds it
+            found = performance.grip_in(name, side) or found
         if preview._dials is None:
             preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
-        bone = preview._dials.bone("hand", performance.hand_of(name))
+        bone = preview._dials.bone("hand", found[2])         # the hand this grip is of: see Performance._with_carried
         if bone is None:
             continue
         there = preview.rig.matrix_world @ bone.matrix @ found[0]

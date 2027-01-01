@@ -236,7 +236,7 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                             raise ValueError("both hands carry it.")
                         if part < 0.99:
                             raise ValueError("it is not in the hand at this moment. Go to a moment after it was picked up.")
-                        hold = {"hand": live.hand_of(str(request["thing"])), "kind": "", "carried": True,
+                        hold = {"hand": live.hand_of(str(request["thing"]), float(request.get("time", 0.0))), "kind": "", "carried": True,
                                 "grip": [round(v, 6) for row in found[0] for v in row]}
                     dials, away, arm, top = animation_hold.lift(preview, str(request["thing"]), hold,
                                                                 request.get("to"), _dials(request) or {})

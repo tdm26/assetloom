@@ -25,7 +25,7 @@ MOODS = ("normal", "tired", "sad", "happy", "proud", "angry", "scared", "cold", 
          "limping right")                   # how each one moves: MOODS in hosts/blender/animation_doll.py
 ACTS = ("wave", "point", "cheer", "clap", "hands on hips", "shrug", "nod", "shake the head", "cover the face", "phone",
             "check the time", "duck", "bow", "crouch", "pick something up",
-            "put it down", "drop it", "throw", "swing", "hammer", "shake it",
+            "put it down", "drop it", "throw", "swing", "hammer", "shake it", "switch hands",
             "sit", "sit on the ground")      # GESTURES there
 TOGETHER = ("shake hands", "hug", "high five", "push", "give")         # with somebody else, see hosts/blender/animation_together.py
 ONE_DOES = ("push", "give")                  # the other one has "part": "other" in the same cue
@@ -478,6 +478,8 @@ def _live(kind, raw, version):
                 if len(door["through"]) > 4 or any(len(point) != 3 for point in door["through"]):
                     raise ValueError("Invalid live reaction.")
                 at["door"]["through"] = [[_number(axis, -1e9, 1e9) for axis in point] for point in door["through"]]
+        if raw["gesture"] == "switch hands" and isinstance(raw.get("thing"), str) and raw["thing"]:
+            at["thing"] = raw["thing"][:200]    # what goes into the other hand
         return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {}), **at}     # at: thrown at this one
     if vector is None:
         return {}
