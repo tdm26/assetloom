@@ -3022,7 +3022,28 @@ class AnimationPage(SceneUse, QWidget):
             self._update_controls()
             self._status("No close foot contact found from here to the end of the source motion.")
 
+    _RELEASES = ("put it down", "drop it", "throw")
+
+    def _lower_before_release(self):
+        """A thing that is up at the ear or mouth "from here on" comes down before it is put down, dropped, thrown or
+        given away, or the arm would stay up without it."""
+        if self.take is None:
+            return
+        for hold in self.take.holds.values():
+            if not (isinstance(hold, dict) and hold.get("carried")):
+                continue
+            for span in hold.get("sips", []):
+                if span[1] < self._LASTS:
+                    continue
+                ends = [cue.start for cue in self.take.cues
+                        if cue.enabled and cue.start > span[0] and (
+                            (cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES and cue.live.get("side") != "l")
+                            or (cue.kind == "meet" and cue.live.get("act") == "give" and cue.live.get("part") != "other"))]
+                if ends:
+                    span[1] = round(max(min(ends), span[0] + 2.0 * motion.SIP_BLEND), 3)
+
     def _changed(self):
+        self._lower_before_release()
         self._show_pause(None)
         self.dirty = self._take_news = True
         self._fill_things()

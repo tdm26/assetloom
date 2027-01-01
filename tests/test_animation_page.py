@@ -1040,6 +1040,12 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert hold["carried"] and hold["grip"] == grip and hold["sip"]["where"] == "ear" and hold["sips"] == [[5.0, 100000.0]]
     assert "arms.elbow.r" not in page.take.dials_at(4.9) and page.take.dials_at(6.0)["arms.elbow.r"] == 1.0
     assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    throw = motion.Cue("gesture", 7.0, 1.0, "Throw", live={"gesture": "throw"})
+    page.take.cues.append(throw)                # thrown away later: the arm is down by then, by itself
+    page._changed()
+    assert hold["sips"] == [[5.0, 7.0]]
+    page.take.cues.remove(throw)
+    hold["sips"] = [[5.0, 100000.0]]
     page.position = 8.0
     page.words.setText("lowers it")
     page._act_out()
