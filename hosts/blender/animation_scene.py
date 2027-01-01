@@ -510,12 +510,22 @@ class ScenePreview:
 
     def dials(self, values):
         """The rig controls, on top of the pose the rig has now (assetloom/animation_rig.py)."""
+        self.undialled = {}
+        for name, basis in (getattr(self, "stays", None) or {}).items():   # an arm that holds a thing at the ear
+            bone = self.rig.pose.bones.get(name)
+            if bone is not None:
+                self._remember_pose(bone)
+                bone.matrix_basis = basis
         if not values:
+            if getattr(self, "stays", None):
+                self.layer.update()
             return
         import animation_rig_controls
         if self._dials is None:
             self._dials = animation_rig_controls.Controls(self.rig, self.forward)
-        if self._dials.apply(values, self._remember_pose):
+        # What these bones did before the dials: a search for new dial values starts from there (animation_hold.lift).
+        self.undialled = {name: self.rig.pose.bones[name].matrix_basis.copy() for name in self._dials.bones(values)}
+        if self._dials.apply(values, self._remember_pose) or getattr(self, "stays", None):
             self.layer.update()
 
     def dial_bones(self, values):

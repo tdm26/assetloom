@@ -16,7 +16,7 @@ ALIASES = {
     "lid_up_in": ("{s}EyelidUpperInner",), "lid_up_out": ("{s}EyelidUpperOuter",),
     "lid_low_in": ("{s}EyelidLowerInner",), "lid_low_out": ("{s}EyelidLowerOuter",),
     "brow_in": ("{s}_browinner", "{s}BrowInner"), "brow_out": ("{s}_browouter", "{s}BrowOuter"),
-    "brow_mid": ("centerbrow", "CenterBrow"), "lip_corner": ("{s}_lipcorner", "{s}LipCorner"),
+    "brow_mid": ("centerbrow", "CenterBrow"), "lip_corner": ("{s}_lipcorner", "{s}LipCorner"), "ear": ("{s}_ear", "{s}Ear"),
     "cheek": ("{s}_cheek", "{s}CheekUpper"),
     "neck1": ("neck1", "neckLower"), "neck2": ("neck2", "neckUpper"),
     "spine1": ("spine1", "abdomenLower"), "spine2": ("spine2", "abdomenUpper"),

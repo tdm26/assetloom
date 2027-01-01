@@ -1,4 +1,4 @@
-# AssetLoom 0.13.46
+# AssetLoom 0.13.47
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,13 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.47
+
+- **A held thing goes to the ear or to the mouth.** With a thing in one hand, **Things in the scene…** offers **Hold … to the ear** and **Lift … to the mouth**, and **Lower …** brings the arm back to where it was. In **Act it out** you can write "holds the phone to her ear", "makes a call", "drinks", "takes a sip", "lowers it" or "hangs up".
+- AssetLoom finds what the arm has to do for this character and this thing: the upper end of the thing, a phone's earpiece or a cup's rim, goes there and the thing stays out of the head. When the arm can't bring it there, nothing changes and the tab says so.
+- While the thing is up there, that arm no longer swings with the animation, so a phone stays at the ear while the character walks. The arm is set with the sliders of **Advanced Rig Controls**, so you can change it there. It is in the saved take and in the saved Blender copy.
+- Tried with a phone, a bottle and a cup on Genesis 9. The head doesn't turn or tilt toward the thing, and the other characters of a scene can't do this yet.
 
 ## New in 0.13.46
 

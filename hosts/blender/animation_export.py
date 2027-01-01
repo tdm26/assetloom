@@ -369,6 +369,8 @@ def export_take(preview, take, source, request, publish):
 def _sample_motion(preview, take, live, frames, channels, samples, cancelled, say, length):
     released = 0
     steps = len(frames) - 1
+    import animation_hold as _hold
+    preview.stays = _hold.stays(take.holds)
     with live.light() if live else nullcontext():
         for index in range(steps + 1):
             if cancelled():

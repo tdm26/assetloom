@@ -215,6 +215,16 @@ Revision 12 (`hosts/blender/animation_joints.py`) adds "AssetLoom Joint hip l/r"
 
 `face.blink`, `face.wink`, `face.brows`, `face.frown` and `face.smile` work on the face bones. The lids turn (`nod`); brows, mouth corners and cheeks are moved, with the motions `lift`, `wide` and `fore` whose number is millimetres at 100% (`Controls.apply` adds them to the bone's location in the rig's own up, side and forward). Genesis 3/8 have three bones along each lid (`lid_up_in`, `lid_up_out`, …, in `OPTIONAL`: a rig without them still has the dial); their "(drv)" twins are driven and are left alone. Morph-based expressions (FACS) are not loaded by the tab's import and are not used.
 
+**To the ear, to the mouth (0.13.47).** `animation_hold.lift(preview, name, hold, where, before)` searches the arm dials
+(`_LIFT_DIALS`: forward, raise, elbow, twist, forearm, wrist, wrist to the side) that bring the upper end of a held thing to
+the ear or the mouth, by coordinate descent from six starts. The ear and the mouth come from the ear and lip-corner bones
+(`_head`), and so does a ball around the head that neither the thing nor the hand may enter. The tries are put on the arm
+without its dials (`ScenePreview.undialled`, set each time the dials are applied), never on top of them. The page stores
+`at` ("ear" or "mouth") and `carry` (the arm dials from before) in the hold, so **Lower** gives them back. Worker
+command `"lift"` answers `"lifted"` with `dials` and `away`, or `error`. The answer also has `arm`: what the arm's bones did
+before the dials at that moment. It is kept in the hold, and `ScenePreview.dials` puts it on those bones before the dials
+(`preview.stays`, from `animation_hold.stays(holds)`), so the arm stops swinging with the animation while the thing is up.
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.

@@ -108,6 +108,7 @@ class AnimationPage(SceneUse, QWidget):
         self._here = {}             # where its hat and glasses are, and how it stands, as Blender said it last
         self._over = {}             # when each cue is over, as Blender said it last
         self._want_hold = None      # (thing, hand), until Blender says how the hand holds it
+        self._want_lift = None      # (thing, "ear" or "mouth"), until Blender says how the arm brings it there
         self._hold_next = None      # the things that were there before one was dropped onto the character
         self._script = None         # what was written, while it is being worked out
         self._reading = False
@@ -837,6 +838,11 @@ class AnimationPage(SceneUse, QWidget):
             if name not in here or one.get("world") or max(one.get("size", (9, 9))) > 1.6:
                 continue
             if name in self.take.holds:
+                if self.take.holds[name].get("at"):
+                    self.things.addItem(f"Lower {name}", ("lower", name))
+                elif "other" not in self.take.holds[name]:
+                    self.things.addItem(f"Hold {name} to the ear", ("lift", (name, "ear")))
+                    self.things.addItem(f"Lift {name} to the mouth", ("lift", (name, "mouth")))
                 self.things.addItem(f"Let go of {name}", ("let go", name))
             else:
                 self.things.addItem(f"Hold {name} in the right hand", ("hold", (name, "r")))
@@ -876,6 +882,12 @@ class AnimationPage(SceneUse, QWidget):
             return
         if what == "hold":
             self._hold_thing(*name)
+            return
+        if what == "lift":
+            self._lift_thing(*name)
+            return
+        if what == "lower":
+            self._lower_thing(name)
             return
         if what == "let go":
             self.cue_editor._remember()
@@ -948,6 +960,77 @@ class AnimationPage(SceneUse, QWidget):
         short = " One hand holds it: the other is not needed or does not reach." if result.get("both") and not other else ""
         self._status(f"{self.take.rig} holds {name} {where}.{short} Fingers and arm are set in Advanced Rig Controls, where you "
                      "can change them. Let go under Things in the scene…")
+
+    _LIFTED = ("arms.forward", "arms.raise", "arms.elbow", "arms.twist", "arms.forearm", "arms.wrist", "arms.wrist_side")
+
+    def _lift_thing(self, name, where):
+        """A thing in the hand goes to the ear or to the mouth: Blender finds what the arm has to do."""
+        hold = self.take.holds.get(name) if self.take is not None else None
+        if not hold or not self._selected or self._job:
+            return
+        if "other" in hold:
+            self._status(f"{name} is held with both hands. One hand is needed to lift it there.")
+            return
+        self.pause()
+        self._want_lift = (name, where)
+        self._status(f"{self.take.rig} lifts {name} to the {where}…")
+        self._refresh_frame()
+
+    def _thing_lifted(self, result):
+        name, where = result["thing"], result.get("to")
+        hold = self.take.holds.get(name)
+        if result.get("error") or not hold:
+            self._status(f"{name} stays where it is: {result.get('error', 'it is not held any more.')}")
+            self._refresh_frame()
+            return
+        self.cue_editor._remember()
+        side = hold["hand"]
+        now = self.take.dials_at(self.position)
+        if not hold.get("at"):                  # what the arm did while it only held the thing
+            hold["carry"] = {f"{dial}.{side}": now[f"{dial}.{side}"] for dial in self._LIFTED if f"{dial}.{side}" in now}
+        hold["at"] = where
+        if isinstance(result.get("arm"), dict):
+            hold["arm"] = result["arm"]
+        can = animation_rig.available(self.metadata.get("bones", []))
+        self._set_dials({dial: value for dial, value in (result.get("dials") or {}).items() if dial in can}, True)
+        self._fill_things()
+        self._status(f"{self.take.rig} holds {name} at the {where}. The arm is set in Advanced Rig Controls, where you can "
+                     "change it. Lower it again under Things in the scene…")
+
+    def _lower_thing(self, name):
+        hold = self.take.holds.get(name) if self.take is not None else None
+        if not hold or not hold.get("at"):
+            return
+        self.cue_editor._remember()
+        side, carry = hold["hand"], hold.pop("carry", {})
+        hold.pop("at", None)
+        hold.pop("arm", None)
+        self._set_dials({f"{dial}.{side}": carry.get(f"{dial}.{side}", 0.0) for dial in self._LIFTED}, True)
+        self._fill_things()
+        self._status(f"{self.take.rig} lowers {name}. It is held as before.")
+
+    def _say_lift(self, text):
+        """Words for a thing that is in a hand: "holds the phone to the ear", "drinks", "lowers it"."""
+        if not self.take.holds:
+            return False
+        said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
+        said = re.sub(r"^(?:he|she|it|they) ", "", said)
+        held = list(self.take.holds)
+        named = [name for name in held if any(part in said.split() for part in re.findall(r"[a-z]{4,}", name.casefold()))]
+        one = (named or [name for name in held if "other" not in self.take.holds[name]] or held)[0]
+        if re.search(r"\b(?:to|at|on) (?:the |her |his |its |their )?ear\b", said) or re.fullmatch(r"(?:makes a call|phones|calls|answers(?: the phone)?)", said):
+            self._lift_thing(one, "ear")
+        elif re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said) or re.fullmatch(r"(?:drinks|takes a sip|sips)(?: from .*| it)?", said):
+            self._lift_thing(one, "mouth")
+        elif re.fullmatch(r"(?:lowers|puts down) (?:it|the .*|her .*|his .*|its .*)|stops drinking|hangs up|lowers the (?:arm|hand)", said):
+            lifted = [name for name in (named or held) if self.take.holds[name].get("at")]
+            if not lifted:
+                return False
+            self._lower_thing(lifted[0])
+        else:
+            return False
+        self.words.clear()
+        return True
 
     def _thing_to_carry(self, name):
         """What a cue needs to pick up this thing in place of a rock."""
@@ -1413,6 +1496,8 @@ class AnimationPage(SceneUse, QWidget):
             self._meet(result)
         elif kind == "held":
             self._thing_held(result)
+        elif kind == "lifted":
+            self._thing_lifted(result)
         elif kind == "exported":
             self._job = ""
             self._update_controls()
@@ -1693,7 +1778,7 @@ class AnimationPage(SceneUse, QWidget):
         self._send_frame()
 
     def _send_frame(self):
-        if self._want_hold:
+        if self._want_hold or self._want_lift:
             self._need_frame = True
         if self._request is not None or not self._selected or not self._need_frame or self._job:
             return
@@ -1702,6 +1787,12 @@ class AnimationPage(SceneUse, QWidget):
             (name, side, both), self._want_hold = self._want_hold, None # with the pose that is shown now
             self._request = self.session.send("hold", thing=name, hand=side, both=both, dials=self.take.dials_at(self.position))
             return
+        if self._want_lift and self._displayed_time == self.position and not self._take_news:
+            (name, where), self._want_lift = self._want_lift, None
+            if name in self.take.holds:
+                self._request = self.session.send("lift", thing=name, to=where, hold=self.take.holds[name],
+                                                  dials=self.take.dials_at(self.position))
+                return
         if self._is_live():
             news = {}
             if self._take_news:
@@ -2347,7 +2438,7 @@ class AnimationPage(SceneUse, QWidget):
 
     def _act_out(self):
         text = self.words.text()
-        if self.take is not None and self._selected and self._say_pose(text):
+        if self.take is not None and self._selected and (self._say_pose(text) or self._say_lift(text)):
             return
         ball = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball"))
         if ball:                                # its name reads as "ball" to the words
