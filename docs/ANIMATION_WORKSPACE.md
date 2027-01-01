@@ -247,6 +247,12 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 
 Nothing comes off by itself: the bar of what is near never offers it. `animation_places.lay_on` chooses the edge of a table where no chair stands. Clothes that bend with the body can't be done this way.
 
+### Jackets
+
+`hosts/blender/animation_coat.py`. `why_not` decides: a jacket by name, a gap in front at nearly every height, and another garment over at least 90% of the chest and back (rays out of the skin). Otherwise it isn't offered and `no` tells the page why, so the body is never uncovered. The copy (`Coat`) hangs on a skeleton of its own: eight bones along each sleeve, two for the back, two for the fronts. `bind` takes the evaluated cloth and its weights in the pose in which the jacket begins to come off, so nothing jumps. `coming_off` gives the bones for 0 to `LONG` seconds: the fronts turn around the armholes, the sleeves slide along the arms (`Line`), the trunk goes with the top of the sleeves, and one hand brings it to the front, folded in half. Putting it on is the same backwards. Lying, the skeleton as a whole is pressed flat (`FLAT`); single bones can't be, they lose the shear.
+
+The character stands still for it ("wear jacket" in `STANDING`), and `Wears._coat_hands` moves both hands. The shape key that presses a shirt under the jacket (`animation_fit.KEY`) fades out as the jacket comes off. Export keys the skeleton, and which of the two is seen (`Film`), without working out the cloth of each frame.
+
 ### Soles and seats
 
 The joints of a foot lie above its sole, and how far differs between figures and shoes. `Performance._soles` reads the lowest point of everything that moves with the foot bones in three frames where the feet are low, and `Track` takes it as `floor` (`ankle` grows by the same). `Performance._seated` bends the legs as on a chair and measures how far the body goes down below the hips (`Track.sits`, a share of the height, less `GIVES`). Without a mesh both are worked out from the bones as before. Look at new movements on a dressed Genesis figure: a figure of simple shapes doesn't show such faults.
