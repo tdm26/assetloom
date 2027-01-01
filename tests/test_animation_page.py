@@ -1080,6 +1080,29 @@ def test_a_dress_drops_from_the_shoulders_or_goes_over_the_head(page):
     assert "way" not in cue.live["wear"] and "over the head" in said, "a collar or sleeves hold it"
 
 
+def test_a_zipper_is_opened_and_a_halter_neck_untied_first(page):
+    with_hat(page)
+    hoodie = {"rig": "Actor", "name": "Hoodie", "label": "Hoodie", "kind": "shirt", "way": "zip"}
+    halter = {"rig": "Actor", "name": "Halter", "label": "Halter", "kind": "dress", "way": "untie"}
+    page.metadata["wears"] = [hoodie, halter, {"rig": "Actor", "name": "Cap", "label": "Cap", "kind": "hat"}]
+    cue, said = page._wear_cue("off", "shirt", "over")
+    assert cue.live["wear"]["way"] == "zip" and "zipper" in said and cue.duration > 5.7, "never over the head, so the cap can stay"
+    page.take.cues.append(cue)
+    again = motion.Take.from_dict(page.take.to_dict()) if hasattr(motion.Take, "from_dict") else page.take
+    assert again.cues[-1].live["wear"]["way"] == "zip"
+    page._here["wears"] = {"Cap": {"state": "lies"}}
+    cue, said = page._wear_cue("off", "dress")
+    assert cue.live["wear"]["way"] == "untie" and "unties" in said
+    page.take.cues.append(cue)
+    page._here["wears"] = {"Cap": {"state": "lies"}, "Halter": {"state": "hand", "hand": "r"}, "Hoodie": {"state": "lies"}}
+    assert page._wear_cue("on", "dress")[0].live["wear"]["way"] == "tie"
+    assert page._way_off(hoodie, 99.0) == "zip"
+    for text, wanted in (("unzips her hoodie and takes it off", "takes off her hoodie"), ("unties the dress at the neck, then slips it off", "slips off the dress"),
+                         ("waves, then unzips the jacket, and pulls it off, then sits", "waves, then pulls off the jacket, then sits"), ("opens the door and takes it off", "opens the door and takes it off"),
+                         ("unzips her hoodie", "unzips her hoodie")):
+        assert page._opened_first(text) == wanted, (text, page._opened_first(text))
+
+
 def test_the_times_of_clothes_are_those_of_the_doll():
     from assetloom.ui import animation_scene_use as use
     text = (Path(__file__).resolve().parents[1] / "hosts/blender/animation_doll.py").read_text(encoding="utf-8")

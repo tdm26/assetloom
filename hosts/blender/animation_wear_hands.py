@@ -208,7 +208,7 @@ class Wears:
         return do, cue, t, min(long, max(0.0, tau)), self.side(plan, now)
 
     def off(self, piece, plan, time):
-        return self._tau(piece, plan, time)[3] > 0.0
+        return self._tau(piece, plan, time)[3] > piece.later
 
     def _coat_hands(self, piece, plan, time, pose, state):
         do, cue, t, tau, side = self._tau(piece, plan, time)
@@ -216,7 +216,7 @@ class Wears:
         ahead, right = self._around(state)
         hips, chest = pose.joints[doll.INDEX["pelvis"]], pose.joints[doll.INDEX["chest"]]
         found = {}
-        if piece.kind != "jacket":
+        if not piece.opens:
             ways, free = piece.hands(tau, side, {role: pose.joints[number] for role, number in doll.INDEX.items()}, ahead, right, H)
         for one in "lr":
             out = right if one == "r" else -right
@@ -227,12 +227,15 @@ class Wears:
             held = hips + ahead * 0.16 * H + out * 0.17 * H + doll.UP * 0.13 * H, doll.unit(ahead * 0.8 - out * 0.3 + doll.UP * 0.2), doll.unit(out * 0.6 + doll.UP * 0.6)
             beside = hips + out * 0.24 * H + doll.UP * 0.02 * H, doll.unit(ahead * 0.4 - doll.UP * 0.8), out
             way = [(0.0, 0.1, lapel), (0.60, 0.6, opened), (1.15, 0.75, back)]
-            weight = doll.ease(tau / 0.55)
+            weight, first = doll.ease(tau / 0.55), piece.ZIP if piece.way == "zip" else 0.0
             if one == side:
                 way += [(2.5, 0.6, beside), (3.0, 0.9, held)]
             else:
-                weight *= doll.ease((3.1 - tau) / 0.6)
-            if piece.kind != "jacket":
+                weight *= doll.ease((3.1 + first - tau) / 0.6)
+            if first and piece.bound is not None:
+                way = piece.unzips(side, chest, ahead, right, H)[one] + [
+                    (begins + first - 0.1 * (not number), over if number else 0.35, goal) for number, (begins, over, goal) in enumerate(way)]
+            if not piece.opens:
                 way, weight = ways[one], doll.ease(tau / 0.55) * (1.0 if one == side else doll.ease((free - tau) / 0.6))
             goal = way[0][2]
             for begins, over, then in way[1:]:
@@ -258,7 +261,7 @@ class Wears:
     def coat(self, piece, plan, time):
         """(where its bones are, how far it is off, (how flat, above which height), its state, a place on it) with the rig in the pose of this moment."""
         do, cue, t, tau, side = self._tau(piece, plan, time)
-        if do is None or tau <= 0.0 or piece.bound is None:
+        if do is None or tau <= piece.later or piece.bound is None:
             return None, 0.0, (1.0, 0.0), {"state": "worn"}, self.of.preview.roles["chest"].head
         bone = self.of.preview.roles[f"hand_{side}"]
         hand = np.array(self.of.preview.rig.matrix_world @ bone.tail)
@@ -281,11 +284,12 @@ class Wears:
         when = max((one[0] for one in plan if one[1] == "off" and one[0] <= time), default=None)
         if when is None or piece.key == (key := (self._key(when), way := self._way(plan, time))):
             return False
-        if piece.film is not None and not (piece.key and piece.key[0] == key[0] and {piece.key[1], way} <= {"down", "up"}):
+        if piece.film is not None and not (piece.key and piece.key[0] == key[0] and any({piece.key[1], way} <= same for same in ({"down", "up"}, {"untie", "tie"}))):
             piece.film.cut()                    # those two bind it in the same way
-        if piece.kind != "jacket":
+        if not piece.opens:
             piece.comes(way)
-        pose(self.of, min(when, self.of.duration))
+        when = min(when + piece.later, self.of.duration)
+        pose(self.of, when)
         heading = float(self.of.body(when)[1].heading)
         piece.bind((math.cos(heading), math.sin(heading)))
         piece.key = key

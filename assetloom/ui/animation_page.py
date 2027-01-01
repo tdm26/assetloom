@@ -2999,6 +2999,7 @@ class AnimationPage(SceneUse, QWidget):
             self._remember_said(written)
             self._kick(ball, partner)
             return
+        text = self._opened_first(text)
         steps, unknown = animation_words.read(text, self._ball_reader(ball, self._scene_reader(text)) if ball else self._scene_reader(text))
         if self._ask_back(written, unknown):
             return

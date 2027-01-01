@@ -166,8 +166,12 @@ class Wardrobe:
             parts = [*mine, *(one for top in mine for one in top.children_recursive if one.type == "MESH" and one.visible_get(view_layer=self.layer))]
             others = [one for one in worn if one not in (obj, body) and one not in meshes]
             why = animation_coat.why_not(rig, parts, bones, body, others, graph) if len(jackets) == 1 else "is worn with another jacket"
-            legs = animation_dress.legs(rig)
-            if why and "closed" in why and legs and body is not None:       # like a sweater then: over the head
+            legs, zipped = animation_dress.legs(rig), animation_coat.zipper(rig, parts, bones)
+            if why and "another" not in why and body is not None and ("closed" not in why or zipped and zipped["whole"]):
+                # what AssetLoom puts under it covers the body; a zipper is opened first
+                made = self.pieces[rig.name, obj.name] = animation_coat.Coat(rig, obj.name, parts, bones, zipped if "closed" in why else None, "closed")
+                made.keep_out(body)
+            elif why and "closed" in why and legs and body is not None:     # like a sweater then: over the head
                 made = self.pieces[rig.name, obj.name] = animation_dress.MAKES["closed"](rig, obj.name, parts, {**bones, **legs}, "closed")
                 made.keep_out(body)
             elif why:
@@ -190,8 +194,9 @@ class Wardrobe:
         for obj in worn:
             if obj == body or obj.name in known or not 20 < len(obj.data.vertices) < 200_000:
                 continue
-            self.refused = [one for one in self.refused if (one["rig"], one["name"]) != (rig.name, obj.name) or "jacket" in one["no"]]
             kind, why = animation_dress.sort_of(obj, rig, bones)
+            if kind or why:
+                self.refused = [one for one in self.refused if (one["rig"], one["name"]) != (rig.name, obj.name) or "jacket" in one["no"]]
             if why:
                 self.refused.append({"rig": rig.name, "name": obj.name, "label": _label(obj.name), "kind": kind, "no": why})
             elif kind:
@@ -199,9 +204,12 @@ class Wardrobe:
                 first = animation_dress.words(obj.name).split()[:2]     # its buttons and buckles, which are meshes of their own
                 parts += [one for one in worn if one not in parts and one != body and max(one.dimensions) < 0.2 and (
                     one.get("assetloom_worn", 0) == obj.get("assetloom_worn", 1) or animation_dress.words(one.name).split()[:2] == first)]
-                made = self.pieces[rig.name, obj.name] = animation_dress.MAKES[kind](rig, obj.name, parts, bones, kind)
-                if kind in ("dress", "shirt") and animation_dress.Falling.suits(rig, obj, bones, kind):
+                made = self._in_front(rig, obj, parts, bones, body) if kind == "shirt" else None
+                made = self.pieces[rig.name, obj.name] = made or animation_dress.MAKES[kind](rig, obj.name, parts, bones, kind)
+                if kind in ("dress", "shirt") and not made.opens and animation_dress.Falling.suits(rig, obj, bones, kind):
                     made.comes_by_itself = "down"
+                elif getattr(made, "tied", None):
+                    made.comes_by_itself = "untie"
                 if kind not in ("shoes", "socks", "gloves"):
                     made.keep_out(body)
                 made.long_one = kind == "shirt" and animation_dress.below_hips(rig, obj, bones)
@@ -213,6 +221,13 @@ class Wardrobe:
                     made.remove()
                 else:
                     self.layers[rig.name, part] = made
+
+    @staticmethod
+    def _in_front(rig, obj, parts, bones, body):
+        """A vest, a hoodie or a shirt that is open in front, or that a zipper opens: it comes off like a jacket. Else None."""
+        why = animation_coat.why_not(rig, parts, bones, body, [], bpy.context.evaluated_depsgraph_get())
+        zipped = animation_coat.zipper(rig, parts, bones) if "closed" in why else None
+        return animation_coat.Coat(rig, obj.name, parts, bones, zipped, "shirt") if "closed" not in why or zipped and zipped["whole"] else None
 
     def _under(self, by_rig, time):
         """What is seen under clothes that are off. Returns whether anything changed."""
@@ -248,7 +263,7 @@ class Wardrobe:
 
     def about(self):
         return [{"rig": rig, "name": name, "label": self._called(piece), "kind": piece.kind,
-                 **({"way": "down"} if getattr(piece, "comes_by_itself", "") == "down" else {})} for (rig, name), piece in self.pieces.items()] + self.refused
+                 **({"way": way} if (way := getattr(piece, "comes_by_itself", "")) in ("down", "zip", "open", "untie") else {})} for (rig, name), piece in self.pieces.items()] + self.refused
 
     @staticmethod
     def _called(piece):
