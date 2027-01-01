@@ -290,3 +290,9 @@ def test_two_things_that_change_places_and_an_umbrella_that_opens_are_saved_with
     for gesture in ("open it", "close it"):
         assert _live("gesture", {"gesture": gesture, "thing": "Umbrella", "side": "l"}, LIVE_VERSION) == {
             "gesture": gesture, "thing": "Umbrella", "side": "l"}
+
+
+def test_a_thing_that_both_hands_raise_is_saved_with_the_take():
+    from assetloom.animation_take import _live
+    for gesture in ("raise it", "lower it"):
+        assert _live("gesture", {"gesture": gesture, "thing": "Play Ball"}, LIVE_VERSION) == {"gesture": gesture, "thing": "Play Ball"}
