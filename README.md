@@ -1,4 +1,4 @@
-# AssetLoom 0.13.69
+# AssetLoom 0.13.70
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,14 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.70
+
+- **Fixed: a bottle is carried in one hand again.** Since 0.13.67 a long thing like a bottle, a hammer, a flashlight or an umbrella was carried between both hands like a ball, and could not be lifted to the ear or the mouth then. AssetLoom now looks at how wide a thing is where the hand goes around it: a ball or a box takes both hands, a bottle one.
+- **Hold a thing over the head.** "Holds the umbrella over the head", "holds the flashlight up" or "raises the bottle", and **Hold … over the head** under **Things in the scene…**. The arm and the shoulder go up, and in a walk or a run the thing stays over the head. "Lowers it" brings it down.
+- **Short names.** "Picks up the mug" finds the Coffee Mug: a thing is known by any word of its name from three letters on.
+- **More words.** "Puts it on the ground" and "lays the bottle on the floor" put it down. "Drops everything" or "drops both" lets go of the things in both hands.
+- **"Not understood" says your own words back.** It said "ball" where you had written the name of a thing.
 
 ## New in 0.13.69
 

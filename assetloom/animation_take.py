@@ -593,7 +593,7 @@ def from_dict(data: dict) -> Take:
                 raise ValueError("Invalid held thing.")
             take.holds[str(name)]["other"] = {"hand": other["hand"], "at": [_number(v, -1e3, 1e3) for v in other["at"]],
                                               "palm": [_number(v, -1.0, 1.0) for v in other["palm"]]}
-        if hold.get("at") in ("ear", "mouth", "eyes"):  # lifted there: what the arm did before is kept, to lower it again
+        if hold.get("at") in ("ear", "mouth", "eyes", "up"):  # lifted there: what the arm did before is kept, to lower it again
             carry = hold.get("carry") or {}
             if len(carry) > 16 or any(len(str(dial)) > 40 for dial in carry):
                 raise ValueError("Invalid held thing.")
@@ -662,7 +662,7 @@ def _sips(hold: dict) -> dict:
                      "arm": _arm(sip.get("arm") or {})}}
     if len(sip.get("aim") or ()) in (3, 19):
         found["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
-    if sip.get("where") in ("ear", "eyes"):     # the same for a phone that goes to the ear for a while
+    if sip.get("where") in ("ear", "eyes", "up"):     # the same for a phone that goes to the ear for a while
         found["sip"]["where"] = sip["where"]
     return found
 

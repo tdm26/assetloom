@@ -484,7 +484,7 @@ def take_hold(preview, name, side, kind, before, both=False):
     return hold, dials
 
 
-PLACES = ("ear", "mouth", "eyes")       # "eyes": in front of the face, to look at it
+PLACES = ("ear", "mouth", "eyes", "up")     # "eyes": in front of the face, to look at it. "up": over the head
 _LIFT_DIALS = (("arms.forward", -1.0, 1.0), ("arms.raise", -1.0, 1.0), ("arms.elbow", 0.0, 1.0), ("arms.twist", -1.0, 1.0),
                ("arms.forearm", -1.0, 1.0), ("arms.wrist", -1.0, 1.0), ("arms.wrist_side", -1.0, 1.0))
 
@@ -508,8 +508,58 @@ def _head(preview, controls, side, where=None):
     ear = (left if side == "l" else right) + across * (0.25 * wide if side == "l" else -0.25 * wide)
     if where is not None:
         return {"ear": ear, "mouth": mouth + ahead * 0.2 * wide,
-                "eyes": between + ahead * 2.1 * wide - above * 1.1 * wide + across * (0.35 * wide if side == "l" else -0.35 * wide)}[where]
+                "eyes": between + ahead * 2.1 * wide - above * 1.1 * wide + across * (0.35 * wide if side == "l" else -0.35 * wide),
+                "up": between + Vector((0.0, 0.0, 2.0 * wide)) + Vector((ahead.x, ahead.y, 0.0)) * 0.8 * wide    # over it, however it leans
+                + across * (0.9 * wide if side == "l" else -0.9 * wide)}[where]
     return ear, mouth + ahead * 0.2 * wide, between + above * 0.25 * wide + ahead * 0.1 * wide, 0.72 * wide
+
+
+def _over_head(preview, controls, side, hand, grip_, top, upright, target, values, start, was, before, sample, middle, radius):
+    """A thing goes over the head: upright, its upper end above the head, with the arm as far up as its joints let
+    it. The dials can't put an arm there, so the hand is placed itself, as it is when it goes with the head
+    (_with_head). The shoulder goes up with it: an upper arm can't get that high alone. Returns what `lift` returns."""
+    world, head = preview.rig.matrix_world, controls.bone("head", side)
+    shrug = f"arms.shrug.{side}"
+    arm_dials = {**{dial: value for dial, value in before.items() if dial.startswith("arms.") and dial.endswith(f".{side}")
+                    and abs(value) > 1e-6 and controls.bones({dial: value}) & set(start)}, shrug: 1.0}
+    stands = upright.rotation_difference(Vector((0.0, 0.0, 1.0))).to_matrix().to_4x4()
+    best = None
+    aside = world @ controls.bone("upperarm", side).head - middle
+    aside = Vector((aside.x, aside.y, 0.0)).normalized() * radius
+    over = target
+    try:
+        for out, yaw in ((out, yaw) for out in (0.0, 0.7, 1.4) for yaw in np.linspace(-math.pi, math.pi, 16, endpoint=False)
+                         ) if head is not None else ():
+            if out and best is not None and best[3] <= 0.01 and best[1] <= 0.12:
+                break                           # it is out of the head already: no need to go further to the side
+            target = over + aside * out         # a long thing would hang into the head: then it goes over the shoulder
+            turned = Matrix.Rotation(float(yaw), 4, "Z") @ stands
+            thing = Matrix.Translation(target - turned @ top) @ turned        # the thing in the world, its end at the place
+            seen = _sees(head, "up").inverted() @ world.inverted() @ thing @ grip_.inverted()
+            for bone_name, basis in start.items():
+                preview.rig.pose.bones[bone_name].matrix_basis = basis
+            controls.apply(arm_dials, lambda bone: None)
+            preview.layer.update()
+            if not _with_head(preview, controls, side, seen, 1.0, grip_ @ top, "up"):
+                continue
+            now = world @ hand.matrix @ grip_
+            away = (now @ top - target).length
+            lean = (now.to_3x3() @ upright).normalized().angle(Vector((0.0, 0.0, 1.0)))
+            placed_ = np.array(now)
+            spread = np.linalg.norm(sample @ placed_[:3, :3].T + placed_[:3, 3] - np.array(middle), axis=1)
+            inside = max(0.0, radius - float(spread.min()))
+            if best is None or away + 0.1 * lean + 3.0 * inside < best[0]:
+                best = away + 0.1 * lean + 3.0 * inside, away, seen, inside
+    finally:
+        for bone in preview.rig.pose.bones:
+            if bone.matrix_basis != was[bone.name]:
+                bone.matrix_basis = was[bone.name]
+        preview.layer.update()
+    if best is None or best[1] > 0.12:
+        raise ValueError("The arm can't bring it over the head from here.")
+    arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
+    return ({**{f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, shrug: 1.0}, best[1], arm_,
+            [round(float(v), 5) for v in top] + [round(v, 6) for row in best[2] for v in row])
 
 
 def lift(preview, name, hold, where, before):
@@ -531,7 +581,7 @@ def lift(preview, name, hold, where, before):
     sample = points[rng.choice(len(points), min(len(points), 160), replace=False)]
     held = np.array(world @ hand.matrix @ grip_)           # the thing as it is held now: which end of it is up
     height = (points @ held[:3, :3].T)[:, 2]
-    top = points[height >= np.percentile(height, 92)].mean(0) if where == "mouth" else (
+    top = points[height >= np.percentile(height, 92)].mean(0) if where in ("mouth", "up") else (
         points[height >= np.percentile(height, 70)].mean(0) if where == "ear" else points.mean(0))
     upright = Vector(np.linalg.inv(held[:3, :3]) @ np.array((0.0, 0.0, 1.0))).normalized()     # the thing's own "up"
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
@@ -546,6 +596,9 @@ def lift(preview, name, hold, where, before):
     values = {dial: float(before.get(f"{dial}.{side}", 0.0)) for dial, _, _ in _LIFT_DIALS}
     ear, mouth, middle, radius = _head(preview, controls, side)
     target = _head(preview, controls, side, where)
+    if where == "up":
+        return _over_head(preview, controls, side, hand, grip_, Vector(top), upright, target, values, start, was, before,
+                          sample, middle, radius)
     flat = None
     if where == "eyes":                         # a flat thing, a phone or a book, turns its face to the eyes
         spread_, axes = np.linalg.eigh(np.cov((points - points.mean(0)).T))
@@ -604,7 +657,8 @@ def lift(preview, name, hold, where, before):
             bone.matrix_basis = was[bone.name]
     preview.layer.update()
     if away > 0.09 or inside > 0.02:
-        raise ValueError("The arm can't bring it " + ("in front of the face" if where == "eyes" else f"to the {where}") + " from here.")
+        raise ValueError("The arm can't bring it " + {"eyes": "in front of the face", "up": "over the head"}.get(where, f"to the {where}")
+                         + " from here.")
     arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
     return ({f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_,
             [round(float(v), 5) for v in top] + ([round(v, 6) for row in seen for v in row] if seen is not None else []))
@@ -702,7 +756,7 @@ def _sees(head, where):
     """The frame a lifted hand goes with. At the ear and the mouth it is the head itself. In front of the face it
     is where the head is, turned like the neck: the head turns to the thing by itself, and the thing must not run
     away from that."""
-    if where != "eyes" or head.parent is None:
+    if where not in ("eyes", "up") or head.parent is None:
         return head.matrix
     frame = head.parent.matrix.copy()
     frame.translation = head.matrix.translation
