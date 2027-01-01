@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from .. import animation_library as library
 from .. import animation_places as places
 from .. import animation_take as motion
-from .. import animation_words
+from .. import animation_sentences, animation_words
 from .animation_cards import AnimationCards, SceneMaker
 from .animation_connection import BlenderSession, blender_executable
 from .. import animation_rig
@@ -29,6 +29,7 @@ from .animation_cues import CueEditor
 from .animation_rig_panel import RigPanel
 from .animation_scene_use import NearbyBar, SceneUse, on_stairs
 from .animation_shelf import AnimationShelf
+from .animation_suggest import SuggestBox
 from .animation_viewport import AnimationViewport
 
 
@@ -126,6 +127,7 @@ class AnimationPage(SceneUse, QWidget):
         self._lift_sip = False
         self._hold_next = None      # the things that were there before one was dropped onto the character
         self._script = None         # what was written, while it is being worked out
+        self._asked_back = ""       # a text with a mistyped word, that was shown with the word put right
         self._reading = False
         self._go_to = ""
         self._last_clock = 0.0
@@ -368,7 +370,12 @@ class AnimationPage(SceneUse, QWidget):
         side.addWidget(self.original)
 
         side.addSpacing(7)
-        side.addWidget(self._heading("Performance cues"))
+        cues = QHBoxLayout()
+        cues.addWidget(self._heading("Performance cues"), 1)
+        self.ideas = QPushButton("Ideas…", clicked=self._show_ideas)
+        self.ideas.setFocusPolicy(Qt.NoFocus)
+        cues.addWidget(self.ideas)
+        side.addLayout(cues)
         self.words = QLineEdit()
         self.words.setPlaceholderText("Write what happens…")
         self.words.setAccessibleName("Write what happens")
@@ -379,6 +386,9 @@ class AnimationPage(SceneUse, QWidget):
         said.addWidget(self.words, 1)
         said.addWidget(self.act)
         side.addLayout(said)
+        self.suggest = SuggestBox(self.words, self, self._sentence_scene)
+        self.suggest.chosen.connect(self._take_sentence)
+        self.suggest.wanted.connect(lambda word: self._find_in_shelf("Animations", word))
         self.mood = QComboBox()
         self.mood.setAccessibleName("Mood")
         self.mood.addItem("Mood…", "")
@@ -534,7 +544,9 @@ class AnimationPage(SceneUse, QWidget):
                              (self.mood, "From this moment on the character moves like that. Strength in the list sets how much."),
                              (self.gesture, "Perform a gesture now. Save selected pulls or directions to reuse on another animation."),
                              (self.words, "For example: trips on a rock, looks around, then limps on\n"
-                                          "It starts at this moment. One thing follows the other."),
+                                          "It starts at this moment. One thing follows the other.\n"
+                                          "Write a word, like ball, to see the sentences for it."),
+                             (self.ideas, "Every sentence that Act it out knows, by kind."),
                              (self.act, "The character does what you wrote, from this moment on.")):
             widget.setEnabled(editable and not missing)
             widget.setToolTip(text if not missing else self._not_a_doll())
@@ -2682,7 +2694,7 @@ class AnimationPage(SceneUse, QWidget):
         said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
         said = re.sub(r"^(?:he|she|it|they) |^(?:goes|stands|gets) (?:in|into) (?:a |the )?|^makes? (?:a |two )?| both hands$", "", said)
         hands = {"fist": "Fist", "fists": "Fist", "open hand": "Open", "open hands": "Open", "opens the hands": "Open",
-                 "opens its hands": "Open", "relaxed hands": "Relaxed", "relaxes the hands": "Relaxed"}
+                 "opens its hands": "Open", "opens hands": "Open", "relaxed hands": "Relaxed", "relaxes the hands": "Relaxed", "relaxes hands": "Relaxed"}
         said = re.sub(r" (?:her|his|its|their|the|an|one) ", " ", f" {said} ").strip()
         faces = {"smiles": {"face.smile": 1.0}, "smile": {"face.smile": 1.0}, "stops smiling": {"face.smile": 0.0},
                  "looks sad": {"face.smile": -1.0, "face.frown": -0.6}, "frowns": {"face.frown": -1.0, "face.smile": -0.4},
@@ -2716,13 +2728,93 @@ class AnimationPage(SceneUse, QWidget):
                      "Keyframe pose in Advanced Rig Controls keeps it from this moment on instead."))
         return True
 
+    # the sentences to choose from while somebody writes, see animation_sentences
+    def _sentence_scene(self):
+        """What is in the scene that a sentence can speak of."""
+        scene = animation_sentences.Scene(moves=[self.gesture.itemText(self.gesture.findData(key)) for key in self._moves],
+                                          said=self._said_before())
+        if self.take is None:
+            return scene
+        every = [one for one in self.metadata.get("things", ()) if not self.take.things.get(one["name"], {}).get("gone")]
+        scene.others = [other.rig for other in self.take.others]
+        scene.had = self._in_hand_now()
+        scene.held = list(dict.fromkeys([*self.take.holds, *scene.had]))
+        scene.held = [name for name in scene.held if name in scene.had or not self.take.holds[name].get("carried")]
+        taken = {cue.live["thing"]: take.rig for take in (self.take, *self.take.others) for cue in take.cues
+                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")}
+        scene.things = {one["name"]: f"{taken[one['name']]} picks it up already" if one["name"] in taken else "" for one in every if one.get("loose")}
+        scene.seats = [one["name"] for one in every if one.get("seat") is not None or one.get("seats")]
+        scene.has = set(animation_rig.available(self.metadata.get("bones", [])))
+        scene.has |= {need for need, there in (("table", scene.seats and places.tables(every, self.take.things)), ("door", any(one.get("doors") for one in every)),
+                                               ("stairs", any(one.get("stairs") for one in every))) if there}
+        now = self._wearing()
+        for one in self._wears():
+            if "no" not in one:
+                (scene.worn if now.get(one["name"], {}).get("state", "worn") == "worn" else scene.off).append(one["kind"])
+        return scene
+
+    def _said_before(self):
+        said = self.window.settings.get("animation_said")
+        return [one for one in said if isinstance(one, str)] if isinstance(said, list) else []
+
+    def _remember_said(self, text):
+        """What worked is offered again the next time, the latest first."""
+        text = " ".join(text.split())
+        if 2 < len(text) <= 200:
+            self.window.settings["animation_said"] = [text, *(one for one in self._said_before() if one.casefold() != text.casefold())][:40]
+
+    def _show_ideas(self):
+        if self.suggest.isVisible():
+            self.suggest.hide()
+            return
+        self.words.setFocus()
+        self.suggest.browse()
+
+    def _take_sentence(self, found):
+        """A sentence of the list goes into the box. Where something is missing for it, the side menu looks for that."""
+        self.words.setText(found.text)
+        self.words.setFocus()
+        if not found.missing:
+            self._status("Press Enter or Act it out to do this from the moment that is shown.")
+        elif found.search == ("other",):
+            self._status("There is one character in the scene. Press Add a character… first, then Act it out.")
+        elif found.search:
+            self._find_in_shelf(*found.search)
+            self._status(f"{found.missing} first: drag one in from the side menu, then press Act it out.")
+        else:
+            self._status(f"{found.missing}.")
+
+    def _find_in_shelf(self, kind, words):
+        """The side menu shows what the library has of this."""
+        if not self.window.settings.get("animation_shelf", True):
+            self._toggle_shelf()
+        self.shelf.kind.setCurrentIndex(max(0, self.shelf.kind.findText(kind)))
+        self.shelf.search.setText(words)
+
+    def _ask_back(self, text, unknown):
+        """A mistyped sentence is not acted out by half: what was probably meant is shown first. The same text once more
+        does it as it is written. Returns whether it waits."""
+        if not unknown or self._asked_back == text:
+            self._asked_back = ""
+            return False
+        scene = self._sentence_scene()
+        fixed = animation_sentences.spelled(text, [*scene.things, *scene.others])
+        if fixed == text:
+            return False
+        self._asked_back = text
+        self.suggest.look(text, first=True)
+        self._status(f"Not understood: {'; '.join(unknown)}. Did you mean “{fixed}”? Choose it in the list, or press Enter again to do what you wrote.")
+        return True
+
     def _act_out(self):
-        text = self.words.text()
+        self.suggest.hide()
+        written = text = self.words.text()
         after = re.fullmatch(r"(.*\bpicks? up\b.+?)(?:,?\s*(?:and\s+)?then\s+|,\s*(?:and\s+)?|\s+and\s+)([^,]+?)\W*", text, flags=re.I)
         after = after if after and self._lift_kind(after[2]) else None
         if after:                               # the thing goes up once it is in the hand
             text = after[1]
         elif self.take is not None and self._selected and (self._say_pose(text) or self._say_lift(text)):
+            self._remember_said(written)
             return
         ball, spoken = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball")), None
         if ball:                                # its name reads as "ball" to the words
@@ -2737,9 +2829,14 @@ class AnimationPage(SceneUse, QWidget):
             if kicks[1] and not partner:
                 self._status("There is nobody else in the scene to kick it to. Add a character… first.")
                 return
+            self._remember_said(written)
             self._kick(ball, partner)
             return
         steps, unknown = animation_words.read(text, self._scene_reader(text))
+        if self._ask_back(written, unknown):
+            return
+        if steps and not unknown:
+            self._remember_said(written)
         if len(steps) == 1 and steps[0].kind == "scene" and not unknown:
             self._use_scene(steps[0].live["use"])
             return
@@ -2770,6 +2867,8 @@ class AnimationPage(SceneUse, QWidget):
         not_known = f"Not understood: {'; '.join(unknown)}." if unknown else ""
         if not steps:
             self._status(not_known or "Write what the character does, for example: trips on a rock, looks around, then limps on.")
+            if unknown:
+                self.suggest.look(written, first=True)
             return
         self.pause()
         self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(), "thing": ball,

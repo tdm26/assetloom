@@ -307,3 +307,9 @@ Mirrored DAZ animations have angles that jump from 180 to -180 between two keys.
 ### Soles and seats
 
 The joints of a foot lie above its sole, and how far differs between figures and shoes. `Performance._soles` reads the lowest point of everything that moves with the foot bones in three frames where the feet are low, and `Track` takes it as `floor` (`ankle` grows by the same). `Performance._seated` bends the legs as on a chair and measures how far the body goes down below the hips (`Track.sits`, a share of the height, less `GIVES`). Without a mesh both are worked out from the bones as before. Look at new movements on a dressed Genesis figure: a figure of simple shapes doesn't show such faults.
+
+## Sentences to choose from
+
+`assetloom/animation_sentences.py` holds every sentence that the list under the text box offers (`_BOOK`: sentence, what it needs, more words to find it by) and the search: `suggest(text, scene)`, `ideas(group, scene)`, `spelled(text)`. It knows nothing of Qt. `ui/animation_suggest.py` is the list itself, and the page's `_sentence_scene` says what is in the scene.
+
+Whoever teaches **Act it out** something new adds its sentences to `_BOOK`. A `*` marks one that works as the whole text only, like "kicks the ball". `tests/test_animation_sentences.py` writes every sentence into the page and fails when one isn't understood, so the list can't offer what doesn't work. It checks the words, not the motion.
