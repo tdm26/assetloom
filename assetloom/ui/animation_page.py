@@ -1075,7 +1075,7 @@ class AnimationPage(QWidget):
                           if self._world_name else f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs")
             self._thing_name = self._world_name = ""
         if self._worn_name:
-            self._note = "%s wears %s now" % self._worn_name[::-1]
+            self._note = ". ".join(filter(None, ["%s wears %s now" % self._worn_name[::-1], note]))
             self._worn_name = None
         self._start_playing = self.session.process.state() != QProcess.NotRunning
 

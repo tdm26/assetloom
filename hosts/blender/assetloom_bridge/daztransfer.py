@@ -1136,6 +1136,15 @@ def apply_mod(mod, context, rig=None, value=None):
         except (TransferError, RuntimeError, ReferenceError) as e:
             return {"ok": False, "message": "Imported, but it couldn't be put on %s: %s" % (rig.name, e),
                     "detail": detail}
+        if worn["worn"]:
+            try:
+                dialled = own_dials(path, [o for o in (bpy.data.objects.get(n) for n in worn["meshes"])
+                                            if o is not None and o.type == "MESH"])
+            except Exception as e:               # a fit that is a little off is better than no clothes
+                print("AssetLoom: the item's own morphs were not set:", e)
+                dialled = []
+            if dialled:
+                detail["dialled"] = dialled
         grow_hair(context)
         _activate(context, rig)                  # also when it isn't worn: the next item is for the character
         if worn["worn"] and worn.pop("heels", False):
@@ -1159,6 +1168,53 @@ def _body_keys(mesh):
     """The character's shape keys, without the base shape."""
     keys = mesh.data.shape_keys if mesh else None
     return [k.name for k in keys.key_blocks if k != keys.reference_key] if keys else []
+
+
+def own_dials(path, meshes):
+    """An outfit is saved with the morphs of its own pieces dialled in: the shirt tucked under the vest, the vest
+    shortened. Diffeomorphic loads the pieces without them, and the shirt then comes through the vest. Each such morph
+    becomes a shape key of its piece, at the value the file says. Returns [(mesh name, morph, value)]."""
+    from urllib.parse import unquote
+    mod = diffeo()
+    utils = sys.modules[mod.__name__ + ".utils"]
+    folders = mod.get_global_setting("contentDirs") or []
+    by_file = {}
+    for ob in meshes:
+        try:
+            url = unquote(utils.dazRna(ob).DazUrl).split("#")[0].strip("/").lower()
+        except (AttributeError, ReferenceError):
+            continue
+        if url:
+            by_file.setdefault(url, []).append(ob)
+    done = []
+    for modifier in (_read_duf(path).get("scene") or {}).get("modifiers") or ():
+        url = unquote(str(modifier.get("url") or "")).split("#")[0].strip("/")
+        value = (modifier.get("channel") or {}).get("current_value")
+        if not url.lower().endswith(".dsf") or not isinstance(value, (int, float)) or abs(value) < 1e-4:
+            continue
+        file = next((p for p in (os.path.join(f, *url.split("/")) for f in folders) if os.path.isfile(p)), None)
+        if file is None:
+            continue
+        for entry in _read_duf(file).get("modifier_library") or ():
+            morph = entry.get("morph") or {}
+            deltas = (morph.get("deltas") or {}).get("values") or ()
+            owner = unquote(str(entry.get("parent") or "")).split("#")[0].strip("/").lower()
+            name = str((entry.get("channel") or {}).get("label") or entry.get("name") or entry.get("id") or "Morph")
+            for ob in by_file.get(owner, ()):
+                count = len(ob.data.vertices)
+                if not deltas or morph.get("vertex_count") not in (None, -1, count) or max(int(d[0]) for d in deltas) >= count:
+                    continue
+                if ob.data.shape_keys is None:
+                    ob.shape_key_add(name="Basis", from_mix=False)
+                keys = ob.data.shape_keys.key_blocks
+                key = keys.get(name) or ob.shape_key_add(name=name, from_mix=False)
+                base = ob.data.shape_keys.reference_key.data
+                for index, x, y, z in deltas:
+                    key.data[int(index)].co = base[int(index)].co + utils.d2b((x, y, z))
+                key.slider_min, key.slider_max = min(0.0, float(value)), max(1.0, float(value))
+                key.value = float(value)
+                done.append((ob.name, name, round(float(value), 3)))
+    return done
 
 
 def _original_shape(ob, count):

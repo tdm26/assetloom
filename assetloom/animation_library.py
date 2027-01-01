@@ -12,7 +12,7 @@ from . import classify, config, dazmeta, picrender, services
 FOLDER = os.path.join(config.HOME, "animation")
 KEEP_CHARACTERS = 6
 KEEP = 12                   # scenes of animations; one a take was saved for stays as well
-_REV = "9"                  # rebuild with the pose-driven thigh contour correction, Genesis 8 too
+_REV = "10"                 # rebuild: outfits get their own saved settings, and the fit is checked
 _MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
 
 
