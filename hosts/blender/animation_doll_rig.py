@@ -269,6 +269,8 @@ class Performance:
             self.source = model.from_dict(model.to_dict(take))
             self.source.cues = [cue for cue in self.source.cues if cue.kind not in model.LIVE]
             self._samples = self._bake(self.source, progress, cancelled)
+            self._sole = self._soles(self.source, self._samples[0])
+            self._sits = self._seated(self.source)
             self._read, self.track = key, None
         still = bool(getattr(take, "still", False))
         if self.track is None or self.track.wanted != extra or still != self._still:
@@ -288,7 +290,7 @@ class Performance:
             if still:                           # on the spot: without the way the animation takes it along the ground
                 self._travel = _travel(joints[:, doll.INDEX["pelvis"]], take.fps)
                 joints, tips = joints - self._travel[:, None, :], tips - self._travel[:, None, :]
-            self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra)
+            self.track = doll.Track(take.fps, joints, tips, turns, rest, rest_tips, forward, self.preview.height, extra, self._sole, self._sits)
             self._happened = None
         self.build(progress)
 
@@ -409,6 +411,7 @@ class Performance:
             place = handle if far <= reach else shoulder + (handle - shoulder) * reach / far
             ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
             outside = np.array((ahead[1], -ahead[0], 0.0)) * (1.0 if arm == "r" else -1.0)
+            place = place + doll.UP * 0.020 * H
             found[arm] = place, doll.unit(-out + doll.UP * 0.15), doll.unit(doll.UP + out * 0.25), outside * 0.6 - doll.UP, weight
         return found
 
@@ -656,6 +659,82 @@ class Performance:
                 real = rig.pose.bones.get(f"{part}.{side.upper()}") or rig.pose.bones.get(f"{part}.bend.{side.upper()}")
             found[role] = (real or rig.pose.bones[bone.name]).name
         return found
+
+    GIVES = 0.015                               # of its height: what it sits on and is made of gives way
+
+    def _soles(self, take, joints):
+        """How high the lowest point of the feet is while they stand, with the shoes they have on. None without a mesh."""
+        preview, names = self.preview, self._bones(self.preview.rig)
+        below = {bone.name for role in ("foot_l", "foot_r") if role in names
+                 for bone in (preview.rig.data.bones[names[role]], *preview.rig.data.bones[names[role]].children_recursive)}
+        worn = []
+        for obj in preview.layer.objects:
+            if obj.type != "MESH" or not obj.visible_get(view_layer=preview.layer):
+                continue
+            if obj.parent == preview.rig and obj.parent_type == "BONE" and obj.parent_bone in below:
+                worn.append((obj, np.arange(len(obj.data.vertices))))
+            elif any(m.type == "ARMATURE" and m.object == preview.rig for m in obj.modifiers):
+                groups = {group.index for group in obj.vertex_groups if group.name in below}
+                part = [v.index for v in obj.data.vertices if sum(g.weight for g in v.groups if g.group in groups) > 0.5] if groups else ()
+                if part:
+                    worn.append((obj, np.array(part)))
+        if not worn:
+            return None
+        feet = joints[:, [doll.INDEX[role] for role in ("foot_l", "foot_r", "toe_l", "toe_r")], 2].min(1)
+        order, lows = np.argsort(feet), []
+        for i in sorted({int(order[int(share * (len(order) - 1))]) for share in (0.0, 0.04, 0.08)}):
+            seconds = min(take.duration, i / take.fps)
+            frame, controls = take.sample(seconds)
+            preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+            graph, low = bpy.context.evaluated_depsgraph_get(), []
+            for obj, part in worn:
+                mesh = obj.evaluated_get(graph)
+                if len(mesh.data.vertices) < len(obj.data.vertices):        # a modifier took points away: these aren't the same
+                    continue
+                points = np.empty(len(mesh.data.vertices) * 3, np.float32)
+                mesh.data.vertices.foreach_get("co", points)
+                world = np.array(mesh.matrix_world)
+                low.append(float((points.reshape(-1, 3)[part] @ world[2, :3]).min() + world[2, 3]))
+            if low:
+                lows.append(min(low))
+        return float(np.median(lows)) if lows else None
+
+    def _seated(self, take):
+        """How high the hips are over what it sits on, as a share of its height: the legs are bent as on a chair, and the
+        body is measured below the hips. None without a mesh of the whole body."""
+        preview, roles = self.preview, self.preview.roles
+        if any(role not in roles for role in ("pelvis", "thigh_l", "thigh_r", "foot_l", "hand_l", "head")):
+            return None
+        whole = {roles[role].name for role in ("foot_l", "hand_l", "head")}
+        body = max((obj for obj in preview.layer.objects if obj.type == "MESH" and obj.visible_get(view_layer=preview.layer)
+                    and whole <= {group.name for group in obj.vertex_groups}
+                    and any(m.type == "ARMATURE" and m.object == preview.rig for m in obj.modifiers)),
+                   key=lambda obj: len(obj.data.vertices), default=None)
+        if body is None:
+            return None
+        preview.evaluate(take.sample(0.0)[0], {}, (), 0.0)
+        rig = preview.rig
+        try:
+            left = rig.matrix_world.to_3x3() @ (roles["thigh_l"].head - roles["thigh_r"].head)
+            ahead = left.cross(Vector((0, 0, 1))).normalized()
+            inverse = rig.matrix_world.to_3x3().inverted_safe()
+            for role, bend in (("thigh", ahead), ("shin", Vector((0, 0, -1)))):
+                for side in "lr":
+                    bone = roles.get(f"{role}_{side}")
+                    below = roles.get(f"{'shin' if role == 'thigh' else 'foot'}_{side}")
+                    if bone is not None and below is not None:
+                        preview._turn(bone, (below.head - bone.head).rotation_difference(inverse @ bend))
+                        preview.layer.update()
+            mesh = body.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            points = np.empty(len(mesh.data.vertices) * 3, np.float32)
+            mesh.data.vertices.foreach_get("co", points)
+            world = np.array(mesh.matrix_world)
+            points = points.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
+            hips = np.array(rig.matrix_world @ roles["pelvis"].head)
+            near = np.linalg.norm(points[:, :2] - hips[:2], axis=1) < 0.10 * preview.height
+            return float(hips[2] - points[near, 2].min()) / preview.height - self.GIVES if near.any() else None
+        finally:
+            preview.restore()
 
     def _bake(self, take, progress, cancelled):
         preview = self.preview

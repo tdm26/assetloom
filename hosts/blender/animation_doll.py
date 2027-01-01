@@ -198,7 +198,7 @@ class Track:
     the place on the ground along.
     """
 
-    def __init__(self, fps, joints, tips, turns, rest, rest_tips, forward, height, extra=0.0):
+    def __init__(self, fps, joints, tips, turns, rest, rest_tips, forward, height, extra=0.0, sole=None, sits=None):
         self.fps, self.joints, self.tips, self.turns = float(fps), joints, tips, turns
         self.rest, self.rest_tips, self.height = rest, rest_tips, float(height)
         self.forward = unit(flat(np.asarray(forward, float)), (0.0, -1.0, 0.0))
@@ -211,6 +211,10 @@ class Track:
         balls = joints[:, [INDEX["toe_l"], INDEX["toe_r"]]]
         rest_ball = float(rest[[INDEX["toe_l"], INDEX["toe_r"]], 2].mean() - (rest_feet[:, 2].mean() - self.ankle))
         self.floor = float(min(np.percentile(feet[:, :, 2], 4) - self.ankle, np.percentile(balls[:, :, 2], 4) - rest_ball))
+        self.sits = 0.065 if sits is None else min(0.17, max(0.05, float(sits)))     # hips over a seat, by height
+        if sole is not None:                    # where the soles really are: the joints of a foot lie some way above them
+            deep = min(0.08 * self.height, max(-0.03 * self.height, self.floor - float(sole)))
+            self.floor, self.ankle = self.floor - deep, self.ankle + deep
         self.leg = float(np.mean([np.linalg.norm(rest[INDEX[f"shin_{s}"]] - rest[INDEX[f"thigh_{s}"]])
                                   + np.linalg.norm(rest[INDEX[f"foot_{s}"]] - rest[INDEX[f"shin_{s}"]]) for s in SIDES]))
         self.loop = None
@@ -1998,7 +2002,7 @@ class Doll:
             behind = (floor if behind is None else behind) - floor
             if 0.12 * self.H < behind < 0.40 * self.H:
                 high = behind
-        return {"drop": (self.hips - high) / self.H - 0.065, "back": 0.23 if chair else 0.43}
+        return {"drop": (self.hips - high) / self.H - self.track.sits, "back": 0.23 if chair else 0.43}
 
     @staticmethod
     def _aim(G, joints, side, ahead, left, upper, lower, amount):
