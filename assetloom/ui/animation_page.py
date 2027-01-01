@@ -108,7 +108,8 @@ class AnimationPage(SceneUse, QWidget):
         self._here = {}             # where its hat and glasses are, and how it stands, as Blender said it last
         self._over = {}             # when each cue is over, as Blender said it last
         self._want_hold = None      # (thing, hand), until Blender says how the hand holds it
-        self._want_lift = None      # (thing, "ear" or "mouth"), until Blender says how the arm brings it there
+        self._want_lift = None      # (thing, "ear" or "mouth", only for a sip), until Blender says how the arm brings it there
+        self._lift_sip = False
         self._hold_next = None      # the things that were there before one was dropped onto the character
         self._script = None         # what was written, while it is being worked out
         self._reading = False
@@ -843,6 +844,9 @@ class AnimationPage(SceneUse, QWidget):
                 elif "other" not in self.take.holds[name]:
                     self.things.addItem(f"Hold {name} to the ear", ("lift", (name, "ear")))
                     self.things.addItem(f"Lift {name} to the mouth", ("lift", (name, "mouth")))
+                    self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
+                    if self.take.holds[name].get("sips"):
+                        self.things.addItem(f"No more sips from {name}", ("no sips", name))
                 self.things.addItem(f"Let go of {name}", ("let go", name))
             else:
                 self.things.addItem(f"Hold {name} in the right hand", ("hold", (name, "r")))
@@ -888,6 +892,15 @@ class AnimationPage(SceneUse, QWidget):
             return
         if what == "lower":
             self._lower_thing(name)
+            return
+        if what == "no sips":
+            self.cue_editor._remember()
+            self.take.holds[name].pop("sips", None)
+            self.take.holds[name].pop("sip", None)
+            self._changed()
+            self._fill_things()
+            self._status(f"{self.take.rig} takes no more sips from {name}.")
+            self._refresh_frame()
             return
         if what == "let go":
             self.cue_editor._remember()
@@ -963,16 +976,44 @@ class AnimationPage(SceneUse, QWidget):
 
     _LIFTED = ("arms.forward", "arms.raise", "arms.elbow", "arms.twist", "arms.forearm", "arms.wrist", "arms.wrist_side")
 
-    def _lift_thing(self, name, where):
-        """A thing in the hand goes to the ear or to the mouth: Blender finds what the arm has to do."""
+    _SIP = 2.2                      # seconds: up, a moment at the mouth, and down again
+
+    def _sip(self, name):
+        """A sip at this moment: the arm goes up as Blender found it, and comes down again."""
+        hold = self.take.holds[name]
+        left = self._extent() - self.position
+        self.cue_editor._remember()
+        span = [round(self.position, 3), round(self.position + min(self._SIP, left), 3)]
+        hold["sips"] = sorted([*(one for one in hold.get("sips", []) if one[1] <= span[0] or one[0] >= span[1]), span])[-32:]
+        self._changed()
+        self._fill_things()
+        self._status(f"{self.take.rig} takes a sip from {name} here. Play it from a little earlier to see it. "
+                     "More sips can follow at other moments.")
+        self._refresh_frame()
+
+    def _lift_thing(self, name, where, sip=False):
+        """A thing in the hand goes to the ear or to the mouth: Blender finds what the arm has to do. `sip`: only for
+        a moment, from where the take is now."""
         hold = self.take.holds.get(name) if self.take is not None else None
         if not hold or not self._selected or self._job:
             return
         if "other" in hold:
             self._status(f"{name} is held with both hands. One hand is needed to lift it there.")
             return
+        if sip and hold.get("at"):
+            self._status(f"{name} is at the {hold['at']} already. Lower it first.")
+            return
+        if sip and motion.sip_part(hold, self.position) > 0.0:
+            self._status(f"{self.take.rig} is taking a sip from {name} at this moment already.")
+            return
+        if sip and self._extent() - self.position < 1.4:       # up and down again take 1.2 seconds
+            self._status("The animation ends too soon after this moment for a sip. Go a little earlier.")
+            return
+        if sip and hold.get("sip"):             # the arm knows the way already
+            self._sip(name)
+            return
         self.pause()
-        self._want_lift = (name, where)
+        self._want_lift = (name, where, sip)
         self._status(f"{self.take.rig} lifts {name} to the {where}…")
         self._refresh_frame()
 
@@ -983,7 +1024,15 @@ class AnimationPage(SceneUse, QWidget):
             self._status(f"{name} stays where it is: {result.get('error', 'it is not held any more.')}")
             self._refresh_frame()
             return
+        if self._lift_sip:
+            can = animation_rig.available(self.metadata.get("bones", []))
+            hold["sip"] = {"dials": {dial: value for dial, value in (result.get("dials") or {}).items() if dial in can},
+                           "arm": result.get("arm") or {}}
+            self._sip(name)
+            return
         self.cue_editor._remember()
+        hold.pop("sips", None)                  # it stays up there now
+        hold.pop("sip", None)
         side = hold["hand"]
         now = self.take.dials_at(self.position)
         if not hold.get("at"):                  # what the arm did while it only held the thing
@@ -1020,7 +1069,9 @@ class AnimationPage(SceneUse, QWidget):
         one = (named or [name for name in held if "other" not in self.take.holds[name]] or held)[0]
         if re.search(r"\b(?:to|at|on) (?:the |her |his |its |their )?ear\b", said) or re.fullmatch(r"(?:makes a call|phones|calls|answers(?: the phone)?)", said):
             self._lift_thing(one, "ear")
-        elif re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said) or re.fullmatch(r"(?:drinks|takes a sip|sips)(?: from .*| it)?", said):
+        elif re.fullmatch(r"(?:drinks|takes a sip|sips|has a sip|takes a drink|takes a bite|bites)(?: (?:from|of|into) .*| it)?", said):
+            self._lift_thing(one, "mouth", True)
+        elif re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said):
             self._lift_thing(one, "mouth")
         elif re.fullmatch(r"(?:lowers|puts down) (?:it|the .*|her .*|his .*|its .*)|stops drinking|hangs up|lowers the (?:arm|hand)", said):
             lifted = [name for name in (named or held) if self.take.holds[name].get("at")]
@@ -1788,7 +1839,7 @@ class AnimationPage(SceneUse, QWidget):
             self._request = self.session.send("hold", thing=name, hand=side, both=both, dials=self.take.dials_at(self.position))
             return
         if self._want_lift and self._displayed_time == self.position and not self._take_news:
-            (name, where), self._want_lift = self._want_lift, None
+            (name, where, self._lift_sip), self._want_lift = self._want_lift, None
             if name in self.take.holds:
                 self._request = self.session.send("lift", thing=name, to=where, hold=self.take.holds[name],
                                                   dials=self.take.dials_at(self.position))
@@ -1827,7 +1878,7 @@ class AnimationPage(SceneUse, QWidget):
         clips = [] if self.original.isChecked() else self.take.clip_plan(self.position)
         dials = {} if self.original.isChecked() else self.take.dials_at(self.position)
         self._request = self.session.send("frame", frame=frame, controls=controls, clips=clips, focus_bone=focus,
-                                          clock=self.take.playback_time(self.position), dials=dials,
+                                          clock=self.take.playback_time(self.position), dials=dials, moment=self.position,
                                           holds={} if self.original.isChecked() else self.take.holds)
         self._sent_time = self.position
         self._need_frame = False

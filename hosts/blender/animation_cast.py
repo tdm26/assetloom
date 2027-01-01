@@ -104,6 +104,8 @@ class Member:
         self.poses, self.known = poses, (self.data, company)
 
     def evaluate(self, take, seconds):
+        import animation_hold
+        self.preview.stays = animation_hold.stays(getattr(take, "holds", None), seconds)    # an arm that holds a thing at the ear
         if self.performance:
             self.performance.evaluate(seconds)
         else:

@@ -370,7 +370,6 @@ def _sample_motion(preview, take, live, frames, channels, samples, cancelled, sa
     released = 0
     steps = len(frames) - 1
     import animation_hold as _hold
-    preview.stays = _hold.stays(take.holds)
     with live.light() if live else nullcontext():
         for index in range(steps + 1):
             if cancelled():
@@ -378,6 +377,7 @@ def _sample_motion(preview, take, live, frames, channels, samples, cancelled, sa
             if index % max(1, (steps + 1) // 100) == 0:
                 say(f"Baking {preview.rig.name} · {index + 1:,} / {steps + 1:,} frames")
             seconds = min(length, index / take.fps)
+            preview.stays = _hold.stays(take.holds, seconds)
             if live:
                 live.evaluate(seconds)
                 controls = {}

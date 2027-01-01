@@ -32,6 +32,7 @@ ONE_DOES = ("push", "give")                  # the other one has "part": "other"
 LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
+SIP_BLEND = 0.6                # seconds in which a held thing goes to the mouth for a sip, and down again
 POSE_BLEND = 0.5               # seconds in which the first kept pose of the rig controls comes in
 _DIAL = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+){1,3}")
 MIN_RECOVERY_DURATION = 0.55
@@ -65,6 +66,13 @@ def role_label(role: str) -> str:
     if role.startswith(PLACE_PREFIX):
         return "Place"
     return ROLE_LABELS.get(role, role.removeprefix(BONE_PREFIX))
+
+
+def sip_part(hold: dict, time: float) -> float:
+    """How far a held thing is at the mouth at this moment, 0 to 1: it goes up, stays, and comes down, for each sip."""
+    if not hold.get("sips") or not hold.get("sip"):
+        return 0.0
+    return max(ease(min((time - start) / SIP_BLEND, (end - time) / SIP_BLEND)) for start, end in hold["sips"])
 
 
 def ease(t: float) -> float:
@@ -165,6 +173,15 @@ class Take:
     def dials_at(self, time: float) -> dict:
         """What every rig control is set to at this moment. Before the first kept pose it is what holds for the whole
         animation, which goes over into the kept pose in the last half second. After the last kept pose that one stays."""
+        found = self._kept_dials(time)
+        for hold in self.holds.values():        # a sip: the arm's dials go to those of the lifted arm and back
+            part = sip_part(hold, time)
+            if part > 0.0:
+                for dial, value in hold["sip"]["dials"].items():
+                    found[dial] = found.get(dial, 0.0) + (value - found.get(dial, 0.0)) * part
+        return {dial: value for dial, value in found.items() if abs(value) > 1e-6}
+
+    def _kept_dials(self, time: float) -> dict:
         base = self.pose.get("base") or {}
         keys = self.pose.get("keys") or []
         if not keys:
@@ -573,10 +590,15 @@ def from_dict(data: dict) -> Take:
                 raise ValueError("Invalid held thing.")
             take.holds[str(name)].update(at=hold["at"], carry={str(dial): _number(value, -2.0, 2.0) for dial, value in carry.items()})
             arm = hold.get("arm") or {}         # what the arm does before its dials: it no longer swings with the animation
-            if len(arm) > 8 or any(len(str(bone)) > 80 or len(basis) != 16 for bone, basis in arm.items()):
-                raise ValueError("Invalid held thing.")
             if arm:
-                take.holds[str(name)]["arm"] = {str(bone): [_number(v, -1e3, 1e3) for v in basis] for bone, basis in arm.items()}
+                take.holds[str(name)]["arm"] = _arm(arm)
+        if hold.get("sips") and isinstance(hold.get("sip"), dict):     # sips: when, and what the arm does for one
+            sips, sip = hold["sips"], hold["sip"]
+            if len(sips) > 32 or len(sip.get("dials") or {}) > 16 or any(len(span) != 2 for span in sips):
+                raise ValueError("Invalid held thing.")
+            take.holds[str(name)]["sips"] = sorted([_number(span[0], 0.0, 1e6), _number(span[1], 0.0, 1e6)] for span in sips)
+            take.holds[str(name)]["sip"] = {"dials": {str(dial)[:40]: _number(value, -2.0, 2.0) for dial, value in sip["dials"].items()},
+                                            "arm": _arm(sip.get("arm") or {})}
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}
@@ -616,6 +638,12 @@ def to_dict(take: Take) -> dict:
     version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
     data = {**asdict(take), "others": [to_dict(other) for other in take.others]}
     return {"version": CAST_VERSION if take.others or take.place else version, **data}
+
+
+def _arm(arm: dict) -> dict:
+    if len(arm) > 8 or any(len(str(bone)) > 80 or len(basis) != 16 for bone, basis in arm.items()):
+        raise ValueError("Invalid held thing.")
+    return {str(bone): [_number(v, -1e3, 1e3) for v in basis] for bone, basis in arm.items()}
 
 
 def directing(take: Take, rig: str) -> Take:
