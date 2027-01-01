@@ -73,7 +73,7 @@ limbs = lambda wide, *names: [(*BONES[s + name][:2], wide, wide, s + name) for s
 feet = lambda wide, high: [((x, -.05, 0), (x, -.02, high), wide, wide + .05, f"{s}Foot") for s, x in (("l", .09), ("r", -.09))]      # noqa: E731
 body = worn("Genesis 8 Female Mesh", trunk(.9, 1.45, 0), *limbs(.03, "ShldrBend", "ForearmBend"), *limbs(.06, "ThighBend", "Shin"), *feet(.04, .1),
             ((0, 0, 1.5), (0, 0, 1.75), .08, .09, "head"))
-made = {"Shirt": worn("Shirt", trunk(.9, 1.45, .01), *limbs(.045, "ShldrBend")), "Dress": worn("Dress", trunk(.6, 1.45, .02)),
+made = {"Shirt": worn("Shirt", trunk(1.0, 1.45, .01), *limbs(.045, "ShldrBend")), "Dress": worn("Dress", trunk(.6, 1.45, .02)),
         "Jeans": worn("Jeans", trunk(.88, 1.05, .008, "hip"), *limbs(.075, "ThighBend", "Shin")), "Skirt": worn("Skirt", trunk(.55, 1.05, .03, "hip")),
         "Boots": worn("Boots", *feet(.055, .14)), "Socks": worn("Socks", *feet(.046, .16)), "Gloves": worn("Gloves", *limbs(.04, "Hand")),
         "Jumpsuit": worn("Jumpsuit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), "Panties": worn("Panties", trunk(.9, 1.0, .005, "hip")),

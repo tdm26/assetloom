@@ -403,7 +403,7 @@ class SceneUse:
 
     def _one_called(self, word):
         """The name of a piece that is called so, when it is made like something else: stockings that go up to the waist."""
-        kind = next(kind for kind, known in _KINDS.items() if re.fullmatch(known, word, re.I))
+        kind = next((kind for kind, known in _KINDS.items() if re.fullmatch(known, word, re.I)), None)
         every = [one for one in self._wears() if kind != "clothes" and re.search(rf"\b{re.escape(word)}", one["label"], re.I)]
         return every[0]["name"] if len(every) == 1 and not any(one["kind"] == kind for one in self._wears()) else None
 
