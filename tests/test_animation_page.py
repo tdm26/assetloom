@@ -1256,7 +1256,8 @@ def test_with_a_thing_in_each_hand_the_one_that_is_named_is_let_go(page):
     page.take.cues.append(motion.Cue("rock", 2.0, 1.5, "Picks up Water Bottle",
                                      live={"place": [2.0, 0.0, 0.0], "size": 0.05, "carry": True, "side": "l", "thing": "Water Bottle"}))
     page._fill_things()
-    for at, words, side in ((6.0, "drops the bottle", "l"), (8.0, "throws the phone", None)):
+    for at, words, side in ((6.0, "drops the bottle", "l"), (8.0, "throws the phone", None), (9.0, "drops it", "l"),
+                            (1.0, "drops it", None)):      # the last one names nothing: what was picked up last by then
         page.position = page._displayed_time = at
         page.words.setText(words)
         page._act_out()

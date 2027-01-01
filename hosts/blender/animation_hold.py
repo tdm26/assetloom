@@ -594,7 +594,7 @@ def lift(preview, name, hold, where, before):
         _, values = min((search(start_) for start_ in starts), key=lambda tried: tried[0])
         cost(values)
         head = controls.bone("head", side)      # the hand as the head sees it: it goes with the head from now on
-        seen = head.matrix.inverted() @ hand.matrix if head is not None and where != "eyes" else None
+        seen = _sees(head, where).inverted() @ hand.matrix if head is not None else None
     finally:
         for modifier in skins:
             modifier.show_viewport = True
@@ -698,7 +698,18 @@ def _wrapped(angle):
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
-def _with_head(preview, controls, side, seen, part, held=None):
+def _sees(head, where):
+    """The frame a lifted hand goes with. At the ear and the mouth it is the head itself. In front of the face it
+    is where the head is, turned like the neck: the head turns to the thing by itself, and the thing must not run
+    away from that."""
+    if where != "eyes" or head.parent is None:
+        return head.matrix
+    frame = head.parent.matrix.copy()
+    frame.translation = head.matrix.translation
+    return frame
+
+
+def _with_head(preview, controls, side, seen, part, held=None, where="ear"):
     """The hand goes where the head has it: the chest may lean and turn under a head that stays up, as in a run, and
     an arm that only keeps its own pose would take the thing far from the ear. The elbow bends until the wrist is
     as far from the shoulder as it must be, the upper arm turns it there, inside what the joints allow, and the hand
@@ -730,7 +741,7 @@ def _with_head(preview, controls, side, seen, part, held=None):
 
     placed.hand = wrist_limits
     now = placed(poses)
-    goal = head.matrix @ seen
+    goal = _sees(head, where) @ seen
     a, c = now[0].translation.copy(), now[-1].translation.copy()
     order, ranges = elbow                       # the elbow is a hinge: the axis it may turn the most about
     hinge = max((0, 2), key=lambda index: ranges[index][1] - ranges[index][0] if ranges[index] else 0.0)
@@ -825,6 +836,24 @@ def _arm_to(wrist, goal, part, poses, placed, before, at, a, shoulder, elbow, hi
     return poses
 
 
+def _nod(preview, controls, world, side, hand, held, part):
+    """The head turns to what is held up to look at."""
+    head = controls.bone("head", side)
+    if head is None:
+        return
+    preview.layer.update()
+    ear, mouth, middle, _ = _head(preview, controls, side)
+    faces, wanted = mouth - middle, world @ hand.matrix @ held - middle
+    if faces.length > 1e-4 and wanted.length > 1e-4:
+        turn = faces.rotation_difference(wanted)
+        nod = min(turn.angle * 0.8, _NOD) * part
+        if nod > 1e-4:
+            matrix = Matrix.Rotation(nod, 4, (world.to_3x3().inverted() @ Vector(turn.axis)).normalized()) @ head.matrix
+            matrix.translation = head.head
+            preview._remember_pose(head)
+            head.matrix = matrix
+
+
 def aim(preview, aims):
     """The head has moved since the arm was set: the elbow bends or opens until the thing's upper end is as far from
     the shoulder as the ear or the mouth of this moment, and the upper arm turns it there. Returns whether a bone
@@ -838,8 +867,10 @@ def aim(preview, aims):
         upper, hand = controls.bone("upperarm", side), controls.bone("hand", side)
         if upper is None or hand is None:
             continue
-        if more and more[0] is not None and where != "eyes" and _with_head(preview, controls, side, more[0], part, grip_ @ top):
+        if more and more[0] is not None and _with_head(preview, controls, side, more[0], part, grip_ @ top, where):
             turned = True
+            if where == "eyes":
+                _nod(preview, controls, world, side, hand, grip_ @ top, part)
             continue
         try:
             target = _head(preview, controls, side, where if where in PLACES else "mouth")
@@ -874,19 +905,8 @@ def aim(preview, aims):
         preview._remember_pose(upper)
         upper.matrix = matrix
         turned = True
-        head = controls.bone("head", side) if where == "eyes" else None
-        if head is not None:                    # and the head turns to what is held up to look at
-            preview.layer.update()
-            ear, mouth, middle, _ = _head(preview, controls, side)
-            faces, wanted = mouth - middle, world @ hand.matrix @ grip_ @ top - middle
-            if faces.length > 1e-4 and wanted.length > 1e-4:
-                turn = faces.rotation_difference(wanted)
-                nod = min(turn.angle * 0.8, _NOD) * part
-                if nod > 1e-4:
-                    matrix = Matrix.Rotation(nod, 4, (world.to_3x3().inverted() @ Vector(turn.axis)).normalized()) @ head.matrix
-                    matrix.translation = head.head
-                    preview._remember_pose(head)
-                    head.matrix = matrix
+        if where == "eyes":
+            _nod(preview, controls, world, side, hand, grip_ @ top, part)
     if turned:
         preview.layer.update()
     return turned

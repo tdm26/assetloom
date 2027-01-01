@@ -141,8 +141,14 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
         assert animation_hold.follow(preview, {root.name: hold})
         ear, mouth, middle, radius = animation_hold._head(preview, controls, side)
         spot = animation_hold._head(preview, controls, side, "eyes")
-        assert away < 0.09 and (root.matrix_world @ Vector(top) - spot).length < 0.1, (kind, side, "eyes", away)
+        assert away < 0.09 and (root.matrix_world @ Vector(top[:3]) - spot).length < 0.1, (kind, side, "eyes", away)
         assert (spot - middle).length > 1.5 * radius and spot.z < mouth.z, (kind, side, "eyes")
+        # it goes with where the head is, turned like the neck: the head itself turns to the thing
+        bone = rig.pose.bones["head"]
+        frame = animation_hold._sees(bone, "eyes")
+        assert len(top) == 19 and (frame.translation - bone.matrix.translation).length < 1e-6
+        assert bone.parent is None or (frame.to_3x3() - bone.parent.matrix.to_3x3()).row[0].length < 1e-6
+        assert animation_hold._sees(bone, "ear") == bone.matrix
         for bone in rig.pose.bones:
             bone.matrix_basis.identity()
         bpy.context.view_layer.update()

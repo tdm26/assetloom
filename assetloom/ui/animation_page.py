@@ -2806,6 +2806,10 @@ class AnimationPage(SceneUse, QWidget):
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
                 (name for name in self._picked_up()
                  if any(part in words for part in re.findall(r"[a-z]{4,}", name.casefold()))), None)
+            if named is None:                   # "drops it": what it picked up last
+                had = [cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
+                       and cue.live.get("thing") and cue.start <= at]
+                named = max(had, key=lambda cue: cue.start).live["thing"] if had else None
             if named is not None and self._picked_hand(named) == "l":
                 live["side"] = "l"
         if (said is not None and self.take.others and live.get("gesture") == "throw"
