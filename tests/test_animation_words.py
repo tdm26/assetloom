@@ -123,3 +123,10 @@ def test_giving_something_to_somebody_is_done_together():
     assert acts("hands it over") == ["give"]
     assert acts("puts hands on hips") == ["hands on hips"]
     assert acts("shakes hands with Genesis 9") == ["shake hands"]
+
+
+def test_laying_something_on_the_ground_and_dropping_everything_are_understood():
+    for text, gesture in (("puts it on the ground", "put it down"), ("lays the bottle on the floor", "put it down"),
+                          ("drops everything", "drop it"), ("drops both", "drop it")):
+        steps, unknown = read(text)
+        assert [step.live.get("gesture") for step in steps] == [gesture] and not unknown, (text, steps, unknown)

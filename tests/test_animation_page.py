@@ -1264,6 +1264,25 @@ def test_with_a_thing_in_each_hand_the_one_that_is_named_is_let_go(page):
         answer(page)
         let = [cue for cue in page.take.cues if cue.kind == "gesture"][-1]
         assert let.live.get("side") == side and "said" not in let.live, (words, let.live)
+    page.position = page._displayed_time = 10.0
+    page.words.setText("drops everything")
+    page._act_out()
+    answer(page)
+    both = [cue for cue in page.take.cues if cue.kind == "gesture" and cue.start == 10.0]
+    assert sorted(cue.live.get("side", "r") for cue in both) == ["l", "r"], [cue.live for cue in both]
+
+
+def test_a_thing_is_known_by_a_short_word_of_its_name_and_said_back_by_it(page):
+    select(page)
+    page.metadata["things"] = [{"name": "Coffee Mug", "size": [0.1, 0.1], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True},
+                               {"name": "Claw Hammer", "size": [0.3, 0.1], "at": [2, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 12.0
+    page._fill_things()
+    assert page._named_thing("picks up the mug", "loose", ()) == "Coffee Mug"
+    assert page._named_thing("picks up the thing for her", "loose", ()) is None         # "the", "for", "her" name nothing
+    page.words.setText("juggles the hammer")
+    page._act_out()
+    assert page.message.text() == "Not understood: juggles the hammer.", page.message.text()
 
 
 def test_a_picked_up_thing_goes_from_one_place_to_another(page):
@@ -1305,3 +1324,12 @@ def test_a_picked_up_thing_goes_from_one_place_to_another(page):
     page._lift_thing("Phone", "eyes")                                   # a place it knows already: Blender is not asked again
     hold = page.take.holds["Phone"]
     assert hold["sip"]["where"] == "eyes" and hold["sips"] == [[5.0, 7.6], [10.5, page._LASTS]] and hold["also"][0]["sip"]["where"] == "ear"
+
+
+def test_words_for_holding_a_thing_over_the_head():
+    kind = AnimationPage._lift_kind
+    for said in ("holds it over the head", "holds the umbrella above her head", "holds the flashlight up", "raises the bottle",
+                 "lifts it up", "holds it up high", "She holds the trophy in the air"):
+        assert kind(said) == ("up", False), said
+    assert kind("holds up the phone") == ("eyes", False) and kind("looks at it") == ("eyes", False)
+    assert kind("holds it to the ear") == ("ear", False) and kind("picks it up") is None and kind("gets up") is None

@@ -45,6 +45,12 @@ _DOING = {"catching": "Catching the fall", "gathering": "Finding balance", "look
 
 
 _FITTING = object()          # who plays a card: the one that fits by itself
+_NO_NAME = frozenset("the and for with her his its their that this from into onto one two new old set prop props".split())
+
+
+def _name_words(name):
+    """The words a thing can be called by: those of its name, also short ones like mug, cup or key."""
+    return [word for word in re.findall(r"[a-z]{3,}", name.casefold()) if word not in _NO_NAME]
 
 
 class AnimationPage(SceneUse, QWidget):
@@ -857,6 +863,7 @@ class AnimationPage(SceneUse, QWidget):
                         self.things.addItem(f"Hold {name} to the ear", ("lift", (name, "ear")))
                     self.things.addItem(f"Lift {name} to the mouth", ("lift", (name, "mouth")))
                     self.things.addItem(f"Hold {name} up to look at it", ("lift", (name, "eyes")))
+                    self.things.addItem(f"Hold {name} over the head", ("lift", (name, "up")))
                     self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
                     if self.take.holds[name].get("sips"):
                         self.things.addItem(f"No more sips from {name}", ("no sips", name))
@@ -995,7 +1002,7 @@ class AnimationPage(SceneUse, QWidget):
         self._status(f"{self.take.rig} holds {name} {where}.{short} Fingers and arm are set in Advanced Rig Controls, where you "
                      "can change them. Let go under Things in the scene…")
 
-    _LIFTED = ("arms.forward", "arms.raise", "arms.elbow", "arms.twist", "arms.forearm", "arms.wrist", "arms.wrist_side")
+    _LIFTED = ("arms.forward", "arms.raise", "arms.elbow", "arms.twist", "arms.forearm", "arms.wrist", "arms.wrist_side", "arms.shrug")
 
     _SIP = 2.2                      # seconds: up, a moment at the mouth, and down again
 
@@ -1126,7 +1133,7 @@ class AnimationPage(SceneUse, QWidget):
                            "arm": result.get("arm") or {}}
             if result.get("aim"):
                 hold["sip"]["aim"] = result["aim"]
-            if where in ("ear", "eyes"):
+            if where in ("ear", "eyes", "up"):
                 hold["sip"]["where"] = where
             self._sip(name)
             if then is not None:                # show all of it
@@ -1177,7 +1184,7 @@ class AnimationPage(SceneUse, QWidget):
 
     @staticmethod
     def _at(where):
-        return "in front of the face" if where == "eyes" else f"at the {where}"
+        return {"eyes": "in front of the face", "up": "over the head"}.get(where, f"at the {where}")
 
     @staticmethod
     def _lift_kind(said):
@@ -1189,6 +1196,10 @@ class AnimationPage(SceneUse, QWidget):
             return "mouth", True
         if re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said):
             return "mouth", False
+        if (re.search(r"\b(?:over|above) (?:the |her |his |its |their )?head\b|\bup high\b|\bhigh up\b|\bin the air\b", said)
+                or re.fullmatch(r"(?:holds|lifts|raises) (?:it|(?:the |her |his |its |their |a )\w+(?: \w+)?) (?:up|high)", said)
+                or re.fullmatch(r"(?:raises|lifts up|holds up high) (?:it|(?:the |her |his |its |their |a )\w+(?: \w+)?)", said)):
+            return "up", False
         if re.fullmatch(r"(?:looks at|reads|checks|holds up|shows) (?:it|(?:the |her |his |its |their |a )"
                         r"(?:phone|smartphone|screen|book|map|letter|tablet|paper|note|label|card|photo|picture|watch))", said):
             return "eyes", False
@@ -1219,7 +1230,7 @@ class AnimationPage(SceneUse, QWidget):
             return False
         said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
         said = re.sub(r"^(?:he|she|it|they) ", "", said)
-        named = [name for name in held if any(part in said.split() for part in re.findall(r"[a-z]{4,}", name.casefold()))]
+        named = [name for name in held if any(part in said.split() for part in _name_words(name))]
         one = (named or [name for name in held if "other" not in self.take.holds.get(name, {})] or held)[0]
         up = self._lift_kind(said)
         if not up and named and re.match(r"(?:looks at|reads|checks|holds up|shows) ", said):
@@ -2623,9 +2634,9 @@ class AnimationPage(SceneUse, QWidget):
         fit = [one for one in self.metadata.get("things", ())
                if ((one.get("seat") is not None or bool(one.get("seats"))) if wanted == "seat" else one.get("loose"))
                and not self.take.things.get(one["name"], {}).get("gone")]
-        said = set(re.findall(r"[a-z]{4,}", text.casefold()))
+        said = set(_name_words(text))
         for one in fit:
-            parts = re.findall(r"[a-z]{4,}", one["name"].casefold())
+            parts = _name_words(one["name"])
             if any(part in said or any(word in part for word in said & set(words)) for part in parts):
                 return one["name"]
         return fit[0]["name"] if len(fit) == 1 and said & set(words) else None
@@ -2677,9 +2688,10 @@ class AnimationPage(SceneUse, QWidget):
             text = after[1]
         elif self.take is not None and self._selected and (self._say_pose(text) or self._say_lift(text)):
             return
-        ball = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball"))
+        ball, spoken = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball")), None
         if ball:                                # its name reads as "ball" to the words
-            for part in sorted(re.findall(r"[A-Za-z]{4,}", ball), key=len, reverse=True):
+            for part in sorted(_name_words(ball), key=len, reverse=True):
+                spoken = spoken or next(iter(re.findall(rf"\b{re.escape(part)}\b", text, flags=re.I)), None)
                 text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
             text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
         kicks = re.fullmatch(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:the\s+|a\s+|that\s+)?ball(?:\s+away|\s+(?:to|at|towards)\s+(.+?))?\W*",
@@ -2717,6 +2729,8 @@ class AnimationPage(SceneUse, QWidget):
         if any(step.kind == "meet" for step in steps) and not self.take.others:
             self._status("There is nobody else in the scene. Add a character first.")
             return
+        if spoken and spoken.casefold() != "ball":       # said back with the name that was written
+            unknown = [re.sub(r"\bball\b", spoken, part) for part in unknown]
         not_known = f"Not understood: {'; '.join(unknown)}." if unknown else ""
         if not steps:
             self._status(not_known or "Write what the character does, for example: trips on a rock, looks around, then limps on.")
@@ -2802,10 +2816,9 @@ class AnimationPage(SceneUse, QWidget):
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
         if said is not None and "side" not in live and live.get("gesture") in self._RELEASES:
-            words = set(re.findall(r"[a-z]{4,}", said.casefold()))      # "drops the bottle": the hand that has the bottle
+            words = set(_name_words(said))      # "drops the bottle": the hand that has the bottle
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
-                (name for name in self._picked_up()
-                 if any(part in words for part in re.findall(r"[a-z]{4,}", name.casefold()))), None)
+                (name for name in self._picked_up() if any(part in words for part in _name_words(name))), None)
             if named is None:                   # "drops it": what it picked up last
                 had = [cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
                        and cue.live.get("thing") and cue.start <= at]
@@ -2823,6 +2836,12 @@ class AnimationPage(SceneUse, QWidget):
                          amount=step.amount, live=live, sequence=script["sequence"], beat=script["beat"])
         again, script["begun"] = script.get("begun", False), True
         script["last"].append((cue.id, step.name))
+        if (said is not None and live.get("gesture") in ("put it down", "drop it") and re.search(r"\b(?:everything|both|all|them)\b", said, re.I)
+                and len({self._picked_hand(name) for name in self._picked_up()}) == 2):
+            other = motion.Cue(step.kind, at, step.duration, step.name, amount=step.amount, sequence=script["sequence"], beat=script["beat"],
+                               live={**live, "side": "l"} if live.get("side") != "l" else {key: value for key, value in live.items() if key != "side"})
+            script["last"].append((other.id, step.name))       # a thing in each hand: both let go
+            cues = [*cues, other]
         if step.obstacle:
             script["jump"] = cue.id
             self._want_rock, self._slick = True, False

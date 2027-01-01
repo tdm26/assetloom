@@ -228,6 +228,7 @@ class Performance:
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = {}                         # what left a hand, see _let_go
         self.grips = {}                         # thing -> (its matrix in the right hand's frame, finger dials) or None
+        self._wides = {}                        # thing -> how wide it is where a hand would go around it
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self.caught = {}                        # thing -> who caught what this one threw
         self.faces = {}                         # thing -> where it stands and turns to, to catch it
@@ -420,9 +421,27 @@ class Performance:
     def _both(self, cue):
         """Whether a thing is carried between both hands: it is too big for one hand, no hand was named for it, and the
         other hand has nothing of its own."""
-        return ("side" not in cue.live and float(cue.live["size"]) > BOTH * self.preview.height / 1.7
+        wide = self._wide(cue.live["thing"]) if cue.live.get("thing") else None
+        return ("side" not in cue.live and (float(cue.live["size"]) if wide is None else wide) > BOTH * self.preview.height / 1.7
                 and not any(one is not cue and one.enabled and one.kind == "rock" and one.live.get("carry")
                             for one in self.take.cues))
+
+    def _wide(self, name):
+        """How wide a thing of the scene is where a hand goes around it: the second of its three sizes. A bottle, a
+        hammer or an umbrella is long and still fits in one hand; a ball or a box does not. None: not known."""
+        if name not in self._wides:
+            self._wides[name] = None
+            root = self.preview.scene.objects.get(name) if getattr(self.preview, "scene", None) is not None else None
+            if root is not None:
+                try:
+                    import animation_hold
+                    points, _ = animation_hold.cloud(root)
+                    points = (points - points.mean(0)) * np.array(root.matrix_world.to_scale())
+                    _, axes = np.linalg.eigh(np.cov(points.T))
+                    self._wides[name] = float(sorted(np.ptp(points @ axes, axis=0))[1])
+                except (ValueError, np.linalg.LinAlgError):
+                    pass
+        return self._wides[name]
 
     def _between(self, cue, time, pose, state, begun, ahead):
         """Both hands at the sides of a big thing: down where it lies, then with it in front of the body, until it is
