@@ -546,6 +546,13 @@ def lift(preview, name, hold, where, before):
     values = {dial: float(before.get(f"{dial}.{side}", 0.0)) for dial, _, _ in _LIFT_DIALS}
     ear, mouth, middle, radius = _head(preview, controls, side)
     target = _head(preview, controls, side, where)
+    flat = None
+    if where == "eyes":                         # a flat thing, a phone or a book, turns its face to the eyes
+        spread_, axes = np.linalg.eigh(np.cov((points - points.mean(0)).T))
+        if spread_[0] < 0.12 * spread_[1]:      # much thinner one way than the two others
+            flat = Vector(axes[:, 0])
+            palm = Vector(points.mean(0)) - grip_.inverted().translation       # from the hand to the thing, in its frame
+            flat = -flat if flat.dot(palm) < 0.0 else flat                    # the side that the hand doesn't cover
     found = {}
 
     def cost(trial):
@@ -559,6 +566,9 @@ def lift(preview, name, hold, where, before):
         spread = np.linalg.norm(sample @ now[:3, :3].T + now[:3, 3] - np.array(middle), axis=1)
         inside = max(0.0, radius - float(spread.min()), radius + 0.02 - float((world @ hand.head - middle).length))
         lean = (matrix.to_3x3() @ upright).normalized().angle(Vector((0, 0, 1)))
+        if flat is not None:                    # how far its face looks past the eyes, whichever side is the face
+            sees = (middle - matrix @ Vector(top)).normalized()
+            lean = 2.0 * (matrix.to_3x3() @ flat).normalized().angle(sees)
         found["away"], found["inside"] = away, inside
         return away + 3.0 * inside + (0.015 if where == "ear" else 0.04) * lean
 
