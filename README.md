@@ -1,4 +1,4 @@
-# AssetLoom 0.13.40
+# AssetLoom 0.13.41
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,13 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.41
+
+- **A face in Advanced Rig Controls.** The **Face** tab has new sliders: **Eyes closed**, **Wink** (left, right or both), **Brows down / up**, **Inner brows down / up** and **Mouth corners down / up** for a smile or a sad mouth. Like every slider they hold for the whole animation, or from a moment on with **Keyframe pose**, and they are in the saved Blender copy.
+- **With words.** In **Act it out**: "smiles", "looks sad", "frowns", "closes her eyes", "opens her eyes", "winks", "raises her eyebrows", "looks surprised", "opens her mouth", "neutral face".
+- They move the bones of the face, so they need no morphs. Genesis 9 has all of them. Genesis 3, 8 and 8.1 close their eyes with morphs and have no lid bones, so **Eyes closed** and **Wink** are greyed out there; brows and mouth corners work.
+- Seen on Genesis 9 only. The smile is small, because only the corners of the mouth and the cheeks move.
 
 ## New in 0.13.40
 

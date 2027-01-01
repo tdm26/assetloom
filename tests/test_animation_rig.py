@@ -6,20 +6,24 @@ import pytest
 from assetloom import animation_rig as rig
 from assetloom import animation_take as motion
 
-G9 = (["head", "lowerjaw", "l_eye", "r_eye", "neck1", "neck2", "spine1", "spine2", "spine3", "spine4", "pelvis", "hip"]
+G9 = (["head", "lowerjaw", "l_eye", "r_eye", "centerbrow", "neck1", "neck2", "spine1", "spine2", "spine3", "spine4", "pelvis", "hip"]
       + [f"{s}_{n}" for s in "lr" for n in ["shoulder", "upperarm", "upperarmtwist1", "forearm", "hand", "thigh", "shin",
-                                            "foot", "toes"]
+                                            "foot", "toes", "eyelidupper", "eyelidlower", "browinner", "browouter",
+                                            "lipcorner", "cheek"]
          + [f"{f}{i}" for f in ("thumb", "index", "mid", "ring", "pinky") for i in (1, 2, 3)]])
-G8 = (["head", "lowerJaw", "lEye", "rEye", "neckLower", "neckUpper", "abdomenLower", "abdomenUpper", "chestLower",
+G8 = (["head", "lowerJaw", "lEye", "rEye", "CenterBrow", "lEyelidUpper(drv)", "rEyelidUpper(drv)", "neckLower", "neckUpper", "abdomenLower", "abdomenUpper", "chestLower",
        "chestUpper", "pelvis", "hip"]
       + [f"{s}{n}" for s in "lr" for n in ["Collar", "ShldrBend", "ShldrTwist", "ForearmBend", "ForearmTwist", "Hand",
-                                           "ThighBend", "ThighTwist", "Shin", "Foot", "Toe"]
+                                           "ThighBend", "ThighTwist", "Shin", "Foot", "Toe", "BrowInner", "BrowOuter",
+                                           "LipCorner", "CheekUpper"]
          + [f"{f}{i}" for f in ("Thumb", "Index", "Mid", "Ring", "Pinky") for i in (1, 2, 3)]])
 
 
 def test_every_dial_finds_its_bones_on_genesis_9_and_on_genesis_3_and_8():
     assert rig.available(G9) == set(rig.idents())
-    assert rig.available(G8) == set(rig.idents())
+    # Genesis 3 and 8 close their eyes with morphs, not with bones: no lid controls there
+    assert rig.available(G8) == set(rig.idents()) - {"face.blink", "face.wink.l", "face.wink.r"}
+    assert {"face.smile", "face.brows", "face.frown"} <= rig.available(G8)
     assert rig.bone(G9, "index2", "l") == "l_index2" and rig.bone(G8, "index2", "r") == "rIndex2"
     assert rig.bone(G8, "upperarm_twist", "l") == "lShldrTwist"        # the twist bone where the rig has one
     assert rig.bone(G9, "upperarm_twist", "l") == "l_upperarm"

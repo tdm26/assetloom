@@ -11,6 +11,11 @@ REGIONS = ("Face", "Body", "Arms", "Hands", "Legs", "Feet")
 # joint -> the names it has: Genesis 9, Genesis 3/8/8.1, MHX and Rigify. {s} is l or r, {S} is L or R.
 ALIASES = {
     "head": ("head",), "jaw": ("lowerjaw", "lowerJaw"), "eye": ("{s}_eye", "{s}Eye"),
+    # the bones of the face itself. Genesis 3 and 8 drive their eyelids with morphs: those have no lid control here.
+    "lid_up": ("{s}_eyelidupper",), "lid_low": ("{s}_eyelidlower",),
+    "brow_in": ("{s}_browinner", "{s}BrowInner"), "brow_out": ("{s}_browouter", "{s}BrowOuter"),
+    "brow_mid": ("centerbrow", "CenterBrow"), "lip_corner": ("{s}_lipcorner", "{s}LipCorner"),
+    "cheek": ("{s}_cheek", "{s}CheekUpper"),
     "neck1": ("neck1", "neckLower"), "neck2": ("neck2", "neckUpper"),
     "spine1": ("spine1", "abdomenLower"), "spine2": ("spine2", "abdomenUpper"),
     "spine3": ("spine3", "chestLower"), "spine4": ("spine4", "chestUpper"),
@@ -47,6 +52,19 @@ _LIST = [
     ("face.jaw", "Face", "Jaw open", False, 0, 1, [("jaw", "nod", 24.0)]),
     ("face.eyes_down", "Face", "Eyes down / up", False, -1, 1, [("eye.l", "nod", 28.0), ("eye.r", "nod", 28.0)]),
     ("face.eyes_side", "Face", "Eyes left / right", False, -1, 1, [("eye.l", "turn", 32.0), ("eye.r", "turn", 32.0)]),
+    ("face.blink", "Face", "Eyes closed", False, 0, 1, [("lid_up.l", "nod", 42.0), ("lid_up.r", "nod", 42.0),
+                                                        ("lid_low.l", "nod", -8.0), ("lid_low.r", "nod", -8.0)]),
+    ("face.wink", "Face", "Wink", True, 0, 1, [("lid_up", "nod", 42.0), ("lid_low", "nod", -8.0)]),
+    # "lift", "wide", "fore": the bone is moved, by so many millimetres at 100%
+    ("face.brows", "Face", "Brows down / up", False, -1, 1, [("brow_in.l", "lift", 6.0), ("brow_in.r", "lift", 6.0),
+                                                            ("brow_out.l", "lift", 6.0), ("brow_out.r", "lift", 6.0),
+                                                            ("brow_mid", "lift", 4.0)]),
+    ("face.frown", "Face", "Inner brows down / up", False, -1, 1, [("brow_in.l", "lift", 6.0), ("brow_in.r", "lift", 6.0),
+                                                                  ("brow_in.l", "wide", 2.0), ("brow_in.r", "wide", 2.0),
+                                                                  ("brow_mid", "lift", 5.0)]),
+    ("face.smile", "Face", "Mouth corners down / up", False, -1, 1, [("lip_corner.l", "lift", 10.0), ("lip_corner.r", "lift", 10.0),
+                                                                    ("lip_corner.l", "wide", 7.0), ("lip_corner.r", "wide", 7.0),
+                                                                    ("cheek.l", "lift", 3.0), ("cheek.r", "lift", 3.0)]),
 
     ("body.t_pose", "Body", "T-pose", False, 0, 1, [("*", "t", 1.0)]),
     ("body.bend", "Body", "Bend forward / back", False, -1, 1, _spine("nod", 70.0)),
