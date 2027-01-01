@@ -158,8 +158,9 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                 import animation_hold
                 try:
                     hold, dials = animation_hold.take_hold(preview, str(request["thing"]), request.get("hand"),
-                                                           request.get("kind"), _dials(request) or {})
-                    publish("held", {"thing": request["thing"], "hold": hold, "dials": dials}, serial=serial)
+                                                           request.get("kind"), _dials(request) or {}, bool(request.get("both")))
+                    publish("held", {"thing": request["thing"], "hold": hold, "dials": dials, "both": bool(request.get("both"))},
+                            serial=serial)
                 except ValueError as exc:       # too big, or no hand: the scene stays as it was
                     preview.things.hold(preview.things.held | {request["thing"]})
                     preview.things.hold(preview.things.held - {request["thing"]})

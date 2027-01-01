@@ -373,6 +373,9 @@ def _sample_motion(preview, take, live, frames, channels, samples, cancelled, sa
                 frame, controls = take.sample(seconds)
                 preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
                 preview.dials(take.dials_at(seconds))
+            if any("other" in hold for hold in take.holds.values()):        # a second hand on a held thing goes with it
+                import animation_hold
+                animation_hold.follow(preview, take.holds)
             if controls.get("recovery", {}).get("weight", 0.0) >= 1.0 - 1e-6 and preview.recovery_status != "applied":
                 released += 1
             rig = preview.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())

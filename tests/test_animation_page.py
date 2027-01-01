@@ -719,3 +719,29 @@ def test_a_thing_dropped_on_the_character_goes_into_its_hand(page):
     answer_once(page)                                                   # once the pose of this moment is shown
     assert page.asked[-1][0] == "hold" and page.asked[-1][1]["thing"] == "Water Gun" and page.asked[-1][1]["hand"] == "r"
     assert page._hold_next is None
+
+
+def test_a_big_thing_is_held_with_both_hands(page):
+    select(page)
+    page.metadata["bones"] = [f"{s}_{f}{n}" for s in "lr" for f in ("thumb", "index", "mid", "ring", "pinky") for n in (1, 2, 3)]
+    page.metadata["things"] = [{"name": "Box", "size": [0.4, 0.3], "at": [1, 0], "mid": [0, 0], "turn": 0.0},
+                               {"name": "Pen", "size": [0.14, 0.01], "at": [2, 0], "mid": [0, 0], "turn": 0.0}]
+    page._fill_things()
+    answer(page)
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Hold Box with both hands" in offered and "Hold Pen with both hands" not in offered
+    page._do_thing(offered.index("Hold Box with both hands"))
+    command, payload = page.asked[-1]
+    assert command == "hold" and payload["thing"] == "Box" and payload["both"] is True
+    grip = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+    hold = {"hand": "r", "kind": "ball", "grip": grip, "other": {"hand": "l", "at": [0.2, 0.0, 0.1], "palm": [-1.0, 0.0, 0.0]}}
+    page._received({"kind": "held", "serial": page._request, "thing": "Box", "hold": hold, "both": True,
+                    "dials": {"hands.own.r": 1.0, "hands.index.r": 0.3, "hands.own.l": 1.0, "hands.index.l": 0.2}})
+    assert page.take.holds["Box"]["other"]["hand"] == "l" and "with both hands" in page.message.text()
+    assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    answer(page)
+    page._hold_thing("Pen", "l")                                        # the left hand is on the box
+    assert "holds something already" in page.message.text() and page.asked[-1][0] != "hold"
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    page._do_thing(offered.index("Let go of Box"))
+    assert page.take.holds == {} and not page.take.pose.get("base")     # both hands are free again
