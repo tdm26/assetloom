@@ -756,6 +756,6 @@ def test_a_face_is_made_with_words(page):
     assert page._say_pose("closes her eyes") and page.take.pose["base"]["face.blink"] == 1.0
     assert page._say_pose("winks") and page.take.pose["base"]["face.wink.l"] == 1.0
     assert page._say_pose("neutral face") and not any(page.take.pose["base"].values())
-    page.metadata["bones"] = ["lLipCorner", "rLipCorner"]              # Genesis 8: no lid bones
-    assert page._say_pose("closes the eyes") and "morph" in page.message.text() and not any(page.take.pose["base"].values())
+    page.metadata["bones"] = ["lLipCorner", "rLipCorner"]              # a rig without lid bones
+    assert page._say_pose("closes the eyes") and "no bones" in page.message.text() and not any(page.take.pose["base"].values())
     assert not page._say_pose("walks to the door")

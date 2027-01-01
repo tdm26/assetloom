@@ -2330,9 +2330,7 @@ class AnimationPage(QWidget):
         can = animation_rig.available(self.metadata.get("bones", []))
         change = {ident: value for ident, value in change.items() if ident in can}
         if not change and said != "no pose":
-            self._status("This model has no bones for that. Genesis 3 and 8 close their eyes with a morph, not with bones."
-                         if said in faces and any(dial.startswith(("face.blink", "face.wink")) for dial in faces[said]) else
-                         "This rig has no bones for that pose.")
+            self._status("This rig has no bones for that pose.")
             return True
         self.cue_editor._remember()
         self._set_dials(change, True)

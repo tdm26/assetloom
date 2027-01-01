@@ -11,7 +11,8 @@ G9 = (["head", "lowerjaw", "l_eye", "r_eye", "centerbrow", "neck1", "neck2", "sp
                                             "foot", "toes", "eyelidupper", "eyelidlower", "browinner", "browouter",
                                             "lipcorner", "cheek"]
          + [f"{f}{i}" for f in ("thumb", "index", "mid", "ring", "pinky") for i in (1, 2, 3)]])
-G8 = (["head", "lowerJaw", "lEye", "rEye", "CenterBrow", "lEyelidUpper(drv)", "rEyelidUpper(drv)", "neckLower", "neckUpper", "abdomenLower", "abdomenUpper", "chestLower",
+G8 = (["head", "lowerJaw", "lEye", "rEye", "CenterBrow", "lEyelidUpper(drv)", "rEyelidUpper(drv)", "neckLower",
+       *(f"{s}Eyelid{part}" for s in "lr" for part in ("Upper", "UpperInner", "UpperOuter", "Lower", "LowerInner", "LowerOuter")), "neckUpper", "abdomenLower", "abdomenUpper", "chestLower",
        "chestUpper", "pelvis", "hip"]
       + [f"{s}{n}" for s in "lr" for n in ["Collar", "ShldrBend", "ShldrTwist", "ForearmBend", "ForearmTwist", "Hand",
                                            "ThighBend", "ThighTwist", "Shin", "Foot", "Toe", "BrowInner", "BrowOuter",
@@ -21,9 +22,10 @@ G8 = (["head", "lowerJaw", "lEye", "rEye", "CenterBrow", "lEyelidUpper(drv)", "r
 
 def test_every_dial_finds_its_bones_on_genesis_9_and_on_genesis_3_and_8():
     assert rig.available(G9) == set(rig.idents())
-    # Genesis 3 and 8 close their eyes with morphs, not with bones: no lid controls there
-    assert rig.available(G8) == set(rig.idents()) - {"face.blink", "face.wink.l", "face.wink.r"}
-    assert {"face.smile", "face.brows", "face.frown"} <= rig.available(G8)
+    assert rig.available(G8) == set(rig.idents())
+    assert rig.bone(G8, "lid_up", "l") == "lEyelidUpper" and rig.bone(G8, "lid_up_in", "r") == "rEyelidUpperInner"  # never the (drv)
+    assert rig.bone(G9, "lid_up_in", "l") is None and "face.blink" in rig.available(G9)     # three lid bones only where they are
+    assert "face.blink" not in rig.available([name for name in G8 if "Eyelid" not in name or "(drv)" in name])
     assert rig.bone(G9, "index2", "l") == "l_index2" and rig.bone(G8, "index2", "r") == "rIndex2"
     assert rig.bone(G8, "upperarm_twist", "l") == "lShldrTwist"        # the twist bone where the rig has one
     assert rig.bone(G9, "upperarm_twist", "l") == "l_upperarm"

@@ -211,5 +211,5 @@ Revision 9 extends the thigh correction to figures with two thigh bones (Genesis
 
 ### Face controls
 
-`face.blink`, `face.wink`, `face.brows`, `face.frown` and `face.smile` work on the face bones. The lids turn (`nod`); brows, mouth corners and cheeks are moved, with the motions `lift`, `wide` and `fore` whose number is millimetres at 100% (`Controls.apply` adds them to the bone's location in the rig's own up, side and forward). Genesis 3/8 eyelid bones are driven ("(drv)") and are left alone, so the lid dials are unavailable there. Morph-based expressions (FACS) are not loaded by the tab's import and are not used.
+`face.blink`, `face.wink`, `face.brows`, `face.frown` and `face.smile` work on the face bones. The lids turn (`nod`); brows, mouth corners and cheeks are moved, with the motions `lift`, `wide` and `fore` whose number is millimetres at 100% (`Controls.apply` adds them to the bone's location in the rig's own up, side and forward). Genesis 3/8 have three bones along each lid (`lid_up_in`, `lid_up_out`, …, in `OPTIONAL`: a rig without them still has the dial); their "(drv)" twins are driven and are left alone. Morph-based expressions (FACS) are not loaded by the tab's import and are not used.
 
