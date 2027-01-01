@@ -1,4 +1,4 @@
-# AssetLoom 0.13.66
+# AssetLoom 0.13.67
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,12 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.67
+
+- **A big thing is carried with both hands.** A character that picks up a ball or another thing too big for one hand now takes it with both hands and carries it in front of the body. It can drop it, put it down or throw it from there. A thing picked up "with the left hand", or while the other hand already carries something, stays in one hand.
+- **A caught ball stays between both hands.** Who catches a big ball keeps it in front of the body with both hands, and can throw it back from there.
+- **Gravity on: the saved Blender copy has the ball in the hands.** With **Physics** on, a ball that was carried or caught could sit more than a metre above the hands in the saved Blender copy, because its rolling was lost there. It is where the tab shows it now.
 
 ## New in 0.13.66
 

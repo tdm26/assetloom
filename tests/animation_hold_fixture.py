@@ -276,4 +276,50 @@ from types import SimpleNamespace  # noqa: E402
 for carried, hand in (([], "r"), ([("Cup", 1.0)], "l"), ([("Cup", 0.2)], "r"), ([("Cup", 1.0), ("Left", 1.0)], "r")):
     catcher = SimpleNamespace(in_hand=lambda when, carried=carried: carried, hand_of=lambda name: "l" if name == "Left" else "r")
     assert animation_doll_rig.Performance.catches_with(catcher, 1.0) == hand, (carried, hand)
+# a thing that is too big for one hand is picked up and carried between both
+rigged, figure = animation_doll_rig.Performance, animation_doll_rig.doll
+
+
+def picks(size, **more):
+    return SimpleNamespace(id=f"pick{size}{more}", enabled=True, kind="rock",
+                           live={"carry": True, "size": size, "place": [0.3, 0.0, 0.0], "thing": "Ball", **more})
+
+
+ball, phone, left = picks(0.22), picks(0.07), picks(0.22, side="l")
+me = SimpleNamespace(preview=SimpleNamespace(height=1.7), take=SimpleNamespace(cues=[ball]), meetings={},
+                     _lets_go_at=lambda *asked: None)
+assert rigged._both(me, ball)
+for cues, cue in (([phone], phone), ([left], left), ([ball, phone], ball)):     # small, a named hand, the other hand busy
+    me.take.cues = cues
+    assert not rigged._both(me, cue), cue.live
+me.take.cues = [ball]
+stands = SimpleNamespace(joints=np.zeros((len(figure.INDEX), 3)))
+stands.joints[figure.INDEX["upper_arm_r"]], stands.joints[figure.INDEX["upper_arm_l"]] = (0.0, -0.2, 1.4), (0.0, 0.2, 1.4)
+ahead, grasp = np.array((1.0, 0.0, 0.0)), animation_doll_rig.GRASP
+assert rigged._between(me, ball, 0.2, stands, None, 0.0, ahead) == {}            # not down at it yet
+bends = SimpleNamespace(joints=stands.joints - (0.0, 0.0, 0.8))
+down, carries = (rigged._between(me, ball, when, pose, None, 0.0, ahead) for when, pose in ((grasp, bends), (grasp + 2.0, stands)))
+for hands, height in ((down, 0.11), (carries, 1.4 - 0.17 * 1.7)):
+    assert set(hands) == {"r", "l"} and all(hands[side][4] == 1.0 for side in "rl")
+    right, other = hands["r"][0], hands["l"][0]
+    assert right[1] < 0.0 < other[1] and abs(right[1] + other[1]) < 1e-6          # one at each side of it
+    assert abs((other[1] - right[1]) - (0.22 + 2 * 0.022 * 1.7)) < 1e-6 and abs(right[2] - height) < 1e-6, (right, other)
+assert carries["r"][0][0] > 0.2                                                   # in front of the body
+me._lets_go_at = lambda *asked: grasp + 1.0
+assert rigged._between(me, ball, grasp + 2.0, stands, None, 0.0, ahead) == {}    # dropped: the hands are free again
+held = SimpleNamespace(joints=np.zeros((len(figure.INDEX), 3)), tips=np.zeros((len(figure.TIPS), 3)))
+for side, y in (("r", -0.15), ("l", 0.15)):
+    held.joints[figure.INDEX[f"hand_{side}"]] = (0.3, y, 1.1)
+    held.tips[figure.TIPS.index(f"hand_{side}")] = (0.4, y, 1.1)
+assert np.allclose(rigged._held_between(me, held, 0.22), (0.35, 0.0, 1.1))
+# the saved copy: a thing that rolls keeps its own keys for how it is turned
+roller = bpy.data.objects.new("Roller", None)
+bpy.context.scene.collection.objects.link(roller)
+for frame in range(1, 6):
+    roller.rotation_euler = (0.3 * frame, 0.0, 0.0)
+    roller.keyframe_insert("rotation_euler", frame=frame)
+nobody = SimpleNamespace(doll=object(), in_hand=lambda time: [], take=SimpleNamespace(cues=[picks(0.22, thing="Roller")]))
+animation_hold.carried_keyed(bpy.context.scene, [(None, nobody)], 1, 5, 30, turning={"Roller"})
+bpy.context.scene.frame_set(4)
+assert abs(roller.rotation_euler.x - 1.2) < 1e-5, roller.rotation_euler.x
 print("HOLD OK")
