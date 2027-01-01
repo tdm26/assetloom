@@ -302,7 +302,15 @@ The body is never seen without anything. `Layer` makes a plain undershirt and sh
 
 `called()` takes the mesh name, or else the item it came with (`assetloom_worn`), and `_by_shape` decides for the rest: it has to go all around the body. A closed jacket is the kind "closed" and goes over the head; all meshes of one item are one jacket. A shirt that reaches below the hips with nothing else there (`long_one`) also gets the shorts.
 
-A dress or top has a way (`WAYS`): "over" the head (`Garment`), "down" off the shoulders (`Falling`), and "up" to put on again what went down (`Suit`). `Garment.comes(way)` changes the class of the piece. `Falling.suits` chooses by `straps()`: how wide the cloth is on top of the shoulder, and how wide the neck is open. Halter necks and high necks go over the head. The cue has it as `live["wear"]["way"]`; `WEAR_LONG` has a time for each, like "dress-down". Pieces of legs and sleeves turn around their own middle (`_middle_of`): around the collar they would swing out.
+A dress or top has a way (`WAYS`): "over" the head (`Garment`), "down" off the shoulders (`Falling`), and "up" to put on again what went down (`Suit`). `Garment.comes(way)` changes the class of the piece. `Falling.suits` chooses by `straps()`: how wide the cloth is on top of the shoulder, and how wide the neck is open. A halter neck is untied, see below; other high necks go over the head. The cue has it as `live["wear"]["way"]`; `WEAR_LONG` has a time for each, like "dress-down". Pieces of legs and sleeves turn around their own middle (`_middle_of`): around the collar they would swing out.
+
+Some things are opened first, and the cue has that as its way too. `Coat.ZIP` and `Halter.UNTIES` are the seconds for it, `animation_doll._undress` has the same.
+
+- "zip": `animation_coat.zipper` finds it by the names of materials and meshes, near the middle of the front. `parted` cuts the mesh of the copy open along it. A vest, a hoodie or a closed jacket whose zipper goes from the neck to the hem is a `Coat` then, with the kind it has anyway; on a one-piece suit (`Zipped`) the front only opens in a V, and then the arms come out. A dress with a short zipper, and zippers in the back, are not opened.
+- "open": a top or a jacket that is open in front already comes off over the arms, also with nothing under it: the undershirt covers the body.
+- "untie" and "tie" (`Halter`): `ties()` offers it when a strap goes around the neck with the bare back below it. The strap has bones of its own, and falls to the front.
+
+Until `later` the piece itself is seen, and it is bound in the pose of that moment: with the arms up the chest is elsewhere. A bone can't be turned inside something that is pressed flat (shear is lost), so the strap only takes the turn of the ring it hangs on. A hood has bones of its own and falls back first. Masks named "Hidden under ..." (daztransfer) are off while the copy is seen (`Coat.hides`), or the body would be missing there.
 
 A piece that comes off a second time is bound anew. In the saved copy `Film.cut` then keeps what was filmed until there as an object of its own.
 

@@ -136,7 +136,7 @@ GESTURES = {
 }
 # the whole body while it takes off clothes, by how far that is; putting them on is the same backwards. "step": for each foot
 # how far it goes ahead, out and up, "shift": the hips over the foot that stands (to the left is more than 0), all of its height
-WEAR_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2}
+WEAR_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2, "shirt-zip": 5.7, "closed-zip": 5.7, "shirt-open": 4.2, "closed-open": 4.2, "dress-untie": 9.4, "shirt-untie": 9.4, "dress-tie": 10.6, "shirt-tie": 10.6, "suit-zip": 9.7}
 
 
 def _up_and_back(tau, begins, ends, go=0.5):
@@ -152,6 +152,13 @@ def _arc(tau, begins, long=0.75):
 def _undress(kind, tau):
     if kind == "suit" or kind.endswith("-up"):      # first the arms come out of it
         return _undress("pants", max(0.0, tau - 1.6))
+    if kind == "suit-zip":
+        return {**_undress("suit", max(0.0, tau - 1.5)), **({"nod": 0.30 * _up_and_back(tau, 0.1, 1.5, 0.45)} if tau < 1.5 else {})}
+    if kind.endswith(("-zip", "-open")):        # over the arms, as a jacket; it looks at its zipper first
+        return {"bow": 0.05, "nod": 0.30 * _up_and_back(tau, 0.1, 1.8, 0.45) if kind.endswith("-zip") else 0.0}
+    if kind.endswith(("-untie", "-tie")):       # both hands behind the neck first
+        return {**_undress(kind.replace("-untie", "-down").replace("-tie", "-up"), max(0.0, tau - 2.4)),
+                **({"nod": 0.30 * _up_and_back(tau, 0.1, 2.2)} if tau < 2.4 else {})}
     if kind.endswith("-down"):                  # it drops by itself: the body only steps out of it, and bends to pick it up
         later = max(0.0, tau - 0.4)
         deep = ease((later - 2.9) / 0.9) * ease((4.7 - later) / 1.0)

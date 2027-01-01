@@ -11,10 +11,10 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from animation_coat import SIDES, SLEEVE, UP, Coat, Line, _about, _mix, _places, _put, _unsmoothed, ease
+from animation_coat import SIDES, SLEEVE, UP, Coat, Line, _about, _mix, _places, _put, _unsmoothed, ease, frame_of, made_at, zipper
 from animation_doll import WEAR_LONG
 
-RINGS, LEG = 7, 8
+RINGS, LEG, TIE = 7, 8, 8
 LAYER = "assetloom_under_layer"
 WORDS = {
     "socks": r"(?:socks?|anklets)",
@@ -137,17 +137,20 @@ def _by_shape(obj, rig, bones, share):
 
 class Garment(Coat):
     """`kind`: a key of WORDS."""
+    opens = False
     anchor = "ring6"
     flat = 0.22
 
     def __init__(self, rig, name, objects, bones, kind):
-        self.kind, self.long, self.way = kind, WEAR_LONG[kind], "over"
+        self.kind, self.way = kind, type(self).way
+        self.long = WEAR_LONG.get(f"{kind}-{self.way}", WEAR_LONG[kind])
         foot = rig.matrix_world @ rig.data.bones[bones["foot_l"]].head_local
         self.ankle = foot.z - rig.matrix_world.translation.z
         self.objects, self.rig, self.bones = objects, rig, bones
         below = self._shares([self._below("thigh_l") | self._below("thigh_r")]).ravel()
+        self.tied = ties(rig, objects[0], bones) if kind in ("dress", "shirt") else None
         self.legged = kind == "pants" or kind == "suit" and float(np.mean(below > 0.5)) > 0.12
-        super().__init__(rig, name, objects, bones)
+        super().__init__(rig, name, objects, bones, zipper(rig, objects, bones) if isinstance(self, Zipped) else None)
 
     def comes(self, way):
         """ "over" the head, or "down" off the shoulders, or "up" from the ground. All have the same bones, each binds the cloth to them in its own way."""
@@ -155,7 +158,18 @@ class Garment(Coat):
             self.way, self.bound, self.__class__ = way, None, WAYS[way]
 
     def _names(self):
-        return [f"ring{k}" for k in range(RINGS)] + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)]
+        return [f"ring{k}" for k in range(RINGS)] + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)] + (
+            [f"tie{k}_{side}" for side, _ in SIDES for k in range(TIE)] if self.tied else [])
+
+    def _opens(self, obj):
+        """Where its neck can be untied: behind the neck, in the middle."""
+        if self.zipped:
+            return super()._opens(obj)
+        if not self.tied:
+            return None
+        middle, left, ahead = frame_of(self.rig, self.bones)
+        rest = made_at(obj) - middle
+        return rest, rest @ left, (np.abs(rest @ left) < 0.06) & (rest @ ahead < self.tied["neck"]) & (rest[:, 2] > self.tied["above"])
 
     def _below(self, role):
         top = self.rig.data.bones[self.bones[role]]
@@ -764,8 +778,187 @@ def straps(rig, obj, bones):
     return {"strap": min(widths), "neck": 2 * min(inner) / wide}
 
 
-WAYS = {"over": Garment, "down": Falling, "up": Suit}       # a dress or a top, see `Garment.comes`
-MAKES = {"closed": Garment, "shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": Suit}
+def ties(rig, obj, bones):
+    """Of a halter: {"neck": how far ahead the middle of the neck is, "above": what is higher than this at the back belongs to
+    the strap}, from the middle between the shoulders. None when nothing but the cloth itself holds it at the neck."""
+    middle, left, ahead = frame_of(rig, bones)
+    cloth = made_at(obj) - middle
+    edges = np.array([edge.vertices[:] for edge in obj.data.edges])
+    dense = np.concatenate([cloth, (cloth[edges[:, 0]] + cloth[edges[:, 1]]) / 2])
+    neck = float((_put(np.array(rig.matrix_world), np.array(rig.data.bones[bones["head"]].head_local)[None])[0] - middle) @ ahead)
+    behind = np.sort(dense[(dense @ ahead < neck - 0.045) & (np.abs(dense @ left) < 0.08)][:, 2])
+    if not len(behind) or behind[-1] < 0.05:
+        return None                             # nothing goes around the neck
+    gaps = np.diff(behind)
+    wide = np.flatnonzero((gaps > 0.03) & (behind[1:] > -0.12))
+    if not len(wide):
+        return None                             # it covers the back up to the neck
+    above = float(behind[wide[0]] + gaps[wide[0]] / 2)
+    beside = np.abs(dense @ left)
+    wide_ = float(np.linalg.norm(np.diff([_put(np.array(rig.matrix_world), np.array(rig.data.bones[bones[f"upper_arm_{side}"]].head_local)[None])[0] for side in "lr"], axis=0)))
+    if ((beside > wide_ / 2 - 0.02) & (dense[:, 2] > 0.0)).any():
+        return None                             # something holds it on the shoulders too
+    return {"neck": neck, "above": above}
+
+
+class Halter:
+    """First its neck is untied, with both hands behind the neck. For the two ways in which it then goes down and up."""
+    UNTIES = 2.4                                # seconds, as in animation_doll
+    later = 0.95
+
+    def _weights(self, cloth, middle, ahead, left, joints, lines):
+        found = super()._weights(cloth, middle, ahead, left, joints, lines)
+        place = {name: number for number, name in enumerate(self.names)}
+        rest = cloth - middle
+        across, deep, high = rest @ left, rest @ ahead - self.tied["neck"], rest[:, 2]
+        behind = (deep < 0.0) & (high > self.tied["above"]) & (np.abs(across) < 0.11)       # not the edge of the cloth under the arms
+        share = np.where(behind, 1.0, ease((high + 0.03) / 0.05))
+        self.tie, self.tie_at, shares = {}, {}, np.zeros((len(cloth), len(self.names)))
+        around = np.arctan2(np.abs(across), -deep)          # 0 at the nape, half a turn in front
+        for side, sign in SIDES:
+            strap = (share > 0.5) & (sign * across > -0.005)
+            base = strap & (high < 0.03) & (deep > 0.0)
+            base = base if base.any() else strap & (around > 0.6 * around[strap].max())
+            way = [rest[base].mean(0)]
+            for low, top in ((1.2, 2.2), (0.5, 1.2), (0.0, 0.5)):
+                here = strap & (around >= low) & (around < top) & (high > 0.02)
+                way.append(rest[here].mean(0) if here.any() else way[-1] * 0.5 + (UP * (high[strap].max() - 0.02) + ahead * (self.tied["neck"] - 0.07)) * 0.5)
+            self.tie[side] = [point + middle for point in way]
+            line = self._strap(side, 0.0, 0.0)
+            on = (line.at > -0.02) & (line.at < line.hand + 0.35)       # its ends hang down behind
+            along = line.at[on][np.argmin(((cloth[strap][:, None, :] - line.points[on][None]) ** 2).sum(2), 1)]
+            stops = self.tie_at[side] = np.linspace(0.0, max(line.hand, float(along.max())), TIE)
+            at, half = np.interp(along, stops, np.arange(TIE)), ease(0.5 + sign * across[strap] / 0.08)
+            half = np.where(deep[strap] < 0.0, (across[strap] >= 0.0) == (sign > 0.0), half)
+            for k in range(TIE):
+                shares[strap, place[f"tie{k}_{side}"]] = half * np.clip(1.0 - np.abs(at - k), 0.0, 1.0)
+        found = np.pad(found, ((0, 0), (0, len(self.names) - found.shape[1])))
+        whole = shares.sum(1)
+        shares = shares / np.maximum(1e-9, whole)[:, None]
+        share = (share * (whole > 1e-6))[:, None]
+        self.nape = (self.tie["l"][-1] + self.tie["r"][-1]) / 2
+        return found * (1.0 - share) + shares * share
+
+    def _grip_point(self, cloth, middle, ahead, left, weights):
+        """Where the strap begins, in front: it is open behind the neck."""
+        return cloth[np.argmin(((cloth - self.tie["r"][0]) ** 2).sum(1))]
+
+    def _strap(self, side, loose, lies):
+        """One half of the strap: around the neck, or untied and fallen to the front. `lies`: on what lies on the ground."""
+        tied, sign = self.tie[side], 1.0 if side == "l" else -1.0
+        ahead = self.bound_ahead
+        out, steps = np.cross(UP, ahead) * sign, [float(np.linalg.norm(b - a)) for a, b in zip(tied, tied[1:])]
+        falls = -UP * (1.0 - lies) + ahead * (0.10 + 0.9 * lies) + out * 0.25
+        falls /= np.linalg.norm(falls)
+        down = [tied[0] + ahead * 0.012 + falls * sum(steps[:k]) for k in range(len(tied))]
+        wide = [tied[0] + (out * 0.75 + ahead * 0.55 + UP * 0.35) * sum(steps[:k]) for k in range(len(tied))]
+        points = [a * (1.0 - loose) ** 2 + b * 2.0 * loose * (1.0 - loose) + c * loose ** 2 for a, b, c in zip(tied, wide, down)]
+        return Line(points, ahead)
+
+    def _straps(self, made, loose, lies=0.0):
+        top = made[f"ring{RINGS - 1}"]
+        turn, _, more = np.linalg.svd(top[:3, :3])              # only turned: a bone can't be turned inside something that is pressed flat
+        stiff = np.eye(4)
+        stiff[:3, :3] = turn @ more
+        for side, _ in SIDES:
+            base = self.tie[side][0][None]
+            stiff[:3, 3] = (_put(top, base) - base @ stiff[:3, :3].T)[0]
+            was, now = self._strap(side, 0.0, 0.0), self._strap(side, loose, lies)
+            for k, along in enumerate(self.tie_at[side]):
+                made[f"tie{k}_{side}"] = stiff @ now.frame(along) @ np.linalg.inv(was.frame(along))
+        return made
+
+    def _hanging(self, hand, face, floor=None):
+        return self._straps(super()._hanging(hand, face, floor), 1.0)
+
+    def coming_off(self, tau, hand, face, side="r"):
+        later = max(0.0, tau - self.UNTIES)
+        made, off = super().coming_off(later, hand, face, side)
+        held = float(ease((later - self.FIRST - 3.75) / 1.1))
+        self.near = float(ease((tau - self.later) / 0.5)) * (1.0 - held)
+        return self._straps(made, float(ease((tau - 1.45) / 0.85)), self._gone_down(max(0.0, later - self.FIRST)) * (1.0 - held)), off
+
+    def hands(self, tau, side, joints, ahead, right, H):
+        found, free = super().hands(max(0.0, tau - self.UNTIES), side, joints, ahead, right, H)
+        nape = joints["head"] - ahead * 0.05 * H
+        if self.bound is not None:
+            nape = self.with_chest(self.nape, joints["chest"], ahead)
+        for one, way in found.items():
+            out = right if one == "r" else -right
+            turned = UP * 0.45 - out * 0.85 - ahead * 0.15, out * 0.35 - ahead * 0.9
+            at = lambda away, high: (nape + out * away * H - ahead * 0.020 * H + UP * high * H, *turned)     # noqa: E731
+            beside = nape + out * 0.075 * H + ahead * 0.05 * H, UP * 0.6 - out * 0.5 - ahead * 0.4, out
+            found[one] = [(0.0, 0.1, at(0.030, 0.0)), (0.65, 0.25, at(0.022, 0.008)), (0.95, 0.25, at(0.034, -0.004)), (1.2, 0.3, at(0.045, 0.0)),
+                          (1.5, 0.4, beside)] + [(when + self.UNTIES - (0.5 if not number else 0.0), 0.5 if not number else over, goal)
+                                                 for number, (when, over, goal) in enumerate(way)]
+        return found, free + self.UNTIES
+
+
+class Untied(Halter, Falling):
+    pass
+
+
+class Tied(Halter, Suit):
+    pass
+
+
+class Zipped(Suit):
+    """A zipper runs down its front, not to the end: with that open, the arms come out of it."""
+    way, later, WIDE = "zip", 0.4, 0.075        # how far each side goes away at the top, in meters
+
+    def _names(self):
+        return super()._names() + [f"part{k}_{side}" for side, _ in SIDES for k in range(RINGS)]
+
+    def _weights(self, cloth, middle, ahead, left, joints, lines):
+        found = super()._weights(cloth, middle, ahead, left, joints, lines)
+        found = np.pad(found, ((0, 0), (0, len(self.names) - found.shape[1])))
+        across, high = (cloth - middle) @ left, (cloth - middle)[:, 2]
+        near = ease((0.15 - np.abs(across)) / 0.13) * ease((cloth - middle) @ ahead / 0.04) * (high > self.zipped["low"] - 0.02)
+        for side, sign in SIDES:
+            mine = near * (self.beside == sign)
+            for k in range(RINGS):
+                found[:, self.names.index(f"part{k}_{side}")] = found[:, k] * mine
+        found[:, :RINGS] *= 1.0 - near[:, None]
+        return found
+
+    def _parts(self, made, share):
+        low = self.bound["middle"][2] + self.zipped["low"]
+        for side, sign in SIDES:
+            for k, level in enumerate(self.levels):
+                away = np.eye(4)
+                away[:3, 3] = self.bound["left"] * sign * self.WIDE * share * min(1.0, max(0.0, (level - low) / (self.levels[-1] - low)))
+                made[f"part{k}_{side}"] = made[f"ring{k}"] @ away
+        return made
+
+    def _hanging(self, hand, face, floor=None):
+        return self._parts(super()._hanging(hand, face, floor), 0.4)
+
+    def coming_off(self, tau, hand, face, side="r"):
+        begun = max(0.0, tau - self.ZIP)
+        made, off = super().coming_off(begun, hand, face, side)
+        held = float(ease((begun - self.FIRST - 3.75) / 1.1))
+        self.near = float(ease((tau - self.later) / 0.5)) * (1.0 - held)
+        return self._parts(made, float(ease((tau - 0.5) / 1.0)) * (1.0 - 0.6 * held)), off
+
+    def hands(self, tau, side, joints, ahead, right, H):
+        found, free = super().hands(max(0.0, tau - self.ZIP), side, joints, ahead, right, H)
+        if self.bound is not None:
+            first = self.unzips(side, joints["chest"], ahead, right, H)
+            found = {one: first[one] + [(when + self.ZIP - 0.1 * (not number), over if number else 0.35, goal)
+                                        for number, (when, over, goal) in enumerate(way)] for one, way in found.items()}
+        return found, free + self.ZIP
+
+
+def suit(rig, name, objects, bones, kind):
+    """With a zipper from the neck to below the chest, it is opened first."""
+    found = zipper(rig, objects, bones)
+    at = frame_of(rig, bones)[0][2]
+    fits = found and found["low"] < -0.20 and found["top"] > min(made_at(objects[0])[:, 2].max() - at, 0.06) - 0.10
+    return (Zipped if fits else Suit)(rig, name, objects, bones, kind)
+
+
+WAYS = {"over": Garment, "down": Falling, "up": Suit, "untie": Untied, "tie": Tied}       # a dress or a top, see `Garment.comes`
+MAKES = {"closed": Garment, "shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": suit}
 
 
 # ------------------------------------------------------------ what is there under it

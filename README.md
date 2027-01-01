@@ -1,4 +1,4 @@
-# AssetLoom 0.13.89
+# AssetLoom 0.13.90
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.90
+
+- **Zippers open first.** On a hoodie, vest or jacket with a zipper down the front, the hand runs the zipper down, the front opens, and it comes off over the arms. On a one-piece suit the front opens and then the arms come out. Putting it on again closes it.
+- **Halter necks are untied.** Both hands go behind the neck and untie the strap. The dress or top drops, and the strap is tied again when it goes back on.
+- **Open vests and jackets come off over the arms.** That also works with nothing worn under them: a plain undershirt covers the body. Some jackets that were missing from the list are in it now. A hood falls back first.
+- **The body stays whole.** Some clothes hide the skin under them. Once such a piece was off, that part of the body was missing. It is there now.
+- **Tight clothes stay outside the body.** The chest no longer comes through while a tight suit or top comes off.
+- **Act it out** knows "unzips the jacket and takes it off" and "unties the dress at the neck and takes it off".
 
 ## New in 0.13.89
 

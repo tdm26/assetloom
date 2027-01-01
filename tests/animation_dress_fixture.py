@@ -163,4 +163,69 @@ assert formula.Formula.evalStage is own, "the add-on is left as it was"
 wardrobe.leave()
 assert folded.folds is None or not folded.folds.show_viewport
 assert under.obj.hide_viewport and under.sunk.strength == 0.0
+
+# zippers, halter necks, and skin that isn't drawn under what is worn
+for obj in made.values():
+    obj.parent = None
+    obj.hide_viewport = True
+rig.location = 0.0, 0.0, 0.0
+layer.update()
+
+
+def zipped(obj, low, high):
+    """The faces beside the middle of its front get a material of their own."""
+    for name in ("Cloth", "Zipper"):
+        obj.data.materials.append(bpy.data.materials.new(name))
+    for face in obj.data.polygons:
+        middle = face.center
+        face.material_index = int(abs(middle.x) < .03 and middle.y < -.05 and low < middle.z < high)
+    return obj
+
+
+vest = zipped(worn("Vest", trunk(1.0, 1.45, .012)), 1.0, 1.45)
+half = zipped(worn("Flight Suit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), 1.1, 1.45)
+neck = [((.08 * x, -.10, 1.3), (.08 * x, 0, 1.48), .012, .006, "chestUpper") for x in (1, -1)] + [((.08 * x, 0, 1.48), (.0, .07, 1.5), .012, .006, "chestUpper") for x in (1, -1)]
+halter = worn("Halter Dress", trunk(.6, 1.3, .02), *neck)
+mask = body.vertex_groups.new(name="Hidden under Vest")
+mask.add([v.index for v in body.data.vertices if 1.1 < v.co.z < 1.3], 1.0, "REPLACE")
+hide = body.modifiers.new("Hidden under Vest", "MASK")
+hide.vertex_group, hide.invert_vertex_group = mask.name, True
+layer.update()
+wardrobe = Wardrobe(scene, layer)
+assert {one["name"]: (one["kind"], one.get("way")) for one in wardrobe.about()} == {
+    "Vest": ("shirt", "zip"), "Flight Suit": ("suit", "zip"), "Halter Dress": ("dress", "untie")}, wardrobe.about()
+wardrobe.choose()
+assert hide.show_viewport
+for name, ways in (("Vest", ("zip",)), ("Flight Suit", ("zip",)), ("Halter Dress", ("untie", "tie", "over"))):
+    piece = wardrobe.pieces["April", name]
+    for way in ways:
+        if not piece.opens:
+            piece.comes(way)
+        long, hand = doll.WEAR_LONG.get(f"{piece.kind}-{way}", piece.long), np.array((-.3, -.3, 1.1))
+        piece.bind((0.0, -1.0))
+        home, before = piece.bound["points"], None
+        for step in range(int(long * 30) + 1):
+            now = piece.bent(piece.coming_off(step / 30, hand, face)[0])
+            gone = np.zeros(1) if before is None else np.abs(now - before).max(1)
+            assert np.isfinite(now).all() and np.percentile(gone, 95) < 0.25, (name, way, step / 30, np.percentile(gone, 95))
+            if step == int(piece.later * 30):
+                assert np.percentile(np.abs(now - home).max(1), 90) < 0.02, (name, way, "still as it was worn")
+            before = now
+        held = np.argmin(((home - piece.bound["collar"]) ** 2).sum(1))
+        assert np.linalg.norm(before[held] - hand) < 0.06, (name, way, before[held])
+    first = piece.bent(piece.coming_off(1.5, hand, face)[0])
+    if name != "Halter Dress":                  # cut open along the zipper: the two sides of it part
+        front = (np.abs(home[:, 0]) < 1e-4) & (home[:, 1] < -.05) & (home[:, 2] > 1.38)
+        assert np.ptp(first[front, 0]) > 0.05 and len(piece.copies[0].data.vertices) > len(piece.objects[0].data.vertices), (name, np.ptp(first[front, 0]))
+piece.comes("untie")
+piece.bind((0.0, -1.0))
+strap = (home[:, 2] > 1.47) & (home[:, 1] > .05)
+assert piece.bent(piece.coming_off(1.2, hand, face)[0])[strap, 1].min() > .03, "tied until then"
+fallen = piece.bent(piece.coming_off(2.4, hand, face)[0])[strap]
+assert fallen[:, 1].max() < .03 and fallen[:, 1].mean() < -.02 and fallen[:, 2].max() < 1.42, (fallen.min(0), fallen.max(0), "then it has fallen to the front")
+vest = wardrobe.pieces["April", "Vest"]
+vest.show(True)
+assert not hide.show_viewport, "the skin under it is there again"
+vest.show(False)
+assert hide.show_viewport
 print("DRESS OK")

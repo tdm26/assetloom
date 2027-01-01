@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import math
 import re
 
+import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
@@ -88,6 +89,87 @@ def _unsmoothed(objects):
             one.show_viewport = True
 
 
+def frame_of(rig, bones):
+    """(the middle between the shoulders, to the left, ahead) of the figure as it was made."""
+    place = np.array(rig.matrix_world)
+    one, other = (_put(place, np.array(rig.data.bones[bones[f"upper_arm_{side}"]].head_local)[None])[0] for side, _ in SIDES)
+    left = (one - other) * (1.0, 1.0, 0.0)
+    left /= np.linalg.norm(left)
+    return (one + other) / 2, left, np.cross(left, UP)
+
+
+def made_at(obj):
+    return _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices]).reshape(-1, 3))
+
+
+def zipper(rig, objects, bones):
+    """Where a zipper runs down the front of something, or None: {"z", "x": its line, "top", "low", "points": of the first
+    object, "whole": it opens it from the neck to the hem}. By the names of materials and meshes, as the cloth was made."""
+    middle, left, ahead = frame_of(rig, bones)
+    found, mine = [], np.zeros(0, int)
+    for obj in objects:
+        slots = {number for number, slot in enumerate(obj.material_slots) if re.search(r"zip", slot.name, re.I)}
+        picked = np.array(sorted({v for face in obj.data.polygons if face.material_index in slots for v in face.vertices}), int)
+        if re.search(r"zip", obj.name, re.I) and obj is not objects[0]:
+            picked = np.arange(len(obj.data.vertices))
+        if len(picked):
+            points = made_at(obj)[picked] - middle
+            near = (points @ ahead > 0.03) & (np.abs(points @ left) < 0.03)
+            found.append(points[near])
+            if obj is objects[0]:
+                mine = picked[near]
+    points = np.concatenate(found) if found else np.zeros((0, 3))
+    if len(points) < 8 or np.ptp(points[:, 2]) < 0.08:
+        return None
+    levels = np.arange(points[:, 2].min(), points[:, 2].max() + 0.02, 0.02)
+    line = [(level, (near.min() + near.max()) / 2) for level in levels if len(near := (points @ left)[np.abs(points[:, 2] - level) < 0.015])]
+    z, x = np.array(line).T
+    cloth = made_at(objects[0]) - middle
+    front = cloth[(cloth @ ahead > 0.02) & (np.abs(cloth @ left - np.interp(cloth[:, 2], z, x)) < 0.02) & (cloth[:, 2] < 0.06)]
+    if not len(front):
+        return None
+    low, high, hem, neck = points[:, 2].min(), points[:, 2].max(), front[:, 2].min(), front[:, 2].max()
+    return {"z": z, "x": x, "low": low, "top": high, "points": mine, "whole": low < hem + 0.07 and high > neck - 0.10}
+
+
+def parted(mesh, rest, beside, region):
+    """The mesh cut open where `beside` changes its sign, among the faces that lie in the region. Returns (which point each
+    of its points was, on which side of the cut: 1, -1 or 0 for those that do not lie there)."""
+    solid = bmesh.new()
+    solid.from_mesh(mesh)
+    was = solid.verts.layers.int.new("assetloom_was")
+    solid.verts.ensure_lookup_table()
+    for vertex in solid.verts:
+        vertex[was] = vertex.index
+    side = {}
+    for face in solid.faces:
+        points = [vertex.index for vertex in face.verts]
+        if region[points].all():
+            side[face.index] = 1 if beside[points].mean() > 0.0 else -1
+    solid.faces.ensure_lookup_table()
+    left = set(side)
+    while left:                                 # where the halves are apart already, each keeps its own edge
+        island, alone = [left.pop()], True
+        for number in island:
+            for edge in solid.faces[number].edges:
+                near = {face.index for face in edge.link_faces}
+                alone, near = alone and near <= side.keys(), near & left
+                left -= near
+                island += near
+        ahead = sum(solid.faces[number].calc_area() * (side[number] > 0) for number in island) / max(1e-12, sum(solid.faces[number].calc_area() for number in island))
+        if alone or ahead > 0.8 or ahead < 0.2:     # and a bow or a knot stays in one piece
+            side.update(dict.fromkeys(island, 1 if ahead > 0.5 else -1))
+    cut = [edge for edge in solid.edges if len({side.get(face.index, 0) for face in edge.link_faces} & {1, -1}) == 2]
+    bmesh.ops.split_edges(solid, edges=cut)
+    solid.verts.index_update()
+    origin = np.array([vertex[was] for vertex in solid.verts])
+    sides = np.array([next((side[face.index] for face in vertex.link_faces if face.index in side), 0) for vertex in solid.verts])
+    solid.verts.layers.int.remove(was)
+    solid.to_mesh(mesh)
+    solid.free()
+    return origin, sides
+
+
 class Line:
     """A line along an arm, rounded at the joints, that goes on ahead of the shoulder and, past the hand, downwards."""
     COUNT = 160
@@ -131,11 +213,20 @@ class Line:
 class Coat:
     kind, long = "jacket", LONG
     soft = True                                 # cloth, see animation_wear.Piece for what is stiff
-    GAP = 0.016                                 # between the skin and cloth that comes off
+    GAP = 0.020                                 # between the skin and cloth that comes off
     anchor, flat = "back_l", FLAT               # the bone with the place that a hand holds, and how thick it is when it lies
 
-    def __init__(self, rig, name, objects, bones):
-        """`bones`: role -> name of a bone, for "chest" and the joints of both arms."""
+    opens = True                                # in front, and comes off over the arms; what goes over the head does not
+    later = 0.0                                 # seconds in which the hands go to it and the piece itself is still worn
+    way, ZIP = "over", 1.5                      # with a zipper that has to be opened first: "zip", and the seconds for it
+
+    def __init__(self, rig, name, objects, bones, zipped=None, kind="jacket"):
+        """`bones`: role -> name of a bone, for "chest" and the joints of both arms. `zipped`: see `zipper`."""
+        if self.opens:
+            self.kind, self.way = kind, "zip" if zipped else "over" if kind == "jacket" else "open"
+        self.zipped, self.comes_by_itself = zipped, self.way
+        if self.way == "zip":
+            self.later = 0.4
         self.rig, self.name, self.objects, self.bones = rig, name, objects, bones
         self.bone, self.shown, self.bound, self.key, self.off = bones["head"], False, None, None, 0.0
         self.turn = np.eye(4)
@@ -150,7 +241,7 @@ class Coat:
             obj.select_set(False)
         layer.objects.active = self.frame
         bpy.ops.object.mode_set(mode="EDIT")
-        self.names = self._names()
+        self.names, self.cuts = self._names(), []
         for one in self.names:
             bone = data.edit_bones.new(one)
             bone.head, bone.tail = (0, 0, 0), (0, 0.05, 0)
@@ -163,6 +254,7 @@ class Coat:
         for obj in objects:
             with _unsmoothed([obj]) as graph:
                 mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), preserve_all_data_layers=True, depsgraph=graph)
+            self._cut(obj, mesh)
             copy = bpy.data.objects.new(f"{obj.name} in the hand", mesh)
             for key in obj.keys():
                 if key.startswith("assetloom") and not isinstance(obj[key], bpy.types.ID) and key != "assetloom_pairs":
@@ -182,18 +274,48 @@ class Coat:
         self.under = [key for obj in rig.children_recursive if obj.type == "MESH" and obj.data.shape_keys and obj not in objects
                       for key in obj.data.shape_keys.key_blocks if any(_presses(key.name, one.name) for one in objects)]
         self.pressed = [key.value for key in self.under]
+        # skin that isn't drawn while this is worn, see daztransfer. What shoes hide comes back as a part of its own, see Layer
+        self.hides = [m for obj in rig.children_recursive if obj.type == "MESH" and obj not in objects and self.kind not in ("shoes", "socks") for m in obj.modifiers
+                      if m.type == "MASK" and m.show_viewport and m.name in {f"Hidden under {one.name}"[:63] for one in objects}]
         self.points = np.zeros((1, 3))
+
+    def _cut(self, obj, mesh):
+        """Opens the cloth of the copy where it can be opened. Keeps which point each of its points was, and its side of the cut."""
+        cut = self._opens(obj)
+        self.cuts.append(parted(mesh, *cut) if cut is not None else (np.arange(len(mesh.vertices)), np.zeros(len(mesh.vertices), int)))
+
+    def _opens(self, obj):
+        """(the points as they were made, how far beside the cut, which of them lie near it), or None."""
+        if self.zipped is None:
+            return None
+        middle, left, ahead = frame_of(self.rig, self.bones)
+        rest = made_at(obj) - middle
+        beside = rest @ left - np.interp(rest[:, 2], self.zipped["z"], self.zipped["x"])
+        if obj is self.objects[0]:
+            self.beside = np.where(beside > 0.0, 1, -1)
+        return rest, beside, (np.abs(beside) < 0.06) & (rest @ ahead > 0.0) & (rest[:, 2] < self.zipped["top"] + 0.08)
+
+    def _own_side(self, share, sides):
+        """What lies on one side of the cut does not go with the bones of the other side."""
+        for one, sign in SIDES:
+            other = "r" if one == "l" else "l"
+            for number, name in enumerate(self.names):
+                if name.startswith(("front", "tie", "part")) and name.endswith(f"_{other}"):
+                    mine, to = sides == sign, self.names.index(f"{name[:-1]}{one}")
+                    share[mine, to] += share[mine, number]
+                    share[mine, number] = 0.0
+        return share
 
     def keep_out(self, body):
         """The cloth goes around the body on its way, not through it."""
         for copy in self.copies:
             keep = copy.modifiers.new("Around the body", "SHRINKWRAP")
-            keep.target, keep.wrap_method, keep.wrap_mode, keep.offset = body, "NEAREST_SURFACEPOINT", "OUTSIDE", 0.0
+            keep.target, keep.wrap_method, keep.wrap_mode, keep.offset = body, "TARGET_PROJECT", "OUTSIDE", 0.0
             copy.modifiers.move(len(copy.modifiers) - 1, 1)
             self.keeps.append(keep)
 
     def _names(self):
-        return [f"{part}_{side}" for side, _ in SIDES for part in ("back", "front", *(f"sleeve{k}" for k in range(SLEEVE)))]
+        return [f"{part}_{side}" for side, _ in SIDES for part in ("back", "front", "hood", *(("frontlow",) if self.zipped else ()), *(f"sleeve{k}" for k in range(SLEEVE)))]
 
     # ------------------------------------------------------------ how it is made
     def _joint(self, role, tail=False):
@@ -205,6 +327,23 @@ class Coat:
         turn = (self.rig.matrix_world.to_3x3() @ self.rig.pose.bones[arm].matrix.to_3x3()) @ self.rest[arm].inverted()
         return Line([self._joint(f"{role}_{side}") for role in ("upper_arm", "forearm", "hand")] + [self._joint(f"hand_{side}", True)],
                     turn @ Vector(self.rolls[side]))
+
+    def with_chest(self, point, chest, ahead):
+        """Where a point of it is that goes with the chest: `chest` and `ahead` of the body now."""
+        bound = self.bound
+        turn = math.atan2(ahead[1], ahead[0]) - math.atan2(bound["ahead"][1], bound["ahead"][0])
+        return chest + _about(np.zeros(3), turn)[:3, :3] @ (point - bound["chest"][:3, 3])
+
+    def unzips(self, side, chest, ahead, right, H):
+        """What each hand does first: this one runs the zipper down, the other one holds the cloth below."""
+        top, low = (self.with_chest(end, chest, ahead) for end in self.bound["zip"])
+        found = {}
+        for one in "lr":
+            out = right if one == "r" else -right
+            hold = low + out * 0.045 * H + ahead * 0.015 * H, -out * 0.7 + ahead * 0.5 - UP * 0.3, ahead * 0.7 + out * 0.7
+            pull = [(spot + out * 0.01 * H + ahead * 0.015 * H, -out * 0.8 + UP * 0.25 + ahead * 0.2, ahead) for spot in (top, low)]
+            found[one] = [(0.0, 0.1, pull[0]), (0.45, 0.85, pull[1])] if one == side else [(0.0, 0.1, hold)]
+        return found
 
     def _chest(self):
         return np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones["chest"]].matrix)
@@ -230,19 +369,22 @@ class Coat:
         lines = {side: self._line(side) for side, _ in SIDES}
         middle = (joints["l"] + joints["r"]) / 2
         weights = self._weights(parts[0], middle, ahead, left, joints, lines)
-        for copy, points, obj in zip(self.copies, parts, self.objects):
+        weights = np.pad(weights, ((0, 0), (0, len(self.names) - weights.shape[1])))      # a way that has no use for some of them
+        for copy, points, obj, (origin, sides) in zip(self.copies, parts, self.objects, self.cuts):
+            points = points[origin]
             copy.data.vertices.foreach_set("co", _put(np.linalg.inv(self.turn), points).ravel())
             if obj is self.objects[0]:
-                own = weights
+                own = self._own_side(weights[origin], sides)
+                whole = own
             else:                               # a button goes with the cloth under it, as one
-                near = np.argsort(((parts[0] - points.mean(0)) ** 2).sum(1))[:6]
+                near = np.argsort(((parts[0] - points.mean(0)) ** 2).sum(1))[:1 if self.zipped else 6]
                 own = np.repeat(weights[near].mean(0)[None], len(points), 0)
                 if np.ptp(points, axis=0).max() > 0.15:         # lace, a lining, a belt: every point with the cloth next to it
                     tree = KDTree(len(parts[0]))
                     for number, point in enumerate(parts[0]):
                         tree.insert(point, number)
                     tree.balance()
-                    own = weights[[tree.find(point)[1] for point in points]]
+                    own = self._own_side(weights[[tree.find(point)[1] for point in points]], sides)
             for group, share in zip(copy.vertex_groups, own.T):
                 group.remove(range(len(points)))
                 for value in np.unique(np.round(share, 2)):
@@ -252,9 +394,13 @@ class Coat:
         cloth = parts[0]
         collar = self._grip_point(cloth, middle, ahead, left, weights)
         self.bound = {"middle": middle, "ahead": ahead, "left": left, "joints": joints, "collar": collar, "chest": self._chest(), "lines": lines,
-                      "wide": float(np.linalg.norm(joints["l"] - joints["r"])), "points": cloth}
+                      "wide": float(np.linalg.norm(joints["l"] - joints["r"])), "points": cloth[self.cuts[0][0]]}
+        if self.zipped is not None:
+            teeth = cloth[self.zipped["points"]] if len(self.zipped["points"]) else cloth[np.abs((cloth - middle) @ left) < 0.02]
+            teeth = teeth[(teeth - middle) @ ahead > 0.0] if ((teeth - middle) @ ahead > 0.0).any() else teeth
+            self.bound["zip"] = [teeth[teeth[:, 2] >= np.percentile(teeth[:, 2], 95)].mean(0), teeth[teeth[:, 2] <= np.percentile(teeth[:, 2], 5)].mean(0)]
         self.sleeve = {side: [lines[side].frame(along).copy() for along in self.stops[side]] for side, _ in SIDES} if "sleeve0_l" in self.names else {}
-        self.copy_side = weights.argmax(1)
+        self.copy_side = whole.argmax(1)
         self._bound_more()
         self.points = np.array([collar])
         self.lain = self._flat()
@@ -264,7 +410,8 @@ class Coat:
 
     def _grip_point(self, cloth, middle, ahead, left, weights):
         """The collar, in the middle of the back."""
-        trunk = weights[:, [n for n, one in enumerate(self.names) if "sleeve" not in one]].sum(1) > 0.9
+        below = cloth[:, 2] < middle[2] + 0.13 if self.hooded else np.ones(len(cloth), bool)
+        trunk = below & (weights[:, [n for n, one in enumerate(self.names) if "sleeve" not in one]].sum(1) > 0.9)
         back = trunk & (np.abs((cloth - middle) @ left) < 0.03) & ((cloth - middle) @ ahead < 0.03)
         spine = cloth[back] if back.any() else cloth[trunk]
         return spine[np.argmax(spine[:, 2])]
@@ -284,7 +431,8 @@ class Coat:
                     arms[index[group.group]][vertex.index] += group.weight
         found = np.zeros((len(cloth), len(self.names)))
         place = {one: number for number, one in enumerate(self.names)}
-        self.stops = {}
+        self.stops, self.hooded = {}, cloth[:, 2].max() > middle[2] + 0.22
+        hood = ease((cloth[:, 2] - middle[2] - 0.11) / 0.07) * self.hooded
         across = (cloth - middle) @ left
         for side, sign in SIDES:
             share, line = np.clip(arms[side], 0.0, 1.0), lines[side]
@@ -301,19 +449,31 @@ class Coat:
             hinge = ((cloth - joints[side]) @ ahead)
             front = ease(hinge / 0.08)
             # the fronts do not meet: each goes wholly with its own side
-            half = half * (1.0 - front) + (sign * across > 0.0) * front
+            half = half * (1.0 - front) + (sign * (across if self.zipped is None else self.beside) > 0.0) * front
             found[:, place[f"back_{side}"]] = trunk * half * (1.0 - front)
             found[:, place[f"front_{side}"]] = trunk * half * front
+            if self.zipped is not None:         # it opens from the top down
+                low = np.clip(np.interp((cloth - middle)[:, 2], (self.zipped["low"], self.zipped["top"]), (1.0, 0.0)), 0.0, 1.0)
+                found[:, place[f"frontlow_{side}"]] = trunk * half * front * low
+                found[:, place[f"front_{side}"]] *= 1.0 - low
+            for part in ("back", "front", *(("frontlow",) if self.zipped else ())):
+                found[:, place[f"{part}_{side}"]] *= 1.0 - hood
+            found[:, place[f"hood_{side}"]] = trunk * ease(0.5 + sign * across / 0.08) * hood
         return found / np.maximum(1e-9, found.sum(1))[:, None]
 
     # ------------------------------------------------------------ where its bones are
-    def _folded(self, fold, open_):
-        """The trunk in the pose of binding, folded in half around the middle of the back and with open fronts."""
-        made = {}
+    def _folded(self, fold, open_, low=None, hood=1.4):
+        """The trunk in the pose of binding, folded in half around the middle of the back and with open fronts. Its hood falls back."""
+        made, neck, falls = {}, np.eye(4), np.eye(4)
+        neck[:3, 3] = self.bound["collar"]
+        falls[:3, :3] = np.array(Matrix.Rotation(-1.9 * hood, 3, Vector(self.bound["left"])))
         for side, sign in SIDES:
             back = _about(self.bound["collar"], -sign * fold)
             made[f"back_{side}"] = back
+            made[f"hood_{side}"] = back @ neck @ falls @ np.linalg.inv(neck)
             made[f"front_{side}"] = back @ _about(self.bound["joints"][side], sign * open_)
+            if self.zipped is not None:
+                made[f"frontlow_{side}"] = back @ _about(self.bound["joints"][side], sign * (open_ if low is None else low))
         return made
 
     def _hanging(self, hand, face):
@@ -346,7 +506,7 @@ class Coat:
     def bent(self, made):
         """The cloth with its bones there."""
         copy, found = self.copies[0], np.zeros_like(self.bound["points"])
-        place = {group.index: made[group.name] for group in copy.vertex_groups}
+        place = {group.index: made[group.name] for group in copy.vertex_groups if group.name in made}
         rows, bones, shares = [], [], []
         for vertex in copy.data.vertices:
             for group in vertex.groups:
@@ -368,8 +528,9 @@ class Coat:
 
     def coming_off(self, tau, hand, face, side="r"):
         """`tau`: seconds from worn to held. `hand`: where the hand that gets it is, the one of this side."""
-        bound = self.bound
+        first, bound, tau = tau, self.bound, tau - (self.ZIP if self.way == "zip" else 0.0)
         open_, slid = ease((tau - 0.55) / 0.8) * 1.15 + ease((tau - 1.5) / 0.9) * 0.35, ease((tau - 1.35) / 1.15)
+        opened = [max(float(open_), 0.30 * float(ease((first - begins) / 0.5))) for begins in (0.5, 1.15)] if self.way == "zip" else [open_]
         worn = self._chest() @ np.linalg.inv(bound["chest"])
         made, moved = {}, []
         for side, _ in SIDES:
@@ -382,12 +543,13 @@ class Coat:
         place[:3, 3] = (moved[0] + moved[1]) / 2
         # off the back, so that it does not go through the hips
         place[:3, 3] -= bound["ahead"] @ worn[:3, :3].T * 0.05 * ease(slid * 2.0)
-        for name, one in self._folded(0.0, open_).items():
+        for name, one in self._folded(0.0, *opened, hood=1.2 * float(ease((first - 0.3) / 0.9))).items():
             made[name] = place @ worn @ one
         share = float(ease((tau - 2.55) / 1.2))
         if share > 0.0:
             held = self._hanging(hand, face)
             made = {name: _mix(one, held[name], share, bound["collar"]) for name, one in made.items()}
+        self.near = float(ease((first - self.later) / 0.5)) * (1.0 - share)
         grip = float(ease((tau - 2.3) / 0.45))
         if grip > 0.0:                          # the hand that keeps it has it at the shoulder first, then at the collar
             at = bound["joints"][side] * (1.0 - share) + bound["collar"] * share
@@ -428,6 +590,8 @@ class Coat:
         if used == self.shown and not force:
             return False
         self.shown = used
+        for mask in self.hides:
+            mask.show_viewport = mask.show_render = not used
         if not self.filmed:                     # then only the bones are needed, see Film
             for obj in self.objects:
                 obj.hide_viewport = obj.hide_render = used
@@ -458,7 +622,7 @@ class Film:
         coat.filmed = True                      # no cloth while the keys are made: that takes most of the time of a frame
         for obj in (*coat.objects, *coat.copies):
             obj.hide_viewport = True
-        for block in (coat.frame, *coat.objects, *coat.copies, *{key.id_data for key in coat.under}):
+        for block in (coat.frame, *coat.objects, *coat.copies, *{key.id_data for key in coat.under}, *{mask.id_data for mask in coat.hides}):
             self.had[block] = block.animation_data.action if block.animation_data else None
 
     def key(self, frame):
@@ -521,6 +685,11 @@ class Film:
                 obj.hide_viewport = obj.hide_render = used if begins is None else not (used and mine)
                 obj.keyframe_insert("hide_viewport", frame=frame)
                 obj.keyframe_insert("hide_render", frame=frame)
+        for mask in coat.hides:
+            for frame, used in self.changes:
+                mask.show_viewport = mask.show_render = not used
+                mask.keyframe_insert("show_viewport", frame=frame)
+                mask.keyframe_insert("show_render", frame=frame)
 
     def undo(self):
         for frame, twins, _, _ in self.cuts:
