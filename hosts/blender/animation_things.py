@@ -183,7 +183,7 @@ def shape(root):
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
             "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False,
-            "seats": seats, "tables": tables, "stairs": animation_stairs.find([part for part in parts if len(part[2]) < 150_000])}
+            "seats": seats, "tables": tables, "stairs": animation_stairs.find(parts)}
 
 
 class Things:

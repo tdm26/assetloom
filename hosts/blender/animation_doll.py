@@ -809,6 +809,13 @@ class Doll:
                 found.append((begins, (k - 16.5) * small, heights[k - 1]))
                 begins = (k - 16.5) * small
         found.append((begins, math.inf, heights[-1]))
+        k = 1
+        while k < len(found) - 1:               # the worn edge of a stone step is no step
+            (b0, _, h0), (b1, e1, _), (_, e2, h2) = found[k - 1:k + 2]
+            if e1 - b1 < 0.045 * self.H:
+                found[k - 1:k + 2] = [(b0, e1, h0), (e1, e2, h2)] if h0 < h2 else [(b0, b1, h0), (b1, e2, h2)]
+            else:
+                k += 1
         rises = [b[2] - a[2] for a, b in zip(found, found[1:])]
         if not any(a * b > 0.0 and max(abs(a), abs(b)) < self.STAIR * 1.25 * self.H for a, b in zip(rises, rises[1:])):
             return ()

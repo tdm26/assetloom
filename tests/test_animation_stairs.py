@@ -46,3 +46,13 @@ def test_what_is_no_stairs():
     kerb = [box((0, 0, 0), (4, 4, 0.0001)), box((4, 0, 0), (6, 4, 0.15))]
     table = [box((0, 0, 0.72), (1.4, 0.8, 0.75)), box((0.2, -0.5, 0.42), (0.6, -0.1, 0.45))]
     assert animation_stairs.find(shelf) == animation_stairs.find(kerb) == animation_stairs.find(table) == animation_stairs.find([]) == []
+
+
+def test_worn_stone_steps_without_a_flat_face():
+    rough = np.random.default_rng(3)
+    x, y = np.meshgrid(np.arange(-1.5, 1.5, 0.02), np.arange(0.0, 7.0, 0.02))
+    z = 0.2 * (1 + np.minimum(9, np.floor(y / 0.45))) - 0.07 * (y % 0.45 < 0.05) * (y < 4.5) + rough.uniform(-0.012, 0.012, x.shape)
+    points, wide = np.stack([x, y, z], -1).reshape(-1, 3), x.shape[1]
+    faces = [(k, k + 1, k + wide + 1, k + wide) for k in range(len(points) - wide) if (k + 1) % wide]
+    found, = animation_stairs.find([("stone", points, faces)])
+    assert found["steps"] == 10 and found["low"][1] < 0.0 and found["high"][2] == pytest.approx(2.0, abs=0.03)
