@@ -133,7 +133,7 @@ GESTURES = {
 }
 # the whole body while it takes off clothes, by how far that is; putting them on is the same backwards. "step": for each foot
 # how far it goes ahead, out and up, "shift": the hips over the foot that stands (to the left is more than 0), all of its height
-WEAR_LONG = {"jacket": 4.2, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2}
+WEAR_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2}
 
 
 def _up_and_back(tau, begins, ends, go=0.5):
@@ -147,9 +147,13 @@ def _arc(tau, begins, long=0.75):
 
 
 def _undress(kind, tau):
-    if kind == "suit":                          # first the arms come out of it
+    if kind == "suit" or kind.endswith("-up"):      # first the arms come out of it
         return _undress("pants", max(0.0, tau - 1.6))
-    if kind in ("shirt", "dress"):
+    if kind.endswith("-down"):                  # it drops by itself: the body only steps out of it, and bends to pick it up
+        later = max(0.0, tau - 0.4)
+        deep = ease((later - 2.9) / 0.9) * ease((4.7 - later) / 1.0)
+        return {**_undress("pants", later), "bow": 1.0 * deep, "drop": 0.17 * deep, "nod": 0.25 * _up_and_back(tau, 1.0, 3.0) + 0.10 * deep}
+    if kind in ("shirt", "dress", "closed"):
         over = _up_and_back(tau, 1.5, 3.4, 0.7)
         return {"bow": 0.10 * _up_and_back(tau, 0.1, 1.9), "nod": 0.30 * over}
     if kind in ("pants", "skirt"):
@@ -168,7 +172,7 @@ def _undress(kind, tau):
 
 
 PICK_UP = 2.0                                               # seconds until clothes that lay somewhere are held
-for _kind in ("shirt", "dress", "pants", "skirt", "shoes", "socks", "gloves", "suit"):
+for _kind in (kind for kind in WEAR_LONG if kind != "jacket"):
     GESTURES[f"wear {_kind} off"] = lambda t, kind=_kind: _undress(kind, t)
     GESTURES[f"wear {_kind} on"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - t)
     GESTURES[f"wear {_kind} back"] = lambda t, kind=_kind: _undress(kind, WEAR_LONG[kind] - max(0.0, t - PICK_UP))

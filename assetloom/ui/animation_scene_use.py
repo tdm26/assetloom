@@ -13,14 +13,15 @@ from .. import animation_take as motion
 from .. import animation_words
 
 WEAR_TIME = {"off": 2.4, "on": 2.2, "down": 2.4, "back": 3.8}
-CLOTH_LONG = {"jacket": 4.2, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2}   # as in hosts/blender/animation_doll.py
-CLOTH_ROOM = {"shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40, "suit": 0.85}             # how long it lies there, for a height of 1
-OVER = {"shirt": ("jacket", "hat", "glasses"), "dress": ("jacket", "hat", "glasses"), "pants": ("shoes",), "socks": ("shoes",), "suit": ("jacket", "shoes")}      # what has to come off before
-_KINDS = {"glasses": r"glasses|sunglasses|shades|goggles|spectacles", "jacket": r"jacket|coat|blazer|cardigan|parka",
-          "hat": r"hat|cap|beanie|fedora|beret|helmet|headphones", "dress": r"dress(?! (?:shirt|shoe|pant|jacket))|gown|tunic", "skirt": r"skirt|kilt",
+CLOTH_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2}   # as in hosts/blender/animation_doll.py
+CLOTH_ROOM = {"closed": 0.42, "shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40, "suit": 0.85}             # how long it lies there, for a height of 1
+OVER = {"closed": ("hat", "glasses"), "shirt": ("jacket", "closed", "hat", "glasses"), "dress": ("jacket", "closed", "hat", "glasses"), "pants": ("shoes",), "socks": ("shoes",), "suit": ("jacket", "closed", "shoes")}      # what has to come off before
+_KINDS = {"glasses": r"glasses|sunglasses|shades|goggles|spectacles", "jacket": r"jacket|coat|blazer|cardigan|parka|puffer|anorak",
+          "hat": r"hat|cap|beanie|fedora|beret|helmet|headphones", "dress": r"dress(?! (?:shirt|shoe|pant|jacket))|gown|tunic|nightdress|bath ?robe|robe|kimono", "skirt": r"skirt|kilt",
           "pants": r"pants|jeans|trousers|shorts|leggings|slacks|joggers",
-          "shirt": r"shirt|t-?shirt|tee|tank top|top(?= off)|(?<=her )top|(?<=his )top|(?<=their )top|blouse|sweater|sweatshirt|hoodie|pullover|jumper|turtleneck",
+          "shirt": r"shirt|t-?shirt|tee|tank top|top(?= off)|(?<=her )top|(?<=his )top|(?<=their )top|blouse|sweater|sweatshirt|hoodie|sleepshirt|pullover|jumper|turtleneck",
           "shoes": r"shoes?|sneakers?|boots?|sandals?|heels|pumps|loafers|slippers|trainers", "socks": r"socks?", "gloves": r"gloves?|mittens", "suit": r"jumpsuit|bodysuit|catsuit|onesie|romper|overalls?|dungarees|suit(?! ?(?:jacket|case))", "clothes": r"clothes|clothing|outfit"}
+_SHOULDERS = r"\boff (?:of )?(?:\w+ )?shoulders?\b"
 _WORN = "(?:" + "|".join(_KINDS.values()) + ")"
 DOOR_TIME, THROUGH_TIME = 2.6, 1.6         # seconds at the door; it walks on while the leaf still swings a little
 _STYLE = """
@@ -204,7 +205,7 @@ class SceneUse:
 
     def _wear_cue(self, do, piece=None, where=None):
         """(cue, what to say). `do`: "off", "on" or "down". `piece`: its name, its kind, or None for the one that it had last.
-        `where`: "table", "floor", or None for the table when one is near."""
+        `where`: "table", "floor", or None for the table when one is near. For "off": "down" or "over", how a dress comes off."""
         every, refused = [one for one in self._wears() if "no" not in one], [one for one in self._wears() if "no" in one]
         mine, now = [one for one in every if piece in (None, one["name"], one["kind"])], self._wearing()
         state = lambda one: now.get(one["name"], {}).get("state", "worn")    # noqa: E731
@@ -224,8 +225,9 @@ class SceneUse:
                           "down": f"{label} is not in the hand. Take it off first." if state(mine[0]) == "worn" else f"{label} lies there already."}[do]
         one = fit[0]
         name, label, at = one["name"], one["label"], self._cue_time()
-        long = CLOTH_LONG.get(one["kind"])
-        jacket = long is not None
+        way = self._way_off(one, at) if do != "off" else one.get("way", "over") if where != "over" else "over"
+        long = CLOTH_LONG.get(f"{one['kind']}-{way}", CLOTH_LONG.get(one["kind"]))
+        jacket, drops = long is not None, {"way": way} if way != "over" else {}
         times = {"off": long + 0.4, "on": long + 0.5, "down": 2.4, "back": long + 2.5} if jacket else WEAR_TIME
         over = next((other["label"] for other in every if other["kind"] in OVER.get(one["kind"], ()) and state(other) == "worn"), None)
         if over and do != "down":
@@ -236,10 +238,12 @@ class SceneUse:
             free = self._free_hands()
             if not free:
                 return None, "Both hands hold something. Let go of it first."
-            return motion.Cue("gesture", at, times["off"], f"Takes off · {label}", live={"gesture": "wear", "wear": {"piece": name, "do": "off", "hand": free[0]}}), (
-                f"It takes off {label} and keeps it in its hand.")
+            return motion.Cue("gesture", at, times["off"], f"Takes off · {label}", live={
+                "gesture": "wear", "wear": {"piece": name, "do": "off", "hand": free[0], **drops}}), (
+                f"{label} drops to the ground. It steps out and picks it up." if drops else f"It takes off {label} and keeps it in its hand."
+                if where != "down" or one["kind"] not in ("dress", "shirt") else f"{label} can't drop from the shoulders, so it goes over the head.")
         if do == "on" and state(one) == "hand":
-            return motion.Cue("gesture", at, times["on"], f"Puts on · {label}", live={"gesture": "wear", "wear": {"piece": name, "do": "on"}}), f"It puts {label} on again."
+            return motion.Cue("gesture", at, times["on"], f"Puts on · {label}", live={"gesture": "wear", "wear": {"piece": name, "do": "on", **drops}}), f"It puts {label} on again."
         if do == "on":                          # it goes back to where it was laid
             last = max((cue for cue in self.take.cues if cue.enabled and cue.live.get("wear", {}).get("piece") == name and cue.live["wear"]["do"] == "down"
                         and cue.start <= at + 1e-6), key=lambda cue: cue.start, default=None)
@@ -247,7 +251,7 @@ class SceneUse:
             if last is None or not free:
                 return None, "Both hands hold something. Let go of it first." if last else f"{label} is not there any more."
             return motion.Cue("gesture", at, times["back"], f"Takes back · {label}", live={
-                **last.live, "wear": {**last.live["wear"], "do": "back", "hand": free[0]}}), f"It goes back to {label}, takes it and puts it on."
+                **last.live, "wear": {**last.live["wear"], "do": "back", "hand": free[0], **drops}}), f"It goes back to {label}, takes it and puts it on."
         person, height = self._person() or (0.0, 0.0), self.viewport.character_height
         things, moved = self.metadata.get("things", ()), self.take.things
         found = [spot for table in (places.tables(things, moved) if where != "floor" else ())
@@ -269,6 +273,12 @@ class SceneUse:
             said = f"It lays {label} on the floor."
         return motion.Cue("gesture", at, times["down"], f"Lays down · {label}", live={
             "gesture": "wear", "wear": {"piece": name, "do": "down", "place": place}, "seat": stand, "face": face}), said
+
+    def _way_off(self, one, at):
+        """How this piece goes on again: what was let down to the ground is stepped into and pulled up."""
+        last = max((cue for cue in self.take.cues if cue.enabled and cue.live.get("wear", {}).get("piece") == one["name"] and cue.live["wear"]["do"] == "off"
+                    and cue.start <= at + 1e-6), key=lambda cue: cue.start, default=None)
+        return "up" if last is not None and last.live["wear"].get("way") == "down" else "over"
 
     def _move_part(self, seat, back):
         """A chair is moved away from where it looks to: the thing itself, or the part of a thing that it is."""
@@ -368,6 +378,10 @@ class SceneUse:
         return offers[:4]
 
     # ------------------------------------------------------------ in words
+    def _is_on(self, piece):
+        """Whether a piece of this kind is worn. What is in the hand can be dropped too, which is no undressing."""
+        return any("no" not in one and piece == one["kind"] and self._wearing().get(one["name"], {}).get("state", "worn") == "worn" for one in self._wears())
+
     def _wear_words(self, text, about):
         """What a part of a sentence says to do with something that is worn, or None. `about`: the whole sentence, which says what
         "it" is."""
@@ -382,7 +396,11 @@ class SceneUse:
             named = next(reversed(list(re.finditer(rf"\b{_WORN}\b", before, re.I))), None)
         piece = None if not named else next(kind for kind, known in _KINDS.items() if re.compile(rf"(?:{known})\b", re.I).match(named.string, named.start()))
         if re.search(r"\b(?:takes?|taking|pulls?|lifts?|slips?|strips?) (?:[\w-]+ ){0,4}?off\b|\bremov(?:es?|ing)\b", text, re.I):
-            return ("wear", "off", piece)
+            over = re.search(r"\bover (?:\w+ )?head\b", text, re.I)
+            return ("wear", "off", piece, "over") if over else ("wear", "off", piece, "down") if re.search(rf"{_SHOULDERS}|\bdrops?\b", text, re.I) else ("wear", "off", piece)
+        if re.search(rf"\b(?:lets?|letting)\b.*\b(?:drop|fall|slide|slip)\b|\b(?:slips?|slides?|drops?|falls?|pulls?|pushes)\b.*{_SHOULDERS}"
+                     r"|\b(?:drops?|falls?|slips?|slides?)\b.*\b(?:to|on|onto) (?:the |her |his |their )?(?:floor|ground|feet)\b", text, re.I) and self._is_on(piece):
+            return ("wear", "off", piece, "down")
         where = re.search(r"\bon (?:\w+ ){0,2}?(?:(table|desk|counter)|(floor|ground))\b", text, re.I)
         put = re.search(r"\b(?:puts?|putting|lays?|places?|sets?)\b", text, re.I)
         if put and (where or re.search(r"\bdown\b", text, re.I)):

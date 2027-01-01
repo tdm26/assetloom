@@ -2892,6 +2892,7 @@ class AnimationPage(SceneUse, QWidget):
         for one in self._wears():
             if "no" not in one:
                 (scene.worn if now.get(one["name"], {}).get("state", "worn") == "worn" else scene.off).append(one["kind"])
+        scene.has |= {"dress"} & set(scene.worn)
         return scene
 
     def _said_before(self):

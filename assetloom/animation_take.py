@@ -464,7 +464,8 @@ def _live(kind, raw, version):
             if not isinstance(wear.get("piece"), str) or not wear["piece"] or wear.get("do") not in ("off", "on", "down", "back") or (
                     wear.get("hand", "r") not in ("l", "r") or ("place" in wear) != (wear["do"] in ("down", "back")) or ("place" in wear) != ("seat" in raw)):
                 raise ValueError("Invalid live reaction.")
-            at["wear"] = {"piece": wear["piece"], "do": wear["do"], "hand": wear.get("hand", "r")}
+            at["wear"] = {"piece": wear["piece"], "do": wear["do"], "hand": wear.get("hand", "r"),
+                          **({"way": wear["way"]} if wear.get("way") in ("down", "up") else {})}     # a dress that drops to the ground
             if "place" in wear:
                 if len(wear["place"]) != 3:
                     raise ValueError("Invalid live reaction.")

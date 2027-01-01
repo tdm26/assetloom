@@ -300,6 +300,12 @@ The character stands still for it ("wear jacket" in `STANDING`), and `Wears._coa
 
 The body is never seen without anything. `Layer` makes a plain undershirt and shorts from the skin itself, and bare feet where a mask had hidden them under shoes. They are seen exactly while the garment's copy is, from its first moment. The skin below goes in by `DEEP`, so that it can't come through. Don't show a layer later than the garment begins to move. The layer is evened out before the bending, and a shrinkwrap around the sunk skin keeps it outside in deep bends (twice for the shorts). Skin that lies against skin (`Layer._fold`) isn't drawn while the shorts are there. To check a change here, count the skin points that can be seen from outside with the hips bent by 0 to 125 degrees, on Genesis 9 and on both Genesis 8 figures: looking at a picture is not enough.
 
+`called()` takes the mesh name, or else the item it came with (`assetloom_worn`), and `_by_shape` decides for the rest: it has to go all around the body. A closed jacket is the kind "closed" and goes over the head; all meshes of one item are one jacket. A shirt that reaches below the hips with nothing else there (`long_one`) also gets the shorts.
+
+A dress or top has a way (`WAYS`): "over" the head (`Garment`), "down" off the shoulders (`Falling`), and "up" to put on again what went down (`Suit`). `Garment.comes(way)` changes the class of the piece. `Falling.suits` chooses by `straps()`: how wide the cloth is on top of the shoulder, and how wide the neck is open. Halter necks and high necks go over the head. The cue has it as `live["wear"]["way"]`; `WEAR_LONG` has a time for each, like "dress-down". Pieces of legs and sleeves turn around their own middle (`_middle_of`): around the collar they would swing out.
+
+A piece that comes off a second time is bound anew. In the saved copy `Film.cut` then keeps what was filmed until there as an object of its own.
+
 On its way the cloth is kept outside the body by a shrinkwrap (`keep_out`), with a gap that grows from 0, so nothing jumps at the start. What lies over a garment has to come off first (`OVER` in `animation_scene_use`), and nothing comes off that was not named. On the floor a garment goes next to what lies there already; a table has to be long enough for it (`CLOTH_ROOM`).
 
 ### Animations that spin for one frame

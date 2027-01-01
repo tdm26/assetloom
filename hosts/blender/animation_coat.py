@@ -13,8 +13,9 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
-NAMES = re.compile(r"\b(?:\w*jacket|blazer|cardigan|\w*coat|parka|anorak)\d*\b")
+NAMES = re.compile(r"\b(?:\w*jacket|blazer|cardigan|\w*coat|parka|anorak|puffer|windbreaker|bolero)\d*\b")
 NOT = re.compile(r"\b(?:petticoat|waistcoat|button\w*|zip\w*|waistcoats?)\b")
 COPY = "assetloom_worn_copy"
 LONG = 4.2                                  # seconds: from worn to held in front
@@ -130,7 +131,7 @@ class Line:
 class Coat:
     kind, long = "jacket", LONG
     soft = True                                 # cloth, see animation_wear.Piece for what is stiff
-    GAP = 0.008                                 # between the skin and cloth that comes off
+    GAP = 0.016                                 # between the skin and cloth that comes off
     anchor, flat = "back_l", FLAT               # the bone with the place that a hand holds, and how thick it is when it lies
 
     def __init__(self, rig, name, objects, bones):
@@ -158,7 +159,7 @@ class Coat:
         for obj in chosen:
             obj.select_set(True)
         layer.objects.active = before
-        self.copies, self.filmed, self.keeps, self.near = [], False, [], 0.0
+        self.copies, self.filmed, self.keeps, self.near, self.film = [], False, [], 0.0, None
         for obj in objects:
             with _unsmoothed([obj]) as graph:
                 mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), preserve_all_data_layers=True, depsgraph=graph)
@@ -236,6 +237,12 @@ class Coat:
             else:                               # a button goes with the cloth under it, as one
                 near = np.argsort(((parts[0] - points.mean(0)) ** 2).sum(1))[:6]
                 own = np.repeat(weights[near].mean(0)[None], len(points), 0)
+                if np.ptp(points, axis=0).max() > 0.15:         # lace, a lining, a belt: every point with the cloth next to it
+                    tree = KDTree(len(parts[0]))
+                    for number, point in enumerate(parts[0]):
+                        tree.insert(point, number)
+                    tree.balance()
+                    own = weights[[tree.find(point)[1] for point in points]]
             for group, share in zip(copy.vertex_groups, own.T):
                 group.remove(range(len(points)))
                 for value in np.unique(np.round(share, 2)):
@@ -446,6 +453,8 @@ class Film:
 
     def __init__(self, coat):
         self.coat, self.changes, self.turns, self.had = coat, [], {}, {}
+        self.cuts, self.begins, self.last = [], None, None      # see `cut`
+        coat.film = self
         coat.filmed = True                      # no cloth while the keys are made: that takes most of the time of a frame
         for obj in (*coat.objects, *coat.copies):
             obj.hide_viewport = True
@@ -453,7 +462,8 @@ class Film:
             self.had[block] = block.animation_data.action if block.animation_data else None
 
     def key(self, frame):
-        coat = self.coat
+        coat, self.last = self.coat, frame
+        self.begins = frame if self.begins is None else self.begins
         if not self.changes or self.changes[-1][1] != coat.shown:
             self.changes.append((frame, coat.shown))
         for bone in coat.frame.pose.bones:
@@ -472,17 +482,56 @@ class Film:
         for keep in coat.keeps:
             keep.keyframe_insert("offset", frame=frame)
 
+    def _used(self, frame):
+        return next((used for when, used in reversed(self.changes) if when <= frame), False)
+
+    def cut(self):
+        """It comes off a second time, and is bound to its bones anew: what was filmed until now keeps the cloth as it was."""
+        coat = self.coat
+        if self.last is None or not any(used for when, used in self.changes if when >= self.begins or self._used(self.begins)):
+            return
+        frame = coat.frame.copy()               # has the keys from now on
+        coat.frame.users_collection[0].objects.link(frame)
+        twins = []
+        for obj in coat.copies:
+            twin = obj.copy()
+            twin.data = obj.data.copy()
+            twin.parent = frame
+            for one in twin.modifiers:
+                if one.type == "ARMATURE":
+                    one.object = frame
+            coat.frame.users_collection[0].objects.link(twin)
+            twins.append(twin)
+        for block in (coat.frame, *coat.copies):
+            if block.animation_data:
+                block.animation_data.action = None
+        self.cuts.append((frame, twins, self.begins, self.last))
+        self.begins, self.turns = self.last + 1, {}
+
     def finish(self):
         """When it is the jacket that is seen, and when its copy."""
         coat = self.coat
-        coat.filmed = False
-        for frame, used in self.changes:
-            for obj in (*coat.objects, *coat.copies):
-                obj.hide_viewport = obj.hide_render = used if obj in coat.objects else not used
+        coat.filmed, coat.film = False, None
+        for obj, begins, ends in (*((obj, None, None) for obj in coat.objects), *((obj, self.begins, None) for obj in coat.copies),
+                                  *((obj, begins, ends) for _, twins, begins, ends in self.cuts for obj in twins)):
+            there = {frame for frame, _ in self.changes} | ({begins} if begins is not None else set()) | ({ends + 1} if ends is not None else set())
+            for frame in sorted(there):
+                used = self._used(frame)
+                mine = begins is None or begins <= frame and (ends is None or frame <= ends)
+                obj.hide_viewport = obj.hide_render = used if begins is None else not (used and mine)
                 obj.keyframe_insert("hide_viewport", frame=frame)
                 obj.keyframe_insert("hide_render", frame=frame)
 
     def undo(self):
+        for frame, twins, _, _ in self.cuts:
+            for obj in (*twins, frame):
+                made, mesh = obj.animation_data.action if obj.animation_data else None, obj.data
+                bpy.data.objects.remove(obj)
+                if made is not None and made.users == 0:
+                    bpy.data.actions.remove(made)
+                if isinstance(mesh, bpy.types.Mesh):
+                    bpy.data.meshes.remove(mesh)
+        self.cuts = []
         for block, action in self.had.items():
             made = block.animation_data.action if block.animation_data else None
             if made is not None and made != action:

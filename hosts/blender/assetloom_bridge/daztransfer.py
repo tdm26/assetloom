@@ -109,6 +109,26 @@ def _read_once(mod, keep=3, least=1000000):
         del loader.load
 
 
+@contextlib.contextmanager
+def _boneless(mod):
+    """A shape that is stored for a part without bones (a zipper, a logo) can ask for a turned bone. Diffeomorphic
+    stops there with an error, and the whole garment is lost. It gets "no rig" for such a part, which it knows."""
+    formula = getattr(sys.modules.get(getattr(mod, "__name__", "") + ".formula"), "Formula", None)
+    stage = vars(formula).get("evalStage") if formula else None
+    if stage is None or getattr(stage, "assetloom", False):
+        yield
+        return
+
+    def steady(self, formula_, expr, rig, mesh):
+        return stage(self, formula_, expr, rig if getattr(rig, "pose", None) else None, mesh)
+    steady.assetloom = True
+    formula.evalStage = steady
+    try:
+        yield
+    finally:
+        formula.evalStage = stage
+
+
 def _run(op_name, selection=None, **kw):
     """Run a daz.* operator; raise TransferError with Diffeomorphic's own message on failure.
     ``selection``: the names an operator should work on (it asks in a window otherwise)."""
@@ -131,7 +151,7 @@ def _run(op_name, selection=None, **kw):
     except Exception:
         pass
     try:
-        with _read_once(mod):
+        with _read_once(mod), _boneless(mod):
             res = op(**kw)
     except (RuntimeError, TypeError) as e:
         raise TransferError(_error_line(str(e)) or repr(e))
@@ -2328,6 +2348,9 @@ def wear(context, rig, new, fit=True):
     rig_names, keys, note = [] if refitted else [o.name for o in rigs], 0, ""
     for o in others:
         o.hide_set(True)
+    for r in rigs:                              # an extra part that is off in the file: merging leaves out bones it can't see
+        r.hide_viewport = False
+        r.hide_set(False)
     try:
         for r in rigs if not refitted else ():
             if r.parent is None or r.parent not in new:

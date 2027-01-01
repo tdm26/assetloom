@@ -190,13 +190,18 @@ class Wears:
         piece = wardrobe.pieces.get((self.of.preview.rig.name, name)) if wardrobe is not None else None
         return piece.kind if piece is not None and piece.soft else None
 
+    @staticmethod
+    def _way(plan, time):
+        """How a dress comes off or goes on: "over" the head, "down" to the ground or "up" from there."""
+        return next((cue.live["wear"].get("way", "over") for when, do, cue in reversed(plan) if do != "down" and when <= time), "over")
+
     def _tau(self, piece, plan, time):
         """(what it does, its cue, how long already, how far the jacket is off in seconds, the hand that holds it)"""
         now = max((number for number, one in enumerate(plan) if one[0] <= time), default=None)
         if now is None:
             return None, None, 0.0, 0.0, "r"
         begun, do, cue = plan[now]
-        t, long = time - begun, piece.long
+        t, long = time - begun, doll.WEAR_LONG.get(f"{piece.kind}-{self._way(plan, time)}", piece.long)
         tau = {"off": t, "on": long - t, "back": long - max(0.0, t - self.LIFT)}.get(do, long)
         if do == "down" or do == "back" and t < self.LIFT:
             cue = cue if do == "down" else next(one[2] for one in reversed(plan[:now]) if one[1] == "down")
@@ -274,8 +279,12 @@ class Wears:
     def _bind(self, piece, plan, time, pose):
         """The jacket is bound in the pose in which it begins to come off."""
         when = max((one[0] for one in plan if one[1] == "off" and one[0] <= time), default=None)
-        if when is None or piece.key == (key := self._key(when)):
+        if when is None or piece.key == (key := (self._key(when), way := self._way(plan, time))):
             return False
+        if piece.film is not None and not (piece.key and piece.key[0] == key[0] and {piece.key[1], way} <= {"down", "up"}):
+            piece.film.cut()                    # those two bind it in the same way
+        if piece.kind != "jacket":
+            piece.comes(way)
         pose(self.of, min(when, self.of.duration))
         heading = float(self.of.body(when)[1].heading)
         piece.bind((math.cos(heading), math.sin(heading)))

@@ -1060,6 +1060,26 @@ def test_clothes_come_off_one_by_one_and_only_when_named(page):
     assert abs(down["face"]) > 0.5, "not on top of the shoes"
 
 
+def test_a_dress_drops_from_the_shoulders_or_goes_over_the_head(page):
+    with_hat(page)
+    dress = {"rig": "Actor", "name": "Gown", "label": "Gown", "kind": "dress", "way": "down"}
+    page.metadata["wears"] = [dress]
+    for text, wanted in (("lets the dress drop to the floor", "down"), ("she slips the dress off her shoulders", "down"), ("the dress falls to the ground", "down"),
+                         ("takes the dress off over her head", "over"), ("pulls the robe off", None)):
+        assert page._scene_reader(text)(text) == ("wear", "off", "dress", *([wanted] if wanted else [])), text
+    cue, said = page._wear_cue("off", "dress")
+    assert cue.live["wear"]["way"] == "down" and "drops" in said, "by itself, when nothing holds it at the shoulders"
+    assert "way" not in page._wear_cue("off", "dress", "over")[0].live["wear"]
+    page.take.cues.append(cue)
+    page._here["wears"] = {"Gown": {"state": "hand", "hand": "r"}}
+    assert page._scene_reader("the dress falls to the ground")("the dress falls to the ground") is None, "it is not worn any more"
+    assert page._wear_cue("on", "dress")[0].live["wear"]["way"] == "up", "stepped into, and pulled up"
+    del dress["way"]
+    page._here["wears"] = {}
+    cue, said = page._wear_cue("off", "dress", "down")
+    assert "way" not in cue.live["wear"] and "over the head" in said, "a collar or sleeves hold it"
+
+
 def test_the_times_of_clothes_are_those_of_the_doll():
     from assetloom.ui import animation_scene_use as use
     text = (Path(__file__).resolve().parents[1] / "hosts/blender/animation_doll.py").read_text(encoding="utf-8")
