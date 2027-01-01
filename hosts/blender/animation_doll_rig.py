@@ -665,9 +665,10 @@ class Performance:
         rolls = speed * (0.35, 0.35, 0.0) * (1.0 - math.exp(-3.0 * (t - land))) / 3.0        # a little further on the ground
         return start + speed * land * (1.0, 1.0, 0.0) + rolls - doll.UP * high
 
-    def avoid(self, others):
-        """`others`: (what they do when nobody is in their way, where they are at a time, how wide they are, the side)."""
-        seen = tuple(plain.serial for plain, *_ in others)
+    def avoid(self, others, holds=()):
+        """`others`: (what they do when nobody is in their way, where they are at a time, how wide they are, the side).
+        `holds`: (from, until, where), when it waits for one of them."""
+        seen = (*(plain.serial for plain, *_ in others), *holds)
         if seen == self._seen:
             return
         self._seen = seen
@@ -675,6 +676,7 @@ class Performance:
             events, real, _ = self._happened
             self.doll = doll.Doll(self.track, events, self._ground if real else None, self._leaves)
             self.doll.company = [one[1:] for one in others]
+            self.doll.holds = list(holds)
         else:
             self.doll = self.plain
         self._hand = None

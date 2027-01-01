@@ -458,6 +458,9 @@ class Doll:
         self.kicked = {}                        # rock id -> (time, speed it got)
         self.met = {}                           # rock id -> time it was hit
         self.company = []                       # the others it goes around, see _free_of_others
+        self.beside = {}                        # go -> where it goes instead, because somebody stands there
+        self.waited = {}                        # go -> how often it stopped behind somebody
+        self.holds = []                         # (from, until, where or None): it stands and waits for somebody who comes down the stairs
         self.serial = next(SERIAL)              # which one this is, for those that depend on what it does
         self._going, self._side = (None, 0.0), 0        # the side on which to go around the one in its way
         self.plan = None
@@ -573,7 +576,8 @@ class Doll:
         other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground, self.leaves)
         other.states = self.states[:begin]
         other.physics = self.physics
-        other.company = self.company
+        other.company, other.holds, other.beside = self.company, self.holds, dict(self.beside)
+        other.waited = dict(self.waited)
         other.met = {key: time for key, time in self.met.items() if time < begin * STEP}
         other.kicked = {key: kick for key, kick in self.kicked.items() if key in other.met}
         return other
@@ -804,7 +808,10 @@ class Doll:
         Who stands in the same place already is no help."""
         here, self._side = flat(here), 0
         for where, wide, turn in self.company:
-            now = flat(where(s.clock)) - here
+            now = where(s.clock)
+            if abs(float(now[2]) - s.level) > 0.9 * self.H:
+                continue                        # on the floor above, or below
+            now = flat(now) - here
             if float(now @ now) < (0.22 * self.H) ** 2:
                 continue
             if s.clock != self._going[0]:
@@ -815,7 +822,7 @@ class Doll:
             beside = now - way * along
             gap = reach * reach - float(beside @ beside)
             then = flat(where(s.clock + 0.15)) - here - way * (pace * 0.15)
-            if float(then @ then) > float(now @ now):
+            if float(np.linalg.norm(then) - np.linalg.norm(now)) > 0.02 * self.H:       # more than somebody who stands sways
                 continue                        # they get away from it: it need not mind them
             if along > 0.0 and gap > 0.0 and along - math.sqrt(gap) < far:      # where they are now
                 far, self._side = max(0.0, along - math.sqrt(gap)), turn
@@ -1215,8 +1222,15 @@ class Doll:
                 s.done = (*s.done, (goal["id"], time))
                 goal = self._told(s, time, "go", "meet")
                 meets = goal is not None and goal.get("kind") == "meet"
+        hold = next(((till, place) for begin, till, place in self.holds if begin <= s.clock < till - 0.3), None)
+        if hold is not None:
+            till, place = hold
+            if place is None or np.linalg.norm(flat(np.asarray(place) - s.body)) < 0.12 * self.H:
+                self._halt_here(plan, s, till - s.clock, None)
+                return
+            goal, led, meets = {"place": np.asarray(place, float)}, False, False     # out of the way first
         if led and goal is not None and "id" in goal:       # around what stands in between
-            goal = self._led(s, goal, ahead)
+            goal = self._led(s, self._beside(s, goal) if not meets else goal, ahead)
             led = self.routes[s.route[0]] is not None       # else it gropes its way along
             meets = meets and not goal.get("led")
         if wait is not None:
@@ -1224,7 +1238,7 @@ class Doll:
             self._halt_here(plan, s, wait["pause"], wait["id"])
             return
         most = 1.3 * self.metre * min(1.5, self._pace(time, s))
-        want, far = 0.0, 0.0
+        want, far, brink = 0.0, 0.0, False
         if goal is not None:
             to = flat(goal["place"] - s.body)
             far = float(np.linalg.norm(to))
@@ -1250,13 +1264,29 @@ class Doll:
                 self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
                 return
             if (self.company or (hasattr(self.ground, "wall") and not led)) and far > 0.3 * self.H and not meets:
+                waited = self.waited.get(goal.get("id"), 0)
+                stairs, straight = plan.get("on") is not None and not waited, angle
                 angle, free = self._around(s, s.body, ahead, pace, angle)
-                if free < 0.10 * self.H and pace > 0.3 * self.metre:
+                if stairs:                      # no stepping aside there: first it stops behind who is in its way
+                    angle, free = straight, 0.45 * self.H
+                before = self._free_of_others(s, s.body, ahead, 0.45 * self.H)
+                free = min(free, before) if stairs else free
+                raised = stairs or (led and abs(s.level) > 0.2 * self.H)        # where it could fall off
+                if raised and self._side and (before < 0.20 * self.H and abs(angle) < 0.3 or abs(angle) > 1.2):
+                    self.waited[goal.get("id")] = waited + 1
+                    if waited >= 4 and "id" in goal:        # there is no way past them: this is as far as it gets
+                        s.done = (*s.done, (goal["id"], time))
+                    self._halt_here(plan, s, 1.5, None)
+                    return
+                if raised and (free < 0.20 * self.H or before < 0.12 * self.H):
+                    brink = True                # an open side is nothing to run into: it turns away from it first
+                elif free < 0.10 * self.H and pace > 0.3 * self.metre:
                     self._bump(s, time, self._source(s)[0], ahead, pace)
                     return
             s.veer += (max(-2.4, min(2.4, angle * 3.0)) * (1.0 if "square" in plan else min(1.0, far / (0.2 * self.H))) - s.veer) * STEP / 0.12
             s.heading += (s.veer + self._wander(s) * min(1.0, pace / self.metre)) * STEP
             want = min(most * max(0.12, math.cos(min(math.pi / 2, abs(angle)))), math.sqrt(2.0 * 1.6 * self.metre * (far + (self.H if goal.get("passing") else 0.0))) * 0.8)
+            want *= not brink
             self._watch(s, goal["place"] + UP * 0.6 * self.H, min(0.6, abs(angle)))
         if abs(s.veer) < 0.2 or goal is None:
             s.gaze = max(0.0, s.gaze - STEP / 0.5)
@@ -1345,6 +1375,33 @@ class Doll:
         found = self.ground(float(place[0]), float(place[1]), high + 0.62 * self.H)
         return (found is not None and found > high + self.STAIR * self.H) or self.there.near(
             float(place[0]), float(place[1]), high + 0.45 * self.H, 0.06 * self.H)
+
+    def _beside(self, s, goal):
+        """Somebody stands where it was sent to: it goes next to them, where there is room."""
+        if goal["id"] not in self.beside and self.company and np.linalg.norm(flat(goal["place"] - s.body)) < 1.2 * self.H:
+            for where, wide, _ in self.company:
+                now, soon = where(s.clock), where(s.clock + 1.0)
+                if (abs(float(now[2]) - s.level) > 0.5 * self.H or np.linalg.norm(now - soon) > 0.08 * self.H
+                        or np.linalg.norm(flat(now - goal["place"])) > wide + 0.10 * self.H):
+                    continue
+                way = flat(now - s.body)
+                way = way / max(1e-6, float(np.linalg.norm(way)))
+                for turn in (90, -90, 45, -45, 0, 135, -135):
+                    place = flat(now) + yaw(math.radians(turn)) @ way * (wide + 0.20 * self.H) + UP * goal["place"][2]
+                    if self._room(place, s):
+                        self.beside[goal["id"]] = place
+                        return {**goal, "place": place}
+        return {**goal, "place": self.beside.get(goal["id"], goal["place"])}
+
+    def _room(self, place, s):
+        """Can it stand there, with nothing beside it and no edge?"""
+        high = self.track.floor + s.level
+        for k in range(8):
+            x, y = place[0] + 0.11 * self.H * math.cos(k * math.pi / 4), place[1] + 0.11 * self.H * math.sin(k * math.pi / 4)
+            found = self.ground(float(x), float(y), high + self.REACH * self.H)
+            if abs((self.track.floor if found is None else found) - high) > 0.08 * self.H:
+                return False
+        return not self.there.near(float(place[0]), float(place[1]), high + 0.45 * self.H, 0.11 * self.H)
 
     def _led(self, s, goal, ahead):
         """Where it goes now to get to a place: the next corner on the way there, or the place itself."""
