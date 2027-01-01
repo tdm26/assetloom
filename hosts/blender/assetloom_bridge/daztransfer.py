@@ -2301,6 +2301,7 @@ def wear(context, rig, new, fit=True):
     rigs = [o for o in new if o.type == "ARMATURE"]
     meshes = [o for o in new if o.type == "MESH"]
     _lighten(meshes)
+    made = _beside("dazskirt").remember(meshes)
     names = [o.name for o in meshes]
     have, refitted = set(rig.data.bones.keys()), False
     straightened = fit and bool(rigs) and _flat_feet(rig, rigs, meshes)
@@ -2340,6 +2341,10 @@ def wear(context, rig, new, fit=True):
             fitted = _fit_to_shape(rig, body, meshes) if fit and not refitted else False
             if fit:
                 _keep_skin_in(rig, body, meshes, bool(fitted))
+                try:
+                    _beside("dazskirt").refit(rig, body, meshes, made)
+                except Exception:               # it is fitted, only not as evenly
+                    traceback.print_exc()
         solid = [o for o in meshes if len(o.data.polygons)]     # hair made of lines can't take shapes: it follows the head
         shapes = _keys_near(body, solid) if solid else []
         if shapes:
@@ -2379,7 +2384,13 @@ def wear(context, rig, new, fit=True):
     elif fitted is None:
         note += " The figure's original shape couldn't be compared, so clothing for a changed body may not fit: " \
                 "dress it in DAZ Studio and send the scene then."
+    skirts = _beside("dazskirt")
+    before = skirts.remember([o for o in rig.children_recursive if o.type == "MESH" and o != body])
     if _layers(rig, meshes):
+        try:
+            skirts.even(rig, body, [bpy.data.objects[n] for n in before], before)
+        except Exception:                       # they are apart, only not as evenly
+            traceback.print_exc()
         note += " Where layers of clothing came through each other, they were set apart."
     under = hide_under(rig, meshes)
     if under:

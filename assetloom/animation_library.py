@@ -12,7 +12,7 @@ from . import classify, config, dazmeta, picrender, services
 FOLDER = os.path.join(config.HOME, "animation")
 KEEP_CHARACTERS = 6
 KEEP = 12                   # scenes of animations; one a take was saved for stays as well
-_REV = "10"                 # rebuild: outfits get their own saved settings, and the fit is checked
+_REV = "11"                 # rebuild: skirts keep their folds in motion
 _MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
 
 
