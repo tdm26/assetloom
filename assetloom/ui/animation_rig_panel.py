@@ -273,7 +273,7 @@ class RigPanel(QFrame):
     def _hand(self, pose):
         change = {}
         for side in self._sides():
-            for dial in (d for d, entry in rig.DIALS.items() if entry["region"] == "Hands" and d != "hands.wrist"):
+            for dial in (d for d, entry in rig.DIALS.items() if entry["region"] == "Hands" and d not in ("hands.wrist", "hands.own")):
                 change[f"{dial}.{side}"] = rig.HANDS[pose].get(dial, 0.0)
         self._set({ident: value for ident, value in change.items() if ident in self.can})
 

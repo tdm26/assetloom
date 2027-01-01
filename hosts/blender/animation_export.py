@@ -344,6 +344,8 @@ def export_take(preview, take, source, request, publish):
             things = getattr(preview, "things", None)
             if things is not None:
                 all_bound.callback(things.keyed(list(acting.values()), first, last, take.fps))
+            import animation_hold
+            all_bound.callback(animation_hold.keyed(scene, [(actor, part.holds) for actor, part, _, _ in cast], first, last))
             _write_new(destination, cancelled)
     finally:
         for one in done:

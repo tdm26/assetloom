@@ -181,7 +181,7 @@ class CueEditor(QWidget):
         return next((cue for cue in self.take.cues if cue.id == ident), None)
 
     def _remember(self):
-        self._undo.append((deepcopy(self.take.cues), deepcopy(self.take.pose)))
+        self._undo.append((deepcopy(self.take.cues), deepcopy(self.take.pose), deepcopy(self.take.holds)))
         del self._undo[:-40]
         self._redo.clear()
 
@@ -366,6 +366,6 @@ class CueEditor(QWidget):
 
     def _history(self, source, destination):
         if source and self.take:
-            destination.append((deepcopy(self.take.cues), deepcopy(self.take.pose)))
-            self.take.cues, self.take.pose = source.pop()
+            destination.append((deepcopy(self.take.cues), deepcopy(self.take.pose), deepcopy(self.take.holds)))
+            self.take.cues, self.take.pose, self.take.holds = source.pop()
             self._changed()

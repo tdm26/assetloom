@@ -1,0 +1,423 @@
+"""A character holds a thing of the scene in its hand: where the hand takes it, how the fingers close around it,
+and how it goes along with the hand afterwards.
+
+The place to hold is worked out from the shape of the thing itself: the handle of a tool, the grip under a water
+pistol, the middle of a bottle, the back of a phone, the underside of a ball. Its name only says which of these to
+look for first. The thing then keeps its place in the hand's own frame, so it follows whatever the hand does.
+"""
+import math
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+
+import animation_rig_controls
+
+KINDS = ("handle", "pistol", "ball", "panel")
+# words in a name that say what to look for first; the shape has the last word
+WORDS = {
+    "pistol": ("gun", "pistol", "blaster", "revolver", "drill", "dryer", "hairdryer", "soaker", "squirt", "raygun", "phaser",
+               "sprayer", "spray"),
+    "panel": ("phone", "smartphone", "iphone", "tablet", "ipad", "book", "notebook", "card", "clipboard", "remote", "plate",
+              "tray", "photo", "letter", "envelope", "magazine", "newspaper"),
+    "ball": ("ball", "volleyball", "football", "basketball", "baseball", "apple", "orange", "globe", "orb", "snowball"),
+    "handle": ("bottle", "can", "cup", "mug", "glass", "bat", "sword", "stick", "torch", "flashlight", "racket", "hammer",
+               "umbrella", "wand", "microphone", "mic", "knife", "wrench", "axe", "cane", "staff", "broom", "pen", "brush",
+               "lightsaber", "baton", "club", "shovel", "spoon", "fork", "candle", "lantern"),
+}
+MOST = 1.6                  # metres: nothing bigger is held in one hand
+FINGERS = ("index", "middle", "ring", "pinky", "thumb")
+_JOINT = {"index": "index", "middle": "mid", "ring": "ring", "pinky": "pinky", "thumb": "thumb"}
+
+
+def named(name):
+    """What a thing of this name is most likely held like, or None."""
+    words = set("".join(c if c.isalpha() else " " for c in name.lower()).split())
+    for kind, known in WORDS.items():
+        if words & set(known) or any(word.endswith(one) and len(one) > 3 for word in words for one in known):
+            return kind
+    return None
+
+
+def cloud(root):
+    """(points in the root's own frame, triangles) of everything that hangs under it."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    back = root.matrix_world.inverted()
+    points, faces, start = [], [], 0
+    for obj in root.children_recursive:
+        if obj.type != "MESH" or not 0 < len(obj.data.polygons) < 400_000:
+            continue
+        mesh = obj.evaluated_get(depsgraph)
+        data = mesh.data
+        own = np.empty(len(data.vertices) * 3)
+        data.vertices.foreach_get("co", own)
+        to = np.array(back @ mesh.matrix_world)
+        points.append(own.reshape(-1, 3) @ to[:3, :3].T + to[:3, 3])
+        data.calc_loop_triangles()
+        corners = np.empty(len(data.loop_triangles) * 3, np.int32)
+        data.loop_triangles.foreach_get("vertices", corners)
+        faces.append(corners.reshape(-1, 3) + start)
+        start += len(points[-1])
+    if not points:
+        raise ValueError("This thing has no shape to hold.")
+    return np.concatenate(points), np.concatenate(faces)
+
+
+def _axes(points):
+    """The middle of the tightest box around the points, its directions (longest first), and its size. Most things
+    are modelled along their own axes, so those are tried next to the main directions of the points."""
+    mean = points.mean(0)
+    _, main = np.linalg.eigh(np.cov((points - mean).T))
+    best = None
+    for vectors in (np.eye(3), main):
+        along = (points - mean) @ vectors
+        low, high = along.min(0), along.max(0)
+        volume = float(np.prod(high - low + 1e-6))
+        if best is None or volume < best[0] * 0.8:      # the thing's own axes unless the others are clearly tighter
+            best = (volume, vectors, low, high)
+    _, vectors, low, high = best
+    order = np.argsort(low - high)
+    vectors, low, high = vectors[:, order], low[order], high[order]
+    return mean + vectors @ ((low + high) / 2), vectors.T.copy(), high - low
+
+
+def _pistol(points, middle, axes, size):
+    """A grip that hangs under a barrel: (origin, up the grip to the barrel, the way the barrel points, radius) or None."""
+    if size[0] < 0.08 or size[1] < 0.35 * size[0]:
+        return None
+    t = (points - middle) @ axes[0]
+    best = None
+    for axis in (axes[1], axes[2]):
+        u = (points - middle) @ axis
+        bins = np.clip(((t / size[0] + 0.5) * 10).astype(int), 0, 9)
+        for sign in (1.0, -1.0):
+            reach = np.array([(sign * u[bins == b]).max() if (bins == b).any() else 0.0 for b in range(10)])
+            body = np.median(reach)
+            far = reach > max(body * 1.8, body + 0.03)
+            if not far.any() or far.sum() > 5:
+                continue
+            where = np.flatnonzero(far)
+            if where.max() - where.min() + 1 != len(where):         # one grip, not two fins
+                continue
+            if best is None or reach[far].max() - body > best[0]:
+                best = (reach[far].max() - body, axis * sign, where, body, reach[far].max())
+    if best is None:
+        return None
+    _, down, where, body, end = best
+    at = ((where.min() + where.max() + 1) / 2 / 10 - 0.5) * size[0]
+    inside = (np.abs(t - at) < (len(where) / 20 + 0.02) * size[0]) & ((points - middle) @ down > body)
+    if inside.sum() < 8:
+        return None
+    grip = points[inside]
+    wide = np.cross(axes[0], down)
+    thick = min(np.ptp(grip @ axes[0]), np.ptp(grip @ wide))
+    out = axes[0] * (-1.0 if at > 0 else 1.0)           # the muzzle is at the end that is further from the grip
+    origin = middle + axes[0] * at + down * (body + (end - body) * 0.45)
+    origin = origin + wide * (((grip @ wide).max() + (grip @ wide).min()) / 2 - origin @ wide)
+    return origin, -down, out, max(0.008, thick / 2)
+
+
+def _handle(points, middle, axes, size):
+    """Where a long thing is taken. One that is as thick all along, like a bottle or a stick, in its middle. One
+    with a thick part, like a hammer, a bat or a sword with its guard: on the thin stretch that runs from an end to
+    that part, a hand's width from the end."""
+    t = (points - middle) @ axes[0]
+    count = max(8, min(32, int(size[0] / 0.02)))
+    bins = np.clip(((t / size[0] + 0.5) * count).astype(int), 0, count - 1)
+    side = points - middle - np.outer(t, axes[0])
+    radius = np.array([np.linalg.norm(side[bins == b] - side[bins == b].mean(0), axis=1).max() if (bins == b).sum() > 2 else 0.0
+                       for b in range(count)])
+    known = radius[radius > 0]
+    thin = float(np.percentile(known, 15)) if len(known) else float(size[1]) / 2
+    thick = np.flatnonzero(radius > max(thin * 1.8, thin + 0.012))
+    at, up = 0.0, axes[0].copy()
+    if len(thick) and len(thick) < 0.8 * count:
+        ends = [(thick.min(), 0, 1.0), (count - 1 - thick.max(), count, -1.0)]     # free stretch at each end
+        fit = [end for end in ends if end[0] * size[0] / count > 0.07]      # a handle is the shorter of them
+        free, edge, toward = min(fit) if fit else (0, 0, 1.0)
+        if fit:
+            length = free * size[0] / count
+            from_end = min(length / 2, 0.10)
+            at = (-0.5 * size[0] + from_end) if edge == 0 else (0.5 * size[0] - from_end)
+            up = up * toward                            # the thick part stands out of the hand at the thumb
+    if at == 0.0 and up[2] < 0:
+        up = -up                                        # a bottle stays upright
+    near = np.abs(t - at) < max(0.045, size[0] / count)
+    centre = side[near].mean(0) if near.any() else np.zeros(3)
+    held = float(np.linalg.norm(side[near] - centre, axis=1).max()) if near.any() else thin
+    return middle + axes[0] * at + centre, up, axes[1], held
+
+
+def grip(points, kind=None):
+    """How a thing is held: kind, origin, `up` (goes to the index finger's side of the hand), `out` (goes the way the
+    fingers point), radius (how far its surface is from the origin, toward the palm). In the thing's own frame."""
+    middle, axes, size = _axes(points)
+    if size[0] > MOST:
+        raise ValueError("This is too big to hold in a hand.")
+    round_ = size[2] > 0.72 * size[0]
+    flat = size[2] < 0.3 * size[1] and size[1] > 0.04 and size[0] < 4 * size[1]
+    found = None
+    if kind in (None, "pistol") and not round_:
+        found = _pistol(points, middle, axes, size)
+        if found is not None:
+            kind = "pistol"
+    if found is None and (kind == "ball" or (kind is None and round_)):
+        kind, found = "ball", (middle, axes[0], axes[1], float(size.max() / 2))
+    if found is None and (kind == "panel" or (kind is None and flat)) and not round_:
+        normal = axes[2]
+        kind, found = "panel", (middle - axes[0] * size[0] * 0.12, np.cross(axes[0], normal), axes[0], float(size[2] / 2))
+    if found is None:
+        kind, found = "handle", _handle(points, middle, axes, size)
+    origin, up, out, radius = found
+    up = up / np.linalg.norm(up)
+    out = out - up * (out @ up)
+    out = out / np.linalg.norm(out)
+    return {"kind": kind, "origin": origin, "up": up, "out": out, "radius": float(radius)}
+
+
+class Hand:
+    """The frame of a hand as it is posed now, in the world."""
+
+    def __init__(self, rig, controls, side):
+        bones = {joint: controls.bone(joint, side) for joint in ("hand", "index1", "mid1", "pinky1")}
+        if any(bone is None for bone in bones.values()):
+            raise ValueError("This character has no hand bones to hold with.")
+        self.bone, world = bones["hand"], rig.matrix_world
+        wrist, index, mid, pinky = (world @ bones[joint].head for joint in ("hand", "index1", "mid1", "pinky1"))
+        self.fingers = (mid - wrist).normalized()
+        across = index - pinky
+        self.across = (across - self.fingers * across.dot(self.fingers)).normalized()
+        palm = self.fingers.cross(self.across)
+        rest_palm, rest_across = controls._hand(side)
+        rest = bones["hand"].bone
+        rest_fingers = (bones["mid1"].bone.head_local - rest.head_local).normalized()
+        if rest_fingers.cross(rest_across).dot(rest_palm) < 0:
+            palm = -palm
+        self.palm = palm
+        self.middle = wrist.lerp(mid, 0.78)
+        self.width = (index - pinky).length
+        self.matrix = world @ self.bone.matrix
+
+
+def place(root, hand, found):
+    """The world matrix that puts the thing into the hand."""
+    now = root.matrix_world
+    scale = now.to_scale().x
+    up, out = Vector(found["up"]), Vector(found["out"])
+    own = Matrix((up, out, up.cross(out))).transposed()
+    if found["kind"] == "ball":
+        turn = now.to_3x3().normalized()
+    elif found["kind"] == "panel":                      # its back lies on the palm and fingers
+        x, y = hand.across, hand.fingers
+        turn = Matrix((x, y, x.cross(y))).transposed() @ own.transposed()
+        if (turn @ up.cross(out)).dot(hand.palm) < 0:   # always the same side of it
+            x = -x
+            turn = Matrix((x, y, x.cross(y))).transposed() @ own.transposed()
+    else:
+        x, y = hand.across, hand.fingers
+        turn = Matrix((x, y, x.cross(y))).transposed() @ own.transposed()
+    pad = 0.004 * scale + 0.004
+    radius = found["radius"] * scale
+    target = hand.middle + hand.palm * (radius + pad)
+    if found["kind"] in ("handle", "pistol"):
+        target = target + hand.fingers * min(radius, 0.02) * 0.4       # into the crease of the fingers
+    elif found["kind"] == "ball":
+        target = target + hand.fingers * hand.width * 0.25
+    full = turn.to_4x4() @ Matrix.Diagonal((scale, scale, scale, 1.0))
+    full.translation = target - (turn @ Vector(found["origin"])) * scale
+    return full
+
+
+def fit(rig, controls, side, root, kind, before, update):
+    """Closes each finger until it lies on the thing. `before`: what the finger dials are now. Returns dial -> value."""
+    points, faces = cloud(root)
+    world = np.array(root.matrix_world)
+    points = points @ world[:3, :3].T + world[:3, 3]
+    tree = BVHTree.FromPolygons([Vector(p) for p in points.tolist()], faces.tolist())
+    height = max(bone.head.z for bone in rig.pose.bones) - min(bone.head.z for bone in rig.pose.bones)
+    thick = 0.0052 * max(height, 0.5)
+    chains = {}
+    for finger in FINGERS:
+        bones = [controls.bone(f"{_JOINT[finger]}{n}", side) for n in (1, 2, 3)]
+        if all(bones):
+            chains[finger] = bones
+    start = {finger: {bone.name: bone.matrix_basis.copy() for bone in bones} for finger, bones in chains.items()}
+    value = {finger: 0.0 for finger in chains}         # from the open hand: see "hands.own" in animation_rig
+    most = {finger: 1.0 for finger in chains}
+    if kind == "pistol":
+        most["index"] = 0.45                            # it lies along the side, not around the grip
+    if kind in ("ball", "panel"):
+        most = {finger: 0.6 for finger in chains}
+    done, early = {}, set()
+
+    def touches(finger):
+        for bone in chains[finger][1:]:
+            for part in (0.5, 1.0):
+                spot = rig.matrix_world @ bone.head.lerp(bone.tail, part)
+                near = tree.find_nearest(spot, thick * 3)
+                if near[0] is not None and near[3] < thick:
+                    return True
+        return False
+
+    def pose(finger, amount):
+        for bone in chains[finger]:
+            place_, _, size = start[finger][bone.name].decompose()
+            bone.matrix_basis = Matrix.LocRotScale(place_, None, size)
+        controls.apply({f"hands.{finger}.{side}": amount}, lambda bone: None)
+
+    step = 0.04
+    for count in range(1, 40):
+        waiting = [finger for finger in chains if finger not in done]
+        if not waiting:
+            break
+        for finger in waiting:
+            pose(finger, min(most[finger], value[finger] + step * count))
+        update()
+        for finger in waiting:
+            now = min(most[finger], value[finger] + step * count)
+            if touches(finger):
+                done[finger] = max(0.0, now - step * 0.5)
+                if count == 1:
+                    early.add(finger)
+            elif now >= most[finger]:
+                done[finger] = most[finger] if kind in ("handle", "pistol") and finger != "index" or kind == "handle" else now
+    found = [done[finger] for finger in done if finger not in early and finger != "thumb"]
+    for finger in early:                                # it lay against the thing with the hand still open: it closes
+        if found and kind in ("handle", "pistol"):      # with the others, as a hand does, and not through the thing
+            done[finger] = round(min(most[finger], sum(found) / len(found) * (0.6 if finger == "thumb" else 0.9)), 3)
+    for finger in chains:                               # as it was: the take says what the fingers do from now on
+        for bone in chains[finger]:
+            bone.matrix_basis = start[finger][bone.name]
+    update()
+    return {f"hands.own.{side}": 1.0, **{f"hands.{finger}.{side}": round(done.get(finger, 0.0), 3) for finger in chains}}
+
+
+# where the arm goes for each kind of hold: (forearm, upper arm), as parts of (forward, up, out to the side)
+ARMS = {"pistol": ((0.95, 0.2, 0.1), (0.25, -0.95, 0.15)), "panel": ((0.6, 0.65, -0.3), (0.2, -0.95, 0.1)),
+        "handle": ((0.85, -0.35, 0.1), (0.1, -1.0, 0.1)), "ball": ((0.95, 0.0, 0.1), (0.15, -0.95, 0.15))}
+_ARM_DIALS = (("arms.forward", -0.5, 0.9), ("arms.raise", -0.7, 0.4), ("arms.elbow", 0.0, 1.0))
+
+
+def arm(preview, controls, side, kind, before, update):
+    """Arm dials that bring the arm to where this kind of thing is held, from the pose it has now. None when the arm
+    is set already."""
+    upper, fore, hand = (controls.bone(joint, side) for joint in ("upperarm", "forearm", "hand"))
+    if kind not in ARMS or not (upper and fore and hand) or any(abs(before.get(f"{dial}.{side}", 0.0)) > 1e-6
+                                                                 for dial in ("arms.forward", "arms.raise", "arms.elbow", "arms.twist")):
+        return None
+    out = controls.left * (1.0 if side == "l" else -1.0)
+    turn = preview.rig.matrix_world.to_3x3()
+
+    def way(parts):
+        return (turn @ (controls.forward * parts[0] + controls.up * parts[1] + out * parts[2])).normalized()
+    want_fore, want_upper = (way(parts) for parts in ARMS[kind])
+    bones = [controls.bone(joint, side) for joint in ("collar", "upperarm", "upperarm_twist", "forearm")]
+    start = {bone.name: bone.matrix_basis.copy() for bone in bones if bone}
+    values = {dial: 0.0 for dial, _, _ in _ARM_DIALS}
+
+    def cost(trial):
+        for name, basis in start.items():
+            preview.rig.pose.bones[name].matrix_basis = basis
+        controls.apply({f"{dial}.{side}": value for dial, value in trial.items()}, lambda bone: None)
+        update()
+        world = preview.rig.matrix_world
+        a, b, c = world @ upper.head, world @ fore.head, world @ hand.head
+        return (c - b).normalized().angle(want_fore) + 0.6 * (b - a).normalized().angle(want_upper)
+
+    best = cost(values)
+    for width in (1.0, 0.5, 0.25):
+        for dial, low, high in _ARM_DIALS:
+            for step in np.linspace(-0.4, 0.4, 5) * width:
+                trial = {**values, dial: float(min(high, max(low, values[dial] + step)))}
+                found = cost(trial)
+                if found < best - 1e-4:
+                    best, values = found, trial
+    for name, basis in start.items():
+        preview.rig.pose.bones[name].matrix_basis = basis
+    controls.apply({f"{dial}.{side}": value for dial, value in values.items()}, lambda bone: None)      # stays for the fit
+    update()
+    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}
+
+
+def take_hold(preview, name, side, kind, before):
+    """Works out how this character holds this thing with the pose it has now. Returns what the take keeps:
+    {"hand", "kind", "grip": the thing's matrix in the hand's frame} and the finger dials."""
+    root = preview.scene.objects.get(name)
+    if root is None or side not in ("l", "r"):
+        raise ValueError("This thing is not in the scene.")
+    if preview._dials is None:
+        preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
+    controls = preview._dials
+    points, _ = cloud(root)
+    found = grip(points, kind if kind in KINDS else named(name))
+    was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
+    posed = arm(preview, controls, side, found["kind"], before, preview.layer.update) or {}
+    hand = Hand(preview.rig, controls, side)
+    root.matrix_world = place(root, hand, found)
+    preview.layer.update()
+    inside = hand.matrix.inverted() @ root.matrix_world
+    dials = {**posed, **fit(preview.rig, controls, side, root, found["kind"], before, preview.layer.update)}
+    for bone in preview.rig.pose.bones:         # the pose is as it was: the dials say what arm and fingers do from now on
+        if bone.matrix_basis != was[bone.name]:
+            bone.matrix_basis = was[bone.name]
+    preview.layer.update()
+    return {"hand": side, "kind": found["kind"], "grip": [round(v, 6) for row in inside for v in row]}, dials
+
+
+def follow(preview, holds, things=None):
+    """Puts every thing this character holds into its hand as the hand is now. Returns whether one moved."""
+    if not holds:
+        return False
+    if preview._dials is None:
+        preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
+    moved = False
+    for name, hold in holds.items():
+        root = preview.scene.objects.get(name)
+        bone = preview._dials.bone("hand", hold.get("hand", ""))
+        if root is None or bone is None or root.hide_viewport:
+            continue
+        grip_ = hold["grip"]
+        root.matrix_world = preview.rig.matrix_world @ bone.matrix @ Matrix([grip_[i:i + 4] for i in (0, 4, 8, 12)])
+        if things is not None:
+            things._shown.pop(name, None)
+        for mesh in preview.meshes:
+            if mesh.obj is root or mesh.obj in root.children_recursive:
+                mesh.dirty = True
+        moved = True
+    if moved:
+        preview.layer.update()
+    return moved
+
+
+def keyed(scene, actors, first, last):
+    """For the saved copy, with the baked actions playing: every held thing gets keys. `actors`: (preview, holds).
+    Returns what undoes that."""
+    roots = {}
+    for preview, holds in actors:
+        for name in holds or ():
+            root = scene.objects.get(name)
+            if root is not None:
+                roots[name] = (root, root.matrix_world.copy())
+    if not roots:
+        return lambda: None
+    for root, _ in roots.values():
+        root.animation_data_clear()
+    now = scene.frame_current
+    for frame in range(first, last + 1):
+        scene.frame_set(frame)
+        for preview, holds in actors:
+            follow(preview, holds)
+        for root, _ in roots.values():
+            root.keyframe_insert("location", frame=frame)
+            root.keyframe_insert("rotation_euler", frame=frame)
+    scene.frame_set(now)
+
+    def undo():
+        for root, before in roots.values():
+            action = root.animation_data.action if root.animation_data else None
+            root.animation_data_clear()
+            if action is not None and action.users == 0:
+                bpy.data.actions.remove(action)
+            root.matrix_world = before
+    return undo

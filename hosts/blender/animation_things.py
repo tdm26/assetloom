@@ -139,6 +139,24 @@ class Things:
         self.shapes = {}
         self._paths, self._key, self._shown = {}, None, {}
         self._turns, self._arm = {}, {}         # how the ones that roll turn, and where their middle is from the root
+        self.held = set()                       # those in somebody's hand: animation_hold puts them there
+
+    def hold(self, names):
+        """Says which things are in a hand now. One that was let go is back at its place."""
+        names = set(names)
+        back = self.held - names
+        self.held = names
+        for name in back:
+            root = self.preview.scene.objects.get(name)
+            if root is None or name not in self.placed:
+                continue
+            root.location, root.rotation_euler = self.placed[name], self.turned[name]
+            self._shown.pop(name, None)
+            for mesh in self.preview.meshes:
+                if mesh.obj is root or mesh.obj in root.children_recursive:
+                    mesh.dirty = True
+        if back:
+            self.preview.layer.update()
 
     def about(self):
         for name in self.home:
@@ -309,7 +327,7 @@ class Things:
         for name, placed in self.placed.items():
             path = paths.get(name)
             index = round(time / self.STEP) if path is not None else -1
-            if self._shown.get(name, -1) == index:
+            if self._shown.get(name, -1) == index or name in self.held:
                 continue
             self._shown[name] = index
             root = self.preview.scene.objects.get(name)
