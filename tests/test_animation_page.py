@@ -1521,3 +1521,34 @@ def test_a_ball_that_both_hands_carry_goes_over_the_head_and_comes_down(page):
     page._asked_lift = ("Ball", "ear", False)       # to the ear it still can't go
     page._thing_lifted({"thing": "Ball", "error": "both hands carry it."})
     assert "stays in front of the body" in page.message.text()
+
+
+def test_a_ball_that_was_given_goes_over_the_head_of_who_got_it(page):
+    select(page)
+    page.metadata["things"] = [{"name": "Ball", "size": [0.3, 0.3], "radius": 0.15, "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True},
+                               {"name": "Phone", "size": [0.07, 0.15], "radius": 0.005, "at": [2, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 30.0
+    friend = motion.Take("Other.blend", "Street", "Friend", 1, 301, 60.0)
+    friend.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Ball", live={"place": [1.0, 0.0, 0.0], "size": 0.3, "carry": True, "thing": "Ball"}))
+    page.take.others.append(friend)
+    page.take.cues.append(motion.Cue("meet", 5.0, 1.6, "Gets it from · Friend",
+                                     live={"act": "give", "with": "Friend", "part": "other", "place": [0, 0, 0], "line": 0.0}))
+    page.position = 4.0
+    assert page._given_now() == [] and not page._say_lift("holds it over the head")     # nothing yet
+    page.position = 9.0
+    assert page._given_now() == [("Ball", "Friend")] and page._for_both_hands("Ball") and not page._for_both_hands("Phone")
+    assert page._say_lift("holds it over the head")
+    raised = [cue for cue in page.take.cues if cue.kind == "gesture"]
+    assert [(cue.live["gesture"], cue.live["thing"], cue.start) for cue in raised] == [("raise it", "Ball", 9.0)]
+    page.position = 11.0
+    assert page._say_lift("holds the ball to the ear") and "only over the head" in page.message.text()
+    assert page._say_lift("lowers it")
+    assert [cue.live["gesture"] for cue in sorted(page.take.cues, key=lambda cue: cue.start) if cue.kind == "gesture"] == ["raise it", "lower it"]
+    page.take.cues.append(motion.Cue("gesture", 12.0, 1.3, "Throw", live={"gesture": "throw"}))
+    page.position = 13.0
+    assert page._given_now() == []                                                      # thrown away: it has nothing
+    friend.cues[0].live["thing"] = "Phone"
+    page.position = 9.0
+    page.take.cues = [cue for cue in page.take.cues if cue.kind == "meet"]
+    assert page._say_lift("holds it over the head") and "only a thing that both hands hold" in page.message.text()
+    assert not [cue for cue in page.take.cues if cue.kind == "gesture"]

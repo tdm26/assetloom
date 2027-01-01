@@ -536,13 +536,18 @@ class Performance:
             mine = doll.ease((time - over) / 0.5)
             middle, right = theirs * (1.0 - mine) + carried * mine, np.array((front[1], -front[0], 0.0))
             under = (1.0 - mine) * 0.35 * size          # the giver's hands are at its sides: these come from below
+            over = self.raised(cue.live.get("thing"), min(time, self.duration)) * mine      # the body stops where its take ends
+            if over > 0.0:                      # and up over the head with it, as with what it picked up itself
+                top = pose.tips[doll.TIPS.index("head")] + doll.UP * (0.07 * tall + 0.5 * size) + front * 0.04 * tall
+                middle = carried + (top - carried) * over + front * 0.10 * tall * math.sin(math.pi * over)
             for side, out in (("r", right), ("l", -right)):
                 place = middle + out * (0.5 * size + 0.022 * tall - under) - doll.UP * under - front * under
                 shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
                 far = float(np.linalg.norm(place - shoulder))
                 if far > 0.42 * tall:
                     place = shoulder + (place - shoulder) * 0.42 * tall / far
-                found[side] = place, front * 0.8 - doll.UP * 0.3 * mine + doll.UP * 0.3 * (1.0 - mine), out, out - doll.UP * 0.3, weight
+                found[side] = (place, front * (0.8 - 0.6 * over) + doll.UP * (0.3 * (1.0 - 2.0 * mine) * (1.0 - over) + over), out,
+                               out - doll.UP * 0.3 * (1.0 - over), weight)
         return found
 
     def _held_between(self, pose, size):
