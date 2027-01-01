@@ -1183,3 +1183,31 @@ def test_the_rig_controls_mirror_one_side_to_the_other(page):
     panel.values.update({"body.twist": 0.0, "hands.grip.l": 0.8, "arms.elbow.r": 1.0})
     panel._mirror("l", "r", True)               # nothing differs: nothing is sent
     assert len(sent) == count
+
+
+def test_a_thing_that_the_left_hand_picks_up_is_lifted_and_let_go_with_that_hand(page):
+    select(page)
+    page.metadata["bones"] = ["l_hand", "l_upperarm", "l_forearm", "l_shoulder"]
+    page.metadata["things"] = [{"name": "Phone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 12.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "side": "l", "thing": "Phone"}))
+    page._fill_things()
+    answer(page)
+    again = motion.from_dict(motion.to_dict(page.take))
+    assert again.cues[-1].live["side"] == "l"                           # a saved take knows the hand
+    assert page._picked_hand("Phone") == "l"
+    page.position = 5.0
+    page._displayed_time = 5.0
+    page.words.setText("holds it to the ear")
+    page._act_out()
+    assert page.asked[-1][0] == "lift" and page.asked[-1][1]["hold"] == {"hand": "l", "carried": True}
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    still = {"l_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "arm": still,
+                    "aim": [0.0, 0.0, 0.07], "grip": grip, "dials": {"arms.elbow.l": 0.9}})
+    assert page.take.holds["Phone"]["hand"] == "l" and page.take.holds["Phone"]["sips"][0][1] == page._LASTS
+    page.take.cues.append(motion.Cue("gesture", 8.0, 1.8, "Throw", live={"gesture": "throw"}))
+    page._changed()
+    assert page.take.cues[-1].live["side"] == "l"                       # the hand that has it throws it
+    assert page.take.holds["Phone"]["sips"][0][1] == 8.0                # and the arm comes down before

@@ -125,7 +125,7 @@ def _clause(text):
                               {"act": act, "said": text, **({"fall": True} if over else {})}))
             return found
     if has(_PICKS):                             # a thing that is there: it goes to it and has it in its hand afterwards
-        found.append(Step("rock", "Picks up a rock", 1.5, 1.0, {"carry": True}))
+        found.append(Step("rock", "Picks up a rock", 1.5, 1.0, {"carry": True, **({"side": "l"} if side == "left" else {})}))
         return found
     if has(_TO_THING) and not has(r"\btrip\w*|\bstumbl\w*|\bfall\w*|\bslip\w*"):
         return found                            # what it does there comes next, and takes it there

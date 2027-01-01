@@ -202,6 +202,9 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
 
         def in_hand(self, time):
             return [(root.name, self.part)] if self.part else []
+
+        def hand_of(self, name):                # the hand that picked it up
+            return hold["hand"]
     preview.meshes = ()
     there = rig.matrix_world @ controls.bone("hand", hold["hand"]).matrix @ Live.grips[root.name][0]
     root.matrix_world = Matrix.Translation((3.0, 0.0, 0.0))

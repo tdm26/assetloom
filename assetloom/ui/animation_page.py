@@ -832,6 +832,7 @@ class AnimationPage(SceneUse, QWidget):
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
+                self.things.addItem(f"Pick up {one['name']} with the left hand", ("pick left", one["name"]))
                 self.things.addItem(f"Kick {one['name']}", ("kick", one["name"]))
                 for other in self.take.others:
                     self.things.addItem(f"Kick {one['name']} to {other.rig}", ("kick", (one["name"], other.rig)))
@@ -894,8 +895,8 @@ class AnimationPage(SceneUse, QWidget):
         if what == "sit":
             self._sit_on(name)
             return
-        if what == "pick":
-            self._pick_up(name)
+        if what in ("pick", "pick left"):
+            self._pick_up(name, "l" if what == "pick left" else "r")
             return
         if what == "kick":
             self._kick(*(name if isinstance(name, tuple) else (name,)))
@@ -1020,6 +1021,11 @@ class AnimationPage(SceneUse, QWidget):
         return [cue.live["thing"] for cue in self.take.cues
                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")]
 
+    def _picked_hand(self, name):
+        """The hand that a cue picks this thing up with."""
+        return next(("l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
+                     if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == name), "r")
+
     def _lift_carried(self, name, where, sip):
         """The same for a thing that a cue picked up: from this moment on, or for a sip. Blender says whether it is in
         the hand now."""
@@ -1091,7 +1097,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         if carried:
             self.cue_editor._remember()
-            hold = self.take.holds[name] = {"hand": "r", "kind": "", "grip": result["grip"], "carried": True}
+            hold = self.take.holds[name] = {"hand": self._picked_hand(name), "kind": "", "grip": result["grip"], "carried": True}
         if self._lift_sip or carried:
             can = animation_rig.available(self.metadata.get("bones", []))
             hold["sip"] = {"dials": {dial: value for dial, value in (result.get("dials") or {}).items() if dial in can},
@@ -1231,7 +1237,7 @@ class AnimationPage(SceneUse, QWidget):
             place[:2] = [float(shown[0]), -float(shown[2])]
         return {"place": place, "size": max(0.04, 2.0 * thing["radius"]), "carry": True, "thing": name}
 
-    def _pick_up(self, name):
+    def _pick_up(self, name, side="r"):
         """The character that is directed goes to this small thing, picks it up and carries it, like a rock."""
         thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
         if thing is None:
@@ -1241,7 +1247,7 @@ class AnimationPage(SceneUse, QWidget):
                 self._status(f"{take.rig} already picks up {name}. Remove that from its cues first.")
                 return
         self._more_room()
-        carry = self._thing_to_carry(name)
+        carry = {**self._thing_to_carry(name), **({"side": "l"} if side == "l" else {})}
         self._walk_there(carry["place"])
         self.cue_editor.add(motion.Cue("rock", self._cue_time(), 1.5, f"Picks up {name}", live=carry))
         self._status(f"It goes to {name} and picks it up. Then choose Put it down, Drop it or Throw among the gestures, "
@@ -1977,7 +1983,7 @@ class AnimationPage(SceneUse, QWidget):
             (name, where, self._lift_sip), self._want_lift = self._want_lift, None
             hold = self.take.holds.get(name)
             if hold is None or hold.get("carried"):
-                hold = {"hand": "r", "carried": True} if name in self._picked_up() else None
+                hold = {"hand": self._picked_hand(name), "carried": True} if name in self._picked_up() else None
             if hold is not None:
                 self._request = self.session.send("lift", thing=name, to=where, hold=hold, time=self.position,
                                                   dials=self.take.dials_at(self.position))
@@ -3047,6 +3053,12 @@ class AnimationPage(SceneUse, QWidget):
         if self.take is None:
             return
         picked = self._picked_up()
+        hands = {"l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
+                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry")}
+        if hands == {"l"}:                      # all it carries is in the left hand: that is the hand that lets go
+            for cue in self.take.cues:
+                if cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES and cue.live.get("side") != "l":
+                    cue.live = {**cue.live, "side": "l"}
         for name in [name for name, hold in self.take.holds.items() if isinstance(hold, dict) and hold.get("carried") and name not in picked]:
             del self.take.holds[name]           # it is not picked up any more: nothing to lift
         for hold in self.take.holds.values():
@@ -3057,7 +3069,8 @@ class AnimationPage(SceneUse, QWidget):
                     continue
                 ends = [cue.start for cue in self.take.cues
                         if cue.enabled and cue.start > span[0] and (
-                            (cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES and cue.live.get("side") != "l")
+                            (cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES
+                             and (cue.live.get("side") or "r") == hold.get("hand", "r"))
                             or (cue.kind == "meet" and cue.live.get("act") == "give" and cue.live.get("part") != "other"))]
                 if ends:
                     span[1] = round(max(min(ends), span[0] + 2.0 * motion.SIP_BLEND), 3)

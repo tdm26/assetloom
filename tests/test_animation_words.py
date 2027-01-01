@@ -101,6 +101,8 @@ def test_a_thing_that_is_picked_up_is_a_rock_to_carry():
     assert kinds("grabs the ball, then waves") == [("rock", True), ("gesture", False)]
     assert kinds("picks up a coin") == [("gesture", False)]         # no such thing in the scene: only the motion
     assert kinds("trips on a rock") == [("rock", False)]
+    assert read("picks up a rock with the left hand")[0][0].live == {"carry": True, "side": "l"}
+    assert "side" not in read("picks up a rock")[0][0].live
 
 
 def test_what_it_carries_can_be_put_down_dropped_or_thrown():
