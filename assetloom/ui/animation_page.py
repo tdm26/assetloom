@@ -3029,6 +3029,9 @@ class AnimationPage(SceneUse, QWidget):
         given away, or the arm would stay up without it."""
         if self.take is None:
             return
+        picked = self._picked_up()
+        for name in [name for name, hold in self.take.holds.items() if isinstance(hold, dict) and hold.get("carried") and name not in picked]:
+            del self.take.holds[name]           # it is not picked up any more: nothing to lift
         for hold in self.take.holds.values():
             if not (isinstance(hold, dict) and hold.get("carried")):
                 continue

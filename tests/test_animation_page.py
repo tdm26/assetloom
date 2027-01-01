@@ -1046,6 +1046,12 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert hold["sips"] == [[5.0, 7.0]]
     page.take.cues.remove(throw)
     hold["sips"] = [[5.0, 100000.0]]
+    pick = page.take.cues[-1]
+    pick.enabled = False                        # not picked up any more: the arm has nothing to lift
+    page._changed()
+    assert "Phone" not in page.take.holds
+    pick.enabled = True
+    page.take.holds["Phone"] = hold
     page.position = 8.0
     page.words.setText("lowers it")
     page._act_out()
