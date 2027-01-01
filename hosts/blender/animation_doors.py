@@ -424,10 +424,10 @@ class Doors:
     def about(self, name):
         return [{key: door[key] for key in KEPT} for (thing, _), door in self.found.items() if thing == name]
 
-    def turns(self, key):
-        """When somebody opens or closes it, and how far: of all who act in the scene."""
+    def turns(self, key, players=None):
+        """When somebody opens or closes it, and how far: of all who act in the scene, or of these."""
         found = []
-        for one in self.players:
+        for one in self.players if players is None else players:
             if one.doll is None:
                 continue
             begun = None
@@ -485,17 +485,29 @@ class Doors:
         self.shown.clear()
 
     def tell(self, takes):
-        """Which doors somebody opens or closes in these takes: they are in nobody's way, the ground is read without them."""
+        """Which doors somebody opens or closes in these takes."""
         keys = {(door["thing"], door["part"]) for take in takes for cue in take.cues
                 if cue.enabled and cue.kind == "gesture" and (door := cue.live.get("door"))} & set(self.found)
-        if keys != self.used:
-            self.used = keys
-            self.serial += 1
+        self.used = keys
 
     def out_of_the_way(self):
-        """The objects that are such leaves. One that is a bone is never in the way: what has bones is no ground."""
-        return {one.name for key in self.used if "obj" in self.found[key]
-                for one in (self.found[key]["obj"], *self.found[key]["obj"].children_recursive)}
+        """The objects that are leaves: the ground is read without them, see `leaves`. What has bones is no ground anyway."""
+        return {one.name for door in self.found.values() if "obj" in door for one in (door["obj"], *door["obj"].children_recursive)}
+
+    def leaves(self, take, others=()):
+        """Every door as a wall for the doll of this take, while it is shut: where it stands in the world, and its `turns`
+        [(the cue that turns it, or when it is turned by somebody else, the angle it goes to)]."""
+        found = []
+        for key, door in self.found.items():
+            world = door["root"].matrix_world
+            hinge = world @ Vector((*door["hinge"], door["low"]))
+            edge = world @ Vector((door["hinge"][0] + door["wide"] * math.cos(door["way"]), door["hinge"][1] + door["wide"] * math.sin(door["way"]),
+                                   door["low"] + door["tall"]))
+            turns = [(cue.id, float(cue.live["door"]["to"])) for cue in take.cues if cue.enabled and cue.kind == "gesture"
+                     and cue.live.get("door") and (cue.live["door"]["thing"], cue.live["door"]["part"]) == key]
+            turns += self.turns(key, others)
+            found.append({"from": (hinge.x, hinge.y), "to": (edge.x, edge.y), "low": min(hinge.z, edge.z), "high": max(hinge.z, edge.z), "turns": turns})
+        return found
 
     def keyed(self, first, last, fps):
         """For the saved copy: leaves that move get keys. Returns what undoes that."""

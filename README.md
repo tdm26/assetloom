@@ -1,4 +1,4 @@
-# AssetLoom 0.13.51
+# AssetLoom 0.13.53
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,19 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.53
+
+- **A thing that is picked up lies in the hand by its shape.** After "picks up the phone" or **Pick up …**, the phone, bottle or cup sits in the hand the way a held thing does, with the fingers closed around it, and turns with the hand. Before, it hung at the wrist. This is also in the saved Blender copy.
+- **Then it can go to the ear or the mouth.** Go to a moment after it was picked up and write "holds it to the ear", "lifts it to the mouth" or "takes a sip", or use the new **From here: …** lines under **Things in the scene…**. The arm goes up from that moment on. "lowers it" or "hangs up" at a later moment brings it down again.
+- Tried with a phone and a bottle on Genesis 9, in the tab and in the saved Blender copy. "Picks up the phone, then holds it to the ear" in one sentence doesn't work yet: write the second part at a later moment. After the thing is put down or thrown, write "lowers it" before that moment, or the arm stays up.
+
+## New in 0.13.52
+
+- **Stairs, one step at a time.** Characters already walked up stairs, but too fast and two steps at once. Now they slow down, set each foot flat on the next step, and keep away from an open side. It works for stairs that turn around halfway too.
+- **Ask for it.** Write `climbs the stairs` or `walks down the stairs` in **Act it out**, or press **Go up the stairs** in the Nearby bar. AssetLoom finds stairs in a scene by their shape. Steps of rough stone without a flat top are not found.
+- **A closed door is closed.** A character no longer walks through a door that was closed earlier. It takes another way if there is one. If not, it stops in front of the door, and the Nearby bar offers to open it.
+- Tried with three staircases from a library and a dressed Genesis 9 and Genesis 8 Female.
 
 ## New in 0.13.51
 

@@ -237,7 +237,7 @@ asks Blender (`"lift"`); later ones only add a span.
 mouth of this moment (41 tries in plain maths), then the upper arm turns it there (at most 40 degrees), both times the
 sip's part. Two more view-layer updates per frame, only while a thing is up.
 
-**Picked up by a cue (0.13.52).** `Performance.in_hand(time)` lists the things a rock cue with `thing` has in the right
+**Picked up by a cue (0.13.53).** `Performance.in_hand(time)` lists the things a rock cue with `thing` has in the right
 hand, with how much (it comes in 0.22 s after the grasp and goes out at a release or a handing over). The first time
 one is in the hand, `Performance._with_carried` calls `animation_hold.take_hold` for the grip and the finger dials
 (`Performance.grips`), and adds the fingers to the rig controls of every frame. `animation_hold.carried` then blends
@@ -260,6 +260,14 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 `hosts/blender/animation_wear.py` finds them when a scene is selected (`Wardrobe`, before the meshes are listed): named like one (`KINDS`, `NOT`), all of it moves with the head, no part further away than `MOST`. Each gets a stiff copy in the open scene only. A take that uses a piece shows the copy instead, and export keys it (`keyed`). A gesture cue `"wear"` holds `wear` = `piece`, `do` (`off`, `on`, `down`, `back`), `hand`, and for the last two `place`, `seat` and `face`. `Wears.plan` in `animation_wear_hands.py` leaves out what can't be done then (taking off what is off). The hand goes to the piece (`hands`), the grip is read from the rig at the moment it takes it (`learn`), and `where` gives the piece's place at any time. A frame tells the page where each one is (`wears`), and how the character stands (`facing`, `stands`).
 
 Nothing comes off by itself: the bar of what is near never offers it. `animation_places.lay_on` chooses the edge of a table where no chair stands. Clothes that bend with the body can't be done this way.
+
+### Stairs and shut doors
+
+`animation_stairs.find` (numpy only) looks for flat pieces that lie next to each other, each 7 to 26 cm higher; three make stairs. `shape()` gives them as `stairs` with the place before them (`low`) and on top (`high`), and `SceneUse._stairs_cue` sends the character from one to the other.
+
+In `Doll._walk`, `_steps` reads the ground along the way before each step, and `_next_step` says between where the ankle comes down: on the next step, with the toes before the riser. On a step shorter than the foot the heel stands over its edge, so the height is that of the step and not of the ground below the ankle. The pace is one step of the stairs for each step of the legs. The source motion of a walking animation is not slowed down like that; its feet only find the steps. `animation_route.route` takes the height of the goal (`high`), so that a place on a bridge is not one below it, and keeps away from a drop. A corner is turned on the spot where a step ahead would be one into the air.
+
+`Ground` is read without any door. `Doors.leaves` gives each leaf as a line with its `turns`, and `Doll._shut` says at every moment which ones are shut: they are walls for the rays and the route (`_Shut`). When there is only a way through a shut door, it ends before that door (`_before_door`). Doors of a rig count too.
 
 ### Jackets
 

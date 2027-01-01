@@ -1052,3 +1052,37 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert "Hold Phone in the right hand" not in offered
     page._do_thing(offered.index("Phone no longer goes to the ear or mouth"))
     assert "Phone" not in page.take.holds
+
+
+def with_stairs(page, stands=0.0):
+    select(page)
+    page.metadata["things"] = [{"name": "Steps", "at": [1.0, 0.0], "turn": 0.0, "ground": 0.0, "mid": [0.0, 0.0], "seat": None, "world": True, "size": [1, 1],
+                                "stairs": [{"low": [0.0, 0.0, 0.0], "high": [4.0, 0.0, 2.4], "steps": 14}]}]
+    page._fill_things()
+    answer(page)
+    page._here["stands"] = stands
+
+
+def test_stairs_up_and_down(page):
+    with_stairs(page)
+    assert [one[0] for one in page._offers()] == ["Go up the stairs"] and page.take.cues == []
+    cue, said = page._scene_cue(("stairs", "up"))
+    assert cue.kind == "go" and cue.live["place"] == [5.0, 0.0, 2.4] and "up the stairs" in said
+    assert page._scene_cue(("stairs", "down"))[0] is None
+    page._here["stands"] = 2.4
+    cue, _ = page._scene_cue(("stairs", None))
+    assert cue.live == {"place": [1.0, 0.0, 0.0], "via": [[5.0, 0.0, 2.4]]}
+    page.take.things["Steps"] = {"gone": True}
+    assert page._scene_cue(("stairs",))[0] is None
+
+
+@pytest.mark.parametrize("text, use", [("climbs the stairs", "up"), ("goes up the steps", "up"), ("walks down the stairs", "down"), ("runs upstairs", "up"),
+                                       ("takes the stairs", None), ("comes back downstairs", "down")])
+def test_stairs_in_words(page, text, use):
+    with_stairs(page)
+    assert page._scene_reader(text)(text) == ("stairs", use)
+
+
+def test_other_steps_are_no_stairs(page):
+    with_stairs(page)
+    assert page._scene_words("steps back") is None and page._scene_words("looks at the stairs") is None

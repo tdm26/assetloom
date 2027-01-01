@@ -177,6 +177,17 @@ def tables(things, moved):
     return found
 
 
+def stairs(things, moved):
+    """All stairs in the scene: {"thing", "low", "high": where somebody stands before them and on top, "steps"}."""
+    found = []
+    for thing in things:
+        own = moved.get(thing["name"], {})
+        for one in () if own.get("gone") else thing.get("stairs", ()):
+            low, high = ([*in_world(thing, own, one[end][:2])[:2], thing.get("ground", 0.0) + one[end][2]] for end in ("low", "high"))
+            found.append({"thing": thing["name"], "low": low, "high": high, "steps": one["steps"]})
+    return found
+
+
 def lay_on(table, chairs, person, height, deep=None):
     """(where a hat or glasses go on a table, where the character stands for it, the angle it looks to): the nearest place
     at its edge where no chair stands. None when there is no such place."""

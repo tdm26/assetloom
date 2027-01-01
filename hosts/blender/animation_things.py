@@ -14,6 +14,7 @@ from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 import animation_loose
+import animation_stairs
 
 KEY = "assetloom_thing"
 PART = "assetloom_part_home"                # where a part of a thing was before the take moved it
@@ -139,7 +140,7 @@ def shape(root):
     back = root.matrix_world.inverted()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     nothing = {"mid": [0.0, 0.0], "front": -math.pi / 2, "deep": 0.0, "seat": None, "loose": False, "middle": 0.0, "radius": 0.0,
-               "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False, "seats": [], "tables": []}
+               "low": [0.0, 0.0], "size": [1.0, 1.0], "top": [], "world": False, "seats": [], "tables": [], "stairs": []}
     if root.get(WORLD):                         # a whole world: not to sit on or to pick up as one, and its ring is under the character
         try:
             seats = json.loads(root.get(SEATS) or "[]")
@@ -182,7 +183,7 @@ def shape(root):
             "middle": float(mid[2]), "radius": float(size[2] / 2),
             "low": [float(low[0]), float(low[1])], "size": [float(size[0]), float(size[1])],
             "top": [[float(value) if np.isfinite(value) else None for value in row] for row in top], "world": False,
-            "seats": seats, "tables": tables}
+            "seats": seats, "tables": tables, "stairs": animation_stairs.find([part for part in parts if len(part[2]) < 150_000])}
 
 
 class Things:

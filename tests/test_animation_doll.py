@@ -614,3 +614,54 @@ def test_the_soles_and_the_seat_are_measured_on_the_body():
         assert stands.pose(1.0)[1].joints[hips][2] == pytest.approx(one.at(1.0)[0][hips][2], abs=0.02)
     wild = doll.Track(30, plain.joints, plain.tips, plain.turns, plain.rest, plain.rest_tips, (0, -1, 0), 1.7, sole=-5.0, sits=3.0)
     assert plain.floor - wild.floor == pytest.approx(0.08 * 1.7) and wild.sits == 0.17      # a train on the ground is no shoe
+
+
+class Solid:
+    """Ground made of boxes: (low x, low y, high x, high y, top), all from the floor up."""
+
+    def __init__(self, *boxes):
+        self.boxes = boxes
+
+    def __call__(self, x, y, z):
+        return max((top for a, b, c, d, top in self.boxes if a <= x < c and b <= y < d and top <= z), default=0.0)
+
+    def near(self, x, y, z, far):
+        return any(math.dist((x, y, z), (min(c, max(a, x)), min(d, max(b, y)), min(top, z))) < far for a, b, c, d, top in self.boxes)
+
+    def wall(self, start, way, far):
+        for k in range(int(far / 0.04) + 1):
+            x, y = start[0] + way[0] * k * 0.04, start[1] + way[1] * k * 0.04
+            if any(a <= x < c and b <= y < d and start[2] < top for a, b, c, d, top in self.boxes):
+                return k * 0.04
+        return far
+
+
+@pytest.mark.parametrize("deep", [0.215, 0.28])
+def test_one_step_of_the_stairs_at_a_time(deep):
+    stairs = [(1.0 + deep * k, -0.7, 1.0 + deep * (k + 1), 0.7, 0.17 * (k + 1)) for k in range(8)]
+    ground = Solid(*stairs, (1.0 + deep * 8, -0.7, 5.0, 0.7, 1.36))
+    actor = doll.Doll(runner(seconds=3.0, speed=0.0), [told("go", place=(4.0, 0.0, 1.36))], ground)
+    assert actor.duration > 3.0
+    stood, last = {"l": [], "r": []}, None
+    for state in actor.states:
+        for side in "lr":
+            place = getattr(state, f"foot_{side}")
+            if last is not None and np.linalg.norm(place - getattr(last, f"foot_{side}")) < 0.0008 and 1.0 < state.body[0] < 1.0 + deep * 7 and state.mode == doll.WALK:
+                stood[side].append(round((place[2] - actor.track.floor - actor.track.ankle) / 0.17, 1))
+        last = state
+    steps = [sorted(set(stood[side])) for side in "lr"]
+    assert all(abs(step - round(step)) < 0.11 for side in steps for step in side), steps        # on a step, not in one
+    every = {round(step) for side in steps for step in side}
+    assert len(every) >= 6 and not {round(step) for step in steps[0]} & {round(step) for step in steps[1]}, steps
+    assert abs(actor.states[-1].level - 1.36) < 0.05
+
+
+def test_a_door_that_is_shut_stops_it_until_it_is_opened():
+    walls = Solid((2.0, -12.0, 2.1, -0.45, 2.5), (2.0, 0.45, 2.1, 12.0, 2.5))
+    leaf = {"from": (2.05, -0.45), "to": (2.05, 0.45), "low": 0.0, "high": 2.0, "turns": []}
+    go = [told("go", place=(4.0, 0.0, 0.0))]
+    end = lambda leaves: hips(actor := doll.Doll(runner(seconds=3.0, speed=0.0), go, walls, leaves), actor.duration)[0]      # noqa: E731
+    assert 1.4 < end([leaf]) < 1.85             # right before it
+    assert abs(end([]) - 4.0) < 0.3
+    assert abs(end([{**leaf, "turns": [(-5.0, 1.5)]}]) - 4.0) < 0.3                 # somebody opened it
+    assert 1.4 < end([{**leaf, "turns": [(-5.0, 1.5), (-3.0, 0.0)]}]) < 1.85        # and closed it again
