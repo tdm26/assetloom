@@ -236,12 +236,13 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                             raise ValueError("both hands carry it.")
                         if part < 0.99:
                             raise ValueError("it is not in the hand at this moment. Go to a moment after it was picked up.")
-                        hold = {"hand": live.hand_of(str(request["thing"]), float(request.get("time", 0.0))), "kind": "", "carried": True,
-                                "grip": [round(v, 6) for row in found[0] for v in row]}
+                        hand = live.hand_of(str(request["thing"]), float(request.get("time", 0.0)))
+                        found = live.grip_in(str(request["thing"]), hand) or found     # how the hand that has it now holds it
+                        hold = {"hand": hand, "kind": "", "carried": True, "grip": [round(v, 6) for row in found[0] for v in row]}
                     dials, away, arm, top = animation_hold.lift(preview, str(request["thing"]), hold,
                                                                 request.get("to"), _dials(request) or {})
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away, "arm": arm,
-                                       "aim": top, **({"grip": hold["grip"]} if hold.get("carried") else {})},
+                                       "aim": top, **({"grip": hold["grip"], "hand": hold["hand"]} if hold.get("carried") else {})},
                             serial=serial)
                 except ValueError as exc:       # the arm can't: nothing changes
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "error": str(exc)}, serial=serial)

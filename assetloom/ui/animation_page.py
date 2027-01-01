@@ -1028,6 +1028,8 @@ class AnimationPage(SceneUse, QWidget):
         """A sip at this moment: the arm goes up as Blender found it, and comes down again."""
         hold = self.take.holds[name]
         left = self._extent() - self.position
+        if getattr(self, "_sip_room", False):   # room was made for it just now
+            self._sip_room, left = False, max(left, self._SIP)
         self.cue_editor._remember()
         span = [round(self.position, 3), round(self.position + min(self._SIP, left), 3) if self._lift_sip else self._LASTS]
         for other in hold.get("also") or ():    # it was somewhere else from an earlier moment on: from there it goes here
@@ -1081,12 +1083,7 @@ class AnimationPage(SceneUse, QWidget):
         """The same for a thing that a cue picked up: from this moment on, or for a sip. Blender says whether it is in
         the hand now."""
         hold = self.take.holds.get(name)
-        if (hold and hold.get("carried") and any(way.get("sips") for way in motion.ways(hold))
-                and hold.get("hand", "r") != self._picked_hand(name, self.position)):
-            self._then_lift = None              # one hand lifts a thing in a take: the arm of the other one is not worked out
-            self._status(f"{name} was lifted with the other hand earlier in this animation. After it changed hands it can be "
-                         "dropped, thrown, swung or given, but not lifted again yet.")
-            return
+        hand = self._picked_hand(name, self.position)      # after it changed hands the other arm lifts it: a way of its own
         for way in motion.ways(hold) if hold else ():
             if motion.sip_part(way, self.position) <= 0.0:
                 continue
@@ -1103,19 +1100,28 @@ class AnimationPage(SceneUse, QWidget):
                 self._then_lift = None
                 return
             self._room_for(2.0)                 # the take goes on for the sip
-        if hold and hold.get("sip") and hold["sip"].get("where", "mouth") != where and hold.get("sips"):
-            known = next((one for one in hold.get("also") or () if one.get("sip", {}).get("where", "mouth") == where), None)
-            if known is None and len(hold.get("also") or ()) >= 2:
-                self._status(f"{name} goes to three places in this animation already.")
+            self._sip_room = True               # its new length comes from Blender only later
+        first = hold.get("hand", hand) if hold else hand
+
+        def way_of(one):                        # where a way goes, and which hand's arm takes it there
+            return one.get("sip", {}).get("where", "mouth"), one.get("sip", {}).get("hand", first)
+
+        if hold and hold.get("sip") and way_of(hold) != (where, hand) and hold.get("sips"):
+            known = next((one for one in hold.get("also") or () if way_of(one) == (where, hand)), None)
+            if known is None and len(hold.get("also") or ()) >= 4:
+                self._status(f"{name} goes up in five ways in this animation already.")
                 return
             self.cue_editor._remember()         # another place: the one it had is kept beside it
             rest = [one for one in hold.get("also") or () if one is not known]
+            if hold.get("carried"):             # each way says which hand it is, and how that hand holds the thing
+                hold["sip"].setdefault("hand", first)
+                hold["sip"].setdefault("grip", hold["grip"])
             hold["also"] = [{"sip": hold.pop("sip"), "sips": hold.pop("sips")}, *rest]
             if known is not None:
                 hold.update(sip=known["sip"], sips=known["sips"])
             elif any(motion.sip_part(way, self.position) > 0.0 for way in hold["also"]):
                 self._plain = [name, False]     # it is up somewhere now: the way to the new place is found from below
-        if hold and hold.get("sip") and hold["sip"].get("where", "mouth") == where:    # the arm knows the way already
+        if hold and hold.get("sip") and way_of(hold) == (where, hand):   # the arm knows the way already
             self._lift_sip = sip
             self._sip(name)
             return
@@ -1183,8 +1189,10 @@ class AnimationPage(SceneUse, QWidget):
         if carried:
             self.cue_editor._remember()
             also = (hold or {}).get("also")
-            hold = self.take.holds[name] = {"hand": self._picked_hand(name, self.position), "kind": "", "grip": result["grip"], "carried": True,
-                                            **({"also": also} if also else {})}
+            was = hold or {}
+            hand = result.get("hand") if result.get("hand") in ("l", "r") else self._picked_hand(name, self.position)
+            hold = self.take.holds[name] = {"hand": was.get("hand", hand), "kind": "", "grip": was.get("grip") or result["grip"],
+                                            "carried": True, **({"also": also} if also else {})}
         if self._lift_sip or carried:
             can = animation_rig.available(self.metadata.get("bones", []))
             hold["sip"] = {"dials": {dial: value for dial, value in (result.get("dials") or {}).items() if dial in can},
@@ -1193,6 +1201,8 @@ class AnimationPage(SceneUse, QWidget):
                 hold["sip"]["aim"] = result["aim"]
             if where in ("ear", "eyes", "up"):
                 hold["sip"]["where"] = where
+            if carried and hand != hold["hand"]:   # the other hand has it by now: its own grip goes with this way
+                hold["sip"].update(hand=hand, grip=result["grip"])
             self._sip(name)
             if then is not None:                # show all of it
                 self._set_position(then["back"])
