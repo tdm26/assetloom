@@ -376,8 +376,47 @@ class Pose:
         self.changed = False
 
 
+class _Shut:
+    """The ground with the doors that are shut at this moment."""
+
+    def __init__(self, ground, leaves):
+        self.ground, self.leaves = ground, leaves
+
+    def __call__(self, x, y, z):
+        return self.ground(x, y, z)
+
+    def near(self, x, y, z, far):
+        for leaf in self.leaves:
+            (ax, ay), (bx, by) = leaf["from"], leaf["to"]
+            if leaf["low"] - far < z < leaf["high"] + far:
+                wx, wy = bx - ax, by - ay
+                along = max(0.0, min(1.0, ((x - ax) * wx + (y - ay) * wy) / max(1e-9, wx * wx + wy * wy)))
+                if math.hypot(x - ax - along * wx, y - ay - along * wy) < far:
+                    return True
+        return self.ground.near(x, y, z, far)
+
+    def wall(self, start, way, far):
+        far = self.ground.wall(start, way, far)
+        for leaf in self.leaves:
+            if leaf["low"] <= start[2] <= leaf["high"]:
+                hit = crossed(start, (start[0] + way[0] * far, start[1] + way[1] * far), leaf)
+                far = far if hit is None else far * hit
+        return far
+
+
+def crossed(a, b, leaf):
+    """How much of the way from a to b is done where it goes through a door, or None."""
+    (ax, ay), (bx, by) = leaf["from"], leaf["to"]
+    wx, wy, dx, dy = bx - ax, by - ay, b[0] - a[0], b[1] - a[1]
+    cross = dx * wy - dy * wx
+    if abs(cross) < 1e-12:
+        return None
+    part, along = ((ax - a[0]) * wy - (ay - a[1]) * wx) / cross, ((ax - a[0]) * dy - (ay - a[1]) * dx) / cross
+    return part if 0.0 <= part <= 1.0 and 0.0 <= along <= 1.0 else None
+
+
 class Doll:
-    def __init__(self, track, events=(), ground=None):
+    def __init__(self, track, events=(), ground=None, leaves=()):
         """events: dicts with "kind" ("rock" or "push"), "start", "amount" (0 to 2), "pause", "fall", and for a rock "place" and
         "size", for a push "push" (metres a second for someone 1.7 m tall) and "role". A rock that is "slick" is a slippery
         spot. Directions: "go" to a "place" (and "pause" there), "look" at a "place" for "pause" seconds, "wait" for
@@ -386,8 +425,11 @@ class Doll:
         "meet": it goes to "place", turns to the angle "face" and stays there for "pause" seconds.
         "own" in place of "place" is seen from the character at that moment: metres ahead, to the left and up, for
         someone 1.7 m tall. "own" with a push means that "push" is given that way.
-        `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat."""
-        self.ground = ground
+        `ground`: height of the ground at x, y below z, or None where there is nothing. Without it the ground is flat.
+        `leaves`: the doors, see Doors.leaves. One that is shut is a wall."""
+        self.ground = self.there = ground       # `there`: with the doors that are shut now
+        self.leaves = [leaf for leaf in leaves] if hasattr(ground, "near") and hasattr(ground, "wall") else []
+        self.stops = {}                         # the ways that end at a shut door
         self.routes = {}                        # the way to each place it walks to, see animation_route
         self.track = track
         self.H = track.height
@@ -528,7 +570,7 @@ class Doll:
             return None
         self.state(pull["start"])
         told = [{k: v for k, v in one.items() if k != "place" or "own" not in one} for one in self.directions]
-        other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground)
+        other = Doll(self.track, [*self.rocks, *self.pushes, *self.pulls, *told, pull], self.ground, self.leaves)
         other.states = self.states[:begin]
         other.physics = self.physics
         other.company = self.company
@@ -612,6 +654,7 @@ class Doll:
                 s.acts = (*s.acts, (one["id"], time))
             if "own" in one and "place" not in one and one["start"] <= time:
                 one["place"] = self._here(s) + self._from_own(s, one["own"])
+        self.there = self._shut(s, time)
         for push in self.pushes:
             if time - STEP <= push["start"] < time:
                 self._push(s, push, time)
@@ -693,7 +736,7 @@ class Doll:
         s.twist += s.spin * STEP
 
     # ............................................................ the ground
-    STAIR = 0.17        # of the height: the highest step that it takes on its way to somewhere, rather than going around
+    STAIR = 0.19        # of the height: the highest step that it takes on its way to somewhere, rather than going around
     REACH = 0.36        # of the height: the highest step it can take
 
     def under(self, place, s):
@@ -706,6 +749,49 @@ class Doll:
         if high is None or abs(high - floor) < 0.012 * self.H:
             high = floor
         return max(high, here - self.REACH * self.H)
+
+    def _steps(self, s, foot, way):
+        """The steps of stairs along the way from a foot that stands: [(begins, ends, height)], as distances from that foot.
+        Empty where the ground has no edge there, or only one, like a kerb."""
+        if self.ground is None:
+            return ()
+        small, edge = 0.011 * self.H, 0.03 * self.H
+        heights, high = [], self.under(foot, s)
+        foot = flat(foot)
+        for k in range(-16, 62):
+            x, y = foot[0] + way[0] * k * small, foot[1] + way[1] * k * small
+            found = self.ground(float(x), float(y), high + self.REACH * self.H)
+            heights.append(self.track.floor if found is None else found)
+        found, begins = [], -math.inf
+        for k in range(1, len(heights)):
+            if abs(heights[k] - heights[k - 1]) > edge:
+                found.append((begins, (k - 16.5) * small, heights[k - 1]))
+                begins = (k - 16.5) * small
+        found.append((begins, math.inf, heights[-1]))
+        rises = [b[2] - a[2] for a, b in zip(found, found[1:])]
+        if not any(a * b > 0.0 and max(abs(a), abs(b)) < self.STAIR * 1.25 * self.H for a, b in zip(rises, rises[1:])):
+            return ()
+        return found
+
+    def _next_step(self, s, step, way, natural):
+        """Where the foot in the air comes down on stairs: {"low", "high": how far from the foot that stands, "deep", "up"}."""
+        steps = self._steps(s, step["at"], way)
+        ball = 0.05 * self.H                    # the heel can stand over the edge of a short step
+        here = next((k for k, one in enumerate(steps) if one[0] <= ball < one[1]), None)
+        if here is None or here + 1 == len(steps) and len(steps) < 3:
+            return None
+        sole, heel = 0.128 * self.H, 0.036 * self.H       # from the ankle to the tip of the shoe, and to its back
+        begins, ends, high = steps[here]
+        if here + 1 == len(steps) or ends - sole > 0.6 * natural and math.isinf(begins):        # still on the floor, or up already
+            if math.isinf(ends):
+                return None
+            return {"low": -math.inf, "high": ends - sole, "deep": None, "up": 0.0, "floor": high}
+        begins, ends, then = steps[here + 1]
+        up = then - high
+        low, far = begins + heel, ends - (sole if here + 2 < len(steps) and steps[here + 2][2] > then else 0.075 * self.H)
+        if far < low:                           # the step is shorter than the foot: the heel, or the toes, stand over its edge
+            low = far = far if up > 0.0 else low
+        return {"low": low, "high": far, "deep": None if math.isinf(ends) else ends - begins, "up": up, "floor": then}
 
     def _clear(self, s, here, way, far):
         """How far the body can go in a direction: to somebody who is there, to something that is too high to step on, or
@@ -746,7 +832,7 @@ class Doll:
         return far
 
     def _clear_ground(self, s, here, way, far):
-        wall = getattr(self.ground, "wall", None)
+        wall = getattr(self.there, "wall", None)
         if wall is None:
             return far
         side = np.cross(UP, way) * 0.10 * self.H
@@ -1158,7 +1244,7 @@ class Doll:
                     self._halt_here(plan, s, goal["pause"], goal["id"])
                     plan["met"] = goal.get("clear", 0.22)      # how far it steps aside before it goes on, of its height
                     return
-            elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2)):
+            elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2 and not goal.get("led"))):
                 if "id" in goal:
                     s.done = (*s.done, (goal["id"], time))
                 self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
@@ -1175,6 +1261,16 @@ class Doll:
         if abs(s.veer) < 0.2 or goal is None:
             s.gaze = max(0.0, s.gaze - STEP / 0.5)
         ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
+        if led and far > 0.1 * self.H and plan.get("edge", 0.0) < 2.0:
+            here, spot = self.under(s.body, s), s.body + ahead * 0.15 * self.H
+            below = self.ground(float(spot[0]), float(spot[1]), here + self.REACH * self.H)
+            if here - (self.track.floor if below is None else below) > 0.24 * self.H:      # an edge: it turns first
+                want, pace = 0.0, pace * (1.0 - STEP / 0.08)
+                plan["edge"] = plan.get("edge", 0.0) + STEP
+            else:
+                plan["edge"] = 0.0
+        if plan.get("stairs"):
+            want = min(want, plan["stairs"] * min(1.6, self._pace(time, s)))
         pace += max(-3.0 * STEP * self.metre, min(2.2 * STEP * self.metre, want - pace))
         along = plan.get("aside", ahead)
         s.speed = along * pace
@@ -1192,19 +1288,31 @@ class Doll:
             step = plan["step"] = {"time": 0.0, "from": getattr(s, f"foot_{foot}").copy(), "foot": foot, "other": other,
                                    "at": getattr(s, f"foot_{other}").copy(), "point": getattr(s, f"point_{foot}"),
                                    "heel": getattr(s, f"point_{other}")}
+            step["stairs"] = self._next_step(s, step, along, 0.34 * self.H) if along is ahead and far > 0.2 * self.H else None
+            step["way"] = along.copy()
+            step["on"], plan["on"] = plan.get("on"), step["stairs"] and step["stairs"]["floor"]     # of the foot that stands, and the next one
+            # one step of the stairs for each step of the legs
+            plan["stairs"] = (min(step["stairs"]["deep"] or 0.17 * self.H, 0.26 * self.H) / 0.58) if step["stairs"] and step["stairs"]["up"] else None
         whole = 0.60 - 0.10 * min(1.4, pace / (1.3 * self.metre))
+        stairs = step["stairs"]
         step["time"] += STEP / whole
         x, foot, other = min(1.0, step["time"]), step["foot"], step["other"]
-        ground = self.under(step["at"], s) + self.track.ankle
+        ground = (step["on"] if step["on"] is not None else self.under(step["at"], s)) + self.track.ankle
         sole = 0.085 * self.H
         # the foot in the air: from the toes over the ground to the heel
         land = flat(s.body) + s.speed * whole * (1.0 - x) + along * (pace * whole * 0.5) + self._side_of(s, foot) * 0.048 * self.H
         brisk = min(1.0, pace / (1.1 * self.metre)) if along is ahead else 0.0
         w = ease(x / 0.94)
+        if stairs is not None:
+            along_it = float((land - flat(step["at"])) @ step["way"])
+            land = land + step["way"] * (max(stairs["low"], min(stairs["high"], along_it)) - along_it)
+            if stairs["up"] > 0.0:              # the knee lifts it over the edge first
+                w = ease((x - 0.16) / 0.78)
         place = flat(step["from"]) * (1 - w) + land * w
-        there = self.under(land, s) + self.track.ankle
+        there = (stairs["floor"] if stairs is not None else self.under(land, s)) + self.track.ankle
         early = 0.45 if there > step["from"][2] + 0.03 * self.H else 0.8     # up onto a step first, and then ahead
-        tall = step["from"][2] * (1 - ease(x / early)) + there * ease(x / early)
+        lifted = ease(x / early) if stairs is None or stairs["up"] >= 0.0 else ease((x - 0.40) / 0.55)      # down: past the edge first
+        tall = step["from"][2] * (1 - lifted) + there * lifted
         place[2] = tall + (0.022 + 0.012 * brisk) * self.H * math.sin(math.pi * min(1.0, x / 0.94)) + sole * 0.22 * brisk * ease((x - 0.6) / 0.3)
         setattr(s, f"foot_{foot}", place)
         toes_up = -0.30 * brisk * ease((x - 0.45) / 0.4)
@@ -1235,17 +1343,24 @@ class Doll:
     def _inside_something(self, s, place):
         high = self.track.floor + s.level
         found = self.ground(float(place[0]), float(place[1]), high + 0.62 * self.H)
-        return (found is not None and found > high + self.STAIR * self.H) or self.ground.near(
+        return (found is not None and found > high + self.STAIR * self.H) or self.there.near(
             float(place[0]), float(place[1]), high + 0.45 * self.H, 0.06 * self.H)
 
     def _led(self, s, goal, ahead):
         """Where it goes now to get to a place: the next corner on the way there, or the place itself."""
-        key = goal["id"], tuple(float(v) for v in goal["place"])
+        shut = self.there.leaves if isinstance(self.there, _Shut) else []
+        key = goal["id"], tuple(float(v) for v in goal["place"]), tuple(leaf["from"] for leaf in shut)
         if s.route[0] != key:
             s.route = key, 0
             if key not in self.routes:
-                self.routes[key] = animation_route.route(self.ground, s.body, goal["place"], self.track.floor + s.level,
-                                                         self.track.floor, self.H, self.STAIR * self.H)
+                about = self.track.floor + s.level, self.track.floor, self.H, self.STAIR * self.H
+                line = animation_route.route(self.there, s.body, goal["place"], *about, high=float(goal["place"][2]))
+                if line is None and not shut:   # or wherever it is there
+                    line = animation_route.route(self.there, s.body, goal["place"], *about)
+                self.routes[key] = line
+                if line is None and shut and (line := animation_route.route(self.ground, s.body, goal["place"], *about)) is not None:
+                    self.routes[key] = self._before_door(s, [tuple(s.body[:2]), *line, tuple(goal["place"][:2])], shut)
+                    self.stops[key] = True      # no way but through a door that is shut: it goes up to it
         line, number = self.routes[key] or (), s.route[1]
         while number < len(line):
             to = np.array((*line[number], goal["place"][2])) - s.body
@@ -1255,8 +1370,35 @@ class Doll:
             number += 1
         s.route = key, number
         if number == len(line):
-            return goal
+            return goal if key not in self.stops else {**goal, "place": np.array((*flat(s.body)[:2], goal["place"][2]))}
+        if key in self.stops and number == len(line) - 1:
+            return {**goal, "place": np.array((*line[number], goal["place"][2])), "led": True}
         return {**goal, "place": np.array((*line[number], goal["place"][2])), "passing": True, "led": True}
+
+    def _before_door(self, s, line, shut):
+        """The corners of a way up to the first shut door on it, and the place where it stands before that."""
+        found = []
+        for a, b in zip(line, line[1:]):
+            hits = [part for leaf in shut if (part := crossed(a, b, leaf)) is not None]
+            far = math.dist(a, b)
+            if hits:
+                part = max(0.0, min(hits) - 0.24 * self.H / max(far, 1e-6))
+                return [*found, (a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part)]
+            found.append(b)
+        return None
+
+    def _shut(self, s, time):
+        """The doors that are shut at this moment."""
+        if not self.leaves:
+            return self.ground
+        begun = dict(s.acts)
+        found = []
+        for leaf in self.leaves:
+            turns = sorted((when, to) for who, to in leaf["turns"] if (when := begun.get(who) if isinstance(who, str) else who) is not None
+                           and when + (1.1 if abs(to) > 0.35 else 1.5) <= time)     # as soon as there is room, or none any more
+            if not turns or abs(turns[-1][1]) <= 0.35:
+                found.append(leaf)
+        return _Shut(self.ground, found) if found else self.ground
 
     def _reach_down(self, s, least):
         """The hips come down as far as the legs need to reach both feet."""

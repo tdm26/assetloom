@@ -1,4 +1,4 @@
-# AssetLoom 0.13.51
+# AssetLoom 0.13.52
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,13 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.52
+
+- **Stairs, one step at a time.** Characters already walked up stairs, but too fast and two steps at once. Now they slow down, set each foot flat on the next step, and keep away from an open side. It works for stairs that turn around halfway too.
+- **Ask for it.** Write `climbs the stairs` or `walks down the stairs` in **Act it out**, or press **Go up the stairs** in the Nearby bar. AssetLoom finds stairs in a scene by their shape. Steps of rough stone without a flat top are not found.
+- **A closed door is closed.** A character no longer walks through a door that was closed earlier. It takes another way if there is one. If not, it stops in front of the door, and the Nearby bar offers to open it.
+- Tried with three staircases from a library and a dressed Genesis 9 and Genesis 8 Female.
 
 ## New in 0.13.51
 

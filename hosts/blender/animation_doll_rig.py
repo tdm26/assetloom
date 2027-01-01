@@ -158,9 +158,20 @@ class Ground:
             return None
         key = round(x / self.tile), round(y / self.tile), round(z / (self.tile * 4))
         if key not in self.known:
-            place, _, _, _ = self.tree.ray_cast(Vector((key[0] * self.tile, key[1] * self.tile, key[2] * self.tile * 4)), Vector((0, 0, -1)))
-            self.known[key] = place.z if place else None
+            x, y, z = key[0] * self.tile, key[1] * self.tile, key[2] * self.tile * 4
+            found, aside = self._below(x, y, z), 2.5 * self.tile
+            for dx, dy in ((aside, 0.0), (0.0, aside)):         # a crack between two parts is no hole
+                one = self._below(x + dx, y + dy, z)
+                if one is not None and (found is None or one > found + 8 * self.tile):
+                    other = self._below(x - dx, y - dy, z)
+                    if other is not None and (found is None or other > found + 8 * self.tile):
+                        found = min(one, other)
+            self.known[key] = found
         return self.known[key]
+
+    def _below(self, x, y, z):
+        place = self.tree.ray_cast(Vector((x, y, z)), Vector((0, 0, -1)))[0]
+        return place.z if place else None
 
     def near(self, x, y, z, far):
         """Whether something is closer than `far` to this point."""
@@ -356,10 +367,12 @@ class Performance:
         if real and self._ground is None:
             progress("Reading the ground")
             self._ground = Ground(self.preview)
-        if (events, real) != self._happened or self.doll is None:
-            self.doll = self.plain = doll.Doll(self.track, events, self._ground if real else None)
+        doors = getattr(self.preview, "doors", None)
+        self._leaves = doors.leaves(take, [one for one in doors.players if one is not self]) if real and doors is not None else []
+        if (events, real, self._leaves) != self._happened or self.doll is None:
+            self.doll = self.plain = doll.Doll(self.track, events, self._ground if real else None, self._leaves)
             self._seen = ()
-            self._happened, self._hand = (events, real), None
+            self._happened, self._hand = (events, real, self._leaves), None
             self._poses.clear()
 
     def _beside(self, cue):
@@ -613,8 +626,8 @@ class Performance:
             return
         self._seen = seen
         if others:
-            events, real = self._happened
-            self.doll = doll.Doll(self.track, events, self._ground if real else None)
+            events, real, _ = self._happened
+            self.doll = doll.Doll(self.track, events, self._ground if real else None, self._leaves)
             self.doll.company = [one[1:] for one in others]
         else:
             self.doll = self.plain
