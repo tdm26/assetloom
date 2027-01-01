@@ -11,6 +11,13 @@ REGIONS = ("Face", "Body", "Arms", "Hands", "Legs", "Feet")
 # joint -> the names it has: Genesis 9, Genesis 3/8/8.1, MHX and Rigify. {s} is l or r, {S} is L or R.
 ALIASES = {
     "head": ("head",), "jaw": ("lowerjaw", "lowerJaw"), "eye": ("{s}_eye", "{s}Eye"),
+    # the bones of the face itself. Genesis 3 and 8 have three bones along each lid; the ones marked (drv) are not these.
+    "lid_up": ("{s}_eyelidupper", "{s}EyelidUpper"), "lid_low": ("{s}_eyelidlower", "{s}EyelidLower"),
+    "lid_up_in": ("{s}EyelidUpperInner",), "lid_up_out": ("{s}EyelidUpperOuter",),
+    "lid_low_in": ("{s}EyelidLowerInner",), "lid_low_out": ("{s}EyelidLowerOuter",),
+    "brow_in": ("{s}_browinner", "{s}BrowInner"), "brow_out": ("{s}_browouter", "{s}BrowOuter"),
+    "brow_mid": ("centerbrow", "CenterBrow"), "lip_corner": ("{s}_lipcorner", "{s}LipCorner"),
+    "cheek": ("{s}_cheek", "{s}CheekUpper"),
     "neck1": ("neck1", "neckLower"), "neck2": ("neck2", "neckUpper"),
     "spine1": ("spine1", "abdomenLower"), "spine2": ("spine2", "abdomenUpper"),
     "spine3": ("spine3", "chestLower"), "spine4": ("spine4", "chestUpper"),
@@ -25,6 +32,7 @@ ALIASES = {
        for finger, mhx in (("thumb", "thumb"), ("index", "f_index"), ("mid", "f_middle"), ("ring", "f_ring"),
                            ("pinky", "f_pinky")) for n in (1, 2, 3)},
 }
+OPTIONAL = {"lid_up_in", "lid_up_out", "lid_low_in", "lid_low_out"}       # a rig without these still has the dial
 FINGERS = ("index", "mid", "ring", "pinky")
 _CURL = (70.0, 95.0, 65.0)              # degrees of the three joints of a closed finger
 _THUMB = (28.0, 40.0, 60.0)
@@ -39,6 +47,8 @@ def _spine(motion, degrees, joints=("spine1", "spine2", "spine3", "spine4")):
     return [(joint, motion, degrees / len(joints)) for joint in joints]
 
 
+_LIDS = (("lid_up", 42.0), ("lid_low", -8.0), ("lid_up_in", 30.0), ("lid_up_out", 30.0), ("lid_low_in", -5.0), ("lid_low_out", -5.0))
+
 # (id, region, label, sided, lowest, highest, parts). The sign of a value is the way the label says.
 _LIST = [
     ("face.nod", "Face", "Head down / up", False, -1, 1, [("head", "nod", 28.0), ("neck2", "nod", 12.0)]),
@@ -47,6 +57,18 @@ _LIST = [
     ("face.jaw", "Face", "Jaw open", False, 0, 1, [("jaw", "nod", 24.0)]),
     ("face.eyes_down", "Face", "Eyes down / up", False, -1, 1, [("eye.l", "nod", 28.0), ("eye.r", "nod", 28.0)]),
     ("face.eyes_side", "Face", "Eyes left / right", False, -1, 1, [("eye.l", "turn", 32.0), ("eye.r", "turn", 32.0)]),
+    ("face.blink", "Face", "Eyes closed", False, 0, 1, [(f"{joint}.{s}", "nod", degrees) for s in "lr" for joint, degrees in _LIDS]),
+    ("face.wink", "Face", "Wink", True, 0, 1, [(joint, "nod", degrees) for joint, degrees in _LIDS]),
+    # "lift", "wide", "fore": the bone is moved, by so many millimetres at 100%
+    ("face.brows", "Face", "Brows down / up", False, -1, 1, [("brow_in.l", "lift", 6.0), ("brow_in.r", "lift", 6.0),
+                                                            ("brow_out.l", "lift", 6.0), ("brow_out.r", "lift", 6.0),
+                                                            ("brow_mid", "lift", 4.0)]),
+    ("face.frown", "Face", "Inner brows down / up", False, -1, 1, [("brow_in.l", "lift", 6.0), ("brow_in.r", "lift", 6.0),
+                                                                  ("brow_in.l", "wide", 2.0), ("brow_in.r", "wide", 2.0),
+                                                                  ("brow_mid", "lift", 5.0)]),
+    ("face.smile", "Face", "Mouth corners down / up", False, -1, 1, [("lip_corner.l", "lift", 10.0), ("lip_corner.r", "lift", 10.0),
+                                                                    ("lip_corner.l", "wide", 7.0), ("lip_corner.r", "wide", 7.0),
+                                                                    ("cheek.l", "lift", 3.0), ("cheek.r", "lift", 3.0)]),
 
     ("body.t_pose", "Body", "T-pose", False, 0, 1, [("*", "t", 1.0)]),
     ("body.bend", "Body", "Bend forward / back", False, -1, 1, _spine("nod", 70.0)),
@@ -144,7 +166,8 @@ def available(names):
     lower = {name.lower(): name for name in names}
     return {ident for ident in idents()
             if all(bone(lower, "upperarm", s) for s in "lr") and ident == "body.t_pose"
-            or ident != "body.t_pose" and all(bone(lower, joint, side) for joint, side, _, _ in joints(ident))}
+            or ident != "body.t_pose" and all(bone(lower, joint, side) for joint, side, _, _ in joints(ident)
+                                              if joint not in OPTIONAL)}
 
 
 def label(ident):

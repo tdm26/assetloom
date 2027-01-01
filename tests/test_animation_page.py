@@ -745,3 +745,17 @@ def test_a_big_thing_is_held_with_both_hands(page):
     offered = [page.things.itemText(i) for i in range(page.things.count())]
     page._do_thing(offered.index("Let go of Box"))
     assert page.take.holds == {} and not page.take.pose.get("base")     # both hands are free again
+
+
+def test_a_face_is_made_with_words(page):
+    select(page)
+    page.metadata["bones"] = ["l_lipcorner", "r_lipcorner", "l_cheek", "r_cheek", "l_eyelidupper", "r_eyelidupper",
+                              "l_eyelidlower", "r_eyelidlower"]
+    answer(page)
+    assert page._say_pose("She smiles.") and page.take.pose["base"] == {"face.smile": 1.0}
+    assert page._say_pose("closes her eyes") and page.take.pose["base"]["face.blink"] == 1.0
+    assert page._say_pose("winks") and page.take.pose["base"]["face.wink.l"] == 1.0
+    assert page._say_pose("neutral face") and not any(page.take.pose["base"].values())
+    page.metadata["bones"] = ["lLipCorner", "rLipCorner"]              # a rig without lid bones
+    assert page._say_pose("closes the eyes") and "no bones" in page.message.text() and not any(page.take.pose["base"].values())
+    assert not page._say_pose("walks to the door")

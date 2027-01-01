@@ -124,7 +124,8 @@ class Controls:
     def apply(self, values, remember):
         """Adds the dials to the pose the rig has now. `remember(bone)` is called before a bone is changed.
         Returns whether anything changed."""
-        lib, turns, rest, own = library(), {}, 0.0, {}
+        lib, turns, rest, own, moves = library(), {}, 0.0, {}, {}
+        scale = max(self.rig.matrix_world.to_scale().x, 1e-6)
         for ident, value in values.items():
             value = min(2.0, max(-2.0, float(value)))
             if abs(value) < 1e-6:
@@ -136,6 +137,11 @@ class Controls:
                 if motion == "own":
                     if (bone := self.bone(joint, side)) is not None:
                         own[bone.name] = min(1.0, max(0.0, value))
+                    continue
+                if motion in ("lift", "wide", "fore"):  # the small bones of the face are moved, in millimetres
+                    if (bone := self.bone(joint, side)) is not None:
+                        way = {"lift": self.up, "fore": self.forward, "wide": self.left * (-1.0 if side == "r" else 1.0)}[motion]
+                        moves[bone.name] = moves.get(bone.name, Vector()) + way * (degrees * value / 1000.0 / scale)
                     continue
                 axis = self.axis(joint, side, motion)
                 if axis is not None:
@@ -155,7 +161,12 @@ class Controls:
             for axis, angle in parts:
                 turn = turn @ Quaternion(axis, angle)
             bone.matrix_basis = Matrix.LocRotScale(place, turn, size)
-        return bool(turns or rest or own)
+        for name, move in moves.items():
+            bone = self.rig.pose.bones[name]
+            remember(bone)
+            place, turn, size = bone.matrix_basis.decompose()
+            bone.matrix_basis = Matrix.LocRotScale(place + bone.bone.matrix_local.to_3x3().inverted() @ move, turn, size)
+        return bool(turns or rest or own or moves)
 
     def _t_pose(self, weight, remember):
         level = Quaternion()

@@ -2307,8 +2307,19 @@ class AnimationPage(QWidget):
         said = re.sub(r"^(?:he|she|it|they) |^(?:goes|stands|gets) (?:in|into) (?:a |the )?|^makes? (?:a |two )?| both hands$", "", said)
         hands = {"fist": "Fist", "fists": "Fist", "open hand": "Open", "open hands": "Open", "opens the hands": "Open",
                  "opens its hands": "Open", "relaxed hands": "Relaxed", "relaxes the hands": "Relaxed"}
+        said = re.sub(r" (?:her|his|its|their|the|an|one) ", " ", f" {said} ").strip()
+        faces = {"smiles": {"face.smile": 1.0}, "smile": {"face.smile": 1.0}, "stops smiling": {"face.smile": 0.0},
+                 "looks sad": {"face.smile": -1.0, "face.frown": -0.6}, "frowns": {"face.frown": -1.0, "face.smile": -0.4},
+                 "closes eyes": {"face.blink": 1.0}, "eyes closed": {"face.blink": 1.0}, "opens eyes": {"face.blink": 0.0},
+                 "winks": {"face.wink.l": 1.0}, "wink": {"face.wink.l": 1.0},
+                 "raises eyebrows": {"face.brows": 1.0}, "raises brows": {"face.brows": 1.0}, "looks surprised": {"face.brows": 1.0, "face.jaw": 0.3},
+                 "opens mouth": {"face.jaw": 0.6}, "closes mouth": {"face.jaw": 0.0},
+                 "neutral face": {dial: 0.0 for dial in ("face.smile", "face.frown", "face.blink", "face.brows", "face.jaw",
+                                                         "face.wink.l", "face.wink.r")}}
         if said in ("t pose", "tpose"):
             change = {"body.t_pose": 1.0}
+        elif said in faces:
+            change = dict(faces[said])
         elif said in ("normal pose", "reset pose", "no pose", "leaves the t pose"):
             change = {ident: 0.0 for ident in self.take.dials_at(self.position)}
         elif said in hands:
