@@ -253,7 +253,8 @@ the thing go (gesture "put it down", "drop it", "throw", or a "give" meeting).
 
 **To look at (0.13.55).** A third place, `"eyes"` (`animation_hold.PLACES`): `_head(..., where)` puts it two head widths
 in front of the face and one below the ears, and the thing's middle goes there. `aim` then also turns the head bone
-to the thing, by at most `_NOD`. `Performance._company` lets the doll look at the place of a thing while it picks it up.
+to the thing, by at most `_NOD`. Since 0.13.57 a flat thing (its thinnest spread under 12% of the next) turns the side away
+from the hand to the head in `lift`, in place of staying upright. `Performance._company` lets the doll look at the place of a thing while it picks it up.
 
 ## Doors, tables and what is near
 
