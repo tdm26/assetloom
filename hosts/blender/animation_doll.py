@@ -1118,7 +1118,11 @@ class Doll:
             meets = goal["kind"] == "meet"
             if meets:                           # it stops a little before, and does the last steps with care
                 brake = pace / self.omega + 0.38 * self.H
-            if far < brake or (abs(angle) > 1.4 and far < 0.8 * self.H) or s.turned > 5.0:
+            beside = abs(angle) > 1.4 and far < 0.8 * self.H        # too near to run a curve to it
+            if far < brake or beside or s.turned > 5.0:
+                if not meets and goal.get("pause") and abs(angle) > 0.7 and far > 0.35 * self.H and s.turned <= 5.0:
+                    self._halt(s, time, joints, 0.02)   # what it does there needs it there: it stops and steps over to it
+                    return slower
                 if meets:
                     s.turned = 0.0
                     self._halt(s, time, joints, 0.02)
@@ -1316,6 +1320,8 @@ class Doll:
             elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2 and not goal.get("led"))):
                 if "id" in goal:
                     s.done = (*s.done, (goal["id"], time))
+                    if goal.get("pause"):       # what it came here for begins while it stands, as in `_steer`
+                        s.done += tuple((one["id"], time) for one in self.directions if one.get("after") == goal["id"])
                 self._halt_here(plan, s, max(0.05 if "aside" in plan else 0.3, goal.get("pause", 0.0)), goal.get("id"))
                 return
             if (self.company or (hasattr(self.ground, "wall") and not led)) and far > 0.3 * self.H and not meets:
@@ -1988,7 +1994,8 @@ class Doll:
                 ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
                 self._set_off(s, self._source(s)[0])
                 self.plan.update(tau=plan["tau"], escape=flat(s.body) - np.cross(UP, ahead) * plan["met"] * self.H, aside=-np.cross(UP, ahead))
-            elif (told := self._told(s, time, "go", "meet")) and (told["kind"] == "meet" or self._stands(plan["tau"])):
+            elif (told := self._told(s, time, "go", "meet")) and (told["kind"] == "meet" or self._stands(plan["tau"]) or (
+                    told.get("pause") and 0.3 * self.H < float(np.linalg.norm(flat(told["place"] - s.body))) < 3.0 * self.H)):
                 self._set_off(s, self._source(s)[0])
                 self.plan["tau"] = plan["tau"]
             else:
@@ -2247,6 +2254,8 @@ class Doll:
                 if one["gesture"] in STANDING:
                     weight *= s.stand
                 act = GESTURES[name](t)
+                if "reach" in one:              # the thing is on a table: it bends down less far for it, or not at all
+                    act.update(drop=act.get("drop", 0.0) * one["reach"], bow=act.get("bow", 0.0) * one["reach"])
                 if one.get("low"):              # the thing lies on the ground, not on a table
                     deep = ease(t / 0.9) * ease((2.1 - t) / 0.8)
                     act.update(drop=max(act.get("drop", 0.0), 0.31 * deep), bow=max(act.get("bow", 0.0), 0.95 * deep))

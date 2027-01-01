@@ -320,10 +320,11 @@ class Performance:
                   and not cue.live.get("carry")]
         for cue in take.cues:                   # a thing that is picked up: it goes there, bends down, and has it
             if cue.enabled and cue.kind == "rock" and cue.live.get("carry"):
+                high = float(cue.live["place"][2])      # on a table or a shelf it stands on the floor before it: see below
                 events += [{"id": f"{cue.id}{GOES}", "kind": "go", "start": cue.start, "amount": 1.0, "pause": 2.7,
-                            "place": self._beside(cue)},
+                            "place": self._beside(cue), "lies": high},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
-                            "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}",
+                            "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}", "lies": high,
                             **({"side": "l"} if cue.live.get("side") == "l" else {})}]
         for event in events:                    # its hat or glasses
             if event["kind"] == "gesture" and "wear" in event:
@@ -376,6 +377,17 @@ class Performance:
         if real and self._ground is None:
             progress("Reading the ground")
             self._ground = Ground(self.preview)
+        stand, tall = None, self.preview.height
+        for event in events:                    # a thing that does not lie on the ground it walks on
+            high = event.pop("lies", None)
+            if high is None:
+                continue
+            if event["kind"] == "go":
+                under = self._ground(event["place"][0], event["place"][1], high - 0.12 * tall) if real else self.track.floor
+                stand = high if under is None or not 0.12 * tall < high - under < 0.75 * tall else float(under)
+                event["place"] = [event["place"][0], event["place"][1], stand]
+            elif stand is not None and high - stand > 0.12 * tall:     # how far down it bends for it: 1 to the ground
+                event["reach"] = round(max(0.0, 1.0 - (high - stand) / (0.45 * tall)), 3)
         doors = getattr(self.preview, "doors", None)
         self._leaves = doors.leaves(take, [one for one in doors.players if one is not self]) if real and doors is not None else []
         if (events, real, self._leaves) != self._happened or self.doll is None:
