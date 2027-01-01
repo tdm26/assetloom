@@ -206,6 +206,7 @@ def _travel(hips, fps):
 GOES, PICKS = ":to", ":pick"                # after a cue's id: it goes to the thing, and picks it up
 GRASP = 0.9                                 # seconds into picking up: the hand is down and closes around the thing
 BOTH = 0.18                                 # a thing wider than this (for a body of 1.7 m) is carried between both hands
+DEEP = 1.22         # a thing on the ground: so much deeper than the pick-up gesture bends by itself
 ONE_HAND = 0.11     # a hand closes around a thing that is this thin somewhere, for a figure of 1.7 m
 FLAT = 0.32         # and holds a flat thing at its rim up to this width
 REACH = (0.30, 0.09)                        # of its height: how far before the thing it stands, and how far to its left
@@ -388,6 +389,8 @@ class Performance:
                 event["place"] = [event["place"][0], event["place"][1], stand]
             elif stand is not None and high - stand > 0.12 * tall:     # how far down it bends for it: 1 to the ground
                 event["reach"] = round(max(0.0, 1.0 - (high - stand) / (0.45 * tall)), 3)
+            else:                               # on the ground: down far enough for the hand to be on it
+                event["reach"] = DEEP
         doors = getattr(self.preview, "doors", None)
         self._leaves = doors.leaves(take, [one for one in doors.players if one is not self]) if real and doors is not None else []
         if (events, real, self._leaves) != self._happened or self.doll is None:

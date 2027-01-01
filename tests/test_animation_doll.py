@@ -665,3 +665,16 @@ def test_a_door_that_is_shut_stops_it_until_it_is_opened():
     assert abs(end([]) - 4.0) < 0.3
     assert abs(end([{**leaf, "turns": [(-5.0, 1.5)]}]) - 4.0) < 0.3                 # somebody opened it
     assert 1.4 < end([{**leaf, "turns": [(-5.0, 1.5), (-3.0, 0.0)]}]) < 1.85        # and closed it again
+
+
+@pytest.mark.parametrize("speed, place", [(3.0, (1.5, 0.0, 0.0)), (5.0, (3.5, -0.2, 0.0)), (5.0, (4.5, 0.3, 0.0)), (6.5, (1.5, 0.0, 0.0)),
+                                          (3.0, (1.0, -2.5, 0.0))])
+def test_what_it_does_at_a_place_begins_when_it_stands_there_not_where_it_came_to_a_stop(speed, place):
+    track = runner(speed=speed, extra=10.0)
+    actor = doll.Doll(track, [{"id": "g", "kind": "go", "start": 0.5, "amount": 1.0, "pause": 2.7, "place": list(place)},
+                              {"id": "p", "kind": "gesture", "gesture": "pick something up", "start": 0.5, "amount": 1.0,
+                               "pause": 2.6, "after": "g"}])
+    actor.duration
+    begun = next(dict(state.acts)["p"] for state in actor.states if "p" in dict(state.acts))
+    off = np.linalg.norm((hips(actor, begun + 0.6) - np.array(place))[:2])
+    assert off < 0.30, f"it picks the thing up {off:.2f} m from where it was sent to"
