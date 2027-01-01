@@ -1046,6 +1046,12 @@ def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_
     assert hold["sips"] == [[5.0, 7.0]]
     page.take.cues.remove(throw)
     hold["sips"] = [[5.0, 100000.0]]
+    pick = page.take.cues[-1]
+    pick.enabled = False                        # not picked up any more: the arm has nothing to lift
+    page._changed()
+    assert "Phone" not in page.take.holds
+    pick.enabled = True
+    page.take.holds["Phone"] = hold
     page.position = 8.0
     page.words.setText("lowers it")
     page._act_out()
@@ -1096,6 +1102,8 @@ def test_the_rest_of_picks_up_then_holds_it_to_the_ear_waits_until_the_thing_is_
     page._extent = lambda: 12.0
     assert page._lift_kind("holds it to her ear") == ("ear", False) and page._lift_kind("takes a sip") == ("mouth", True)
     assert page._lift_kind("lifts it to the mouth") == ("mouth", False) and page._lift_kind("looks around") is None
+    assert page._lift_kind("looks at the phone") == ("eyes", False) and page._lift_kind("reads it") == ("eyes", False)
+    assert page._lift_kind("looks at the door") is None and page._at("eyes") == "in front of the face" and page._at("ear") == "at the ear"
     page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
                                      live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
     answer(page, duration=12.0)

@@ -127,6 +127,23 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
         for bone in rig.pose.bones:
             bone.matrix_basis.identity()
         bpy.context.view_layer.update()
+        # held up to look at: its middle comes in front of the face, below the chin, and out of the head
+        preview.undialled = {name: rig.pose.bones[name].matrix_basis.copy() for name in controls.bones(dials)}
+        controls.apply(dials, lambda bone: None)
+        bpy.context.view_layer.update()
+        seen, away, stay, top = animation_hold.lift(preview, root.name, hold, "eyes", dials)
+        for bone in rig.pose.bones:
+            bone.matrix_basis.identity()
+        controls.apply({**dials, **seen}, lambda bone: None)
+        bpy.context.view_layer.update()
+        assert animation_hold.follow(preview, {root.name: hold})
+        ear, mouth, middle, radius = animation_hold._head(preview, controls, side)
+        spot = animation_hold._head(preview, controls, side, "eyes")
+        assert away < 0.09 and (root.matrix_world @ Vector(top) - spot).length < 0.1, (kind, side, "eyes", away)
+        assert (spot - middle).length > 1.5 * radius and spot.z < mouth.z, (kind, side, "eyes")
+        for bone in rig.pose.bones:
+            bone.matrix_basis.identity()
+        bpy.context.view_layer.update()
         # it goes to the mouth and to the ear: the dials are found from the arm without its dials, not on top of them
         for where in ("mouth", "ear"):
             preview.undialled = {name: rig.pose.bones[name].matrix_basis.copy() for name in controls.bones(dials)}

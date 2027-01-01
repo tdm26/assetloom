@@ -986,6 +986,15 @@ class Performance:
                     w = doll.ease((time - begun + 0.1) / 0.3) * doll.ease((begun + 1.6 - time) / 0.5)
                     if w > 0.0:
                         look = other.body(time)[0].joints[doll.INDEX["head"]], 0.9 * w
+        if look is None:                        # it looks at the thing it picks up
+            for cue in self.take.cues:
+                if not (cue.enabled and cue.kind == "rock" and cue.live.get("carry") and len(cue.live.get("place", ())) == 3):
+                    continue
+                picks = dict(self.body(time)[1].acts).get(f"{cue.id}{PICKS}")
+                if picks is not None:
+                    w = 0.85 * doll.ease((time - picks + 0.15) / 0.35) * doll.ease((picks + GRASP + 0.45 - time) / 0.45)
+                    if w > 0.01:
+                        look = np.array(cue.live["place"], float), w
         return acts, look
 
     def body(self, time):
