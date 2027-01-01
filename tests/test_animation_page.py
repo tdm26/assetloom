@@ -1534,14 +1534,15 @@ def test_a_ball_that_was_given_goes_over_the_head_of_who_got_it(page):
     page.take.cues.append(motion.Cue("meet", 5.0, 1.6, "Gets it from · Friend",
                                      live={"act": "give", "with": "Friend", "part": "other", "place": [0, 0, 0], "line": 0.0}))
     page.position = 4.0
-    assert page._given_now() == [] and not page._say_lift("holds it over the head")     # nothing yet
+    assert page._given_now() == [] and page._picked_up() == ["Ball"] and page._in_hand_now() == []    # not yet
     page.position = 9.0
     assert page._given_now() == [("Ball", "Friend")] and page._for_both_hands("Ball") and not page._for_both_hands("Phone")
     assert page._say_lift("holds it over the head")
     raised = [cue for cue in page.take.cues if cue.kind == "gesture"]
     assert [(cue.live["gesture"], cue.live["thing"], cue.start) for cue in raised] == [("raise it", "Ball", 9.0)]
     page.position = 11.0
-    assert page._say_lift("holds the ball to the ear") and "only over the head" in page.message.text()
+    assert page._in_hand_now() == ["Ball"]
+    assert page._say_lift("holds the ball to the ear") and "stays in front of the body" in page.message.text()
     assert page._say_lift("lowers it")
     assert [cue.live["gesture"] for cue in sorted(page.take.cues, key=lambda cue: cue.start) if cue.kind == "gesture"] == ["raise it", "lower it"]
     page.take.cues.append(motion.Cue("gesture", 12.0, 1.3, "Throw", live={"gesture": "throw"}))
@@ -1550,5 +1551,6 @@ def test_a_ball_that_was_given_goes_over_the_head_of_who_got_it(page):
     friend.cues[0].live["thing"] = "Phone"
     page.position = 9.0
     page.take.cues = [cue for cue in page.take.cues if cue.kind == "meet"]
-    assert page._say_lift("holds it over the head") and "only a thing that both hands hold" in page.message.text()
-    assert not [cue for cue in page.take.cues if cue.kind == "gesture"]
+    page._selected, page._job = True, None
+    assert page._say_lift("holds it to the ear")                                        # a phone: Blender lifts it, like one it picked up
+    assert page._want_lift == ("Phone", "ear", False) and not [cue for cue in page.take.cues if cue.kind == "gesture"]

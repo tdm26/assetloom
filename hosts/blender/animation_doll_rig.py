@@ -797,7 +797,21 @@ class Performance:
                 part *= 1.0 - doll.ease((time - min(ends)) / 0.15)
             if part > 0.0:
                 found.append((cue.live["thing"], part))
+        for meeting, cue in self._given():      # and what somebody gave it, until it lets go of that
+            over = meeting.begin + together.HAND_OVER
+            part = doll.ease((time - over + 0.10) / 0.20) if cue.live.get("thing") else 0.0
+            gone = self._lets_go_at(cue, over, self.body(time)[1], "r") if part > 0.0 else None
+            if gone is not None and time > gone:
+                part *= 1.0 - doll.ease((time - gone) / 0.15)
+            if part > 0.0 and all(name != cue.live["thing"] for name, _ in found):
+                found.append((cue.live["thing"], part))
         return found
+
+    def with_both(self, name):
+        """Whether this character has this thing between both hands: one it picked up, or one it was given."""
+        return (any(cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == name and self._both(cue)
+                    for cue in self.take.cues)
+                or any(cue.live.get("thing") == name and self.takes_big(meeting, cue) for meeting, cue in self._given()))
 
     def grip_in(self, name, side):
         """How the hand of this side holds a thing it picked up: (its matrix in the hand's frame, finger dials, the
@@ -834,8 +848,7 @@ class Performance:
         dials = dict(dials)
         for name, part in carried:
             side = self.hand_of(name, time)
-            if any(self._both(cue) for cue in self.take.cues if cue.enabled and cue.kind == "rock"
-                   and cue.live.get("carry") and cue.live.get("thing") == name):
+            if self.with_both(name):
                 for hand in "rl":               # between both hands: the fingers lie around it, open
                     dials[f"hands.grip.{hand}"] = max(dials.get(f"hands.grip.{hand}", 0.0), 0.15 * part)
                 continue

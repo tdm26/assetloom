@@ -1087,10 +1087,24 @@ class AnimationPage(SceneUse, QWidget):
 
     _LASTS = 100000.0               # the end of a span that lasts until it is lowered
 
-    def _picked_up(self):
+    def _own_picked(self):
         """The things of the scene that a cue of this character picks up."""
         return [cue.live["thing"] for cue in self.take.cues
                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")]
+
+    def _picked_up(self):
+        """The things of the scene that this character has in a hand at some time: what a cue of it picks up, and what
+        somebody gives it."""
+        had = self._own_picked()
+        for meet in self.take.cues:
+            if meet.enabled and meet.kind == "meet" and meet.live.get("act") == "give" and meet.live.get("part") == "other":
+                giver = next((other for other in self.take.others if other.rig == meet.live.get("with")), None)
+                theirs = sorted((cue for cue in (giver.cues if giver is not None else ())
+                                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")
+                                 and cue.start < meet.start), key=lambda cue: cue.start)
+                if theirs and theirs[-1].live["thing"] not in had:
+                    had.append(theirs[-1].live["thing"])
+        return had
 
     def _in_hand_now(self):
         """The picked-up things that are still in a hand at this moment, the one picked up last first: what "it" is
@@ -1104,7 +1118,7 @@ class AnimationPage(SceneUse, QWidget):
                        for one in self.take.cues)
             if not gone and cue.live["thing"] not in now:
                 now.append(cue.live["thing"])
-        return now
+        return now + [name for name, _ in self._given_now() if name not in now]
 
     def _given_now(self):
         """What somebody gave this character and it still has at this moment: (the thing, who gave it), the last
@@ -1130,9 +1144,9 @@ class AnimationPage(SceneUse, QWidget):
 
     def _lift_given(self, name, giver, up):
         """"Holds it over the head" for a thing that was given: both arms take a ball or a box up."""
-        if up != ("up", False) or not self._for_both_hands(name):
-            self._status(f"{self.take.rig} got {name} from {giver}. Of what was given, only a thing that both hands hold "
-                         f"can be lifted so far, and only over the head.")
+        if up != ("up", False):
+            self._status(f"{self.take.rig} got {name} from {giver} and holds it with both hands, so it stays in front of the body. "
+                         f"It can go over the head.")
         elif self._raised_now(name):
             self._status(f"{name} is over the head at this moment already.")
         else:
@@ -1399,7 +1413,7 @@ class AnimationPage(SceneUse, QWidget):
         said = re.sub(r"^(?:he|she|it|they) ", "", said)
         named = [name for name in held if _called(name, said.split())]
         theirs = (named or self._in_hand_now() or list(given))[0] if given else None
-        if theirs in given and theirs not in self.take.holds and theirs not in self._picked_up() and self._lift_kind(said):
+        if theirs in given and theirs not in self._own_picked() and self._for_both_hands(theirs) and self._lift_kind(said):
             self._lift_given(theirs, given[theirs], self._lift_kind(said))
             self.words.clear()
             return True
