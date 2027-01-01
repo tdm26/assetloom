@@ -107,6 +107,57 @@ def _go_on(job):
     return new.name
 
 
+def _wear(job):
+    """Clothes, hair or an accessory of the library for a character of the scene that is open in AssetLoom. It is put
+    on while the character stands as it was loaded, and what the character does stays."""
+    daz = _transfer()
+    bpy.ops.wm.open_mainfile(filepath=job["base"], load_ui=False, use_scripts=True)
+    daz.set_content_dirs(job["dirs"])
+    scene = bpy.data.scenes.get(job.get("base_scene", "")) or bpy.context.scene
+    bpy.context.window.scene = scene
+    rig = scene.objects.get(job["onto"])
+    if rig is None or rig.type != "ARMATURE":
+        raise RuntimeError(f"{job['onto']} is not in the scene any more.")
+    say("progress", f"Putting {job['name']} on {rig.name}…")
+    data = rig.animation_data
+    before = (data.action, data.action_slot if data.action else None) if data else None
+    frames = scene.frame_start, scene.frame_end, scene.frame_current
+    kept = {key: rig[key] for key in rig.keys() if key.startswith("assetloom")}
+    if data:
+        data.action = None
+    for bone in rig.pose.bones:
+        bone.location, bone.scale = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
+        bone.rotation_quaternion, bone.rotation_euler = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    for other in bpy.context.view_layer.objects:
+        other.select_set(other == rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.context.view_layer.update()
+    known = set(bpy.data.objects)
+    try:
+        done = daz.apply_mod({"kind": "wearable", "path": job["wear"], "dirs": job["dirs"]}, bpy.context, rig)
+    except Exception as exc:
+        traceback.print_exc()
+        done = {"ok": False, "message": str(exc)}
+    new = [obj for obj in bpy.data.objects if obj not in known]
+    if not done["ok"] or not any(obj.type == "MESH" for obj in new):
+        raise RuntimeError(f"{job['name']} does not fit {rig.name}. " + (done.get("message") or ""))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import animation_colours
+    animation_colours.paint(new)
+    for obj in new:
+        obj["assetloom_worn"] = job["name"]
+    if before:
+        data.action = before[0]
+        if before[0] is not None and before[1] is not None:
+            data.action_slot = before[1]
+    for key, value in kept.items():
+        rig[key] = value
+    scene.frame_start, scene.frame_end = frames[:2]
+    scene.frame_set(frames[2])
+    job["scene"] = job["together"]
+    _save(job["scene"])
+
+
 def _thing(job):
     """A thing of the library comes into the scene that is open in AssetLoom: under an object of its own, to move it by."""
     daz = _transfer()
@@ -168,6 +219,9 @@ def make(job):
     if job.get("thing"):
         _thing(job)
         return ""
+    if job.get("wear"):
+        _wear(job)
+        return ""
     if job.get("rig"):
         job["action"] = _go_on(job)
         return ""
@@ -225,9 +279,17 @@ def _load(daz, job):
     bpy.ops.wm.read_homefile(use_empty=True)
     daz.set_content_dirs(job["dirs"])
     bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 30, 1.0       # as in DAZ Studio
-    daz.send(job["character"], bpy.context, job["dirs"])
-    if daz.find_rig(bpy.context) is None:
+    # Import the figure's pose-driven corrections once, before caching or dressing it.
+    daz.send(job["character"], bpy.context, job["dirs"], joints=True)
+    rig = daz.find_rig(bpy.context)
+    if rig is None:
         raise RuntimeError(f"{job['figure']} could not be loaded.")
+    sys.path.insert(0, str(Path(__file__).parent))
+    import animation_thigh
+    animation_thigh.install(rig, daz.main_mesh(rig))
+    if "design_dials" in job and (Path(__file__).parent / "animation_design.py").is_file():
+        import animation_design
+        animation_design.bind(Path(sys.argv[sys.argv.index("--") + 1]))
     _save(job["plain"])
 
 

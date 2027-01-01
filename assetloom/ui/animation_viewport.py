@@ -18,6 +18,7 @@ PICTURES_MOST = 96
 
 
 _ON_GROUND = (ROCK_PREFIX, PLACE_PREFIX)     # handles of things that lie on the ground
+_GRAZE = 0.2                                        # a look at the ground counts as at least this steep, see _carried
 _POINTING = ("go", "look", "place")                  # a click on the ground says where
 _LINKS = (("pelvis", "spine_low"), ("spine_low", "chest"), ("chest", "head")) + tuple(
     (f"{start}_{side}" if start not in ("pelvis", "chest") else start, f"{end}_{side}")
@@ -115,6 +116,7 @@ class AnimationViewport(GLView):
     pointed = Signal(tuple)                     # a place on the ground was clicked
     thing_moved = Signal(str, tuple)            # a thing of the scene was dragged to this spot on the ground
     carried = Signal(tuple)                     # the whole character was dragged this far over the ground
+    carry_ended = Signal()                      # and was let go
     actor_chosen = Signal(str)                  # the name over another character was clicked
     animation_dropped = Signal(str, str)        # the id of an animation of the library; on whom, see dropped_on
 
@@ -146,6 +148,7 @@ class AnimationViewport(GLView):
         self._tile = None
         self._pressed = None
         self._carry = None                      # where the mouse holds the whole character
+        self._shift = np.zeros(3, np.float32)   # so far the directed character is shown from where Blender put it
         self._carry_level = 0.0
         self.thing = ""                         # the handle of the thing that is dragged
         self.keep_view = False                  # another character of the same scene is in front: look on from here
@@ -211,9 +214,13 @@ class AnimationViewport(GLView):
                 part = Part(position, normal, places, [], color=topology["color"])
                 part.groups = [(int(one["start"]), int(one["count"]), (one["picture"], one.get("gaps") or ""), tuple(one.get("tint") or (1.0, 1.0, 1.0)))
                                for one in topology.get("groups", ())] if places is not None else []
+                part.strands = topology.get("strands", False)
+                part.eyes = topology.get("eyes", False)
+                part.skin = topology.get("skin", False)
                 part.pending = bool(part.groups)
                 part.idx, part.count = indices, len(indices)
                 part.character = topology["character"]
+                part.owner = topology.get("rig", "")
                 self.meshes[ident] = part
                 changed_topology = True
             else:
@@ -223,12 +230,14 @@ class AnimationViewport(GLView):
         if offset != len(data):
             raise ValueError("Blender returned an unexpected preview buffer size.")
         previous = self.handles.get("pelvis")
+        held = self._carry is not None or bool(np.any(self._shift))     # the mouse moves it: the view stays where it is
+        self._shift = np.zeros(3, np.float32)
         first = not self.handles
         self.handles = {role: np.array(point, dtype=np.float32) for role, point in frame["handles"].items()
                         if role in ROLE_LABELS or role == self.focused_control
                         or role.startswith((*_ON_GROUND, ACTOR_PREFIX, THING_PREFIX))}
         current = self.handles.get("pelvis")
-        if current is not None and previous is not None and self.follow:
+        if current is not None and previous is not None and self.follow and not held:
             delta = current - previous
             delta[1] = 0
             self.target += delta
@@ -237,6 +246,23 @@ class AnimationViewport(GLView):
         if first and not self.keep_view:
             self.frame_all()
         self.keep_view = False
+        self.update()
+
+    def shift(self, rig, way):
+        """Show this character so far from where Blender last put it. Dragging the whole character moves it under the
+        mouse at once, and Blender's answer, which takes longer, only confirms where it stands."""
+        way = np.asarray(way, np.float32)
+        step = way - self._shift
+        if not np.any(np.abs(step) > 1e-6):
+            return
+        self._shift = way
+        for ident, part in self.meshes.items():
+            if getattr(part, "owner", "") == rig and part.pos is not None:
+                part.pos = part.pos + step
+                self._changed.add(ident)
+        for role in self.handles:
+            if role in ROLE_LABELS:
+                self.handles[role] = self.handles[role] + step
         self.update()
 
     def frame_all(self):
@@ -311,7 +337,8 @@ class AnimationViewport(GLView):
                     part.ranges = []
                     for first, many, key, tint in part.groups:
                         made = self._picture(key) if wanted and key[0] else None
-                        part.ranges.append((first, many, made[0] if made else None, 0.5 if made and made[1] else 0.0, tint))
+                        clip = .35 if part.strands else .5
+                        part.ranges.append((first, many, made[0] if made else None, clip if made and made[1] else 0.0, tint))
             for part in self._retired:
                 if part.vao is not None:
                     GL.glDeleteVertexArrays(1, [part.vao])
@@ -405,16 +432,46 @@ class AnimationViewport(GLView):
         xs, ys = [spot.x() for spot in spots], [spot.y() for spot in spots]
         return min(xs) - 24 < position.x() < max(xs) + 24 and min(ys) - 24 < position.y() < max(ys) + 24
 
-    def _level_under(self, point, level):
-        """The place at this height that is under the mouse, unless the eye looks along that height."""
+    def _held_height(self, point):
+        """How high on the character the mouse holds it: where its look meets the character, seen as a flat cut-out."""
         proj, view, eye = self._matrices()
-        x = 2.0 * point.x() / max(1, self.width()) - 1.0
-        y = 1.0 - 2.0 * point.y() / max(1, self.height())
-        far = np.linalg.inv((proj @ view).astype(float)) @ (x, y, 1.0, 1.0)
+        middle = np.asarray(self.handles.get("pelvis", self.target), float)
+        far = np.linalg.inv((proj @ view).astype(float)) @ (2.0 * point.x() / max(1, self.width()) - 1.0,
+                                                            1.0 - 2.0 * point.y() / max(1, self.height()), 1.0, 1.0)
         way = far[:3] / far[3] - eye
-        way /= max(np.linalg.norm(way), 1e-9)
-        far_off = (level - eye[1]) / way[1] if abs(way[1]) > 0.15 else -1.0
-        return eye + way * far_off if 0.0 < far_off < 40.0 * self.character_height else None
+        away = np.array((middle[0] - eye[0], 0.0, middle[2] - eye[2]))
+        along = float(way @ away)
+        if along < 1e-9:
+            return float(middle[1])
+        height = float(eye[1] + way[1] * (float(away @ away) / along))
+        heights = [float(spot[1]) for role, spot in self.handles.items() if role in ROLE_LABELS]
+        return min(max(height, min(heights, default=height)), max(heights, default=height))
+
+    def _carried(self, before, now):
+        """How far over the ground (x, z) the character goes with the mouse. Sideways it stays under the mouse. Up on
+        the screen is away from the viewer, as far as the held point goes over the ground at its height; a look that
+        only grazes that height counts as a steeper one, or the character would race away for a small way of the mouse."""
+        proj, view, eye = self._matrices()
+        middle = np.asarray(self.handles.get("pelvis", self.target), float)
+        away = np.array((middle[0] - eye[0], 0.0, middle[2] - eye[2]))
+        far_off = float(np.linalg.norm(away))
+        if far_off < 1e-6:
+            return None
+        away /= far_off
+        right = np.array((-away[2], 0.0, away[0]))
+        inverse = np.linalg.inv((proj @ view).astype(float))
+        spots = []
+        for point in (before, now):             # where the look meets the character, seen as a flat cut-out
+            far = inverse @ (2.0 * point.x() / max(1, self.width()) - 1.0, 1.0 - 2.0 * point.y() / max(1, self.height()), 1.0, 1.0)
+            way = far[:3] / far[3] - eye
+            along = float(way @ away)
+            if along < 1e-9:
+                return None
+            spots.append(eye + way * (far_off / along))
+        step = spots[1] - spots[0]
+        steep = max(_GRAZE, abs(float(eye[1]) - float(self._carry_level)) / far_off)
+        way = right * float(step @ right) + away * (step[1] / steep)
+        return way[0], way[2]
 
     def can_drag(self, role):
         if role.startswith(THING_PREFIX):
@@ -491,7 +548,7 @@ class AnimationViewport(GLView):
                 and self.mode == "place" and self._on_body(event.position())
                 and not self._at(event.position()).startswith(ACTOR_PREFIX)):
             self._carry = event.position()
-            self._carry_level = self.handles.get("pelvis", self.target)[1]
+            self._carry_level = self._held_height(event.position())
             return
         if event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier:
             self.drag_role = self._at(event.position(), available=True)
@@ -524,21 +581,9 @@ class AnimationViewport(GLView):
             # Along the ground, as far as the mouse goes at the distance of the character:
             # up on the screen is away from the viewer.
             before, self._carry = self._carry, event.position()
-            step = self._carry - before
-            level = float(self._carry_level)
-            old, new = self._level_under(before, level), self._level_under(self._carry, level)
-            if old is not None and new is not None:      # the held point stays under the mouse
-                self.carried.emit((float(new[0] - old[0]), float(old[2] - new[2])))
-                return
-            _, view, eye = self._matrices()
-            right = np.array((view[0, 0], 0.0, view[0, 2]), float)
-            right /= max(np.linalg.norm(right), 1e-6)
-            away = np.cross((0.0, 1.0, 0.0), right)
-            middle = self.handles.get("pelvis", self.target)
-            metre_per_pixel = 2.0 * float(np.linalg.norm(np.asarray(middle, float) - eye)) * math.tan(math.radians(20)) / max(1, self.height())
-            steep = max(0.2, abs(float(view[2, 1])))     # the ground lies flat under the eye: further for the same way of the mouse
-            way = (right * step.x() - away * step.y() / steep) * metre_per_pixel
-            self.carried.emit((float(way[0]), float(-way[2])))
+            along = self._carried(before, self._carry)
+            if along is not None:
+                self.carried.emit((float(along[0]), float(-along[1])))
             return
         if self.drag_role:
             pos = event.position().toPoint()
@@ -594,6 +639,7 @@ class AnimationViewport(GLView):
             return
         if event.button() == Qt.LeftButton and self._carry is not None:
             self._carry = None
+            self.carry_ended.emit()
             return
         if event.button() == Qt.LeftButton:
             self.cancel_drag()

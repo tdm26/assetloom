@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import mmap
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -43,7 +44,7 @@ class BlenderSession(QObject):
         self._folder = None
         self._buffer = None
 
-    def start(self, executable, resources, source):
+    def start(self, executable, resources, source, refresh=None):
         self._closing = self._reported = False
         self._stderr = b""
         root = Path(resources)
@@ -52,9 +53,19 @@ class BlenderSession(QObject):
         with transport.open("w+b") as stream:
             stream.truncate(_FRAME_CAPACITY)
             self._buffer = mmap.mmap(stream.fileno(), _FRAME_CAPACITY, access=mmap.ACCESS_READ)
-        self.process.start(executable, ["--background", "--disable-autoexec", "--python-exit-code", "1",
-                                        "--python", str(root / "hosts/blender/animation_worker.py"), "--",
-                                        source, str(root / "assetloom/animation_take.py"), str(transport)])
+        command = executable, ["--background", "--disable-autoexec", "--python-exit-code", "1",
+                               "--python", str(root / "hosts/blender/animation_worker.py"), "--",
+                               source, str(root / "assetloom/animation_take.py"), str(transport)]
+        self._after_design = None
+        if refresh:
+            file = transport.with_name("refresh.json")
+            file.write_text(json.dumps({**refresh, "plain": str(transport.with_suffix(".blend"))}), "utf-8")
+            self._after_design = command
+            self.process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+            args = ["--animation-design"] if getattr(sys, "frozen", False) else ["-m", "assetloom.animation_design"]
+            self.process.start(sys.executable, [*args, str(file)])
+        else:
+            self.process.start(*command)
 
     def cancel_file(self):
         return Path(self._folder.name, "cancel-export")
@@ -85,6 +96,9 @@ class BlenderSession(QObject):
 
     def stop(self):
         self._closing = True
+        if getattr(self, "_after_design", None) and self.process.state() != QProcess.NotRunning:
+            self.process.kill()
+            self.process.waitForFinished(1500)
         if self.process.state() != QProcess.NotRunning:
             self.send("close")
             self.process.closeWriteChannel()
@@ -122,6 +136,13 @@ class BlenderSession(QObject):
 
     def _finished(self, code, _status):
         self._read()
+        if self._after_design and not self._closing and not self._reported:
+            command, self._after_design = self._after_design, None
+            if code:
+                # A missing DAZ resource must not prevent an existing performance from opening.
+                Path(self._folder.name, "design.npz").unlink(missing_ok=True)
+            self.process.start(*command)
+            return
         if not self._closing and not self._reported:
             lines = self._stderr.decode("utf-8", "replace").strip().splitlines()
             self.failed.emit(lines[-1] if lines else f"The Blender preview stopped (exit {code}).")

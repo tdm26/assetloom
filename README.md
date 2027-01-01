@@ -1,8 +1,38 @@
-# AssetLoom 0.13.33
+# AssetLoom 0.13.34
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
 Your files stay where they are. AssetLoom keeps its index in `~/.assetloom`.
+
+## Animation workspace
+
+**Brace a hand against a fixed spot.** Choose **Keep a hand here** with gesture recording on. Click either hand or drag it to a spot in the view. The green ring marks the target. Drag the ring again to adjust it, or change **Duration** to let go sooner or later. The arm eases away as the character moves beyond reach. Save the take to keep the target in this scene.
+
+**Direct a recovery during playback.** When the character has caught their balance or come to a stop, click **Go on now** or **Wait +1 s**. Later actions from the same written direction follow the new timing. You can also aim the character's gaze during a stop. Undo restores the previous timing.
+
+**Use your own moves in a sentence.** A move you save or open stays under **Gesture** across restarts. For a recording named `Shoulder sweep.almove`, try `trips on a rock, then use "Shoulder sweep", then waves` in **Act it out**. Keep the quotes around the name. Each performance copies the recording into your take, so you can reopen it without the move file. **Forget a move…** removes its shortcut and leaves its file on disk.
+
+To reuse your own acting on another animation, select one or more recorded pulls, pushes or acted directions. Open **Gesture → Save selected move…** and name the `.almove` file. Open another animation, choose a moment and use **Gesture → Use saved move…**. The new take owns its copy. You can change the timing and strength or undo the whole move. Save the whole take when you need fixed locations, scene props or a Blender Action.
+
+Double-click a motion in **Animation** to play it on its library character. Pick a different actor or clothing from the cards before opening it. In **Grab like a doll**, pull the chest or a hand during playback and release. Select a recorded action, move to another moment and click **Repeat here**. Ctrl-click several actions to replay their timing together. Undo removes the whole replay.
+
+Try **Act it out** with “trips on a rock, looks around, then limps on” or “jumps over a rock, then waves”. The jump places the rock on the ground under the actual flight path. Drag the rock to change the outcome. The text box recognizes a set of English directions and reports phrases it misses.
+
+Save a Blender scene containing the character and motion you want to work with. In AssetLoom, open **Animation → Open Blender scene** and press **Play**. Animation uses Blender 5 to evaluate the saved scene, including Actions and NLA. For AI Motion Studio scenes, it uses the saved character routing when available. After saving further changes in Blender, use **Reload source** to keep working on the current take with the newly saved scene.
+
+- Drag a hand or foot to move it, choose **Turn a body part** for a local adjustment, or choose **Move the character** to drag the character by its hips. **Choose a rig control** exposes individual controls such as fingers. **Keep gestures in take** records what you do during playback. Drag the background to orbit, use the wheel to zoom, and use **Compare source** to check the original motion at the same source moment.
+- Tap **Stumble & catch** or **Hold motion** at the playhead. With compatible Blender Actions saved in the scene, **Continue** switches motions and **React now** plays a temporary response. For a wave during a run, enable **Upper body only** and let the source keep playing. **Cue on foot contact** searches the remaining source motion for the selected prop. Double-click a cue to jump to it. Checkboxes, timing, strength, Undo, and Redo let you revise the take.
+- For a trip on a walkway, choose **Cue on foot contact → Stumble, pause, and continue**. Pick the obstacle and the walking surface. AssetLoom looks for a reachable two-foot stance after the trip, eases into a pause there, and resumes the source motion. Change the **Braced pause** duration in the cue list. If the walking surface offers no reachable stance, the take still gets the stumble cue.
+- **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
+
+The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.34
+
+- **Move whole character is smooth.** The model goes with the mouse at once and stays under it. Before, every small step waited for Blender to work out the whole performance again, so it moved in jumps, and the view slid along with it. Blender is now asked once, when you let go.
+- **The side menu adds anything.** The list at its top shows **Animations**, **Clothing**, **Hair**, **Accessories**, **Props**, **Environments**, **Scenes**, **Sets of objects**, **Characters** or **Everything**. Drag clothes or hair onto a character and that one wears them; double-click puts them on the character you direct. A prop or a place goes into the scene. A character comes in and plays the animation that is open. What the characters already do stays. The button is now called **Hide side menu**.
+- **The thigh correction works for Genesis 8 too.** The correction that lowers the top of the thigh when a character sits was only made for Genesis 9. A Genesis 8 or 3 figure now gets it as well, driven by each hip's own bend, also when no DAZ joint corrections are installed for it. Clothes take the correction over from the body. Characters loaded before are rebuilt once.
+- **Your changes from the PC are in.** The Design appearance in the Animation tab, the joint corrections on import and the thigh correction for Genesis 9 are now part of AssetLoom on GitHub. The "…" and "‹" signs in the animation cards are readable again.
 
 ## New in 0.13.33
 

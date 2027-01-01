@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -53,8 +54,21 @@ class SceneMaker(QObject):
         process.readyReadStandardError.connect(self._errors)
         process.errorOccurred.connect(self._process_error)
         process.finished.connect(self._finished)
-        process.start(executable, ["--background", "--disable-autoexec", "--python",
-                                   str(Path(resources) / "hosts/blender/animation_library.py"), "--", str(file)])
+        self._build = executable, ["--background", "--disable-autoexec", "--python",
+                                   str(Path(resources) / "hosts/blender/animation_library.py"), "--", str(file)]
+        if (library.has_design() and "design_dials" in job and not os.path.isfile(job["plain"]) and not os.path.isfile(job["stand"])
+                and job["character"].lower().endswith(".duf")):
+            self.progress.emit("Reading the Design model and its skin…")
+            process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+            args = ["--animation-design"] if getattr(sys, "frozen", False) else ["-m", "assetloom.animation_design"]
+            process.start(sys.executable, [*args, str(file)])
+        else:
+            self._launch()
+
+    def _launch(self):
+        executable, args = self._build
+        self._build = None
+        self.process.start(executable, args)
 
     def running(self) -> bool:
         return self.process is not None
@@ -105,6 +119,9 @@ class SceneMaker(QObject):
 
     def _finished(self, code, _status):
         self._read()
+        if self._build and code == 0:
+            self._launch()
+            return
         lines = self._stderr.decode("utf-8", "replace").strip().splitlines()
         self._forget()
         if self._ready and not self._error and os.path.isfile(self._scene):

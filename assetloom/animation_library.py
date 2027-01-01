@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from uuid import uuid4
 
-from . import classify, config, dazmeta, picrender
+from . import classify, config, dazmeta, picrender, services
 
 FOLDER = os.path.join(config.HOME, "animation")
 KEEP_CHARACTERS = 6
 KEEP = 12                   # scenes of animations; one a take was saved for stays as well
-_REV = "2"                  # rebuild scenes that may have omitted garments from the outer library
+_REV = "9"                  # rebuild with the pose-driven thigh contour correction, Genesis 8 too
 _MALE = re.compile(r"(?<![a-z])(?:male|masculine|man|g8(?:\.?1)?m|g3m)(?![a-z])", re.I)
 
 
@@ -139,8 +140,8 @@ def character_for(index, figure: str) -> str:
     return picrender.figure_file(index, figure) or picrender.figure_file(index, other)
 
 
-def _made_from(*files) -> str:
-    said = [_REV]
+def _made_from(*files, state="") -> str:
+    said = [_REV, state]
     for file in files:
         said += [os.path.normcase(os.path.abspath(file)), str(int(os.stat(file).st_mtime))]
     return hashlib.sha1("|".join(said).encode("utf-8")).hexdigest()[:10]
@@ -148,6 +149,41 @@ def _made_from(*files) -> str:
 
 def file_name(name: str) -> str:
     return re.sub(r'[^\w .()-]+', "_", name).strip(" .")[:60] or "Animation"
+
+
+def has_design() -> bool:
+    """Whether this AssetLoom can read a model's Design appearance for the Animation tab (animation_design.py)."""
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "animation_design.py"))
+
+
+def _content_roots(index, files):
+    """Use identical DAZ resolution order for initial and saved character jobs."""
+    roots = [*(classify.daz_library_root(path) for path in files), *services.daz_roots(index)]
+    nested = picrender.content_dirs([{"figure": path} for path in files])
+    dirs = list(dict.fromkeys(root.replace("\\", "/") for root in [*roots, *nested] if root))
+    return dirs
+
+
+def refresh_model(index, take, settings):
+    """Resolve a saved rig to a unique Design character, including older April-v1 cards."""
+    if not has_design():
+        return None
+    cast = [take, *take.others]
+    by_name = {}
+    for path in models(settings):
+        label = os.path.splitext(os.path.basename(path))[0].casefold()
+        by_name.setdefault(label, []).append(path)
+    for role in cast:
+        name = re.sub(r"\.\d{3}$", "", role.rig).casefold()
+        found = by_name.get(name) or [path for label, paths in by_name.items()
+                                     if re.sub(r"[-_ ]v\d+$", "", label) == name for path in paths]
+        if len(found) == 1:
+            path = found[0]
+            roots = _content_roots(index, [path])
+            dials = (settings.get("model_graft_morphs") or {}).get(os.path.normcase(os.path.abspath(path)), {})
+            return {"character": path, "dirs": roots,
+                    "design_dials": dials, "rig": role.rig}
+    return None
 
 
 def job(index, row, actor=None, wears=()) -> dict:
@@ -169,14 +205,19 @@ def job(index, row, actor=None, wears=()) -> dict:
     files = (row.primary_path, character, *worn)
     # Some products add their own data and Runtime below People. Resolve the
     # containing library first, retaining nested roots for those products.
-    roots = [classify.daz_library_root(path) for path in files]
-    nested = picrender.content_dirs([{"figure": path} for path in files])
-    dirs = list(dict.fromkeys(root.replace("\\", "/") for root in [*roots, *nested] if root))
-    stand = lambda *files: os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(*files)}.blend")   # noqa: E731
+    # Design and Tailor resolve character data from AssetLoom's configured DAZ
+    # libraries. Animation must use that same list or custom skin, morph, and
+    # graft material files can be absent even when the UI preview finds them.
+    dirs = _content_roots(index, files)
+    overrides = (config.load().get("model_graft_morphs") or {}).get(os.path.normcase(os.path.abspath(character)), {})
+    state = json.dumps([dirs, overrides], sort_keys=True)
+    def stand(*sources):
+        return os.path.join(FOLDER, "characters", f"{file_name(figure)} {_made_from(*sources, state=state)}.blend")
     return {"figure": figure, "character": character, "animation": row.primary_path, "wears": worn,
-            "dirs": dirs,
+            "dirs": dirs, "design_dials": overrides,
             "plain": stand(character), "stand": stand(character, *worn),
-            "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(row.primary_path, character, *worn)}.blend")}
+            "scene": os.path.join(FOLDER, f"{file_name(row.name)} {_made_from(*files, state=state)}.blend")}
+
 
 
 def together(job: dict, base: str, scene: str, number: int) -> dict:
@@ -200,6 +241,28 @@ def thing(row, base: str, scene: str, at=None) -> dict:
     together = os.path.join(FOLDER, f"{file_name(file)} {uuid4().hex[:10]}.blend")
     return {"thing": row.primary_path, "name": file_name(row.name), "dirs": dirs, "base": base, "base_scene": scene,
             "at": list(at) if at else None, "scene": together, "together": together}
+
+
+WORN = ("Wardrobe", "Hair", "Accessory")                  # what goes onto a character
+THINGS = ("Prop", "Environment", "Scene", "Scene Subset")   # what stands in the scene
+
+
+def sort_of(row) -> str:
+    """What an item of the library is to a scene: "animation", "wear" (goes onto a character), "thing" (stands in the
+    scene), "character" (one more plays along), or "" for what a scene can't take (a pose, a material, a shape)."""
+    if getattr(row, "type", "") != "daz":
+        return ""
+    subtype = getattr(row, "subtype", "") or ""
+    return ("animation" if subtype == "Animation" else "wear" if subtype in WORN else "thing" if subtype in THINGS
+            else "character" if subtype == "Character" else "")
+
+
+def wear(row, base: str, scene: str, rig: str) -> dict:
+    """What Blender has to do to put clothes, hair or an accessory of the library on the character `rig` of the scene
+    file `base`. ValueError says why it can't be done."""
+    job = thing(row, base, scene)
+    job["wear"], job["onto"] = job.pop("thing"), rig
+    return job
 
 
 WORLDS = {"street": "City street", "park": "Park", "room": "Living room", "court": "Basketball court"}       # see animation_worlds

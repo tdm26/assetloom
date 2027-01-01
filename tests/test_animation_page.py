@@ -540,6 +540,51 @@ def test_the_whole_character_is_dragged_over_the_ground(page):
     assert len(far) == 2
 
 
+def test_the_whole_character_goes_with_the_mouse_before_blender_answers(page):
+    """Dragging the whole character: the picture moves at once, and the view does not run after it."""
+    import numpy as np
+    from assetloom.ui.viewer import Part
+    view = page.viewport
+    view.resize(800, 600)
+    square = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)
+    for name, owner in (("body", "Actor"), ("other", "Friend"), ("chair", "")):
+        part = Part(square.copy(), square.copy(), None, np.arange(3, dtype=np.uint32))
+        part.owner = owner
+        view.meshes[name] = part
+    view.handles = {"pelvis": np.array([0.0, 1.0, 0.0], np.float32), "head": np.array([0.0, 1.7, 0.0], np.float32),
+                    "actor:Friend": np.array([2.0, 1.8, 0.0], np.float32)}
+    target = view.target.copy()
+    view.shift("Actor", (0.5, 0.0, -0.25))
+    view.shift("Actor", (0.75, 0.0, -0.25))             # so far from where Blender put it, not that much further
+    assert np.allclose(view.meshes["body"].pos, square + (0.75, 0.0, -0.25))
+    assert np.allclose(view.meshes["other"].pos, square) and np.allclose(view.meshes["chair"].pos, square)
+    assert np.allclose(view.handles["pelvis"], (0.75, 1.0, -0.25)) and np.allclose(view.handles["actor:Friend"], (2.0, 1.8, 0.0))
+    assert np.allclose(view.target, target)
+    # Blender's answer has it there: nothing is added twice, and the view stays where it is
+    frame = {"parts": [], "handles": {"pelvis": [0.75, 1.0, -0.25], "head": [0.75, 1.7, -0.25]}}
+    view.receive(frame, b"")
+    assert not view._shift.any() and np.allclose(view.handles["pelvis"], (0.75, 1.0, -0.25)) and np.allclose(view.target, target)
+    # sideways the character stays under the mouse, whatever the height of the eye
+    view._carry_level = 1.0
+    from PySide6.QtCore import QPointF
+    before = view.projected()["pelvis"]
+    along = view._carried(before, QPointF(before.x() + 60, before.y()))
+    view.shift("Actor", (along[0], 0.0, along[1]))
+    assert abs(view.projected()["pelvis"].x() - (before.x() + 60)) < 1.0
+    # and Blender is asked once, when the mouse lets go
+    select(page)
+    answer(page)
+    page.metadata["cast"] = [{"rig": "Actor", "first": 1, "last": 61, "start": [0, 0, 0], "heading": 0.0}]
+    page.mode.setCurrentIndex(page.mode.findData("place"))
+    answer(page)
+    asked = len(page.asked)
+    page._carry((0.3, 0.1))
+    page._carry((0.2, 0.0))
+    assert len(page.asked) == asked and page.take.place["to"][0] - page.take.place["from"][0] == pytest.approx(0.5)
+    view.carry_ended.emit()
+    assert len(page.asked) == asked + 1 and page.asked[-1][1]["take"]["place"]["to"] == page.take.place["to"]
+
+
 def test_a_part_of_the_animation_is_cut_out_brought_back_and_the_cut_removed(page):
     from PySide6.QtCore import Qt
     select(page)

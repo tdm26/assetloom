@@ -71,6 +71,10 @@ def make_app(args, percent):
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--animation-design":
+        from assetloom.animation_design import run
+        run(sys.argv[2])
+        return 0
     import gc
     gc.disable()                # from the first thread on; ui/tidy.py does this work in the main thread
     from assetloom import config, onewindow
