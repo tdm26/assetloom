@@ -94,6 +94,16 @@ class RigPanel(QFrame):
         foot.addWidget(self.reset)
         foot.addWidget(self.keep_button)
         box.addLayout(foot)
+        self.mirror = QPushButton("Mirror…")
+        self.mirror.setToolTip("Copies what one side does to the other side, or swaps the two sides.")
+        menu = QMenu(self.mirror)
+        menu.addAction("Left side to the right, this tab", lambda: self._mirror("l", "r", False))
+        menu.addAction("Right side to the left, this tab", lambda: self._mirror("r", "l", False))
+        menu.addAction("Left side to the right, whole body", lambda: self._mirror("l", "r", True))
+        menu.addAction("Right side to the left, whole body", lambda: self._mirror("r", "l", True))
+        menu.addAction("Swap left and right, whole body", lambda: self._mirror("l", "r", True, True))
+        self.mirror.setMenu(menu)
+        box.addWidget(self.mirror)
         self.kept = QPushButton("Kept poses…")
         self.kept_menu = QMenu(self.kept)
         self.kept.setMenu(self.kept_menu)
@@ -269,6 +279,26 @@ class RigPanel(QFrame):
 
     def _reset(self):
         self._set({ident: 0.0 for row in self._rows.values() for ident in row[3] if ident in self.can})
+
+    _TURNS = ("body.twist", "body.lean", "face.turn", "face.tilt", "face.eyes_side")     # these go the other way in a mirror
+
+    def _mirror(self, source, target, whole, swap=False):
+        """What one side is set to goes to the other side; with `swap` the other side's goes back, and the body's own
+        turns to a side change their way."""
+        change = {}
+        for dial, entry in rig.DIALS.items():
+            if not entry["sided"] or not (whole or entry["region"] == self.region()):
+                continue
+            a, b = f"{dial}.{source}", f"{dial}.{target}"
+            way = -1.0 if any(part[1] == "twist" for part in entry["parts"]) else 1.0      # a twist turns the same way on both sides
+            change[b] = way * self.values.get(a, 0.0)
+            if swap:
+                change[a] = way * self.values.get(b, 0.0)
+        if swap:
+            change.update({dial: -self.values.get(dial, 0.0) for dial in self._TURNS})
+        change = {ident: value for ident, value in change.items() if ident in self.can and abs(value - self.values.get(ident, 0.0)) > 1e-9}
+        if change:
+            self._set(change)
 
     def _hand(self, pose):
         change = {}

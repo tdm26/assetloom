@@ -1132,3 +1132,29 @@ def test_the_rest_of_picks_up_then_holds_it_to_the_ear_waits_until_the_thing_is_
 def test_other_steps_are_no_stairs(page):
     with_stairs(page)
     assert page._scene_words("steps back") is None and page._scene_words("looks at the stairs") is None
+
+
+def test_the_rig_controls_mirror_one_side_to_the_other(page):
+    select(page)
+    answer(page)
+    panel = page.rig_panel
+    panel.can = set(panel.can) | {"arms.raise.l", "arms.raise.r", "hands.grip.l", "hands.grip.r", "body.twist"}
+    panel.values.update({"arms.raise.l": 0.6, "hands.grip.l": 0.8, "hands.grip.r": 0.1, "body.twist": 0.3})
+    sent = []
+    panel.edited.connect(lambda change, done: sent.append(change))
+    panel.tabs["Hands"].setChecked(True)
+    panel._mirror("l", "r", False)              # this tab only
+    assert sent[-1] == {"hands.grip.r": 0.8} and panel.values["arms.raise.l"] == 0.6 and "arms.raise.r" not in sent[-1]
+    panel._mirror("l", "r", True)
+    assert sent[-1] == {"arms.raise.r": 0.6}
+    panel.can |= {"arms.twist.l", "arms.twist.r"}
+    panel.values["arms.twist.l"] = 0.4          # a twist mirrors with the other sign
+    panel._mirror("l", "r", True)
+    assert sent[-1] == {"arms.twist.r": -0.4}
+    panel.values.update({"hands.grip.r": 0.1})
+    panel._mirror("l", "r", True, True)         # swapped: the twist goes the other way
+    assert sent[-1]["hands.grip.r"] == 0.8 and sent[-1]["hands.grip.l"] == 0.1 and sent[-1]["body.twist"] == -0.3
+    count = len(sent)
+    panel.values.update({"body.twist": 0.0, "hands.grip.l": 0.8})
+    panel._mirror("l", "r", True)               # nothing differs: nothing is sent
+    assert len(sent) == count
