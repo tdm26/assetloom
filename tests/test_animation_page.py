@@ -1,6 +1,8 @@
 """The Animation tab, with a stand-in for the Blender process."""
 from copy import deepcopy
 import os
+import re
+from pathlib import Path
 
 import pytest
 
@@ -945,9 +947,9 @@ def test_the_hat_goes_on_the_table_or_the_floor_and_back(page):
 
 @pytest.mark.parametrize("text, wanted", [
     ("takes off the hat", ("wear", "off", "hat")), ("she takes her hat off", ("wear", "off", "hat")), ("removes his sunglasses", ("wear", "off", "glasses")),
-    ("puts it on the table", ("wear", "down", None, "table")), ("lays the hat on the floor", ("wear", "down", "hat", "floor")),
-    ("puts it down", ("wear", "down", None, None)), ("puts it back on", ("wear", "on", None)), ("puts on the hat", ("wear", "on", "hat")),
-    ("picks it up", ("wear", "on", None)), ("waves", None), ("takes off running", None)])
+    ("puts it on the table", ("wear", "down", "hat", "table")), ("lays the hat on the floor", ("wear", "down", "hat", "floor")),
+    ("puts it down", ("wear", "down", "hat", None)), ("puts it back on", ("wear", "on", "hat")), ("puts on the hat", ("wear", "on", "hat")),
+    ("picks it up", ("wear", "on", "hat")), ("waves", None), ("takes off running", None)])
 def test_words_for_a_hat(page, text, wanted):
     with_hat(page)
     assert page._scene_reader("takes off the hat, " + text)(text) == wanted
@@ -1027,6 +1029,36 @@ def test_a_jacket_needs_both_hands_and_says_why_it_stays_on(page):
     assert not any("Jacket" in page.things.itemText(number) for number in range(page.things.count()))
     cue, said = page._wear_cue("off", "jacket")
     assert cue is None and "closed in front" in said
+
+
+def test_clothes_come_off_one_by_one_and_only_when_named(page):
+    with_hat(page)
+    page.metadata["wears"] = [{"rig": "Actor", "name": name, "label": name, "kind": kind} for name, kind in (
+        ("Jacket", "jacket"), ("Jeans", "pants"), ("Shirt", "shirt"), ("Sneakers", "shoes"))]
+    for text, wanted in (("takes off the jeans", ("wear", "off", "pants")), ("pulls the t-shirt off", ("wear", "off", "shirt")), ("removes her boots", ("wear", "off", "shoes")),
+                         ("takes off her top", ("wear", "off", "shirt")), ("takes off the clothes", ("wear", "off", "clothes")), ("puts the shoes back on", ("wear", "on", "shoes")),
+                         ("steps on top of the box", None)):
+        assert page._scene_reader(text)(text) == wanted, text
+    both = "takes off the jacket and then the shoes, puts them on the floor"
+    assert page._scene_reader(both)("puts them on the floor") == ("wear", "down", "shoes", "floor"), "what was named last"
+    cue, said = page._wear_cue("off", "clothes")
+    assert cue is None and "Jeans, Shirt" in said
+    for kind, first in (("pants", "Sneakers"), ("shirt", "Jacket")):
+        cue, said = page._wear_cue("off", kind)
+        assert cue is None and first in said, "what is over it comes off first"
+    page._here["wears"] = {"Sneakers": {"state": "lies", "at": [0.5, 0.0, 0.0]}}
+    assert page._wear_cue("off", "pants")[0].live["wear"]["do"] == "off"
+    page._here = {**page._here, "facing": 0.0, "stands": 0.0, "wears": {"Sneakers": {"state": "lies", "at": [0.5, 0.0, 0.0]}, "Jeans": {"state": "hand", "hand": "r"}}}
+    page._person = lambda: (0.0, 0.0)
+    page.viewport.character_height = 1.7
+    down = page._wear_cue("down", "pants", "floor")[0].live
+    assert abs(down["face"]) > 0.5, "not on top of the shoes"
+
+
+def test_the_times_of_clothes_are_those_of_the_doll():
+    from assetloom.ui import animation_scene_use as use
+    text = (Path(__file__).resolve().parents[1] / "hosts/blender/animation_doll.py").read_text(encoding="utf-8")
+    assert eval(re.search(r"^WEAR_LONG = (.*)$", text, re.M)[1]) == use.CLOTH_LONG
 
 
 def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_down_later(page):

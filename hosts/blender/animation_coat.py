@@ -124,12 +124,16 @@ class Line:
 
 
 class Coat:
-    kind = "jacket"
+    kind, long = "jacket", LONG
+    soft = True                                 # cloth, see animation_wear.Piece for what is stiff
+    GAP = 0.008                                 # between the skin and cloth that comes off
+    anchor, flat = "back_l", FLAT               # the bone with the place that a hand holds, and how thick it is when it lies
 
     def __init__(self, rig, name, objects, bones):
         """`bones`: role -> name of a bone, for "chest" and the joints of both arms."""
         self.rig, self.name, self.objects, self.bones = rig, name, objects, bones
         self.bone, self.shown, self.bound, self.key, self.off = bones["head"], False, None, None, 0.0
+        self.turn = np.eye(4)
         scene = bpy.context.scene
         data = bpy.data.armatures.new(f"{name} in the hand")
         self.frame = bpy.data.objects.new(f"{name} in the hand", data)
@@ -141,7 +145,7 @@ class Coat:
             obj.select_set(False)
         layer.objects.active = self.frame
         bpy.ops.object.mode_set(mode="EDIT")
-        self.names = [f"{part}_{side}" for side, _ in SIDES for part in ("back", "front", *(f"sleeve{k}" for k in range(SLEEVE)))]
+        self.names = self._names()
         for one in self.names:
             bone = data.edit_bones.new(one)
             bone.head, bone.tail = (0, 0, 0), (0, 0.05, 0)
@@ -150,7 +154,7 @@ class Coat:
         for obj in chosen:
             obj.select_set(True)
         layer.objects.active = before
-        self.copies, self.filmed = [], False
+        self.copies, self.filmed, self.keeps, self.near = [], False, [], 0.0
         for obj in objects:
             with _unsmoothed([obj]) as graph:
                 mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), preserve_all_data_layers=True, depsgraph=graph)
@@ -174,6 +178,17 @@ class Coat:
                       for key in obj.data.shape_keys.key_blocks if any(_presses(key.name, one.name) for one in objects)]
         self.pressed = [key.value for key in self.under]
         self.points = np.zeros((1, 3))
+
+    def keep_out(self, body):
+        """The cloth goes around the body on its way, not through it."""
+        for copy in self.copies:
+            keep = copy.modifiers.new("Around the body", "SHRINKWRAP")
+            keep.target, keep.wrap_method, keep.wrap_mode, keep.offset = body, "NEAREST_SURFACEPOINT", "OUTSIDE", 0.0
+            copy.modifiers.move(len(copy.modifiers) - 1, 1)
+            self.keeps.append(keep)
+
+    def _names(self):
+        return [f"{part}_{side}" for side, _ in SIDES for part in ("back", "front", *(f"sleeve{k}" for k in range(SLEEVE)))]
 
     # ------------------------------------------------------------ how it is made
     def _joint(self, role, tail=False):
@@ -200,6 +215,7 @@ class Coat:
             obj.hide_viewport = True
         ahead = np.array((ahead[0], ahead[1], 0.0)) / math.hypot(ahead[0], ahead[1])
         left = np.cross(UP, ahead)
+        self.turn = _about(np.zeros(3), math.atan2(ahead[1], ahead[0]))        # so that cloth can get thinner from front to back
         joints = {side: self._joint(f"upper_arm_{side}") for side, _ in SIDES}
         self.rolls = {}
         for side, _ in SIDES:                   # the way ahead, in the directions of the arm as it was made
@@ -210,7 +226,7 @@ class Coat:
         middle = (joints["l"] + joints["r"]) / 2
         weights = self._weights(parts[0], middle, ahead, left, joints, lines)
         for copy, points, obj in zip(self.copies, parts, self.objects):
-            copy.data.vertices.foreach_set("co", points.ravel())
+            copy.data.vertices.foreach_set("co", _put(np.linalg.inv(self.turn), points).ravel())
             if obj is self.objects[0]:
                 own = weights
             else:                               # a button goes with the cloth under it, as one
@@ -223,15 +239,24 @@ class Coat:
                         group.add(np.flatnonzero(np.round(share, 2) == value).tolist(), float(value), "REPLACE")
             copy.data.update()
         cloth = parts[0]
+        collar = self._grip_point(cloth, middle, ahead, left, weights)
+        self.bound = {"middle": middle, "ahead": ahead, "left": left, "joints": joints, "collar": collar, "chest": self._chest(), "lines": lines,
+                      "wide": float(np.linalg.norm(joints["l"] - joints["r"])), "points": cloth}
+        self.sleeve = {side: [lines[side].frame(along).copy() for along in self.stops[side]] for side, _ in SIDES} if "sleeve0_l" in self.names else {}
+        self.copy_side = weights.argmax(1)
+        self._bound_more()
+        self.points = np.array([collar])
+        self.lain = self._flat()
+
+    def _bound_more(self):
+        pass
+
+    def _grip_point(self, cloth, middle, ahead, left, weights):
+        """The collar, in the middle of the back."""
         trunk = weights[:, [n for n, one in enumerate(self.names) if "sleeve" not in one]].sum(1) > 0.9
         back = trunk & (np.abs((cloth - middle) @ left) < 0.03) & ((cloth - middle) @ ahead < 0.03)
         spine = cloth[back] if back.any() else cloth[trunk]
-        collar = spine[np.argmax(spine[:, 2])]
-        self.bound = {"ahead": ahead, "left": left, "joints": joints, "collar": collar, "chest": self._chest(), "lines": lines,
-                      "wide": float(np.linalg.norm(joints["l"] - joints["r"])), "points": cloth}
-        self.sleeve = {side: [lines[side].frame(along).copy() for along in self.stops[side]] for side, _ in SIDES}
-        self.points = np.array([collar])
-        self.lain = self._flat()
+        return spine[np.argmax(spine[:, 2])]
 
     def _weights(self, cloth, middle, ahead, left, joints, lines):
         obj = self.objects[0]
@@ -362,12 +387,16 @@ class Coat:
 
     def set(self, made, off, flat=1.0, ground=0.0):
         """`off`: 0 worn, 1 off: what lies under it is no longer pressed. `flat`: pressed together towards this height."""
+        self.frame.rotation_euler.z = math.atan2(self.turn[1, 0], self.turn[0, 0])
         self.frame.scale = 1.0, 1.0, flat       # of all bones together: one that is turned can't be pressed flat
         self.frame.location.z = ground * (1.0 - flat)
         rest = {bone.name: np.array(bone.matrix_local) for bone in self.frame.data.bones}
+        back = np.linalg.inv(self.turn)
         for name, one in made.items():
-            self.frame.pose.bones[name].matrix_basis = Matrix((np.linalg.inv(rest[name]) @ one @ rest[name]).tolist())
+            self.frame.pose.bones[name].matrix_basis = Matrix((np.linalg.inv(rest[name]) @ back @ one @ self.turn @ rest[name]).tolist())
         self.off = off
+        for keep in self.keeps:
+            keep.offset = self.GAP * self.near
         for key, value in zip(self.under, self.pressed):
             key.value = value * (1.0 - off)
 
@@ -425,10 +454,14 @@ class Film:
             self.turns[bone.name] = turn
             bone.keyframe_insert("location", frame=frame)
             bone.keyframe_insert("rotation_quaternion", frame=frame)
+            bone.keyframe_insert("scale", frame=frame)
         coat.frame.keyframe_insert("location", frame=frame)
+        coat.frame.keyframe_insert("rotation_euler", frame=frame)
         coat.frame.keyframe_insert("scale", frame=frame)
         for key in coat.under:
             key.keyframe_insert("value", frame=frame)
+        for keep in coat.keeps:
+            keep.keyframe_insert("offset", frame=frame)
 
     def finish(self):
         """When it is the jacket that is seen, and when its copy."""
