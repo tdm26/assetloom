@@ -245,7 +245,7 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
     tab.shelf.show_for(run)
     tab._update_controls()
     QApplication.processEvents()
-    assert not tab.shelf.isHidden() and tab.shelf_button.text() == "Hide animations"
+    assert not tab.shelf.isHidden() and tab.shelf_button.text() == "Hide side menu"
     assert [r.name for r in tab.shelf.grid.model().rows[:]] == ["Jog", "Run", "Run Turn", "Aardvark", "Walk G8M"]
     assert "first 3 are from the same set as Run" in tab.shelf.note.text()
     assert tab.shelf.grid.dragEnabled()
@@ -264,7 +264,7 @@ def test_the_menu_next_to_the_scene_starts_with_the_same_set(tab, monkeypatch):
     assert onto == [("Jog", "Actor"), ("Run", "Friend")] and len(brought) == 2
     tab.take, tab._selected = None, False
     tab.shelf_button.click()
-    assert tab.shelf.isHidden() and tab.shelf_button.text() == "Show animations" and tab.window.settings["animation_shelf"] is False
+    assert tab.shelf.isHidden() and tab.shelf_button.text() == "Show side menu" and tab.window.settings["animation_shelf"] is False
     tab.shelf_button.click()
     assert not tab.shelf.isHidden()
 
@@ -617,3 +617,46 @@ def test_the_model_is_switched_inside_the_scene_and_what_was_directed_stays(tab,
     tab.skins_button.click()
     assert tab.viewport.skins and tab.window.settings["animation_skins"] is True
     tab.dirty = False
+
+
+def test_the_menu_next_to_the_scene_tells_clothes_things_and_characters_apart(tab, monkeypatch):
+    from assetloom.ui import animation_shelf
+    index = tab.window.index
+    run = card(index, "Run")
+    ids, same, sorts = animation_shelf.everything(index, run, adult="hide")
+    names = {row.name: sorts[row.id] for row in index.get_many(ids)}
+    assert names == {"Run": "animation", "Walk G8M": "animation", "Skirt": "wear", "Curls": "wear", "Chair": "thing",
+                     "Kitchen": "thing", "Genesis 9": "character", "Genesis 8 Basic Male": "character"}
+    assert "Stand" not in names and same == 1           # a pose is nothing for a scene
+    assert [library.sort_of(card(index, name)) for name in ("Run", "Skirt", "Curls", "Chair", "Kitchen", "Genesis 9", "Stand")] == [
+        "animation", "wear", "wear", "thing", "thing", "character", ""]
+
+    did = []
+    for name in ("_bring", "_bring_thing", "_bring_model"):
+        monkeypatch.setattr(tab, name, lambda row, name=name: did.append((name, row.name)))
+    monkeypatch.setattr(tab, "_put_on", lambda row, rig: did.append(("_put_on", row.name, rig)))
+    tab.pages.setCurrentWidget(tab.work)
+    tab.shelf.show_for(run)
+    tab._update_controls()
+    QApplication.processEvents()
+    shelf = tab.shelf
+    shelf.kind.setCurrentIndex(shelf.kind.findText("Clothing"))
+    assert [r.name for r in shelf.grid.model().rows[:]] == ["Skirt"] and "put it on" in shelf.note.text()
+    shelf.kind.setCurrentIndex(shelf.kind.findText("Everything"))
+    assert [r.name for r in shelf.grid.model().rows[:]][:2] == ["Run", "Walk G8M"] and len(shelf.grid.model().rows) == 8
+    tab.take, tab.source, tab._selected = animation_page.motion.Take("a.blend", "Scene", "Actor", 1, 40, 30), "a.blend", True
+    tab.take.others.append(animation_page.motion.Take("a.blend", "Scene", "Friend", 1, 40, 30))
+    tab.viewport.animation_dropped.emit(card(index, "Skirt").id, "Friend")      # onto the one it is dropped on
+    tab.viewport.animation_dropped.emit(card(index, "Curls").id, "")            # or the one that is directed
+    shelf.chosen.emit(card(index, "Chair"))
+    shelf.chosen.emit(card(index, "Genesis 9"))
+    shelf.chosen.emit(card(index, "Walk G8M"))
+    assert did == [("_put_on", "Skirt", "Friend"), ("_put_on", "Curls", "Actor"), ("_bring_thing", "Chair"),
+                   ("_bring_model", "Genesis 9"), ("_bring", "Walk G8M")]
+    tab.take, tab._selected = None, False
+
+
+def test_clothes_for_a_character_of_the_scene_are_a_job_of_their_own(shelf):
+    job = library.wear(card(shelf, "Skirt"), "/made/Run 0123456789.blend", "Scene", "Friend")
+    assert job["wear"].endswith("Skirt.duf") and job["onto"] == "Friend" and "thing" not in job
+    assert job["base"] == "/made/Run 0123456789.blend" and job["scene"] == job["together"] != job["base"]

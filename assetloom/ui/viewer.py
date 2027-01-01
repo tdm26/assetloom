@@ -156,6 +156,7 @@ uniform sampler2D tMetal; uniform sampler2D tAO; uniform sampler2D tEnv;
 uniform int hasBase, hasNormal, hasRough, hasMetal, hasAO, hasEnv;
 uniform vec3 uColor; uniform vec3 uTint; uniform vec3 uCam; uniform float uRough, uMetal, uEnvRot, uExposure;
 uniform int uWire;
+uniform bool uStrands, uEyes, uSkin;
 uniform float uAlphaClip;                       // with a texture: what is more see-through than this is left out
 uniform vec4 uCut; uniform float uCutAbove;     // what is nearer than uCut.w along uCut.xyz and higher than uCutAbove is left out
 out vec4 frag;
@@ -167,7 +168,15 @@ vec3 studio(vec3 d, float r){ float t = d.y*0.5+0.5; vec3 c = mix(vec3(0.18,0.17
 vec3 env(vec3 d, float r){ if(hasEnv==1){ return textureLod(tEnv, eq(d), r*7.0).rgb; } return studio(d, r); }
 void main(){
   if(uCut.w > 0.0 && vPos.y > uCutAbove && dot(vPos - uCam, uCut.xyz) < uCut.w) discard;
-  if(uAlphaClip > 0.0 && hasBase==1 && texture(tBase, vUV).a < uAlphaClip) discard;
+  if(uAlphaClip > 0.0 && hasBase==1 && uStrands){
+    // Design's strand coverage, including the opacity lost in smaller mip levels.
+    vec2 pixels = vUV * vec2(textureSize(tBase, 0));
+    vec2 dx = dFdx(pixels), dy = dFdy(pixels);
+    float level = .5 * log2(max(1., max(dot(dx,dx),dot(dy,dy))));
+    float alpha = texture(tBase, vUV).a;
+    float coverage = (alpha * (1. + level * .25) - uAlphaClip) / max(fwidth(alpha), .08) + .5;
+    if(coverage < .02) discard;
+  } else if(uAlphaClip > 0.0 && hasBase==1 && texture(tBase, vUV).a < uAlphaClip) discard;
   if(uWire==1){ frag = vec4(0.95,0.6,0.2,1); return; }
   vec3 N = normalize(vNor);
   if(!gl_FrontFacing) N = -N;
@@ -176,6 +185,7 @@ void main(){
   vec3 base = hasBase==1 ? pow(texture(tBase, vUV).rgb, vec3(2.2)) * uTint : pow(uColor, vec3(2.2));
   float rough = hasRough==1 ? texture(tRough, vUV).r : uRough;
   float metal = hasMetal==1 ? texture(tMetal, vUV).r : uMetal;
+  if(uEyes) rough = .35;
   float ao = hasAO==1 ? texture(tAO, vUV).r : 1.0;
   vec3 V = normalize(uCam - vPos); vec3 R = reflect(-V, N);
   vec3 F0 = mix(vec3(0.04), base, metal);
@@ -188,8 +198,16 @@ void main(){
   vec3 direct = vec3(0.0);
   for(int i=0;i<2;i++){ vec3 L = i==0?L1:L2; float k = i==0?1.6:0.5; vec3 H = normalize(L+V);
     float NdL = max(dot(N,L),0.0); float sh = pow(max(dot(N,H),0.0), 2.0/max(rough*rough,0.002)-2.0+1.0);
-    direct += k*NdL*(base*(1.0-metal)/PI*2.0 + F*sh*(1.0-rough)*0.5); }
+    // Skin scatters some incident light across the terminator, as in Design.
+    vec3 wrap = vec3(.34,.16,.10);
+    vec3 light = uSkin ? clamp((vec3(dot(N,L))+wrap)/(1.+wrap),0.,1.) : vec3(NdL);
+    direct += k*(light*base*(1.0-metal)/PI*2.0 + NdL*F*sh*(1.0-rough)*0.5); }
   vec3 col = (diffuse*0.9 + spec + direct*(hasEnv==1?0.35:1.0)) * ao * uExposure;
+  if(uEyes && hasBase==1){
+    // The opaque preview omits the clear DAZ cornea. Reflect the studio key on the iris layer.
+    float glint = pow(max(dot(N,normalize(V+L1)),0.), 2./(.035*.035));
+    col += vec3(glint * 1.4);
+  }
   col = col/(col+vec3(1.0)); col = pow(col, vec3(1.0/2.2));
   frag = vec4(col, 1.0);
 }
@@ -607,6 +625,9 @@ class GLView(QOpenGLWidget):
                     GL.glUniform1i(GL.glGetUniformLocation(p, sampler), unit)
                     GL.glUniform1i(GL.glGetUniformLocation(p, flag), 0)
                 GL.glBindVertexArray(part.vao)
+                GL.glUniform1i(GL.glGetUniformLocation(p, "uStrands"), int(getattr(part, "strands", False)))
+                GL.glUniform1i(GL.glGetUniformLocation(p, "uEyes"), int(getattr(part, "eyes", False)))
+                GL.glUniform1i(GL.glGetUniformLocation(p, "uSkin"), int(getattr(part, "skin", False)))
                 for first, many, tex, clip, tint in ranges:
                     GL.glUniform3f(GL.glGetUniformLocation(p, "uTint"), *tint)
                     GL.glActiveTexture(GL.GL_TEXTURE0)
@@ -616,6 +637,8 @@ class GLView(QOpenGLWidget):
                     GL.glUniform1f(GL.glGetUniformLocation(p, "uAlphaClip"), clip)
                     GL.glDrawElements(GL.GL_TRIANGLES, many, GL.GL_UNSIGNED_INT, ctypes.c_void_p(first * 4))
                 continue
+            GL.glUniform1i(GL.glGetUniformLocation(p, "uEyes"), 0)
+            GL.glUniform1i(GL.glGetUniformLocation(p, "uSkin"), 0)
             for kind, (unit, sampler, flag) in units.items():
                 tex = self.textures.get(kind)
                 if kind == "basecolor" and part.tex is not None:

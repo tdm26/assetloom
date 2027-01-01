@@ -110,6 +110,13 @@ def part_shape(part, figure, dials, read, count):
     return moves
 
 
+def is_graft(url, read):
+    """Whether the DAZ geometry identified by ``url`` declares vertex binding pairs."""
+    doc = read(url) if url else None
+    return any(bool(((g.get("graft") or {}).get("vertex_pairs") or {}).get("values"))
+               for g in (doc or {}).get("geometry_library") or ())
+
+
 def character_shape(doc, figure, read, count):
     """What the dials of a character do to its figure. ``read``: gives the content of a DAZ path,
     None when it isn't there. ``count``: vertices of the figure.
@@ -163,9 +170,19 @@ def character_shape(doc, figure, read, count):
             break
         values = new
 
-    out = {"dials": values, "moves": {}, "bones": {}, "scale": 1.0, "place": [0.0, 0.0, 0.0], "missing": missing}
+    out = {"dials": values, "moves": {}, "bones": {}, "scale": 1.0, "place": [0.0, 0.0, 0.0],
+           "missing": missing, "preserve": set()}
     for (file, name), v in values.items():
-        add_morph(out["moves"], mods.get(file, {}).get(name), v, count)
+        modifier = mods.get(file, {}).get(name)
+        morph = (modifier or {}).get("morph") or {}
+        target_count = morph.get("vertex_count", -1)
+        if v and (target_count not in (-1, count) or not morph and not (modifier or {}).get("formulas")):
+            # This dial belongs to a graft or another mesh. Keep its DAZ property
+            # alive so the importer can apply it to that mesh. A controller with
+            # no body deltas or formulas is not baked here either (Platinum Palace
+            # auto-follow controls are in this category).
+            out["preserve"].add((file, name))
+        add_morph(out["moves"], modifier, v, count)
     root = figure.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
     for (name, prop), x in other.items():
         what, _, axis = prop.partition("/")

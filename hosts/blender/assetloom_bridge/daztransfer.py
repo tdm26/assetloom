@@ -571,7 +571,13 @@ def shape_character(path, context, r):
         return ""
     _dials[rig.name] = s["dials"]
     r["size"] = s["scale"], utils.d2b(s["place"])
-    for _file, name in s["dials"]:               # they are in the mesh now: no driver may add them again
+    preserved = s.get("preserve", set())
+    for dial in s["dials"]:
+        _file, name = dial
+        if dial in preserved:
+            continue
+        # These dials were baked into the base mesh (or its bones). Leave graft
+        # and other-mesh dials to Diffeomorphic so they still shape their owner.
         for key in (name, re.sub(r"-0x[0-9a-f]+$", "", name)):
             if isinstance(rig.get(key), (int, float)):
                 rig[key] = type(rig[key])(0)
@@ -582,7 +588,11 @@ def shape_character(path, context, r):
         if max(m.length for m in move) > 1e-6:
             _shift(body, move)
         for ob in r["meshes"]:                   # its eyes, brows, clothes in the same file
-            if ob != body and ob.parent is not None:
+            if (ob != body and ob.parent is not None
+                    and not dazshape.is_graft(_url(ob), _read_url)):
+                # A geograft has its own topology, skin binding and AutoFollow
+                # morphs. Treating it like an ordinary addon can run a second
+                # body-fit over the graft after Diffeomorphic has imported it.
                 shape_part(rig, body, ob)
     if s["bones"]:
         _activate(context, rig)

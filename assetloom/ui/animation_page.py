@@ -95,6 +95,8 @@ class AnimationPage(QWidget):
         self._inside = 0.0          # the moment of the source motion that is shown
         self._take_news = True      # the take has changes that Blender has not seen
         self._take_sent = False     # and has not answered yet
+        self._worn_name = None      # (what, on whom) is being put on a character of the scene
+        self._sent_place = self._shown_place = None     # where the directed character starts: as asked, and as shown
         self._want_rock = self._slick = False
         self._want_meet = None      # {"act", "with", "name", "duration"}, until Blender says where
         self._script = None         # what was written, while it is being worked out
@@ -191,6 +193,7 @@ class AnimationPage(QWidget):
         self.viewport.toggle_play.connect(self.toggle_play)
         self.viewport.pointed.connect(self._point_at)
         self.viewport.carried.connect(self._carry)
+        self.viewport.carry_ended.connect(self._refresh_frame)
         self.viewport.thing_moved.connect(self._move_thing)
         self.viewport.actor_chosen.connect(self._change_rig)
         self.viewport.animation_dropped.connect(
@@ -466,7 +469,7 @@ class AnimationPage(QWidget):
         shown = bool(self.window.settings.get("animation_shelf", True))
         self.shelf.setVisible(shown)
         self.shelf_button.setVisible(not choosing)
-        self.shelf_button.setText("Hide animations" if shown else "Show animations")
+        self.shelf_button.setText("Hide side menu" if shown else "Show side menu")
         self.add.setEnabled(ready)
         self.play.setText("Pause" if self.playing else "Play")
         self.open.setEnabled(not self._job)
@@ -545,16 +548,57 @@ class AnimationPage(QWidget):
         self._update_controls()
 
     def _drop(self, row, on=""):
-        """An animation from the menu next to the scene. Dropped on a character, that one goes on with it. Anywhere else
-        another character comes in with it."""
+        """A card from the menu next to the scene. An animation dropped on a character: that one goes on with it, and
+        anywhere else another character comes in with it. Clothes and hair go onto the character they are dropped on, or
+        the one that is directed. A thing stands in the scene, and a character comes in and plays what is open."""
         if self._job or self.take is None or not self.source or not self._selected:
             self._status("Wait until the animation is open, then drag this one in again.")
             return
         self.pause()
-        if on:
+        sort = self.shelf.sort_of(row)
+        if sort == "wear":
+            self._put_on(row, self.take.rig if on in ("", ".") else on)
+        elif sort == "thing":
+            self._bring_thing(row)
+        elif sort == "character":
+            self._bring_model(row)
+        elif sort != "animation":
+            self._status(f"{row.name} can't go into a scene. Choose an animation, clothes, hair, a thing or a character.")
+        elif on:
             self._go_on_with(row, self.take.rig if on == "." else on)
         else:
             self._bring(row)
+
+    def _put_on(self, row, rig):
+        """Clothes, hair or an accessory for a character that is in the scene."""
+        try:
+            job = library.wear(row, self.source, self.take.scene, rig)
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._job = True, "add"
+        self._worn_name = (row.name, rig)
+        self.pages.setCurrentWidget(self.work)
+        self._making(f"Putting {row.name} on {rig}. Blender fits it in the background…")
+        self._update_controls()
+
+    def _bring_model(self, row):
+        """One more character of the library comes in, and plays the animation that is open."""
+        if self._row is None:
+            self._status("Open an animation from the cards first: the new character plays the same one.")
+            return
+        try:
+            job = library.job(self.window.index, self._row, row, ())
+            job = library.together(job, self.source, self.take.scene, 1 + len(self.take.others))
+            self.maker.start(self.window.settings.get("blender_exe", ""), self.resources, job)
+        except (OSError, ValueError) as exc:
+            self._status(str(exc))
+            return
+        self._adding, self._job = True, "add"
+        self.pages.setCurrentWidget(self.work)
+        self._making(f"Bringing in {row.name} with {self._row.name}…")
+        self._update_controls()
 
     def _go_on_with(self, row, rig):
         try:
@@ -1030,6 +1074,9 @@ class AnimationPage(QWidget):
                           "and on under World…, and drag it by the ring under the character"
                           if self._world_name else f"{self._thing_name} is in the scene. Drag it by its ring to where it belongs")
             self._thing_name = self._world_name = ""
+        if self._worn_name:
+            self._note = "%s wears %s now" % self._worn_name[::-1]
+            self._worn_name = None
         self._start_playing = self.session.process.state() != QProcess.NotRunning
 
     def _join(self, result):
@@ -1088,7 +1135,9 @@ class AnimationPage(QWidget):
             self._update_controls()
             going_on, self._next_clip = self._next_clip, None
             thing, self._thing_name, self._world_name = self._thing_name, "", ""
+            worn, self._worn_name = self._worn_name, None
             self._status(f"{going_on['rig']} can't go on with {going_on['name']}. {error}" if going_on else
+                         f"{worn[0]} could not be put on {worn[1]}. {error}" if worn else
                          f"{thing} could not be put into the scene. {error}" if thing else
                          f"The character could not be brought in. {error}")
             self._refresh_frame()
@@ -1152,7 +1201,14 @@ class AnimationPage(QWidget):
         self.stage.setCurrentWidget(self.empty)
         self._status("Loading the saved scene in a private Blender process.")
         try:
-            self.session.start(executable, self.resources, source)
+            refresh = None
+            if take and (preserve or take_path):
+                refresh = library.refresh_model(self.window.index, take, self.window.settings)
+            if refresh:
+                self._status(f"Refreshing {refresh['rig']} from Design. This can take a minute…")
+                self.session.start(executable, self.resources, source, refresh=refresh)
+            else:
+                self.session.start(executable, self.resources, source)
         except OSError as exc:
             self._failed(str(exc))
 
@@ -1207,6 +1263,10 @@ class AnimationPage(QWidget):
     def _received(self, result):
         kind = result["kind"]
         if kind == "ready":
+            if result.get("refreshed") is False:
+                self._note = "The Design model did not match the rig. Showing the saved appearance."
+            elif result.get("refreshed"):
+                self._note = "Design appearance refreshed. The take keeps its motion."
             session = self._pending_take
             self._request = self.session.send("select", scene=session.scene if session else "",
                                               rig=session.rig if session else "", responsive=self.detail.currentData())
@@ -1230,6 +1290,8 @@ class AnimationPage(QWidget):
                 self._failed(f"Could not display the Blender frame. {exc}")
                 return
             self._displayed_time = self._sent_time
+            self._shown_place = self._sent_place
+            self._show_carried()
             self._performed(result)
             if self.stage.currentWidget() != self.viewport:
                 self.stage.setCurrentWidget(self.viewport)
@@ -1270,6 +1332,7 @@ class AnimationPage(QWidget):
         self._send_frame()
 
     def _select(self, result):
+        self._sent_place = self._shown_place = None
         self.metadata = result
         # Switching out of Grab on a partial rig emits a mode change. Wait to
         # request its frame until the new rig, take and controls agree.
@@ -1547,6 +1610,7 @@ class AnimationPage(QWidget):
                     news["draft"]["place"] = self._draft["place"]
             self._request = self.session.send("frame", time=self.position, focus_bone=focus, **news)
             self._sent_time = self.position
+            self._sent_place = self._stands() or self._started_at()
             self._need_frame = False
             return
         frame, controls = self.take.sample(self.position, original=self.original.isChecked())
@@ -2198,6 +2262,10 @@ class AnimationPage(QWidget):
         self.dirty = self._take_news = True
         self._set_position(0.0)
 
+    def _started_at(self):
+        about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None) if self.take else None
+        return tuple(about["start"][:2]) if about else None
+
     def _carry(self, way):
         """The whole character is dragged over the ground."""
         about = next((one for one in self.metadata.get("cast", ()) if one["rig"] == self.take.rig), None)
@@ -2206,7 +2274,18 @@ class AnimationPage(QWidget):
         old = self.take.place or {"from": list(about["start"][:2]), "to": list(about["start"][:2]), "turn": 0.0}
         self.take.place = {**old, "to": [old["to"][0] + way[0], old["to"][1] + way[1]]}
         self.dirty = self._take_news = True
-        self._refresh_frame()
+        self._show_carried()        # Blender is only asked when the mouse lets go: nothing it answers would show before
+
+    def _stands(self):
+        """Where the take lets the directed character start, or None while it starts where its animation does."""
+        return tuple(self.take.place["to"]) if self.take is not None and self.take.place else None
+
+    def _show_carried(self):
+        """The picture goes with the mouse at once: Blender answers with the whole performance, which takes longer."""
+        now, shown = self._stands(), self._shown_place
+        if now is None or shown is None:
+            return
+        self.viewport.shift(self.take.rig, (now[0] - shown[0], 0.0, shown[1] - now[1]))
 
     def _point_at(self, place):
         if self._seat_pick:

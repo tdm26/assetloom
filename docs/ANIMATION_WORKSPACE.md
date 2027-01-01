@@ -12,7 +12,17 @@ Preview evaluation restores edited inputs before each frame. A cue applies offse
 
 Export evaluates the take at source frame rate and writes a new slotted Action in a separate `.blend`. The source Action and prior NLA data remain recoverable in the copied project. Source paths stay relative to their new file location when Blender remaps them. The source file is unchanged. Independent scene-object animation and time-driven morph keys keep their scene timing. A long take, a complex rig with expensive dependencies, or heavy hair may slow the stage or omit a mesh from the preview. The Blender copy uses the original scene detail settings.
 
+## Design character appearance
+
+**Reload source** and **Open take** resolve the rig name against known DAZ characters, including versioned files such as April-v1.duf. The first uniquely resolved actor in the directed cast is refreshed. An ambiguous name is skipped. The worker checks the rig, source identity when recorded, and mesh layout before applying the Design data to its private copy. A missing model or incompatible mesh falls back to its saved look.
+
+The session reads saved Design dials and prepares content-addressed skin, eye and cutout maps in a temporary folder. It offsets the basis and relative shape keys by the same amount, preserving the take's Action, drivers and rig. The source scene and take stay on disk as saved. This refresh runs again on reopening the take. It can take about a minute on a large DAZ library.
+
+The three previews use the character's diffuse skin detail. The garment preview has its own coverage. Animation filters transparent eye layers, follows the evaluated seam, and uses the source iris image. Blender renders use the imported shader graphs. The shared importer handles base vertex morphs, with DAZ's extra subdivision-only HD detail outside this preview.
+
 ## Choosing an animation
+
+The Animation character importer now adds the same configured DAZ content libraries used by Design and Tailor to Diffeomorphic's search paths. Its cached character and scene names include those roots, so an earlier preview made without a custom library does not get reused for the new import. In the Blender bridge, a dial is cleared only after its shape has been baked into the base character. Active controls with no body delta/formula, and morphs whose vertex count belongs to a graft, stay available to Diffeomorphic on their own mesh. Geografts also skip the ordinary add-on shape-fit pass, which could apply a second body fit after their own DAZ binding and AutoFollow. This matters for April's active **PP_Cameltoe1** controller: the Genesis controller has no body deltas, while its Platinum Palace graft morph has 3,203 vertices and DAZ auto-follow enabled.
 
 The scene builder resolves the outer DAZ content root before nested product folders. An actual Genesis 9 library with `People/data` and `People/Runtime` was missing the shared geometry for both **Emma Casual Wear Hoodie** and **80s Valley Leggings G9** until the outer library was included. Both then loaded on **RA Fast Run G9F**, with a pebble strike at 0.68 s and a recorded pull that could be repeated and undone. The scene cache revision changed. Partial outfits preview under their own filenames so opening the fully dressed card retries the missing items. Pinned scenes for saved takes retain their paths.
 
@@ -156,3 +166,22 @@ After a seam of a cut, `Performance._soften()` turns every pose bone from how it
 A `go` cue can have `"via"`, up to four places it goes by first: `Performance.build()` puts a `go` event for each before the cue's own event (before it in the list, since `Doll._told` takes the last open one) and chains them with `"after"`. The page's `_kick(name, towards)` uses this to come at a ball from the side that is away from the one it is kicked to.
 
 A `go` cue with `"kick": {"thing", "at"}` aims the kick: `Things.paths()` gives `animation_loose.path()` the hips of that character as `aim`, and a kick then sends the ball there, as hard as the foot swings. `Things.BODY` are the joints a ball bounces off, legs and feet included.
+## Joint bending in new Animation scenes
+
+Revision 8 adds two relative shape keys on compatible Genesis 9 bodies. The Animation importer measures the front thigh profile in the rest mesh and feathers a reduction of at most 12% of the measured front radius across the upper thigh. Each side follows its own DAZ 90-degree hip flexion driver. The correction belongs to the imported body mesh. It does not propagate to separate clothing. Older scenes keep their original geometry. To compare in Blender, mute the two AssetLoom Thigh Flex keys.
+
+Blender 5.0.1 verification used April and RA Fast Run G9F with separate Sit and Slippery Spot cues. At 16 samples, all evaluated bone matrices matched exactly between native joint corrections and the added contour keys. Compared with the earlier uncorrected scene, native corrections moved the two pectoral bones by up to 4.6 mm per axis. The original local pose matrices agreed within 0.000001.
+
+Animation cache revision 7 asks Diffeomorphic for the figure's joint corrections during initial character import. Pose drivers activate the installed shapes as joints turn. Coverage depends on the figure and its DAZ libraries. The Blender bridge logs unavailable corrections and allows the figure to load.
+
+Start a new scene with the character and clip to rebuild older previews. Opening a saved take or adding an action to its existing rig reuses the original skinning. For a bend check, inspect both thighs in deep flexion and at rest, then check knees, elbows and shoulders. Compare the same frames with corrective keys muted to isolate skin deformation from the pose.
+
+Revision 9 extends the thigh correction to figures with two thigh bones (Genesis 8 and 3: `lThighBend` to `lShin`). Where the body has no driven bend of its own (no joint corrections installed), the key follows the thigh bone's swing directly, from about 30 to 90 degrees. Garments copy the key with its driver through the bridge. Measured on April in tight pants and Genesis 8 Female in jeans, sitting: a handful of garment points within 5 mm of the skin, none standing.
+
+## Moving the whole character
+
+`AnimationViewport.shift(rig, way)` shows the directed character so far from where Blender last put it, so a drag follows the mouse without a round trip. Parts carry the name of their rig (`topology["rig"]`). The page keeps `_shown_place` (what the last frame showed) and `_sent_place`, asks Blender once on `carry_ended`, and re-applies the difference when a frame arrives. The view does not follow while the mouse holds the character. Sideways the held point stays under the mouse; towards and away it moves as far as a look of at least `_GRAZE` steepness gives.
+
+## The side menu
+
+`animation_shelf.KINDS` lists what the menu can show and what each is to a scene (`animation_library.sort_of`): an animation, something to wear (job `wear`, `_wear` in the Blender maker: put on at rest, action restored), a thing, or a character (comes in with the open animation). **Everything** merges them, and what is found under two kinds counts as the first.

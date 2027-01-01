@@ -3,6 +3,7 @@
 The picture in the Animation tab has no textures, one colour for each mesh. A set of DAZ often has one texture for
 many things (a bench, a hoop and the ground on one sheet), so the colour of the material says nothing. This reads the
 texture at the places the mesh uses and keeps the average on the object, as `assetloom_colour`."""
+import json
 import os
 import time
 
@@ -75,6 +76,7 @@ def picture(obj):
     mesh.polygons.foreach_get("material_index", used)
     slots = [slot.material for slot in obj.material_slots]
     found = set()
+    design = json.loads(obj.get("assetloom_design", "[]"))
     for index in np.unique(used):
         material = slots[index] if 0 <= index < len(slots) else None
         if material is None:
@@ -97,6 +99,7 @@ def pictures(obj):
     mesh.polygons.foreach_get("material_index", used)
     slots = [slot.material for slot in obj.material_slots]
     keys, number = [], np.zeros(max(len(slots), int(used.max()) + 1), np.int32)
+    design = json.loads(obj.get("assetloom_design", "[]"))
     for index in np.unique(used):
         material = slots[index] if 0 <= index < len(slots) else None
         key = ("", "", (1.0, 1.0, 1.0))
@@ -105,6 +108,13 @@ def pictures(obj):
             file = _file(image)
             if file:
                 key = (file, _see_through(material), tuple(round(float(min(max(one, 0.0), 1.0)), 3) for one in tint))
+        if index < len(design) and design[index]:
+            base, cut, colour, kind = design[index]
+            if kind == "clear":
+                number[index] = -1
+                continue
+            if base and os.path.isfile(base) and (not cut or os.path.isfile(cut)):
+                key = (base, cut, tuple(colour))
         if key not in keys:
             keys.append(key)
         number[index] = keys.index(key)

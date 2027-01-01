@@ -60,6 +60,49 @@ def test_plain_figure_and_half_a_dial():
     assert s["moves"] == {3: [1.5, 0.0, 0.0]} and s["place"] == [0, 1, 0]
 
 
+def test_a_morph_for_an_attached_graft_is_preserved_for_its_own_mesh():
+    graft = M + "PalaceShape.dsf"
+    doc = scene((graft + "#PalaceShape", 1.0), (M + "Body.dsf#Body-0x2b", 0.5))
+
+    def read_graft(path):
+        if path == graft:
+            return {"modifier_library": [morph("PalaceShape", 8.0, count=20)]}
+        return read(path)
+
+    s = ds.character_shape(doc, FIG, read_graft, 10)
+    assert s["moves"] == {3: [2.0, 0.0, 0.0]}
+    assert s["preserve"] == {(graft, "PalaceShape")}
+
+
+def test_a_graft_auto_follow_controller_is_not_zeroed_as_a_body_morph():
+    controller = M + "PalaceController.dsf"
+    doc = scene((controller + "#PalaceController-0x1", 1.1))
+
+    def read_controller(path):
+        if path == controller:
+            return {"modifier_library": [{"id": "PalaceController-0x1", "channel": {"value": 0.0}}]}
+        return read(path)
+
+    s = ds.character_shape(doc, FIG, read_controller, 10)
+    assert not s["moves"]
+    assert s["preserve"] == {(controller, "PalaceController-0x1")}
+
+
+def test_geografts_are_not_sent_through_regular_addon_shape_fit():
+    graft_path = "/data/V/Palace/Palace.dsf"
+    plain_path = "/data/V/Eyes/Eyes.dsf"
+
+    def read_geometry(path):
+        if path == graft_path:
+            return {"geometry_library": [{"graft": {"vertex_pairs": {"values": [[0, 0]]}}}]}
+        if path == plain_path:
+            return {"geometry_library": [{"vertices": {"count": 12}}]}
+        return None
+
+    assert ds.is_graft(graft_path, read_geometry)
+    assert not ds.is_graft(plain_path, read_geometry)
+
+
 def test_dials_of_a_preset_and_the_files_they_need():
     def turn(url, *values):
         return {"url": url, "keys": [[i, v] for i, v in enumerate(values)]}

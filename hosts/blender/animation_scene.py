@@ -147,7 +147,35 @@ class PreviewMesh:
         self.split = None                       # of what is shown with its texture: the point of the mesh each shown point is
         self.verify_topology = any(modifier.type in _CHANGING_TOPOLOGY for modifier in obj.modifiers)
 
-    def read(self, evaluated, topology):
+        self.links = None
+
+    def stitch(self, evaluated, body, pos, normals, topology):
+        """Follow the animated body rim, including the edge points added by subdivision."""
+        if topology or self.links is None:
+            pairs = np.asarray(self.obj["assetloom_pairs"], int).reshape(-1, 2)
+            def along(mesh, rim):
+                edges = np.empty(len(mesh.edges)*2, np.int32)
+                mesh.edges.foreach_get("vertices", edges)
+                links = {}
+                for a,b in edges.reshape(-1,2).tolist():
+                    if a in rim:
+                        links.setdefault(b, set()).add(rim[a])
+                    if b in rim:
+                        links.setdefault(a, set()).add(rim[b])
+                return {tuple(sorted(v)): k for k,v in links.items() if len(v) == 2}
+
+            own = along(evaluated.data, dict(pairs))
+            other = along(body.data, {b:b for a,b in pairs})
+            extra = [(own[k], other[k]) for k in own.keys() & other.keys()]
+            self.links = np.asarray(pairs.tolist()+extra, int).T
+        a,b = self.links
+        if len(a) and a.max() < len(pos) and b.max() < len(body.data.vertices):
+            matrix = np.asarray(body.matrix_world, dtype=np.float32)
+            source = body.data.vertices
+            pos[a] = np.asarray([source[int(i)].co[:] for i in b]) @ matrix[:3,:3].T @ _STAGE + matrix[:3,3] @ _STAGE
+            normals[a] = np.asarray([source[int(i)].normal[:] for i in b]) @ np.linalg.pinv(matrix[:3,:3]) @ _STAGE
+
+    def read(self, evaluated, topology, graph=None):
         mesh = evaluated.data
         count = len(mesh.vertices)
         layout = (count, len(mesh.polygons), len(mesh.loops))
@@ -166,6 +194,9 @@ class PreviewMesh:
             self.shading = np.einsum("ij,jk->ik", normal.reshape(-1, 3), np.linalg.pinv(basis) @ _STAGE)
             self.age = 0
         normal = self.shading
+        body = self.obj.get("assetloom_body")
+        if body is not None and graph is not None:
+            self.stitch(evaluated, body.evaluated_get(graph), position, normal, topology)
         descriptor = None
         if topology or self.verify_topology:
             indices = np.empty(len(mesh.loop_triangles) * 3, np.uint32)
@@ -190,9 +221,16 @@ class PreviewMesh:
                 face = np.empty(len(mesh.loop_triangles), np.int32)
                 mesh.loop_triangles.foreach_get("polygon_index", face)
                 kind = painted[0][face]         # what is painted from one texture lies together, to be drawn at once
+                hidden = mesh.attributes.get("assetloom_hidden")
+                if hidden is not None:
+                    mask = np.empty(len(mesh.polygons), bool)
+                    hidden.data.foreach_get("value", mask)
+                    kind[mask[face]] = -1
                 order = np.argsort(kind, kind="stable")
+                if len(order) and kind[order[0]] < 0:
+                    order = order[kind[order] >= 0]  # Skip the transparent eye cover
                 shown = which.reshape(-1)[corner].reshape(-1, 3)[order].reshape(-1).astype(np.uint32)
-                amount, begin = np.bincount(kind, minlength=len(painted[1])), 0
+                amount, begin = np.bincount(kind[order], minlength=len(painted[1])), 0
                 for (file, gaps, tint), triangles in zip(painted[1], amount):
                     if triangles:
                         groups.append({"picture": file, "gaps": gaps, "tint": list(tint), "start": int(begin) * 3, "count": int(triangles) * 3})
@@ -207,10 +245,14 @@ class PreviewMesh:
             painted = self.obj.get("assetloom_colour")          # see animation_colours: what its textures look like
             if painted is not None and len(painted) == 3:
                 color = [float(value) for value in painted]
+            owner = self.obj.find_armature() or self.obj.parent
             descriptor = {"name": self.obj.name, "character": self.character,
+                          "rig": owner.name if owner is not None and owner.type == "ARMATURE" else "",
                           "index_count": len(indices), "color": color}
             if places is not None:
-                descriptor.update(uv=True, groups=groups)
+                descriptor.update(uv=True, groups=groups, strands=bool(self.obj.get("assetloom_strands")))
+                descriptor["eyes"] = bool(self.obj.get("assetloom_eyes"))
+                descriptor["skin"] = bool(self.obj.get("assetloom_skin"))
         else:
             indices = np.empty(0, np.uint32)
         self.present = True
@@ -548,6 +590,8 @@ class ScenePreview:
             return (not part[0], heavy.get(home[obj.name], 0), -round(wide, 6), obj.name)
 
         for character, moving, obj in sorted(objects, key=order):
+            if obj.get("assetloom_clear_film"):
+                continue
             mesh = obj.evaluated_get(depsgraph).data
             size, corners = len(mesh.vertices), len(mesh.loops)
             left = room[bool(character or moving)]
@@ -600,7 +644,7 @@ class ScenePreview:
                 left[1] -= corners
                 if preview.moving or not preview.present or preview.dirty:
                     preview.dirty = False
-                    topology, count, data = preview.read(evaluated, not preview.present)
+                    topology, count, data = preview.read(evaluated, not preview.present, depsgraph)
                     arrays.extend(data)
                     parts.append({"id": index, "count": count, "topology": topology})
         self._first = False

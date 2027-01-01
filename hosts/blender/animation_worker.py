@@ -34,9 +34,15 @@ def run():
         raise RuntimeError("AssetLoom Animation requires Blender 5 or newer.")
     source, take_module, *transport = sys.argv[sys.argv.index("--") + 1:]
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
+    refreshed = None
     if transport:
+        refresh = Path(transport[0]).with_name("refresh.json")
+        if refresh.exists():
+            import animation_design
+            refreshed = animation_design.bind(refresh, rig=json.loads(refresh.read_text("utf-8"))["rig"])
+            bpy.context.view_layer.update()
         with open(transport[0], "r+b") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_WRITE) as shared:
-            _serve(source, take_module, shared, Path(transport[0]).with_suffix(".extra"))
+            _serve(source, take_module, shared, Path(transport[0]).with_suffix(".extra"), refreshed=refreshed)
     else:
         _serve(source, take_module, None)
 
@@ -65,9 +71,9 @@ def _performance(preview, request, model, publish_progress):
     return live
 
 
-def _serve(source, take_module, shared, overflow=None):
+def _serve(source, take_module, shared, overflow=None, refreshed=None):
     preview = None
-    publish("ready", {"blender": bpy.app.version_string})
+    publish("ready", {"blender": bpy.app.version_string, "refreshed": refreshed})
     for line in sys.stdin:
         serial = 0
         try:
