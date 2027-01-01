@@ -74,7 +74,6 @@ The stage shows solid materials and evaluates the saved scene in a private Blend
 - **Looking at a thing in the hand.** Write "looks at the phone", "reads it" or "checks her phone", or choose **Hold … up to look at it** / **From here: look at …** under **Things in the scene…**. The hand brings the thing up in front of the chest and the head turns down to it. "picks up the phone, then looks at it" works as one sentence, and "lowers it" brings it down again.
 - **The character looks at what it picks up** while the hand goes down for it.
 - A lift goes away together with its pick-up when that step is removed or switched off.
-- A thing that a step picks up goes to one place per animation (ear, mouth or in front of the face): AssetLoom says so when you ask for a second one.
 - Tried in the tab on Genesis 9 with a phone. The thing lies in the palm as it was picked up: it isn't turned so that a screen faces the eyes.
 
 ## New in 0.13.54
