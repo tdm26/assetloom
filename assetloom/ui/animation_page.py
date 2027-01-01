@@ -1300,6 +1300,11 @@ class AnimationPage(SceneUse, QWidget):
             return "eyes", False
         return None
 
+    def _lasting_lift(self, name, at):
+        """Whether this thing is up somewhere "from here on" at that moment."""
+        hold = self.take.holds.get(name) if self.take is not None else None
+        return any(span[0] <= at and span[1] >= self._LASTS for way in (motion.ways(hold) if hold else ()) for span in way.get("sips", []))
+
     def _lift_after_pick(self):
         """"Picks up the phone, then holds it to the ear": the second half, at the first moment the thing is in the
         hand. Blender says when that is: half a second later is tried until it says yes."""
@@ -3034,6 +3039,11 @@ class AnimationPage(SceneUse, QWidget):
                 self._then_lift = {"kind": script["then"], "at": script["back"] + 1.0, "back": script["back"], "left": 40}
                 self._lift_after_pick()
                 return
+            if script.get("opened") and not missed and not self._lasting_lift(script["opened"][0], script["opened"][1]):
+                name, at = script["opened"]
+                self._then_lift = {"kind": ("up", False), "at": at, "back": script["back"], "left": 6, "name": name}
+                self._lift_after_pick()
+                return
             self._set_position(script["back"])
             if not self.playing:
                 self.toggle_play()
@@ -3110,6 +3120,8 @@ class AnimationPage(SceneUse, QWidget):
                 if named is not None:           # the hand that has it holds it out, the other one opens it
                     live["thing"] = named
                     step.name = f"{'Open' if live['gesture'] == 'open it' else 'Close'} · {named}"
+                    if live["gesture"] == "open it":        # once it is open it goes up: nobody lets an open one hang
+                        script["opened"] = (named, at + animation_words.SECONDS["open it"])
                     if self._picked_hand(named, at) == "l":
                         live["side"] = "l"
             elif named is not None and self._picked_hand(named, at) == "l":
