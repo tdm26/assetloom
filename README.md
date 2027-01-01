@@ -1,4 +1,4 @@
-# AssetLoom 0.13.74
+# AssetLoom 0.13.75
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,12 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.75
+
+- **The hand goes down onto the thing.** For a thing on the ground the character now bends deeper, so the hand is on it before it is lifted. Before, the arm was stretched out and still 25 to 40 cm away, and the thing snapped into the hand.
+- **It steps up to a thing that lies straight ahead.** A runner that braked for a thing in front of it picked it up from where it came to a stop, up to a metre short. Now it takes the last steps to it first. This takes about two seconds longer.
+- **Things on a seat, and things with an odd anchor point.** A thing whose own anchor point lies far from it, as with some balls, is taken where it really is and at its real height. A ball on a chair seat is picked up with both hands.
 
 ## New in 0.13.74
 

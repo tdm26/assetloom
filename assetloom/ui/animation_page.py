@@ -1301,7 +1301,8 @@ class AnimationPage(SceneUse, QWidget):
         turn = thing["turn"] + moved.get("turn", 0.0)
         at = moved.get("to") or thing["at"]
         place = [at[0] + thing["mid"][0] * math.cos(turn) - thing["mid"][1] * math.sin(turn),
-                 at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn), thing.get("ground", 0.0)]
+                 at[1] + thing["mid"][0] * math.sin(turn) + thing["mid"][1] * math.cos(turn),
+                 thing.get("ground", 0.0) + thing.get("middle", 0.0) - thing.get("radius", 0.0)]    # its underside, wherever its root is
         shown = self.viewport.handles.get(f"thing:{name}")      # x, up, -y: where it is now, if something has moved it
         if shown is not None and thing.get("loose"):
             place[:2] = [float(shown[0]), -float(shown[2])]

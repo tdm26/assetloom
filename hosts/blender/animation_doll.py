@@ -245,6 +245,9 @@ def yaw(angle):
     return np.array(((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)))
 
 
+NEAR = 0.15         # of its height: as near to the place it was sent to, it is there
+
+
 class Track:
     """The source motion: joints[n, role], tips[n, tip] and the turn of each bone away from its rest pose, turns[n, role].
 
@@ -1120,8 +1123,8 @@ class Doll:
                 brake = pace / self.omega + 0.38 * self.H
             beside = abs(angle) > 1.4 and far < 0.8 * self.H        # too near to run a curve to it
             if far < brake or beside or s.turned > 5.0:
-                if not meets and goal.get("pause") and abs(angle) > 0.7 and far > 0.35 * self.H and s.turned <= 5.0:
-                    self._halt(s, time, joints, 0.02)   # what it does there needs it there: it stops and steps over to it
+                if not meets and goal.get("pause") and s.turned <= 5.0:
+                    self._halt(s, time, joints, 0.02)   # what it does there needs it there: it stops, and steps over if it isn't
                     return slower
                 if meets:
                     s.turned = 0.0
@@ -1317,7 +1320,8 @@ class Doll:
                     self._halt_here(plan, s, goal["pause"], goal["id"])
                     plan["met"] = goal.get("clear", 0.22)      # how far it steps aside before it goes on, of its height
                     return
-            elif not meets and (far < 0.05 * self.H or (far < 0.3 * self.H and abs(angle) > 1.2 and not goal.get("led"))):
+            elif not meets and (far < 0.05 * self.H or (
+                    far < (NEAR if goal.get("pause") else 0.3) * self.H and abs(angle) > 1.2 and not goal.get("led"))):
                 if "id" in goal:
                     s.done = (*s.done, (goal["id"], time))
                     if goal.get("pause"):       # what it came here for begins while it stands, as in `_steer`
@@ -1994,8 +1998,12 @@ class Doll:
                 ahead = np.array((math.cos(s.heading), math.sin(s.heading), 0.0))
                 self._set_off(s, self._source(s)[0])
                 self.plan.update(tau=plan["tau"], escape=flat(s.body) - np.cross(UP, ahead) * plan["met"] * self.H, aside=-np.cross(UP, ahead))
-            elif (told := self._told(s, time, "go", "meet")) and (told["kind"] == "meet" or self._stands(plan["tau"]) or (
-                    told.get("pause") and 0.3 * self.H < float(np.linalg.norm(flat(told["place"] - s.body))) < 3.0 * self.H)):
+            elif (told := self._told(s, time, "go", "meet")) and told["kind"] == "go" and told.get("pause") and float(
+                    np.linalg.norm(flat(told["place"] - s.body))) <= NEAR * self.H:
+                s.done += ((told["id"], time), *((one["id"], time) for one in self.directions if one.get("after") == told["id"]))
+                plan.update(phase=0.0, pause=told["pause"], cause=told["id"])      # it stands where it wanted to: what it came for begins
+            elif told and (told["kind"] == "meet" or self._stands(plan["tau"]) or (
+                    told.get("pause") and float(np.linalg.norm(flat(told["place"] - s.body))) < 3.0 * self.H)):
                 self._set_off(s, self._source(s)[0])
                 self.plan["tau"] = plan["tau"]
             else:
