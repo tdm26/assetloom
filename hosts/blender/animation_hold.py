@@ -82,10 +82,10 @@ def _axes(points):
     return mean + vectors @ ((low + high) / 2), vectors.T.copy(), high - low
 
 
-def _pistol(points, middle, axes, size):
+def _pistol(points, middle, axes, size, known=False):
     """A grip that hangs under a barrel: (origin, up the grip to the barrel, the way the barrel points, radius) or None."""
-    if size[0] < 0.08 or size[1] < 0.35 * size[0]:
-        return None
+    if size[0] < 0.08 or size[1] < (0.2 if known else 0.35) * size[0]:     # `known`: its name says it is one, so a long
+        return None                                                         # barrel counts too
     t = (points - middle) @ axes[0]
     best = None
     for axis in (axes[1], axes[2]):
@@ -182,7 +182,7 @@ def grip(points, kind=None):
     flat = size[2] < 0.3 * size[1] and size[1] > 0.04 and size[0] < 4 * size[1]
     found = None
     if kind in (None, "pistol") and not round_:
-        found = _pistol(points, middle, axes, size)
+        found = _pistol(points, middle, axes, size, kind == "pistol")
         if found is not None:
             kind = "pistol"
     squat = size[0] < 1.5 * size[1] and size[1] > 0.11         # a cup on its saucer, a bowl: it lies on the open hand

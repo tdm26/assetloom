@@ -32,7 +32,7 @@ The stage shows solid materials and evaluates the saved scene in a private Blend
 - **Hold a thing with both hands.** **Things in the scene…** has a new choice, **Hold … with both hands**, for things of 20 cm and more. A big thing dragged from the side menu onto the character is taken with both hands by itself.
 - **Where the other hand goes.** On something long, like a broom, it takes the shaft further along. On something wide, like a big ball, a box or a tray, it goes to the far side, and both palms look at each other. When the thing is narrow, or the other hand cannot reach, it is held with one hand as before.
 - **It stays there.** The other hand follows the thing through the whole animation, also in the saved Blender copy. **Let go** frees both hands.
-- Tried with test shapes on Genesis 9 only. A long water blaster is still held upright like a staff, and the turn of the other wrist is not limited to what a wrist can do.
+- Tried with test shapes on Genesis 9 only. The turn of the other wrist is not limited to what a wrist can do.
 
 ## New in 0.13.39
 
