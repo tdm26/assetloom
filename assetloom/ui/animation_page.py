@@ -2845,7 +2845,7 @@ class AnimationPage(SceneUse, QWidget):
             return
         live = dict(step.live)
         said = live.pop("said", None) if step.kind == "gesture" else None
-        if said is not None and "side" not in live and live.get("gesture") in self._RELEASES:
+        if said is not None and "side" not in live and live.get("gesture") in (*self._RELEASES, *self._WITH_IT):
             words = set(_name_words(said))      # "drops the bottle": the hand that has the bottle
             named = script.get("thing") if script.get("thing") in self._picked_up() else next(
                 (name for name in self._picked_up() if _called(name, words)), None)
@@ -3146,6 +3146,7 @@ class AnimationPage(SceneUse, QWidget):
             self._status("No close foot contact found from here to the end of the source motion.")
 
     _RELEASES = ("put it down", "drop it", "throw")
+    _WITH_IT = ("swing", "hammer", "shake it")  # done with the hand that has the thing
 
     def _lower_before_release(self):
         """A thing that is up at the ear or mouth "from here on" comes down before it is put down, dropped, thrown or
@@ -3157,7 +3158,7 @@ class AnimationPage(SceneUse, QWidget):
                  if cue.enabled and cue.kind == "rock" and cue.live.get("carry")}
         if hands == {"l"}:                      # all it carries is in the left hand: that is the hand that lets go
             for cue in self.take.cues:
-                if cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES and cue.live.get("side") != "l":
+                if cue.kind == "gesture" and cue.live.get("gesture") in (*self._RELEASES, *self._WITH_IT) and cue.live.get("side") != "l":
                     cue.live = {**cue.live, "side": "l"}
         for name in [name for name, hold in self.take.holds.items() if isinstance(hold, dict) and hold.get("carried") and name not in picked]:
             del self.take.holds[name]           # it is not picked up any more: nothing to lift
