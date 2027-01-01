@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton,
                                QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from .. import animation_rig as rig
@@ -185,6 +185,9 @@ class RigPanel(QFrame):
             value = QLabel()
             value.setMinimumWidth(38)
             value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setToolTip(("How far this joint is turned, in degrees." if self._amount(idents, 0).endswith("°") else
+                              "How far of its range: it turns several joints.") + "\nDouble-click to type a number.")
+            value.installEventFilter(_Back(value, lambda key=key: self._type(key)))
             slider.sliderPressed.connect(self._press)
             slider.sliderReleased.connect(lambda key=key: self._release(key))
             slider.valueChanged.connect(lambda number, key=key: self._moved(key, number))
@@ -228,7 +231,7 @@ class RigPanel(QFrame):
             slider.blockSignals(True)
             slider.setValue(round(number * 100))
             slider.blockSignals(False)
-            value.setText(f"{round(number * 100)}%")
+            value.setText(self._amount(idents, round(number * 100)))
 
     def show_values(self, values, can=None, bones=None, state="", keys=(), ready=True):
         """`values`: dial -> value now. `can`: the dials this rig has. `keys`: the moments of the kept poses."""
@@ -253,9 +256,37 @@ class RigPanel(QFrame):
         self._held = True
         self.began.emit()
 
+    @staticmethod
+    def _amount(idents, number):
+        """What a slider is set to, in words: degrees where it turns one joint, else percent of its range."""
+        parts = rig.DIALS[rig.split(idents[0])[0]]["parts"]
+        if len(parts) == 1 and parts[0][1] not in ("t", "own"):
+            return f"{round(number * parts[0][2] / 100)}°"
+        return f"{number}%"
+
+    def _typed(self, key, number):
+        """A number that was typed for a row: degrees or percent, as the row shows it. It stays inside the slider."""
+        slider, _, _, idents = self._rows[key]
+        parts = rig.DIALS[rig.split(idents[0])[0]]["parts"]
+        scale = parts[0][2] if self._amount(idents, 0).endswith("°") else 100.0
+        wanted = min(slider.maximum(), max(slider.minimum(), round(100.0 * number / scale))) / 100
+        self._set({ident: wanted for ident in idents})
+
+    def _type(self, key):
+        slider, value, name, idents = self._rows[key]
+        if not slider.isEnabled():
+            return
+        degrees = self._amount(idents, 0).endswith("°")
+        scale = rig.DIALS[rig.split(idents[0])[0]]["parts"][0][2] if degrees else 100.0
+        low, high = sorted((slider.minimum() * scale / 100, slider.maximum() * scale / 100))
+        number, fine = QInputDialog.getDouble(self, name.text(), "Degrees:" if degrees else "Percent:",
+                                              slider.value() * scale / 100, low, high, 0)
+        if fine:
+            self._typed(key, number)
+
     def _moved(self, key, number):
         slider, value, _, idents = self._rows[key]
-        value.setText(f"{number}%")
+        value.setText(self._amount(idents, number))
         if not self._held:              # a click beside the handle, or the keyboard
             self.began.emit()
         for ident in idents:

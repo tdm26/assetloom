@@ -1154,7 +1154,15 @@ def test_the_rig_controls_mirror_one_side_to_the_other(page):
     panel.values.update({"hands.grip.r": 0.1})
     panel._mirror("l", "r", True, True)         # swapped: the twist goes the other way
     assert sent[-1]["hands.grip.r"] == 0.8 and sent[-1]["hands.grip.l"] == 0.1 and sent[-1]["body.twist"] == -0.3
+    assert panel._amount(["arms.elbow.l"], 50) == "70°" and panel._amount(["arms.raise.l", "arms.raise.r"], -100) == "-95°"
+    assert panel._amount(["hands.grip.l"], 80) == "80%" and panel._amount(["body.t_pose"], 100) == "100%"     # several joints
+    panel.tabs["Arms"].setChecked(True)
+    panel._build()
+    panel._typed("arms.elbow", 70.0)            # typed in degrees: half of its 140
+    assert sent[-1] == {"arms.elbow.l": 0.5}
+    panel._typed("arms.elbow", 400.0)           # never past the end of the slider
+    assert sent[-1] == {"arms.elbow.l": 1.0}
     count = len(sent)
-    panel.values.update({"body.twist": 0.0, "hands.grip.l": 0.8})
+    panel.values.update({"body.twist": 0.0, "hands.grip.l": 0.8, "arms.elbow.r": 1.0})
     panel._mirror("l", "r", True)               # nothing differs: nothing is sent
     assert len(sent) == count
