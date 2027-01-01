@@ -627,13 +627,21 @@ def stays(holds, time=None):
     for hold in (holds or {}).values():
         if not isinstance(hold, dict):
             continue
-        sip = hold.get("sip") or {}
-        for arm_, part, where, top in ((hold.get("arm"), 1.0 if hold.get("at") in PLACES else 0.0, hold.get("at"), hold.get("aim")),
-                                       (sip.get("arm"), sip_part(hold, time), sip.get("where", "mouth"), sip.get("aim"))):
+        ups = [(hold.get("arm"), 1.0 if hold.get("at") in PLACES else 0.0, hold.get("at"), hold.get("aim"))]
+        for way in (*reversed([one for one in hold.get("also") or () if isinstance(one, dict)]), hold):    # the latest place last
+            sip = way.get("sip") or {}
+            ups.append((sip.get("arm"), sip_part(way, time), sip.get("where", "mouth"), sip.get("aim")))
+        for arm_, part, where, top in ups:
             if part > 0.0 and isinstance(arm_, dict):
                 for name, basis in arm_.items():
                     if len(basis) == 16:
-                        found[str(name)] = (Matrix([basis[i:i + 4] for i in (0, 4, 8, 12)]), part)
+                        there = Matrix([basis[i:i + 4] for i in (0, 4, 8, 12)])
+                        if str(name) in found:  # from one place to the next: straight over, not down in between
+                            before, had = found[str(name)]
+                            there, part_ = before.lerp(there, part / (had + part)), min(1.0, had + part)
+                        else:
+                            part_ = part
+                        found[str(name)] = (there, part_)
                 if top and len(top) == 3 and len(hold.get("grip", ())) == 16 and hold.get("hand") in ("l", "r"):
                     found.aims.append((hold["hand"], Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), Vector(top), where, part))
     return found

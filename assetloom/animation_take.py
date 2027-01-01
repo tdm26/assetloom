@@ -68,6 +68,12 @@ def role_label(role: str) -> str:
     return ROLE_LABELS.get(role, role.removeprefix(BONE_PREFIX))
 
 
+def ways(hold: dict) -> list:
+    """A held thing's ways up: the hold itself, and under "also" one more {"sip", "sips"} for each other place that a
+    picked-up thing goes to (the ear at one moment, in front of the face at another). Latest first."""
+    return [hold, *(one for one in hold.get("also") or () if isinstance(one, dict))]
+
+
 def sip_part(hold: dict, time: float) -> float:
     """How far a held thing is at the mouth at this moment, 0 to 1: it goes up, stays, and comes down, for each sip."""
     if not hold.get("sips") or not hold.get("sip"):
@@ -174,11 +180,12 @@ class Take:
         """What every rig control is set to at this moment. Before the first kept pose it is what holds for the whole
         animation, which goes over into the kept pose in the last half second. After the last kept pose that one stays."""
         found = self._kept_dials(time)
-        for hold in self.holds.values():        # a sip: the arm's dials go to those of the lifted arm and back
-            part = sip_part(hold, time)
-            if part > 0.0:
-                for dial, value in hold["sip"]["dials"].items():
-                    found[dial] = found.get(dial, 0.0) + (value - found.get(dial, 0.0)) * part
+        for held in self.holds.values():        # a sip: the arm's dials go to those of the lifted arm and back
+            up = [(part, hold["sip"]["dials"]) for hold in ways(held) if (part := sip_part(hold, time)) > 0.0]
+            whole = sum(part for part, _ in up)     # from one place to the next it goes straight over
+            for dial in {dial for _, dials in up for dial in dials}:
+                there = sum(part * dials.get(dial, found.get(dial, 0.0)) for part, dials in up) / whole
+                found[dial] = found.get(dial, 0.0) + (there - found.get(dial, 0.0)) * min(1.0, whole)
         return {dial: value for dial, value in found.items() if abs(value) > 1e-6}
 
     def _kept_dials(self, time: float) -> dict:
@@ -597,16 +604,12 @@ def from_dict(data: dict) -> Take:
             if len(hold.get("aim") or ()) == 3:     # the thing's upper end, in its own frame: it goes after the head
                 take.holds[str(name)]["aim"] = [_number(v, -1e3, 1e3) for v in hold["aim"]]
         if hold.get("sips") and isinstance(hold.get("sip"), dict):     # sips: when, and what the arm does for one
-            sips, sip = hold["sips"], hold["sip"]
-            if len(sips) > 32 or len(sip.get("dials") or {}) > 16 or any(len(span) != 2 for span in sips):
-                raise ValueError("Invalid held thing.")
-            take.holds[str(name)]["sips"] = sorted([_number(span[0], 0.0, 1e6), _number(span[1], 0.0, 1e6)] for span in sips)
-            take.holds[str(name)]["sip"] = {"dials": {str(dial)[:40]: _number(value, -2.0, 2.0) for dial, value in sip["dials"].items()},
-                                            "arm": _arm(sip.get("arm") or {})}
-            if len(sip.get("aim") or ()) == 3:
-                take.holds[str(name)]["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
-            if sip.get("where") in ("ear", "eyes"):     # the same for a phone that goes to the ear for a while
-                take.holds[str(name)]["sip"]["where"] = sip["where"]
+            take.holds[str(name)].update(_sips(hold))
+        also = [one for one in hold.get("also") or () if isinstance(one, dict) and one.get("sips") and isinstance(one.get("sip"), dict)]
+        if len(also) > 2:
+            raise ValueError("Invalid held thing.")
+        if also:                                # the other places it goes to
+            take.holds[str(name)]["also"] = [_sips(one) for one in also]
         if hold.get("carried") is True:         # a cue picks it up: it is in the hand only from then on
             take.holds[str(name)]["carried"] = True
     if place := data.get("place"):
@@ -648,6 +651,20 @@ def to_dict(take: Take) -> dict:
     version = max((formats.get(cue.kind, VERSION) for cue in take.cues), default=VERSION)
     data = {**asdict(take), "others": [to_dict(other) for other in take.others]}
     return {"version": CAST_VERSION if take.others or take.place else version, **data}
+
+
+def _sips(hold: dict) -> dict:
+    sips, sip = hold["sips"], hold["sip"]
+    if len(sips) > 32 or len(sip.get("dials") or {}) > 16 or any(len(span) != 2 for span in sips):
+        raise ValueError("Invalid held thing.")
+    found = {"sips": sorted([_number(span[0], 0.0, 1e6), _number(span[1], 0.0, 1e6)] for span in sips),
+             "sip": {"dials": {str(dial)[:40]: _number(value, -2.0, 2.0) for dial, value in sip["dials"].items()},
+                     "arm": _arm(sip.get("arm") or {})}}
+    if len(sip.get("aim") or ()) == 3:
+        found["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
+    if sip.get("where") in ("ear", "eyes"):     # the same for a phone that goes to the ear for a while
+        found["sip"]["where"] = sip["where"]
+    return found
 
 
 def _arm(arm: dict) -> dict:
