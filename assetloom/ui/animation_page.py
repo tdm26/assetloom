@@ -108,6 +108,7 @@ class AnimationPage(SceneUse, QWidget):
         self._here = {}             # where its hat and glasses are, and how it stands, as Blender said it last
         self._over = {}             # when each cue is over, as Blender said it last
         self._want_hold = None      # (thing, hand), until Blender says how the hand holds it
+        self._then_lift = None      # the rest of "picks up the phone, then holds it to the ear", until it is in the hand
         self._want_lift = None      # (thing, "ear" or "mouth", only for a sip), until Blender says how the arm brings it there
         self._lift_sip = False
         self._hold_next = None      # the things that were there before one was dropped onto the character
@@ -1070,6 +1071,12 @@ class AnimationPage(SceneUse, QWidget):
         name, where = result["thing"], result.get("to")
         hold = self.take.holds.get(name)
         carried = len(result.get("grip") or ()) == 16       # a cue picked it up: the hold is only for lifting it
+        then = self._then_lift
+        if then is not None and "not in the hand" in str(result.get("error")):
+            then["at"] += 0.5                   # not yet: a little later
+            self._lift_after_pick()
+            return
+        self._then_lift = None
         if result.get("error") or not (hold or carried):
             self._status(f"{name} stays where it is: {result.get('error', 'it is not held any more.')}")
             self._refresh_frame()
@@ -1086,6 +1093,10 @@ class AnimationPage(SceneUse, QWidget):
             if where == "ear":
                 hold["sip"]["where"] = "ear"
             self._sip(name)
+            if then is not None:                # show all of it
+                self._set_position(then["back"])
+                if not self.playing:
+                    self.toggle_play()
             return
         self.cue_editor._remember()
         hold.pop("sips", None)                  # it stays up there now
@@ -1127,6 +1138,36 @@ class AnimationPage(SceneUse, QWidget):
         self._fill_things()
         self._status(f"{self.take.rig} lowers {name}. It is held as before.")
 
+    @staticmethod
+    def _lift_kind(said):
+        """("ear" or "mouth", only for a sip) when these words bring a thing in the hand up, else None."""
+        said = re.sub(r"^(?:he|she|it|they) ", "", re.sub(r"[^a-z]+", " ", said.casefold()).strip())
+        if re.search(r"\b(?:to|at|on) (?:the |her |his |its |their )?ear\b", said) or re.fullmatch(r"(?:makes a call|phones|calls|answers(?: the phone)?)", said):
+            return "ear", False
+        if re.fullmatch(r"(?:drinks|takes a sip|sips|has a sip|takes a drink|takes a bite|bites)(?: (?:from|of|into) .*| it)?", said):
+            return "mouth", True
+        if re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said):
+            return "mouth", False
+        return None
+
+    def _lift_after_pick(self):
+        """"Picks up the phone, then holds it to the ear": the second half, at the first moment the thing is in the
+        hand. Blender says when that is: half a second later is tried until it says yes."""
+        then = self._then_lift
+        picked = self._picked_up()
+        if then is None or not picked or then["left"] <= 0 or then["at"] > self._extent() - 0.5:
+            self._then_lift = None
+            if then is not None:
+                self._status(f"{picked[-1] if picked else 'It'} was not in the hand in time, so it stays down. "
+                             "Go to a moment after it was picked up and write the rest there.")
+                self._set_position(then["back"])
+            return
+        then["left"] -= 1
+        self.seek(then["at"])
+        self._lift_carried(picked[-1], *then["kind"])
+        if self._want_lift is None:             # not asked: said why
+            self._then_lift = None
+
     def _say_lift(self, text):
         """Words for a thing that is in a hand: "holds the phone to the ear", "drinks", "lowers it"."""
         held = list(dict.fromkeys([*self.take.holds, *self._picked_up()]))
@@ -1136,12 +1177,9 @@ class AnimationPage(SceneUse, QWidget):
         said = re.sub(r"^(?:he|she|it|they) ", "", said)
         named = [name for name in held if any(part in said.split() for part in re.findall(r"[a-z]{4,}", name.casefold()))]
         one = (named or [name for name in held if "other" not in self.take.holds.get(name, {})] or held)[0]
-        if re.search(r"\b(?:to|at|on) (?:the |her |his |its |their )?ear\b", said) or re.fullmatch(r"(?:makes a call|phones|calls|answers(?: the phone)?)", said):
-            self._lift_thing(one, "ear")
-        elif re.fullmatch(r"(?:drinks|takes a sip|sips|has a sip|takes a drink|takes a bite|bites)(?: (?:from|of|into) .*| it)?", said):
-            self._lift_thing(one, "mouth", True)
-        elif re.search(r"\b(?:to|at) (?:the |her |his |its |their )?(?:mouth|lips)\b", said):
-            self._lift_thing(one, "mouth")
+        up = self._lift_kind(said)
+        if up:
+            self._lift_thing(one, *up)
         elif re.fullmatch(r"(?:lowers|puts down) (?:it|the .*|her .*|his .*|its .*)|stops drinking|hangs up|lowers the (?:arm|hand)", said):
             up = [name for name in (named or held) if any(span[0] <= self.position and span[1] >= self._LASTS
                                                           for span in self.take.holds.get(name, {}).get("sips", []))]
@@ -1152,6 +1190,9 @@ class AnimationPage(SceneUse, QWidget):
                 self.words.clear()
                 return True
             lifted = [name for name in (named or held) if self.take.holds.get(name, {}).get("at")]
+            if not lifted and not said.startswith("puts down") and any(self.take.holds.get(name, {}).get("carried") for name in held):
+                self._status("Nothing is at the ear or mouth at this moment. Go to a moment where it is up and write it there.")
+                return True
             if not lifted:
                 return False
             self._lower_thing(lifted[0])
@@ -2569,7 +2610,11 @@ class AnimationPage(SceneUse, QWidget):
 
     def _act_out(self):
         text = self.words.text()
-        if self.take is not None and self._selected and (self._say_pose(text) or self._say_lift(text)):
+        after = re.fullmatch(r"(.*\bpicks? up\b.+?)(?:,?\s*(?:and\s+)?then\s+|,\s*(?:and\s+)?|\s+and\s+)([^,]+?)\W*", text, flags=re.I)
+        after = after if after and self._lift_kind(after[2]) else None
+        if after:                               # the thing goes up once it is in the hand
+            text = after[1]
+        elif self.take is not None and self._selected and (self._say_pose(text) or self._say_lift(text)):
             return
         ball = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball"))
         if ball:                                # its name reads as "ball" to the words
@@ -2617,7 +2662,8 @@ class AnimationPage(SceneUse, QWidget):
             return
         self.pause()
         self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(), "thing": ball,
-                        "said": not_known, "missed": [], "sequence": uuid4().hex, "beat": 0, "moves": recordings}
+                        "said": not_known, "missed": [], "sequence": uuid4().hex, "beat": 0, "moves": recordings,
+                        "then": self._lift_kind(after[2]) if after and any(step.kind == "rock" for step in steps) else None}
         self._next_step()
 
     def _next_step(self, over=None):
@@ -2635,6 +2681,10 @@ class AnimationPage(SceneUse, QWidget):
             self._script = None
             missed = [f"{name} did not happen in time." for name in script["missed"]]
             self._status(" ".join(filter(None, [script["said"], *missed])) or "Every step is in the list below, where you can change it.")
+            if script.get("then") and not missed:
+                self._then_lift = {"kind": script["then"], "at": script["back"] + 1.0, "back": script["back"], "left": 40}
+                self._lift_after_pick()
+                return
             self._set_position(script["back"])
             if not self.playing:
                 self.toggle_play()
