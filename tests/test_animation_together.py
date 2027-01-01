@@ -26,8 +26,10 @@ class Actor:
         self.others, self.plain = [], None
         self.build()
 
-    def avoid(self, others):
-        self.others = others
+    holds = ()
+
+    def avoid(self, others, holds=()):
+        self.others, self.holds = others, list(holds)
         self.build()
 
     def build(self):
@@ -39,6 +41,7 @@ class Actor:
         if self.others:
             self.doll = doll.Doll(self.track, events)
             self.doll.company = [one[1:] for one in self.others]
+            self.doll.holds = self.holds
 
     @property
     def duration(self):

@@ -279,6 +279,12 @@ In `Doll._walk`, `_steps` reads the ground along the way before each step, and `
 
 `Ground` is read without any door. `Doors.leaves` gives each leaf as a line with its `turns`, and `Doll._shut` says at every moment which ones are shut: they are walls for the rays and the route (`_Shut`). When there is only a way through a shut door, it ends before that door (`_before_door`). Doors of a rig count too.
 
+#### Two on the same stairs
+
+`animation_together._waits` looks at what both would do alone. When they come towards each other on stairs, whoever gets to the stairs later waits (`Doll.holds`) until the other one is off. It waits where it is out of the way: on its own way there, or next to it where `Doll._room` finds ground without an edge. Who waits is worked out first, and the other one goes around where that one really stands.
+
+On stairs nobody steps aside. A character stops behind somebody in its way, then looks for a way past that keeps away from an edge, and gives up after a few times. When somebody already stands at the place it was sent to, it goes next to them (`_beside`). On a landing so narrow that nobody fits past, the one behind stays there.
+
 ### Jackets
 
 `hosts/blender/animation_coat.py`. `why_not` decides: a jacket by name, a gap in front at nearly every height, and another garment over at least 90% of the chest and back (rays out of the skin). Otherwise it isn't offered and `no` tells the page why, so the body is never uncovered. The copy (`Coat`) hangs on a skeleton of its own: eight bones along each sleeve, two for the back, two for the fronts. `bind` takes the evaluated cloth and its weights in the pose in which the jacket begins to come off, so nothing jumps. `coming_off` gives the bones for 0 to `LONG` seconds: the fronts turn around the armholes, the sleeves slide along the arms (`Line`), the trunk goes with the top of the sleeves, and one hand brings it to the front, folded in half. Putting it on is the same backwards. Lying, the skeleton as a whole is pressed flat (`FLAT`); single bones can't be, they lose the shear.
