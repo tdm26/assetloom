@@ -274,7 +274,7 @@ Nothing comes off by itself: the bar of what is near never offers it. `animation
 
 ### Stairs and shut doors
 
-`animation_stairs.find` (numpy only) looks for flat pieces that lie next to each other, each 7 to 26 cm higher; three make stairs. `shape()` gives them as `stairs` with the place before them (`low`) and on top (`high`), and `SceneUse._stairs_cue` sends the character from one to the other.
+`animation_stairs.find` (numpy only) looks for flat pieces that lie next to each other, each 7 to 26 cm higher; three make stairs. Worn or carved stone has no flat face: then `_rough_plates` looks from above, in squares of 5 cm, for heights that many squares share. `shape()` gives them as `stairs` with the place before them (`low`) and on top (`high`), and `SceneUse._stairs_cue` sends the character from one to the other.
 
 In `Doll._walk`, `_steps` reads the ground along the way before each step, and `_next_step` says between where the ankle comes down: on the next step, with the toes before the riser. On a step shorter than the foot the heel stands over its edge, so the height is that of the step and not of the ground below the ankle. The pace is one step of the stairs for each step of the legs. The source motion of a walking animation is not slowed down like that; its feet only find the steps. `animation_route.route` takes the height of the goal (`high`), so that a place on a bridge is not one below it, and keeps away from a drop. A corner is turned on the spot where a step ahead would be one into the air.
 

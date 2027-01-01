@@ -15,6 +15,8 @@ def _plates(parts):
     """The flat pieces that somebody can stand on: [(low x, low y, high x, high y, height)]."""
     found = []
     for _name, points, faces in parts:
+        if len(faces) >= 150_000:
+            continue
         flat = []
         for face in faces:
             a, b, c = points[face[0]], points[face[1]], points[face[2]]
@@ -51,6 +53,61 @@ def _plates(parts):
     return found
 
 
+def _rough_plates(parts, cell=0.05):
+    """The same for worn or carved stone, which has no flat face: seen from above in small squares, the heights that many
+    of them share."""
+    points = [own for _name, own, _faces in parts if len(own) > 4000]
+    if not points:
+        return []
+    points = np.concatenate(points)
+    low = points[:, :2].min(0)
+    size = np.ceil((points[:, :2].max(0) - low) / cell).astype(int) + 1
+    if size.max() > 1200:
+        return []
+    top, place = np.full(size, -np.inf), ((points[:, :2] - low) / cell).astype(int)
+    np.maximum.at(top, (place[:, 0], place[:, 1]), points[:, 2])
+    for axis in (0, 1):                         # a square without a point of its own is as high as those next to it
+        beside = np.maximum(np.roll(top, 1, axis), np.roll(top, -1, axis))
+        top = np.where(np.isinf(top), beside, top)
+    seen = top[np.isfinite(top)]
+    if not len(seen):
+        return []
+    begins = seen.min() - 0.05
+    count = np.bincount(((seen - begins) / 0.01).astype(int), minlength=12)
+    count, found, least = np.convolve(count, np.ones(5), "same"), [], 0.12 * 0.45 / cell ** 2
+    while count.max() >= least and len(found) < 400:
+        peak = int(count.argmax())
+        height = begins + (peak + 0.5) * 0.01
+        count[max(0, peak - 5):peak + 6] = 0
+        left = np.abs(top - height) < 0.035
+        while left.any():
+            start = tuple(np.argwhere(left)[0])
+            group, todo = [], [start]
+            left[start] = False
+            while todo:
+                x, y = todo.pop()
+                group.append((x, y))
+                for a, b in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= a < size[0] and 0 <= b < size[1] and left[a, b]:
+                        left[a, b] = False
+                        todo.append((a, b))
+            if len(group) < least:
+                continue
+            own = np.array(group)
+            ends = []                           # without single squares that stick out
+            for axis in (0, 1):
+                rows = np.bincount(own[:, axis])
+                full = np.flatnonzero(rows >= 0.5 * rows.max())
+                ends.append((full[0], full[-1] + 1))
+            a, b = (low + np.array([end[k] for end in ends]) * cell for k in (0, 1))
+            if min(b - a) >= 0.12 and max(b - a) >= 0.45 and len(group) * cell ** 2 > 0.5 * np.prod(b - a):
+                found.append((a[0], a[1], b[0], b[1], float(np.median(top[own[:, 0], own[:, 1]]))))
+    area = lambda one: (one[2] - one[0]) * (one[3] - one[1])        # noqa: E731
+    worn = lambda one: any(area(one) < 0.4 * area(other) and abs(one[4] - other[4]) < 0.16 and other[0] < (one[0] + one[2]) / 2 < other[2]       # noqa: E731
+                           and other[1] < (one[1] + one[3]) / 2 < other[3] for other in found)      # the worn edge of a step
+    return [one for one in found if not worn(one)]
+
+
 def _next_to(a, b):
     """Whether two pieces touch or overlap a little, seen from above, and don't lie over each other."""
     wide = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
@@ -62,7 +119,11 @@ def _next_to(a, b):
 
 def find(parts, most=8):
     """[{"low": [x, y, z], "high": [x, y, z], "steps": how many}]: where somebody stands before each of the stairs, and on top."""
-    plates = sorted(_plates(parts), key=lambda one: one[4])
+    return _find(_plates(parts), most) or _find(_rough_plates(parts), most, 0.30, 0.12)
+
+
+def _find(plates, most, rise=RISE[1], uneven=0.09):
+    plates = sorted(plates, key=lambda one: one[4])
     plates = [one for k, one in enumerate(plates) if not any(
         max(abs(one[i] - other[i]) for i in range(5)) < 0.02 for other in plates[max(0, k - 4):k])]        # a lining, or the same twice
     if len(plates) > 4000:
@@ -77,7 +138,7 @@ def find(parts, most=8):
     heights = np.array([one[4] for one in plates])
     after = {}
     for k, one in enumerate(plates):
-        begins, ends = np.searchsorted(heights, (one[4] + RISE[0], one[4] + RISE[1]))
+        begins, ends = np.searchsorted(heights, (one[4] + RISE[0], one[4] + rise))
         near = [n for n in range(begins, ends) if _next_to(one, plates[n])]
         if near:                                # the one that is as wide as this one: the next step, not a shelf beside it
             size = lambda n: abs((plates[n][2] - plates[n][0]) * (plates[n][3] - plates[n][1]) - (one[2] - one[0]) * (one[3] - one[1]))    # noqa: E731
@@ -90,7 +151,7 @@ def find(parts, most=8):
         while line[-1] in after:
             line.append(after[line[-1]])
         rises = np.diff([plates[n][4] for n in line])
-        if len(line) < STEPS or np.ptp(rises) > 0.09:
+        if len(line) < STEPS or np.ptp(rises) > uneven:
             continue
         middle = lambda n: np.array((plates[n][0] + plates[n][2], plates[n][1] + plates[n][3])) / 2    # noqa: E731
         # which way each end goes: over the edge that the two pieces share
