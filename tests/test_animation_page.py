@@ -1317,6 +1317,25 @@ def test_a_thing_is_known_by_the_end_of_its_name_and_it_is_the_one_in_the_hand_n
     assert page._in_hand_now() == ["Smartphone"]
 
 
+def test_a_thing_that_both_hands_carry_stays_in_front_of_the_body_and_the_page_says_so(page):
+    select(page)
+    page.metadata["things"] = [{"name": "Volleyball", "size": [0.2, 0.2], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 12.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Volleyball",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.22, "carry": True, "thing": "Volleyball"}))
+    page._fill_things()
+    answer(page)
+    page.position = page._displayed_time = 5.0
+    page.words.setText("holds the ball over the head")
+    page._act_out()
+    if page.asked[-1][0] == "frame":
+        answer_once(page, duration=12.0)
+    assert page.asked[-1][0] == "lift"
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Volleyball", "to": "up", "error": "both hands carry it."})
+    assert page._then_lift is None and "Volleyball" not in page.take.holds
+    assert "with both hands" in page.message.text() and "over the head" in page.message.text(), page.message.text()
+
+
 def test_a_picked_up_thing_goes_from_one_place_to_another(page):
     select(page)
     page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"]

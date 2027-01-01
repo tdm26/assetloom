@@ -1148,6 +1148,11 @@ class AnimationPage(SceneUse, QWidget):
             self._lift_after_pick()
             return
         self._then_lift = None
+        if "both hands" in str(result.get("error")):    # a ball: no hand has a grip on it that an arm could lift it by
+            self._status(f"{name} is carried with both hands, so it stays in front of the body. "
+                         f"It can't go {self._at(where).replace('at the', 'to the')}.")
+            self._refresh_frame()
+            return
         if result.get("error") or not (hold or carried):
             self._status(f"{name} stays where it is: {result.get('error', 'it is not held any more.')}")
             self._refresh_frame()
