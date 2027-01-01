@@ -891,6 +891,9 @@ class AnimationPage(SceneUse, QWidget):
                 self.things.addItem(f"From here: {name} to the mouth", ("lift", (name, "mouth")))
                 self.things.addItem(f"From here: look at {name}", ("lift", (name, "eyes")))
                 self.things.addItem(f"From here: {name} over the head", ("lift", (name, "up")))
+                if re.search(r"umbrella|parasol", name, re.I):
+                    self.things.addItem(f"Open {name} here", ("say", "opens the umbrella"))
+                    self.things.addItem(f"Close {name} here", ("say", "closes the umbrella"))
                 self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
                 self.things.addItem(f"From here: lower {name}", ("lower", name))
                 self.things.addItem(f"{name} no longer goes to the ear or mouth", ("no sips", name))
@@ -912,6 +915,9 @@ class AnimationPage(SceneUse, QWidget):
                 self.things.addItem(f"From here: {name} to the mouth", ("lift", (name, "mouth")))
                 self.things.addItem(f"From here: look at {name}", ("lift", (name, "eyes")))
                 self.things.addItem(f"From here: {name} over the head", ("lift", (name, "up")))
+                if re.search(r"umbrella|parasol", name, re.I):
+                    self.things.addItem(f"Open {name} here", ("say", "opens the umbrella"))
+                    self.things.addItem(f"Close {name} here", ("say", "closes the umbrella"))
                 self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
             else:
                 self.things.addItem(f"Hold {name} in the right hand", ("hold", (name, "r")))
@@ -950,6 +956,10 @@ class AnimationPage(SceneUse, QWidget):
             return
         if what == "build":
             self._bring_prop(name)
+            return
+        if what == "say":                       # the same as writing it under Act it out
+            self.words.setText(name)
+            self._act_out()
             return
         if what == "kick":
             self._kick(*(name if isinstance(name, tuple) else (name,)))

@@ -1444,3 +1444,8 @@ def test_two_things_change_places_and_closing_an_umbrella_brings_it_down(page):
     page._fill_things()
     texts = [page.things.itemText(i) for i in range(page.things.count())]
     assert "Build an umbrella that opens" in texts and "From here: Umbrella over the head" in texts
+    assert "Open Umbrella here" in texts and "Close Umbrella here" in texts and "Open Bottle here" not in texts
+    said = []
+    page._act_out = lambda: said.append(page.words.text())
+    page._do_thing(texts.index("Open Umbrella here"))
+    assert said == ["opens the umbrella"]
