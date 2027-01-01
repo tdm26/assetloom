@@ -67,7 +67,8 @@ def _follow_hands(preview, request, live):
     if not isinstance(holds, dict) or len(holds) > 8:
         raise ValueError("Invalid held things.")
     others = [(who.preview, getattr(who.take, "holds", None) or {}) for who in (preview.cast.playing() if live else ())]
-    preview.things.hold({*holds, *(name for _, theirs in others for name in theirs)})
+    preview.things.hold({name for mine in (holds, *(theirs for _, theirs in others)) for name, hold in mine.items()
+                         if not (isinstance(hold, dict) and hold.get("carried"))})     # a picked up thing is not held for good
     animation_hold.follow(preview, holds, preview.things)
     for actor, theirs in others:
         animation_hold.follow(actor, theirs, preview.things)
@@ -171,6 +172,10 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     preview.cast.show(float(request["time"]))
                     preview.things.play(float(request["time"]),
                                         [live, *(who.performance for who in preview.cast.playing() if who.performance)])
+                    animation_hold.carried(preview, live, float(request["time"]), preview.things)     # picked up: in the hand by its shape
+                    for who in preview.cast.playing():
+                        if who.performance:
+                            animation_hold.carried(who.preview, who.performance, float(request["time"]), preview.things)
                 else:
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
@@ -217,10 +222,18 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
             elif command == "lift":
                 import animation_hold
                 try:
-                    dials, away, arm, top = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
+                    hold = request.get("hold") or {}
+                    if hold.get("carried"):     # picked up by a cue: how the hand holds it was worked out then
+                        live = getattr(preview, "performance", None)
+                        found = live.grips.get(str(request["thing"])) if live is not None and live.doll is not None else None
+                        part = dict(live.in_hand(float(request.get("time", 0.0)))).get(str(request["thing"]), 0.0) if found else 0.0
+                        if part < 0.99:
+                            raise ValueError("it is not in the hand at this moment. Go to a moment after it was picked up.")
+                        hold = {"hand": "r", "kind": "", "carried": True, "grip": [round(v, 6) for row in found[0] for v in row]}
+                    dials, away, arm, top = animation_hold.lift(preview, str(request["thing"]), hold,
                                                                 request.get("to"), _dials(request) or {})
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away, "arm": arm,
-                                       "aim": top},
+                                       "aim": top, **({"grip": hold["grip"]} if hold.get("carried") else {})},
                             serial=serial)
                 except ValueError as exc:       # the arm can't: nothing changes
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "error": str(exc)}, serial=serial)
