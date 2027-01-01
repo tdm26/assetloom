@@ -33,7 +33,7 @@ The stage shows solid materials and evaluates the saved scene in a private Blend
 - **It is measured, not made for one figure,** so it works for any Genesis body, and it never takes away more than the bend added. A body that gets no bigger when it bends gets nothing: a Genesis 9 with DAZ's own joint corrections, plain or a character of your own, is left as it is. Elbows and shoulders were measured too and keep their size.
 - **Clothes follow it.** Jeans put on in the tab stay as far off the skin as before, sitting and in Slippery spot. Characters are loaded once more for this, so the first animation on each takes longer.
 - **A folded umbrella is held around its body,** with the hook above the hand. Before, the hand stayed open beside the hook. The same goes for any thing whose handle is a hook, a loop or a strap.
-- Tried with a Genesis 8 Female in jeans, a plain Genesis 9 in a skirt and April in leather pants. Not tried: Genesis 8 Male and Genesis 3, and a body with a shape of its own far from the base figure.
+- Tried with clothes on Genesis 8 Female and Male, Genesis 3 Female and Male, a plain Genesis 9, 3DU Lyra and April. Sitting, each Genesis 3 and 8 body is within 0.1 litre of its standing size (before: 1.5 to 1.7 litres more). Not tried: a body with a shape of its own far from the base figure.
 
 ## New in 0.13.43
 
