@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 import json
 import math
 import os
+import re
 from pathlib import Path
 import tempfile
 from uuid import uuid4
@@ -31,6 +32,8 @@ ONE_DOES = ("push", "give")                  # the other one has "part": "other"
 LIVE = ("grab", "pin", "push", "rock", "extend", "ground", *DIRECTIONS)   # worked out by hosts/blender/animation_doll.py, in performed time
 CUE_TYPES = GESTURES | {"hold", "stumble", "clip", "recovery", "reaction"} | set(LIVE)
 HOLD_RAMP = 0.18
+POSE_BLEND = 0.5               # seconds in which the first kept pose of the rig controls comes in
+_DIAL = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+){1,3}")
 MIN_RECOVERY_DURATION = 0.55
 STUMBLE_DURATION = 1.28
 ROLE_LABELS = {
@@ -151,6 +154,27 @@ class Take:
                                                         # the ground), "turn" (an angle), "gone". Of the one in front.
     cuts: list[dict] = field(default_factory=list)      # parts of its animation that don't play: "from" and "to" in seconds
                                                         # of the whole animation, and "on". One that is off plays again.
+    pose: dict = field(default_factory=dict)            # the rig controls (assetloom/animation_rig.py): "base", dial -> value
+                                                        # for the whole animation, and "keys", kept poses: "time" in
+                                                        # performed seconds and "values". Added to what the animation does.
+
+    def dials_at(self, time: float) -> dict:
+        """What every rig control is set to at this moment. Before the first kept pose it is what holds for the whole
+        animation, which goes over into the kept pose in the last half second. After the last kept pose that one stays."""
+        base = self.pose.get("base") or {}
+        keys = self.pose.get("keys") or []
+        if not keys:
+            return dict(base)
+        if time >= keys[-1]["time"]:
+            return dict(keys[-1]["values"])
+        if time <= keys[0]["time"]:
+            a, b, part = base, keys[0]["values"], ease(1.0 - (keys[0]["time"] - time) / POSE_BLEND)
+        else:
+            after = next(i for i, key in enumerate(keys) if key["time"] > time)
+            a, b = keys[after - 1]["values"], keys[after]["values"]
+            part = ease((time - keys[after - 1]["time"]) / max(1e-6, keys[after]["time"] - keys[after - 1]["time"]))
+        mixed = {dial: a.get(dial, 0.0) + (b.get(dial, 0.0) - a.get(dial, 0.0)) * part for dial in {*a, *b}}
+        return {dial: value for dial, value in mixed.items() if abs(value) > 1e-6}
 
     @property
     def whole_duration(self) -> float:
@@ -374,6 +398,19 @@ def _number(value, lower, upper):
     return value
 
 
+def _dials(raw):
+    if len(raw) > 400 or any(not isinstance(dial, str) or not _DIAL.fullmatch(dial) for dial in raw):
+        raise ValueError("Invalid rig controls.")
+    return {dial: _number(value, -2, 2) for dial, value in raw.items()}
+
+
+def _pose(raw):
+    keys = [{"time": _number(key["time"], 0, 86400), "values": _dials(key["values"])} for key in raw.get("keys", [])]
+    if len(keys) > 500 or any(b["time"] - a["time"] < 1e-3 for a, b in zip(keys, keys[1:])):
+        raise ValueError("Invalid kept poses.")
+    return {"base": _dials(raw.get("base", {})), "keys": keys}
+
+
 def _live(kind, raw, version):
     if version < LIVE_VERSION:
         raise ValueError("Live reactions require a newer take format.")
@@ -494,6 +531,8 @@ def from_dict(data: dict) -> Take:
                 raise ValueError("Invalid gesture samples.")
             cue.points.append((seconds, tuple(_number(axis, -180, 180) for axis in vector)))
         take.cues.append(cue)
+    if pose := data.get("pose"):
+        take.pose = _pose(pose)
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

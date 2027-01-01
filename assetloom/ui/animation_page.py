@@ -23,7 +23,9 @@ from .. import animation_take as motion
 from .. import animation_words
 from .animation_cards import AnimationCards, SceneMaker
 from .animation_connection import BlenderSession, blender_executable
+from .. import animation_rig
 from .animation_cues import CueEditor
+from .animation_rig_panel import RigPanel
 from .animation_shelf import AnimationShelf
 from .animation_viewport import AnimationViewport
 
@@ -91,6 +93,7 @@ class AnimationPage(QWidget):
         self._recovery_preview = ""
         self._compare_take_time = 0.0
         self._draft = None
+        self._rig_bones, self._rig_can = None, set()
         self._length = None         # of the performance, as Blender worked it out
         self._inside = 0.0          # the moment of the source motion that is shown
         self._take_news = True      # the take has changes that Blender has not seen
@@ -301,6 +304,18 @@ class AnimationPage(QWidget):
         self.things.activated.connect(self._do_thing)
         self.things.hide()
         side.addWidget(self.things)
+        self.rig_button = QPushButton("Advanced Rig Controls", checkable=True, clicked=self._toggle_rig)
+        self.rig_button.setToolTip("Sliders for the whole body in the picture: face, body, arms, hands and every finger, legs and feet.\n"
+                                   "They are added to what the animation does. Keyframe pose keeps a pose at a moment.")
+        side.addWidget(self.rig_button)
+        self.rig_panel = RigPanel(self.viewport)
+        self.rig_panel.began.connect(lambda: self.cue_editor._remember())
+        self.rig_panel.edited.connect(self._set_dials)
+        self.rig_panel.keep.connect(self._keep_pose)
+        self.rig_panel.forget.connect(self._forget_pose)
+        self.rig_panel.go.connect(self.seek)
+        self.rig_panel.bone_chosen.connect(self._turn_bone)
+        self.rig_panel.closed.connect(self._toggle_rig)
         self.rig_control = QPushButton("Choose a rig control…", clicked=self._pick_control)
         self.rig_control.setToolTip("Expose an individual Blender bone, including detail controls such as fingers.")
         side.addWidget(self.rig_control)
@@ -507,6 +522,11 @@ class AnimationPage(QWidget):
                                  "For two characters. Press Add a character… first.")
         self._show_ground(editable and not missing)
         self.rig_control.setEnabled(editable and bool(self.metadata.get("bones")))
+        rig_shown = bool(self.window.settings.get("animation_rig_panel", False)) and has_take and not choosing
+        self.rig_button.setChecked(rig_shown)
+        self.rig_button.setEnabled(has_take)
+        self.rig_panel.setVisible(rig_shown)
+        self._show_rig()
         self.cue_editor.set_editable(editable)
         self.contact.setEnabled(editable and bool(self.metadata.get("props")))
         if ready and not self.metadata.get("props"):
@@ -1532,6 +1552,7 @@ class AnimationPage(QWidget):
         self.scrub.setValue(round(self.position * 1000))
         self.scrub.blockSignals(False)
         self.clock.setText(f"{self.position:.2f} / {extent:.2f} s")
+        self._show_rig()
 
     def seek(self, time_seconds):
         self.pause()
@@ -1608,7 +1629,8 @@ class AnimationPage(QWidget):
                 news["draft"] = {**{key: self._draft[key] for key in ("role", "kind", "value")}, "start": self._draft["began"]}
                 if self._draft["kind"] == "pin":
                     news["draft"]["place"] = self._draft["place"]
-            self._request = self.session.send("frame", time=self.position, focus_bone=focus, **news)
+            self._request = self.session.send("frame", time=self.position, focus_bone=focus,
+                                              dials=self.take.dials_at(self.position), **news)
             self._sent_time = self.position
             self._sent_place = self._stands() or self._started_at()
             self._need_frame = False
@@ -1619,8 +1641,9 @@ class AnimationPage(QWidget):
             channels = controls.setdefault(role, {})
             channels[kind] = tuple(a + b for a, b in zip(channels.get(kind, motion.ZERO), self._draft["value"]))
         clips = [] if self.original.isChecked() else self.take.clip_plan(self.position)
+        dials = {} if self.original.isChecked() else self.take.dials_at(self.position)
         self._request = self.session.send("frame", frame=frame, controls=controls, clips=clips, focus_bone=focus,
-                                          clock=self.take.playback_time(self.position))
+                                          clock=self.take.playback_time(self.position), dials=dials)
         self._sent_time = self.position
         self._need_frame = False
 
@@ -1675,9 +1698,89 @@ class AnimationPage(QWidget):
         if choice not in names:
             self._status("Choose a bone from the character's saved rig.")
             return
-        self.viewport.focused_control = f"{motion.BONE_PREFIX}{choice}" if choice != body else ""
+        self._turn_bone(choice if choice != body else "")
+
+    def _turn_bone(self, name):
+        self.viewport.focused_control = f"{motion.BONE_PREFIX}{name}" if name else ""
         self.mode.setCurrentIndex(self.mode.findData("rotate"))
         self._mode_changed()
+
+    # Advanced Rig Controls: sliders that are added to what the animation does
+    def _toggle_rig(self, *_):
+        self.window.settings["animation_rig_panel"] = not self.window.settings.get("animation_rig_panel", False)
+        self._update_controls()
+
+    def _pose_key(self, make=False):
+        """The kept pose at this moment, if there is one. `make`: when poses are kept but none here, one is kept here."""
+        keys = self.take.pose.get("keys") or []
+        for key in keys:
+            if abs(key["time"] - self.position) < 0.04:
+                return key
+        if not make or not keys:
+            return None
+        key = {"time": round(self.position, 3), "values": self.take.dials_at(self.position)}
+        keys.append(key)
+        keys.sort(key=lambda key: key["time"])
+        return key
+
+    def _set_dials(self, change, done):
+        """Sliders moved. With no kept pose they hold for the whole animation; with kept poses they set the one at
+        this moment, which is kept now if there was none."""
+        if self.take is None or not self._selected:
+            return
+        pose = self.take.pose
+        key = self._pose_key(make=True)
+        values = key["values"] if key else pose.setdefault("base", {})
+        for dial, value in change.items():
+            if abs(value) < 1e-6:
+                values.pop(dial, None)
+            else:
+                values[dial] = round(float(value), 4)
+        self.dirty = True
+        if done:
+            self._take_news = True          # Blender needs the take for the others and for a saved copy
+            self._update_controls()
+        self._refresh_frame()
+
+    def _keep_pose(self):
+        if self.take is None or not self._selected:
+            return
+        pose = self.take.pose
+        if self._pose_key():
+            self._status(f"This pose is already kept at {self.position:.2f} s. Move the sliders to change it.")
+            return
+        self.cue_editor._remember()
+        keys = pose.setdefault("keys", [])
+        if keys:
+            self._pose_key(make=True)
+        else:                               # what held for the whole animation now comes in at this moment
+            keys.append({"time": round(self.position, 3), "values": dict(pose.get("base") or {})})
+            pose["base"] = {}
+        self._changed()
+        self._status(f"Pose kept at {self.position:.2f} s. Before it the character moves as it did, and goes over into the pose.")
+
+    def _forget_pose(self, index):
+        keys = self.take.pose.get("keys") or []
+        if 0 <= index < len(keys):
+            self.cue_editor._remember()
+            del keys[index]
+            self._changed()
+
+    def _show_rig(self):
+        if self.take is None or not self.window.settings.get("animation_rig_panel", False):
+            return
+        bones = self.metadata.get("bones", [])
+        if self._rig_bones is not bones:
+            self._rig_bones, self._rig_can = bones, animation_rig.available(bones)
+        keys = [key["time"] for key in self.take.pose.get("keys") or []]
+        if not keys:
+            state = "What you set holds for the whole animation. Keyframe pose keeps it from this moment on instead."
+        elif self._pose_key():
+            state = f"A pose is kept here, at {self.position:.2f} s. The sliders change it."
+        else:
+            state = "Between kept poses. Moving a slider keeps a new pose at this moment."
+        ready = bool(self._selected and not self._job and not self.original.isChecked())
+        self.rig_panel.show_values(self.take.dials_at(self.position), self._rig_can, bones, state, keys, ready)
 
     def _compare(self, original):
         if self.take is not None:
@@ -2109,8 +2212,38 @@ class AnimationPage(QWidget):
                 return one["name"]
         return fit[0]["name"] if len(fit) == 1 and said & set(words) else None
 
+    def _say_pose(self, text):
+        """Words for a pose of the rig controls: t-pose, fists, open hands. Returns whether it was one."""
+        said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
+        said = re.sub(r"^(?:he|she|it|they) |^(?:goes|stands|gets) (?:in|into) (?:a |the )?|^makes? (?:a |two )?| both hands$", "", said)
+        hands = {"fist": "Fist", "fists": "Fist", "open hand": "Open", "open hands": "Open", "opens the hands": "Open",
+                 "opens its hands": "Open", "relaxed hands": "Relaxed", "relaxes the hands": "Relaxed"}
+        if said in ("t pose", "tpose"):
+            change = {"body.t_pose": 1.0}
+        elif said in ("normal pose", "reset pose", "no pose", "leaves the t pose"):
+            change = {ident: 0.0 for ident in self.take.dials_at(self.position)}
+        elif said in hands:
+            change = {f"{dial}.{side}": animation_rig.HANDS[hands[said]].get(dial, 0.0) for side in "lr"
+                      for dial, entry in animation_rig.DIALS.items() if entry["region"] == "Hands" and dial != "hands.wrist"}
+        else:
+            return False
+        can = animation_rig.available(self.metadata.get("bones", []))
+        change = {ident: value for ident, value in change.items() if ident in can}
+        if not change and said != "no pose":
+            self._status("This rig has no bones for that pose.")
+            return True
+        self.cue_editor._remember()
+        self._set_dials(change, True)
+        self.words.clear()
+        kept = bool(self.take.pose.get("keys"))
+        self._status(f"Done: {said}" + (f", kept at {self.position:.2f} s." if kept else ". It holds for the whole animation; "
+                     "Keyframe pose in Advanced Rig Controls keeps it from this moment on instead."))
+        return True
+
     def _act_out(self):
         text = self.words.text()
+        if self.take is not None and self._selected and self._say_pose(text):
+            return
         ball = self._named_thing(text, "loose", ("ball", "thing", "volleyball", "football", "basketball"))
         if ball:                                # its name reads as "ball" to the words
             for part in sorted(re.findall(r"[A-Za-z]{4,}", ball), key=len, reverse=True):

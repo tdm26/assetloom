@@ -609,3 +609,58 @@ def test_a_part_of_the_animation_is_cut_out_brought_back_and_the_cut_removed(pag
     page.cuts.setCurrentRow(0)
     page._remove_cut()
     assert page.take.cuts == [] and page.cuts.isHidden() and page.take.source_duration == whole
+
+
+def test_rig_controls_go_to_blender_with_every_frame_and_a_kept_pose_comes_in_at_its_moment(page):
+    """Advanced Rig Controls: what the sliders say is sent with each picture, held for the whole animation until a
+    pose is kept, and Undo takes a change back."""
+    select(page)
+    answer(page)
+    assert page.asked[-1][1]["dials"] == {}
+    page.rig_button.click()
+    assert page.window.settings["animation_rig_panel"]
+    page.rig_panel.began.emit()
+    page.rig_panel.edited.emit({"hands.grip.l": 0.7}, False)            # while the slider is held
+    assert page.asked[-1][1]["dials"] == {"hands.grip.l": 0.7} and page.dirty
+    answer(page)
+    page.rig_panel.edited.emit({"hands.grip.l": 1.0}, True)
+    assert page.take.pose == {"base": {"hands.grip.l": 1.0}}
+    assert page.asked[-1][1]["take"]["pose"] == {"base": {"hands.grip.l": 1.0}}     # Blender has it for a saved copy
+    answer(page)
+    page.seek(1.0)
+    answer(page, clock=1.0)
+    page.rig_panel.keep.emit()                                          # from this moment on instead
+    assert page.take.pose == {"base": {}, "keys": [{"time": 1.0, "values": {"hands.grip.l": 1.0}}]}
+    answer(page, clock=1.0)
+    page.seek(0.2)
+    assert page.asked[-1][1]["dials"] == {}                             # before it: as the animation was
+    answer(page, clock=0.2)
+    page.seek(1.5)
+    assert page.asked[-1][1]["dials"] == {"hands.grip.l": 1.0}
+    answer(page, clock=1.5)
+    page.rig_panel.began.emit()
+    page.rig_panel.edited.emit({"hands.index.l": 0.5}, True)            # between kept poses: a new one is kept here
+    assert [key["time"] for key in page.take.pose["keys"]] == [1.0, 1.5]
+    assert page.take.pose["keys"][1]["values"] == {"hands.grip.l": 1.0, "hands.index.l": 0.5}
+    answer(page, clock=1.5)
+    page.cue_editor.undo.click()
+    assert [key["time"] for key in page.take.pose["keys"]] == [1.0]
+    page.rig_panel.forget.emit(0)
+    assert page.take.pose["keys"] == []
+    answer(page, clock=1.5)
+    page.original.setChecked(True)                                      # Compare source: without them
+    answer(page, clock=1.5)
+    assert all(not payload.get("dials") for command, payload in page.asked[-2:] if command == "frame")
+
+
+def test_written_words_set_a_pose_of_the_rig_controls(page):
+    select(page)
+    page.metadata["bones"] = ["l_upperarm", "r_upperarm"]
+    answer(page)
+    page.words.setText("T-pose")
+    page.act.click()
+    assert page.take.pose == {"base": {"body.t_pose": 1.0}} and "Not understood" not in page.message.text()
+    answer(page)
+    page.words.setText("makes a fist")                                  # this rig has no fingers
+    page.act.click()
+    assert page.take.pose == {"base": {"body.t_pose": 1.0}} and "no bones" in page.message.text()

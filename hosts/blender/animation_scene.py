@@ -286,6 +286,7 @@ class ScenePreview:
         self.rigs = list(available)
         self.roles = {}
         self.forward = Vector((0, -1, 0))
+        self._dials = None
         adapter_type = _rig_adapter()
         self.adapter = adapter_type.build(self.rig) if adapter_type else None
         if self.adapter:
@@ -505,6 +506,22 @@ class ScenePreview:
         self._turn(lower, upper_turn.inverted() @ lower_turn @ upper_turn)
         if all(c.type in _REACH_CONSTRAINTS | {"COPY_LOCATION"} for c in end.constraints):
             self._turn(end, (lower_turn @ upper_turn).inverted())
+
+    def dials(self, values):
+        """The rig controls, on top of the pose the rig has now (assetloom/animation_rig.py)."""
+        if not values:
+            return
+        import animation_rig_controls
+        if self._dials is None:
+            self._dials = animation_rig_controls.Controls(self.rig, self.forward)
+        if self._dials.apply(values, self._remember_pose):
+            self.layer.update()
+
+    def dial_bones(self, values):
+        import animation_rig_controls
+        if self._dials is None:
+            self._dials = animation_rig_controls.Controls(self.rig, self.forward)
+        return self._dials.bones(values)
 
     def _set_frame(self, frame):
         whole = math.floor(frame)

@@ -1,4 +1,4 @@
-# AssetLoom 0.13.35
+# AssetLoom 0.13.36
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.36
+
+- **Advanced Rig Controls.** A new button in the Animation tab, under **Direct the character**, opens a panel that floats in the picture at the right. It has tabs for **Face**, **Body**, **Arms**, **Hands**, **Legs** and **Feet**, a choice of left, right or both sides, and a slider for each control: grip, every finger, finger spread, wrist, elbow, shoulder, spine, head, jaw, eyes, thigh, knee, foot and toes. The sliders turn the real bones of the model and are added to what the animation does, so the character keeps running while its hand makes a fist. Double-click a name to set it back.
+- **For Genesis 3, 8, 8.1 and 9.** Each motion is worked out from the rest pose of the model itself: which way a finger points and where the palm faces. The same slider does the same on every generation and on both sides. A control the model has no bones for is greyed out.
+- **Hand poses and T-pose.** In the Hands tab, **Open**, **Relaxed**, **Fist**, **Point**, **Pinch** and **Flat** set all fingers at once. The Body tab has a **T-pose** slider. Writing "t-pose" or "makes a fist" in **Act it out** does the same.
+- **Keyframe pose.** What you set holds for the whole animation. **Keyframe pose** keeps it from this moment on instead: before it the character moves as it did and goes over into the pose in half a second. Keep another pose later to change it again. **Kept poses…** goes to one or removes it, **Reset controls** sets the shown sliders back, and Undo takes a change back.
+- **Search.** The box at the top finds a control by its name or by the name of a bone, and offers to turn any single bone with the mouse.
+- **Saved and exported.** The controls are saved with the take, and the saved Blender copy has them baked in.
 
 ## New in 0.13.35
 

@@ -107,6 +107,7 @@ class Member:
         else:
             frame, controls = take.sample(seconds)
             self.preview.evaluate(frame, controls, take.clip_plan(seconds), take.playback_time(seconds))
+            self.preview.dials(take.dials_at(seconds))
 
     def show(self, time):
         at = min(max(0.0, time) * self.fps, len(self.poses) - 1)
