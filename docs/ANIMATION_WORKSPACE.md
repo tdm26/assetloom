@@ -215,7 +215,7 @@ Revision 12 (`hosts/blender/animation_joints.py`) adds "AssetLoom Joint hip l/r"
 
 `face.blink`, `face.wink`, `face.brows`, `face.frown` and `face.smile` work on the face bones. The lids turn (`nod`); brows, mouth corners and cheeks are moved, with the motions `lift`, `wide` and `fore` whose number is millimetres at 100% (`Controls.apply` adds them to the bone's location in the rig's own up, side and forward). Genesis 3/8 have three bones along each lid (`lid_up_in`, `lid_up_out`, …, in `OPTIONAL`: a rig without them still has the dial); their "(drv)" twins are driven and are left alone. Morph-based expressions (FACS) are not loaded by the tab's import and are not used.
 
-**To the ear, to the mouth (0.13.46).** `animation_hold.lift(preview, name, hold, where, before)` searches the arm dials
+**To the ear, to the mouth (0.13.47).** `animation_hold.lift(preview, name, hold, where, before)` searches the arm dials
 (`_LIFT_DIALS`: forward, raise, elbow, twist, forearm, wrist, wrist to the side) that bring the upper end of a held thing to
 the ear or the mouth, by coordinate descent from six starts. The ear and the mouth come from the ear and lip-corner bones
 (`_head`), and so does a ball around the head that neither the thing nor the hand may enter. The tries are put on the arm
@@ -232,6 +232,12 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 `assetloom/animation_places.py` (no Blender, no Qt) chooses the place to stand: outside the sweep of the leaf, off the wall, within reach, with a free hand, rather pushing than pulling. It also finds tables, the chairs that look to them, who sits where, and how far a chair goes back (`Take.things[name]["parts"]`). `assetloom/ui/animation_scene_use.py` is the page's part: the bar, the cues, the words. In a sentence such a step waits until the character is shown where it will be (`_want_scene`).
 
 `hosts/blender/animation_route.py` finds the way of a character that walks (`Doll._led`): A* over the ground, asked only where needed, then straight lines from corner to corner. A cue event with `passing` is gone by without a stop. `hosts/blender/animation_repeats.py` makes real objects of the collection instances in a thing; they share the mesh.
+
+### Hats and glasses
+
+`hosts/blender/animation_wear.py` finds them when a scene is selected (`Wardrobe`, before the meshes are listed): named like one (`KINDS`, `NOT`), all of it moves with the head, no part further away than `MOST`. Each gets a stiff copy in the open scene only. A take that uses a piece shows the copy instead, and export keys it (`keyed`). A gesture cue `"wear"` holds `wear` = `piece`, `do` (`off`, `on`, `down`, `back`), `hand`, and for the last two `place`, `seat` and `face`. `Wears.plan` in `animation_wear_hands.py` leaves out what can't be done then (taking off what is off). The hand goes to the piece (`hands`), the grip is read from the rig at the moment it takes it (`learn`), and `where` gives the piece's place at any time. A frame tells the page where each one is (`wears`), and how the character stands (`facing`, `stands`).
+
+Nothing comes off by itself: the bar of what is near never offers it. `animation_places.lay_on` chooses the edge of a table where no chair stands. Clothes that bend with the body can't be done this way.
 
 ### Soles and seats
 

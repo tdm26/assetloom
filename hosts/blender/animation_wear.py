@@ -1,0 +1,214 @@
+"""Hats and glasses that a character takes off, holds, lays down and puts on again.
+
+Only such pieces: what sits on the head alone and has a name that says so. Each gets a copy that is stiff, in the open
+scene only. A take that uses a piece shows its copy in place of it, wherever it is: on the head, in the hand, or where it
+was laid. Everything follows from the cues of the take, so the picture, the other characters and the saved copy agree.
+"""
+import math
+import re
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+KINDS = {"glasses": r"(?:sun|eye)?glass(?:es)?\d*|goggles?|spectacles|shades|aviators?",
+         "hat": r"(?:\w*hat|cap|ballcap|beanie|fedora|beret|helmet|headphones?|headset|crown|tiara|bonnet|sombrero|visor|hood ?band)\d*"}
+NOT = r"hair\w*|scalp|brows?|eyebrows?|lash\w*|eyelash\w*|beard|moustache|mustache|teeth|mouth|tongue|tears?|eyes?|horns?|ears?|hoodie|mask|kneecaps?|shoulder ?caps?"
+COPY = "assetloom_worn_copy"
+MOST = 0.8                                  # metres: with parts further away than this, a hand can't show it as one piece
+# seconds into each: when the hand has it, when the piece changes between head, hand and ground, and how long it takes
+OFF = {"takes": 0.85, "long": 2.4}
+ON = {"lets": 1.35, "long": 2.2}
+DOWN = {"lets": 1.15, "long": 2.4}
+BACK = {"takes": 1.05, "lets": 2.95, "long": 3.8}
+
+
+def kind_of(*names):
+    """"hat", "glasses", or None for what is not offered."""
+    words = " ".join(re.sub(r"[_\W]+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)) for name in names if name).lower()
+    if re.search(rf"\b(?:{NOT})\b", words):
+        return None
+    return next((kind for kind, known in KINDS.items() if re.search(rf"\b(?:{known})\b", words)), None)
+
+
+def _on_head(obj, rig, head):
+    """Whether everything of this object moves with the head."""
+    top = obj
+    while top is not None and top != rig:
+        if top.parent == rig and top.parent_type == "BONE":
+            return top.parent_bone in head
+        top = top.parent
+    if top is None or not any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers):
+        return False
+    bones = {group.index: group.name in head for group in obj.vertex_groups if group.name in rig.data.bones}
+    here = away = 0.0
+    for vertex in obj.data.vertices:
+        for g in vertex.groups:
+            if g.group in bones:
+                if bones[g.group]:
+                    here += g.weight
+                else:
+                    away += g.weight
+    return here > 0.0 and away < 0.05 * here
+
+
+class Piece:
+    def __init__(self, rig, bone, name, kind, objects):
+        self.rig, self.bone, self.name, self.kind, self.objects = rig, bone, name, kind, objects
+        self.shown, self.copies, points = False, [], []
+        graph = bpy.context.evaluated_depsgraph_get()
+        posed = rig.evaluated_get(graph)
+        back = (posed.matrix_world @ posed.pose.bones[bone].matrix).inverted()
+        for obj in objects:
+            seen = obj.evaluated_get(graph)
+            mesh = bpy.data.meshes.new_from_object(seen, preserve_all_data_layers=True, depsgraph=graph)
+            mesh.transform(back @ seen.matrix_world)
+            copy = bpy.data.objects.new(f"{obj.name} in the hand", mesh)
+            for key in obj.keys():
+                if key.startswith("assetloom") and not isinstance(obj[key], bpy.types.ID) and key != "assetloom_pairs":
+                    copy[key] = obj[key]
+            copy[COPY] = obj.name
+            copy.parent = rig
+            bpy.context.scene.collection.objects.link(copy)
+            self.copies.append(copy)
+            own = np.empty(len(mesh.vertices) * 3, np.float32)
+            mesh.vertices.foreach_get("co", own)
+            points.append(own.reshape(-1, 3))
+        self.points = np.concatenate(points).astype(float)
+
+    def remove(self):
+        for copy in self.copies:
+            mesh = copy.data
+            bpy.data.objects.remove(copy)
+            bpy.data.meshes.remove(mesh)
+
+    def place(self, matrix):
+        for copy in self.copies:
+            copy.matrix_world = matrix
+
+    def show(self, used, force=False):
+        """`used`: the copy is seen, else the piece itself."""
+        if used == self.shown and not force:
+            return False
+        self.shown = used
+        for obj in self.objects:
+            obj.hide_viewport = obj.hide_render = used
+        for copy in self.copies:
+            copy.hide_viewport = copy.hide_render = not used
+        return True
+
+
+class Wardrobe:
+    """The pieces of every character of a scene. Made when a scene is opened, before its meshes are listed."""
+
+    def __init__(self, scene, layer):
+        self.scene, self.layer, self.pieces, self.states = scene, layer, {}, {}
+        for rig in [obj for obj in layer.objects if obj.type == "ARMATURE"]:
+            bone = next((b for b in rig.data.bones if b.name.lower() in ("head", "spine.006")), None)
+            if bone is None or rig.parent is not None and rig.parent.type == "ARMATURE":
+                continue
+            head, found = {bone.name, *(b.name for b in bone.children_recursive)}, {}
+            for obj in rig.children_recursive:
+                if obj.type != "MESH" or not obj.visible_get(view_layer=layer) or not 3 < len(obj.data.vertices) < 200_000:
+                    continue
+                top, line = obj, [obj.name]
+                while top.parent is not None and top.parent != rig:
+                    top = top.parent
+                    line.append(top.name)
+                if kind := kind_of(*line):
+                    if _on_head(obj, rig, head):
+                        found.setdefault(top.name, (kind, []))[1].append(obj)
+            for name, (kind, objects) in found.items():
+                piece = Piece(rig, bone.name, name, kind, objects)
+                if np.ptp(piece.points, axis=0).max() * max(rig.matrix_world.to_scale()) > MOST:
+                    piece.remove()
+                else:
+                    self.pieces[rig.name, name] = piece
+        if self.pieces:
+            layer.update()
+
+    def choose(self):
+        """After the meshes were listed: only the pieces themselves are seen."""
+        for piece in self.pieces.values():
+            piece.show(False, True)
+        if self.pieces:
+            self.layer.update()
+
+    def about(self):
+        return [{"rig": rig, "name": name, "label": re.sub(r" Mesh(?=\.\d+$|$)", "", name).strip(), "kind": piece.kind}
+                for (rig, name), piece in self.pieces.items()]
+
+    def show(self, players, time, pose):
+        """Puts every piece where it is at this moment, when everybody has the pose of it. `players`: the performances;
+        `pose(performance, time)` gives one of them the pose of another time. Returns whether `pose` was used: then
+        everybody has to get the pose of this moment again, and this is called once more."""
+        by_rig, again, changed, self.states = {one.preview.rig.name: one for one in players}, False, False, {}
+        for (rig, name), piece in self.pieces.items():
+            wears = by_rig[rig].wears if rig in by_rig else None
+            plan = wears.plan(name) if wears is not None else ()
+            if plan and wears.learn(piece, plan, pose):
+                again = True
+        for (rig, name), piece in self.pieces.items():
+            wears = by_rig[rig].wears if rig in by_rig else None
+            plan = wears.plan(name) if wears is not None else ()
+            changed |= piece.show(bool(plan))
+            if plan and not again:
+                matrix, state = wears.where(piece, plan, time)
+                piece.place(matrix)
+                self.states[rig, name] = {**state, "at": [float(v) for v in matrix @ Vector(piece.points.mean(0))]}
+                changed = True
+        if changed:
+            self.layer.update()
+        return again
+
+    def leave(self):
+        """What the scene itself has is seen again."""
+        if any([piece.show(False) for piece in self.pieces.values()]):
+            self.layer.update()
+
+    def keyed(self, players, first, last, fps):
+        """For the saved copy, with the baked actions playing: pieces that are used get keys. Returns what undoes that."""
+        scene, now = self.scene, self.scene.frame_current
+
+        def pose(_, time):
+            frame = first + time * fps
+            scene.frame_set(math.floor(frame), subframe=frame - math.floor(frame))
+        if self.pieces:
+            self.show(players, 0.0, pose)
+        used, spare = [], []
+        for piece in self.pieces.values():
+            (used if piece.shown else spare).extend(piece.copies)
+        homes = {copy: list(copy.users_collection) for copy in spare}
+        for copy, home in homes.items():        # the saved copy gets only what it needs
+            for box in home:
+                box.objects.unlink(copy)
+        last_turn = {}
+        heavy = [obj for obj in scene.objects if used and obj.type in ("MESH", "CURVES", "CURVE") and not obj.hide_viewport and obj not in used]
+        for obj in heavy:                       # only the bones are needed: the skin takes most of the time of a frame
+            obj.hide_viewport = True
+        for index in range(last - first + 1 if used else 0):
+            scene.frame_set(first + index)
+            self.show(players, index / fps, pose)
+            for copy in used:
+                copy.rotation_mode = "QUATERNION"
+                copy.matrix_world = copy.matrix_world.copy()
+                if copy in last_turn and copy.rotation_quaternion.dot(last_turn[copy]) < 0:
+                    copy.rotation_quaternion = -copy.rotation_quaternion
+                last_turn[copy] = copy.rotation_quaternion.copy()
+                copy.keyframe_insert("location", frame=first + index)
+                copy.keyframe_insert("rotation_quaternion", frame=first + index)
+        for obj in heavy:
+            obj.hide_viewport = False
+        scene.frame_set(now)
+
+        def undo():
+            for copy, home in homes.items():
+                for box in home:
+                    box.objects.link(copy)
+            for copy in used:
+                action = copy.animation_data.action if copy.animation_data else None
+                copy.animation_data_clear()
+                if action is not None and action.users == 0:
+                    bpy.data.actions.remove(action)
+            self.leave()
+        return undo

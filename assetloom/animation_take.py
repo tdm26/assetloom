@@ -424,17 +424,27 @@ def _live(kind, raw, version):
             raise ValueError("Unknown mood.")
         return {"mood": raw["mood"]}
     if kind == "gesture":
-        if raw["gesture"] not in (*ACTS, "door") or ("door" in raw) != (raw["gesture"] == "door") or raw.get("side", "r") not in ("l", "r"):
+        if raw["gesture"] not in (*ACTS, "door", "wear") or any((one in raw) != (raw["gesture"] == one) for one in ("door", "wear")) or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
         at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
         if at and raw.get("catch") is True:     # that one catches it
             at["catch"] = True
-        if raw["gesture"] in ("sit", "door") and "seat" in raw:      # it walks to this place first, and turns its back to the seat
+        if raw["gesture"] in ("sit", "door", "wear") and "seat" in raw:      # it walks to this place first, and turns its back to the seat
             if len(raw["seat"]) != 3 or ("via" in raw and len(raw["via"]) != 3):
                 raise ValueError("Invalid live reaction.")
             at = {"seat": [_number(axis, -1e9, 1e9) for axis in raw["seat"]], "face": _number(raw["face"], -100, 100)}
             if "via" in raw:                    # around the thing: it comes from behind it
                 at["via"] = [_number(axis, -1e9, 1e9) for axis in raw["via"]]
+        if raw["gesture"] == "wear":            # its hat or glasses: what it does with it, and where it lies then
+            wear = raw["wear"]
+            if not isinstance(wear.get("piece"), str) or not wear["piece"] or wear.get("do") not in ("off", "on", "down", "back") or (
+                    wear.get("hand", "r") not in ("l", "r") or ("place" in wear) != (wear["do"] in ("down", "back")) or ("place" in wear) != ("seat" in raw)):
+                raise ValueError("Invalid live reaction.")
+            at["wear"] = {"piece": wear["piece"], "do": wear["do"], "hand": wear.get("hand", "r")}
+            if "place" in wear:
+                if len(wear["place"]) != 3:
+                    raise ValueError("Invalid live reaction.")
+                at["wear"]["place"] = [_number(axis, -1e9, 1e9) for axis in wear["place"]]
         if raw["gesture"] == "door":            # which one, how far it turns it, with which hand, and where it goes then
             door = raw["door"]
             if not all(isinstance(door.get(key), str) and door[key] for key in ("thing", "part")) or door.get("hand", "r") not in ("l", "r") or "seat" not in raw:

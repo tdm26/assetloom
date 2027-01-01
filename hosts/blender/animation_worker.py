@@ -16,6 +16,7 @@ import animation_repeats
 from animation_doll_rig import Performance, RockPreview, missing
 from animation_cast import Cast
 from animation_doors import Doors
+from animation_wear import Wardrobe
 from animation_scene import ScenePreview, stage_point
 from animation_things import Things
 
@@ -72,6 +73,35 @@ def _follow_hands(preview, request, live):
         animation_hold.follow(actor, theirs, preview.things)
 
 
+def _pieces(preview, request, live):
+    """Hats and glasses, after the hands have the pose of this moment."""
+    wardrobe = preview.wardrobe
+    if preview._first and wardrobe.pieces:      # the meshes are listed now: the pieces and their copies
+        preview._choose_meshes(bpy.context.evaluated_depsgraph_get())
+        preview._first, preview.chosen = True, True
+        wardrobe.choose()
+    if live is None:
+        wardrobe.states = {}
+        wardrobe.leave()
+        return
+    time, dials = float(request["time"]), _dials(request)
+    cast = preview.cast.playing()
+
+    def pose(one, when):
+        member = next((who for who in cast if who.performance is one), None)
+        if member is None:
+            one.evaluate(when, None, dials)
+        else:
+            member.show(when)
+        preview.layer.update()
+    players = [live, *(who.performance for who in cast if who.performance)]
+    if wardrobe.show(players, time, pose):      # some were put into the pose of another moment to see how they hold it
+        live.evaluate(time, request.get("draft"), dials)
+        preview.cast.show(time)
+        _follow_hands(preview, request, True)
+        wardrobe.show(players, time, pose)
+
+
 def _take_loader(path):
     name = "_assetloom_animation_take"
     if name not in sys.modules:
@@ -115,19 +145,21 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     preview.stand(None)
                     preview.configure_preview(False)
                     preview.doors.close()
+                    preview.wardrobe.leave()
                 scene = bpy.data.scenes.get(request.get("scene", "")) or bpy.context.scene     # both before its meshes are listed
                 if bpy.context.window.scene != scene:
                     bpy.context.window.scene = scene
                 animation_repeats.real(scene, bpy.context.view_layer)
                 doors = Doors(scene)
+                wardrobe = Wardrobe(scene, bpy.context.view_layer)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
-                preview.doors = doors
+                preview.doors, preview.wardrobe = doors, wardrobe
                 rocks = RockPreview(preview.height)
                 preview.cast = Cast(preview)
                 preview.things = Things(preview, stage_point)
                 publish("selection", {**preview.metadata(), "missing": missing(preview), "cast": preview.cast.about(),
-                                      "things": preview.things.about()}, serial=serial)
+                                      "things": preview.things.about(), "wears": wardrobe.about()}, serial=serial)
             elif command == "frame":
                 extra = {}
                 if "time" in request:
@@ -142,9 +174,14 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                     preview.dials(_dials(request) or {})
                 _follow_hands(preview, request, bool(extra))
+                _pieces(preview, request, live if extra else None)
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 preview.things.handles(payload)
                 payload.update(extra)
+                if extra:
+                    state = preview.performance.body(min(float(request["time"]), preview.performance.duration))[1]
+                    payload["facing"], payload["stands"] = float(state.heading), float(preview.performance.doll.track.floor + state.level)
+                payload["wears"] = {name: state for (rig, name), state in preview.wardrobe.states.items() if rig == preview.rig.name}
                 others = preview.cast.playing() if extra else ()
                 if others:
                     preview.cast.add(payload)

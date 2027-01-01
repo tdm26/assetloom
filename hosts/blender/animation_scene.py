@@ -313,6 +313,7 @@ class ScenePreview:
         self.meshes = []
         self.skipped = []
         self._first = True
+        self.chosen = False                     # its meshes were listed before the first picture, see animation_wear
         self.height = self._height()
         self.chains = self._chains()
         self.ik_controls = self._ik_controls()
@@ -641,7 +642,8 @@ class ScenePreview:
         if self._mesh:
             depsgraph = bpy.context.evaluated_depsgraph_get()
             if self._first:
-                self._choose_meshes(depsgraph)
+                if not self.chosen:
+                    self._choose_meshes(depsgraph)
                 self.configure_preview(True)
             skipped.extend(self.skipped)
             room = _room()

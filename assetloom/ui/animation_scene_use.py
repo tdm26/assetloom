@@ -12,6 +12,8 @@ from .. import animation_places as places
 from .. import animation_take as motion
 from .. import animation_words
 
+WEAR_TIME = {"off": 2.4, "on": 2.2, "down": 2.4, "back": 3.8}
+_WORN = r"(?:hat|cap|beanie|fedora|beret|helmet|glasses|sunglasses|shades|goggles|spectacles|headphones)"
 DOOR_TIME, THROUGH_TIME = 2.6, 1.6         # seconds at the door; it walks on while the leaf still swings a little
 _STYLE = """
 #nearby { background: rgba(24, 27, 33, 225); border: 1px solid #3a4150; border-radius: 10px; }
@@ -79,6 +81,7 @@ class SceneUse:
 
     def _free_hands(self):
         taken = {side for hold in self.take.holds.values() for side in (hold["hand"], hold.get("other", {}).get("hand")) if side}
+        taken |= {one["hand"] for one in self._wearing().values() if one["state"] == "hand"}
         return tuple(side for side in "rl" if side not in taken)
 
     def _doors(self, far=None):
@@ -158,6 +161,65 @@ class SceneUse:
     def _the(name):
         return f"the {name}" if name.islower() else name
 
+    # ------------------------------------------------------------ hats and glasses
+    def _wears(self):
+        """The hats and glasses that the chosen character has."""
+        return [one for one in self.metadata.get("wears", ()) if self.take is not None and one["rig"] == self.take.rig]
+
+    def _wearing(self):
+        """name -> where it is now: {"state": "worn", "hand" or "lies"}. Nothing for one that was not touched."""
+        return self._here.get("wears", {})
+
+    def _wear_cue(self, do, piece=None, where=None):
+        """(cue, what to say). `do`: "off", "on" or "down". `piece`: its name, its kind, or None for the one that it had last.
+        `where`: "table", "floor", or None for the table when one is near."""
+        every = self._wears()
+        mine, now = [one for one in every if piece in (None, one["name"], one["kind"])], self._wearing()
+        state = lambda one: now.get(one["name"], {}).get("state", "worn")    # noqa: E731
+        if not mine:
+            return None, f"{self.take.rig} wears no {piece if piece in ('hat', 'glasses') else 'hat or glasses'} that AssetLoom can take off."
+        fit = [one for one in mine if state(one) in {"off": ("worn",), "on": ("hand", "lies"), "down": ("hand",)}[do]]
+        fit.sort(key=lambda one: state(one) != "hand")
+        if not fit:
+            label = mine[0]["label"]
+            return None, {"off": f"{label} is off already.", "on": f"{label} is on already.",
+                          "down": f"{label} is not in the hand. Take it off first." if state(mine[0]) == "worn" else f"{label} lies there already."}[do]
+        one = fit[0]
+        name, label, at = one["name"], one["label"], self._cue_time()
+        if do == "off":
+            free = self._free_hands()
+            if not free:
+                return None, "Both hands hold something. Let go of it first."
+            return motion.Cue("gesture", at, WEAR_TIME["off"], f"Takes off · {label}", live={"gesture": "wear", "wear": {"piece": name, "do": "off", "hand": free[0]}}), (
+                f"It takes off {label} and keeps it in its hand.")
+        if do == "on" and state(one) == "hand":
+            return motion.Cue("gesture", at, WEAR_TIME["on"], f"Puts on · {label}", live={"gesture": "wear", "wear": {"piece": name, "do": "on"}}), f"It puts {label} on again."
+        if do == "on":                          # it goes back to where it was laid
+            last = max((cue for cue in self.take.cues if cue.enabled and cue.live.get("wear", {}).get("piece") == name and cue.live["wear"]["do"] == "down"
+                        and cue.start <= at + 1e-6), key=lambda cue: cue.start, default=None)
+            free = self._free_hands()
+            if last is None or not free:
+                return None, "Both hands hold something. Let go of it first." if last else f"{label} is not there any more."
+            return motion.Cue("gesture", at, WEAR_TIME["back"], f"Takes back · {label}", live={
+                **last.live, "wear": {**last.live["wear"], "do": "back", "hand": free[0]}}), f"It goes back to {label}, takes it and puts it on."
+        person, height = self._person() or (0.0, 0.0), self.viewport.character_height
+        things, moved = self.metadata.get("things", ()), self.take.things
+        found = [spot for table in (places.tables(things, moved) if where != "floor" else ())
+                 if where == "table" or math.dist(table["at"], person) < 1.5 * height + max(table["wide"])
+                 if (spot := places.lay_on(table, places.seats(things, moved), person, height)) is not None]
+        if found:
+            place, stand, face = min(found, key=lambda spot: math.dist(spot[1][:2], person))
+            said = f"It lays {label} on the table."
+        elif where == "table":
+            return None, "There is no table in the scene with room for it."
+        else:
+            face, low = self._here.get("facing", 0.0), self._here.get("stands", 0.0)
+            stand = [*person, low]
+            place = [person[0] + 0.27 * height * math.cos(face), person[1] + 0.27 * height * math.sin(face), low]
+            said = f"It lays {label} on the floor."
+        return motion.Cue("gesture", at, WEAR_TIME["down"], f"Lays down · {label}", live={
+            "gesture": "wear", "wear": {"piece": name, "do": "down", "place": place}, "seat": stand, "face": face}), said
+
     def _move_part(self, seat, back):
         """A chair is moved away from where it looks to: the thing itself, or the part of a thing that it is."""
         own = self.take.things.setdefault(seat["thing"], {})
@@ -180,8 +242,9 @@ class SceneUse:
         if not any(one.kind == "ground" for one in self.take.cues):
             self._use_ground()
         self.dirty = self._take_news = True
-        goal = cue.live.get("seat") or cue.live["place"]
-        self._walk_there(goal)
+        goal = cue.live.get("seat") or cue.live.get("place")
+        if goal is not None:
+            self._walk_there(goal)
         self._room_for(cue.duration + 8.0)
         self.cue_editor.add(cue)
         self._status(said)
@@ -198,6 +261,8 @@ class SceneUse:
     def _scene_cue(self, what):
         if what[0] == "door":
             return self._door_cue(what[1], what[2] if len(what) > 2 else None)
+        if what[0] == "wear":
+            return self._wear_cue(*what[1:])
         if what[0] == "table":
             return self._table_cue(what[1] if len(what) > 1 else None)
         seat = next((one for one in places.seats(self.metadata.get("things", ()), self.take.things) if (one["thing"], one["part"]) == what[1]), None)
@@ -242,6 +307,32 @@ class SceneUse:
         return offers[:4]
 
     # ------------------------------------------------------------ in words
+    def _wear_words(self, text, about):
+        """What a part of a sentence says to do with a hat or glasses, or None. `about`: the whole sentence, which says what
+        "it" is."""
+        if not self._wears():
+            return None
+        named = re.search(rf"\b{_WORN}\b", text, re.I)
+        if not named and not (re.search(r"\b(?:it|them)\b", text, re.I) and (
+                re.search(rf"\b{_WORN}\b", about, re.I) or any(one["state"] != "worn" for one in self._wearing().values()))):
+            return None
+        piece = None if not named else "glasses" if re.search(r"glasses|shades|goggles|spectacles", named[0], re.I) else "hat"
+        if re.search(r"\b(?:takes?|taking|pulls?|lifts?) (?:\w+ ){0,4}?off\b|\bremov(?:es?|ing)\b", text, re.I):
+            return ("wear", "off", piece)
+        where = re.search(r"\bon (?:\w+ ){0,2}?(?:(table|desk|counter)|(floor|ground))\b", text, re.I)
+        put = re.search(r"\b(?:puts?|putting|lays?|places?|sets?)\b", text, re.I)
+        if put and (where or re.search(r"\bdown\b", text, re.I)):
+            return ("wear", "down", piece, None if not where else "table" if where[1] else "floor")
+        if put and re.search(r"\bon\b", text, re.I) or re.search(r"\b(?:takes?|gets?|picks?) (?:\w+ ){1,4}?(?:back|up)\b|\bpicks? up\b", text, re.I):
+            return ("wear", "on", piece)
+        return None
+
+    def _scene_reader(self, about):
+        """What `animation_words.read` asks about every part of this sentence, or None when there is nothing to use."""
+        if not self.metadata.get("things") and not self._wears():
+            return None
+        return lambda text: self._wear_words(text, about) or (self._scene_words(text) if self.metadata.get("things") else None)
+
     @staticmethod
     def _scene_words(text):
         """What a part of a sentence says to do with the scene, or None."""

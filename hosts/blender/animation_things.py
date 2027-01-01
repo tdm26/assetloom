@@ -127,7 +127,8 @@ def _tables(parts, whole=""):
         most = max(area for area, _ in tops)
         top = max(high for area, high in tops if area > 0.8 * most) - low[2]
         if 0.55 <= top <= 1.15 and min(size[0], size[1]) >= 0.4 and max(size[0], size[1]) <= 6.0:
-            found.append({"name": name, "mid": [float(v) for v in (low + high)[:2] / 2], "size": [float(size[0]), float(size[1])]})
+            found.append({"name": name, "mid": [float(v) for v in (low + high)[:2] / 2], "size": [float(size[0]), float(size[1])],
+                          "high": float(low[2] + top)})
     return found
 
 
@@ -148,6 +149,8 @@ def shape(root):
             tables = json.loads(root.get(TABLES) or "[]")
         except (TypeError, ValueError):
             tables = []
+        for one in tables:                      # built before the height of its table was kept: always the same table
+            one.setdefault("high", 0.75 / 1.4 * one["size"][0])
         return {**nothing, "world": True, "seats": seats, "tables": tables}
     parts = []
     for obj in root.children_recursive:
