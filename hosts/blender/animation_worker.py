@@ -57,6 +57,19 @@ def _dials(request):
     return {str(dial): min(2.0, max(-2.0, float(value))) for dial, value in raw.items() if float(value) == float(value)}
 
 
+def _follow_hands(preview, request, live):
+    """The things that are held go with the hands, after everybody has the pose of this moment."""
+    import animation_hold
+    holds = request.get("holds") or {}
+    if not isinstance(holds, dict) or len(holds) > 8:
+        raise ValueError("Invalid held things.")
+    others = [(who.preview, getattr(who.take, "holds", None) or {}) for who in (preview.cast.playing() if live else ())]
+    preview.things.hold({*holds, *(name for _, theirs in others for name in theirs)})
+    animation_hold.follow(preview, holds, preview.things)
+    for actor, theirs in others:
+        animation_hold.follow(actor, theirs, preview.things)
+
+
 def _take_loader(path):
     name = "_assetloom_animation_take"
     if name not in sys.modules:
@@ -118,6 +131,7 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     preview.evaluate(float(request["frame"]), request.get("controls", {}),
                                      request.get("clips", ()), float(request.get("clock", 0.0)))
                     preview.dials(_dials(request) or {})
+                _follow_hands(preview, request, bool(extra))
                 payload, data = preview.capture(request.get("focus_bone", ""))
                 preview.things.handles(payload)
                 payload.update(extra)
@@ -140,6 +154,16 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                         with overflow.open("wb") as rest:
                             rest.write(memoryview(data)[head:])
                     publish("frame", {**payload, "bytes": len(data)}, serial=serial)
+            elif command == "hold":
+                import animation_hold
+                try:
+                    hold, dials = animation_hold.take_hold(preview, str(request["thing"]), request.get("hand"),
+                                                           request.get("kind"), _dials(request) or {})
+                    publish("held", {"thing": request["thing"], "hold": hold, "dials": dials}, serial=serial)
+                except ValueError as exc:       # too big, or no hand: the scene stays as it was
+                    preview.things.hold(preview.things.held | {request["thing"]})
+                    preview.things.hold(preview.things.held - {request["thing"]})
+                    publish("held", {"thing": request["thing"], "error": str(exc)}, serial=serial)
             elif command == "spot":
                 live = _performance(preview, request, _take_loader(take_module),
                                     lambda text: publish("progress", {"message": text}, serial=serial))

@@ -77,6 +77,9 @@ _LIST = [
     ("hands.spread", "Hands", "Finger spread", True, -0.5, 1,
      [(f"{finger}1", "spread", degrees) for finger, degrees in _SPREAD.items()]),
     ("hands.wrist", "Hands", "Wrist bend", True, -1, 1, [("hand", "palm", 75.0)]),
+    # the fingers leave what the animation does with them and start from the open hand: for a hand that holds a thing
+    ("hands.own", "Hands", "Fingers of their own", True, 0, 1,
+     [(f"{finger}{n}", "own", 1.0) for finger in ("thumb", *FINGERS) for n in (1, 2, 3)]),
 
     ("legs.forward", "Legs", "Leg forward / back", True, -0.5, 1, [("thigh", "forward", 110.0)]),
     ("legs.side", "Legs", "Leg to the side", True, -0.4, 1, [("thigh", "out", 70.0)]),

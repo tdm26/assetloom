@@ -1,4 +1,4 @@
-# AssetLoom 0.13.36
+# AssetLoom 0.13.37
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.37
+
+- **Smart holding.** A character takes a thing in the hand the way that thing is held. Add a thing to the scene, then choose **Hold … in the right hand** or **in the left hand** under **Things in the scene…**. Or drag a prop from the side menu onto the character: it goes straight into the free hand.
+- **Found from the shape.** AssetLoom looks at the thing itself: a grip that hangs under a barrel (a water pistol) is taken by the grip with the barrel ahead, a hammer or sword by its handle, a bottle around its middle, a phone flat in the hand, a ball in the open hand. The name helps where the shape leaves a doubt. Something too big for a hand is refused, and nothing is changed.
+- **Arm, hand and fingers set themselves.** The arm goes to where that kind of thing is held, and each finger closes until it lies on the thing, not through it. All of it shows as sliders in **Advanced Rig Controls**, where you can change it. The thing follows the hand through the whole animation, also in the saved Blender copy.
+- **Let go** under **Things in the scene…** puts the thing back, opens the hand and gives the arm back to the animation. **Undo** works for both.
+- A toy such as a water gun is only held ready. AssetLoom never aims it at anybody by itself.
+- Tried with simple test shapes on Genesis 8 and a dressed Genesis 9, not with real props of a library and not on a Windows PC. The thumb closes with the fingers but does not wrap around yet, both hands on one thing are not built, and a thing can still pass through the body or clothes when the animation brings the hand close.
 
 ## New in 0.13.36
 

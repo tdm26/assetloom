@@ -158,6 +158,10 @@ class Take:
                                                         # for the whole animation, and "keys", kept poses: "time" in
                                                         # performed seconds and "values". Added to what the animation does.
 
+    holds: dict = field(default_factory=dict)           # things it holds in a hand (hosts/blender/animation_hold.py):
+                                                        # name -> "hand" (l or r), "kind", and "grip", the thing's
+                                                        # matrix in the frame of the hand, row by row.
+
     def dials_at(self, time: float) -> dict:
         """What every rig control is set to at this moment. Before the first kept pose it is what holds for the whole
         animation, which goes over into the kept pose in the last half second. After the last kept pose that one stays."""
@@ -533,6 +537,11 @@ def from_dict(data: dict) -> Take:
         take.cues.append(cue)
     if pose := data.get("pose"):
         take.pose = _pose(pose)
+    for name, hold in (data.get("holds") or {}).items():
+        if len(take.holds) >= 8 or hold.get("hand") not in ("l", "r") or len(hold.get("grip", ())) != 16:
+            raise ValueError("Invalid held thing.")
+        take.holds[str(name)] = {"hand": hold["hand"], "kind": str(hold.get("kind", ""))[:20],
+                                 "grip": [_number(value, -1e6, 1e6) for value in hold["grip"]]}
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

@@ -664,3 +664,58 @@ def test_written_words_set_a_pose_of_the_rig_controls(page):
     page.words.setText("makes a fist")                                  # this rig has no fingers
     page.act.click()
     assert page.take.pose == {"base": {"body.t_pose": 1.0}} and "no bones" in page.message.text()
+
+
+def test_a_thing_is_held_in_a_hand_and_let_go_again(page):
+    """Smart holding: Blender says where the thing sits in the hand and how far each finger closes; the take keeps it,
+    every picture is asked for with it, and the sliders of the rig controls show what was set."""
+    select(page)
+    page.metadata["bones"] = [f"r_{f}{n}" for f in ("thumb", "index", "mid", "ring", "pinky") for n in (1, 2, 3)] + ["r_hand"]
+    page.metadata["things"] = [{"name": "Water Gun", "size": [0.26, 0.06], "at": [1, 0], "mid": [0, 0], "turn": 0.0},
+                               {"name": "House", "size": [9.0, 7.0], "at": [5, 5], "mid": [0, 0], "turn": 0.0}]
+    page._fill_things()
+    answer(page)
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Hold Water Gun in the right hand" in offered and not any("Hold House" in text for text in offered)
+    page._do_thing(offered.index("Hold Water Gun in the right hand"))
+    command, payload = page.asked[-1]
+    assert command == "hold" and payload["thing"] == "Water Gun" and payload["hand"] == "r"
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    page._received({"kind": "held", "serial": page._request, "thing": "Water Gun",
+                    "hold": {"hand": "r", "kind": "pistol", "grip": grip},
+                    "dials": {"hands.own.r": 1.0, "hands.index.r": 0.4, "hands.middle.r": 0.7, "arms.elbow.r": 0.5}})
+    assert page.take.holds == {"Water Gun": {"hand": "r", "kind": "pistol", "grip": grip}} and page.dirty
+    assert page.take.pose["base"] == {"hands.own.r": 1.0, "hands.index.r": 0.4, "hands.middle.r": 0.7}     # no elbow on this rig
+    command, payload = page.asked[-1]
+    assert command == "frame" and payload["holds"] == page.take.holds and payload["take"]["holds"] == page.take.holds
+    assert "by its grip in the right hand" in page.message.text()
+    answer(page)
+    again = motion.from_dict(motion.to_dict(page.take))
+    assert again.holds == page.take.holds
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Let go of Water Gun" in offered and "Hold Water Gun in the left hand" not in offered
+    page._do_thing(offered.index("Let go of Water Gun"))
+    assert page.take.holds == {} and page.asked[-1][1]["holds"] == {}
+    assert not page.take.pose.get("base")                               # the hand opens, the arm is the animation's again
+    answer(page)
+    page.cue_editor.undo.click()                                        # Undo gives it back into the hand
+    assert "Water Gun" in page.take.holds
+    answer(page)
+    page._hold_thing("House", "l")                                      # Blender refuses what is too big
+    page._received({"kind": "held", "serial": page._request, "thing": "House", "error": "This is too big to hold in a hand."})
+    assert "House" not in page.take.holds and "can't be held" in page.message.text()
+
+
+def test_a_thing_dropped_on_the_character_goes_into_its_hand(page):
+    select(page)
+    answer(page)
+    page._hold_next = set()                                             # what was there before the drop: nothing
+    page._pending_take = page.take
+    page._received({"kind": "ready", "serial": 0})                      # Blender has loaded the thing into the scene
+    page._received({"kind": "selection", "serial": page._request, "scene": "Scene", "rig": "Actor", "rigs": ["Actor"],
+                    "first": 1, "last": 61, "fps": 30.0, "height": 1.7, "roles": [], "reach": [], "props": [], "clips": [],
+                    "bones": [], "action": "Run", "motion_rig": "", "missing": [],
+                    "things": [{"name": "Water Gun", "size": [0.26, 0.06], "at": [1, 0], "mid": [0, 0], "turn": 0.0}]})
+    answer_once(page)                                                   # once the pose of this moment is shown
+    assert page.asked[-1][0] == "hold" and page.asked[-1][1]["thing"] == "Water Gun" and page.asked[-1][1]["hand"] == "r"
+    assert page._hold_next is None

@@ -1,0 +1,115 @@
+"""Run inside Blender by test_animation_rig: where things are held by their shape, and that a held thing goes into the
+hand, the fingers close onto it without going through it, and it follows the hand."""
+import math
+import sys
+from pathlib import Path
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Vector
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[1] / "hosts" / "blender"))
+import animation_hold  # noqa: E402
+import animation_rig_controls  # noqa: E402
+
+source = (HERE.parent / "animation_rig_fixture.py").read_text(encoding="utf-8")
+exec(source[source.index("NAMES = "):source.index("def check(")])         # build(kind, lowered)
+
+rng = np.random.default_rng(1)
+
+
+def box(low, high, count=1500):
+    return rng.uniform(low, high, (count, 3))
+
+
+def tube(radius, length, axis=2, count=1500, at=(0, 0, 0)):
+    angle, along = rng.uniform(0, math.tau, count), rng.uniform(-length / 2, length / 2, count)
+    points = np.stack([radius * np.cos(angle), radius * np.sin(angle), along], 1)
+    return np.roll(points, axis - 2, 1) + np.array(at)
+
+
+# by shape alone
+pistol = animation_hold.grip(np.concatenate([box((-.12, -.02, 0), (.13, .02, .05)), box((-.11, -.018, -.11), (-.06, .018, 0))]))
+assert pistol["kind"] == "pistol" and pistol["up"] @ (0, 0, 1) > 0.99 and pistol["out"] @ (1, 0, 0) > 0.99, pistol
+assert -0.11 < pistol["origin"][0] < -0.06 and -0.09 < pistol["origin"][2] < -0.02, pistol      # on the grip, under the barrel
+bottle = animation_hold.grip(tube(.035, .25))
+assert bottle["kind"] == "handle" and np.abs(bottle["origin"]).max() < 0.01 and bottle["up"][2] > 0.99, bottle
+hammer = animation_hold.grip(np.concatenate([tube(.014, .30, 0), box((.15, -.05, -.02), (.19, .05, .02))]))
+assert hammer["kind"] == "handle" and hammer["origin"][0] < -0.03 and hammer["up"][0] > 0.99 and hammer["radius"] < 0.02, hammer
+sword = animation_hold.grip(np.concatenate([tube(.015, .14, 2, at=(0, 0, -.45)), box((-.02, -.003, -.38), (.02, .003, .5)),
+                                            box((-.08, -.01, -.39), (.08, .01, -.37))]), "handle")
+assert sword["origin"][2] < -0.4 and sword["up"][2] > 0.99, sword                               # the hilt, blade at the thumb
+ball = rng.normal(size=(2000, 3))
+assert animation_hold.grip(ball / np.linalg.norm(ball, axis=1)[:, None] * .105)["kind"] == "ball"
+assert animation_hold.grip(box((-.075, -.035, -.004), (.075, .035, .004)))["kind"] == "panel"
+try:
+    animation_hold.grip(box((-1, -1, -1), (1, 1, 1)))
+    raise AssertionError("a crate of two metres is not held in a hand")
+except ValueError:
+    pass
+assert [animation_hold.named(name) for name in ("Water Gun", "iPhone 15", "Volleyball", "Beer Bottle", "Gothic Chair")] == \
+    ["pistol", "panel", "ball", "handle", None]
+
+
+class Preview:
+    meshes = ()
+
+    def __init__(self, rig):
+        self.rig, self.scene, self.layer = rig, bpy.context.scene, bpy.context.view_layer
+        self.forward, self._dials = Vector((0, -1, 0)), None
+
+
+def thing(name, radius, length):
+    root = bpy.data.objects.new(name, None)
+    bpy.context.scene.collection.objects.link(root)
+    made = bmesh.new()
+    bmesh.ops.create_cone(made, cap_ends=True, segments=24, radius1=radius, radius2=radius, depth=length)
+    mesh = bpy.data.meshes.new(name)
+    made.to_mesh(mesh)
+    made.free()
+    part = bpy.data.objects.new(name + " part", mesh)
+    bpy.context.scene.collection.objects.link(part)
+    part.parent = root
+    root.location = (2.0, 1.0, 0.1)
+    bpy.context.view_layer.update()
+    return root
+
+
+for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
+    rig = build(kind, lowered)
+    preview = Preview(rig)
+    root = thing("Water Bottle", 0.02, 0.2)
+    for side in "lr":
+        hold, dials = animation_hold.take_hold(preview, root.name, side, None, {})
+        controls = preview._dials
+        assert all(bone.matrix_basis.to_quaternion().angle < 1e-5 for bone in rig.pose.bones), "the pose is left as it was"
+        assert hold["kind"] == "handle" and hold["hand"] == side and len(hold["grip"]) == 16, hold
+        assert dials[f"hands.own.{side}"] == 1.0 and all(0.1 < dials[f"hands.{finger}.{side}"] <= 1.0
+                                                           for finger in ("index", "middle", "ring", "pinky")), (kind, side, dials)
+        controls.apply(dials, lambda bone: None)
+        bpy.context.view_layer.update()
+        assert animation_hold.follow(preview, {root.name: hold})
+        hand = animation_hold.Hand(rig, controls, side)
+        middle = root.matrix_world.translation.copy()
+        off = middle - hand.middle
+        axis = (root.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+        assert 0.015 < off.dot(hand.palm) < 0.05, (kind, side, "in front of the palm", off.dot(hand.palm))
+        assert abs(axis.dot(hand.across)) > 0.99, (kind, side, "across the palm")
+        for finger in ("index", "mid", "ring", "pinky"):                # closed around it, and not through it
+            tip = rig.matrix_world @ controls.bone(finger + "3", side).tail - middle
+            away = (tip - axis * tip.dot(axis)).length
+            assert 0.02 - 1e-3 < away < 0.05, (kind, side, finger, away)
+        # the hand moves: the thing goes along
+        arm = controls.bone("forearm", side)
+        arm.rotation_mode = "XYZ"
+        arm.rotation_euler = (0.4, 0.3, -0.5)
+        bpy.context.view_layer.update()
+        assert animation_hold.follow(preview, {root.name: hold})
+        again = animation_hold.Hand(rig, controls, side)
+        assert ((root.matrix_world.translation - again.middle) - (again.matrix.to_3x3() @ hand.matrix.to_3x3().inverted() @ off)).length < 1e-4
+        for bone in rig.pose.bones:
+            bone.matrix_basis.identity()
+        bpy.context.view_layer.update()
+print("HOLD OK")
