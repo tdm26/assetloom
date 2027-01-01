@@ -823,7 +823,7 @@ class AnimationPage(SceneUse, QWidget):
                 named = one["name"] if len(one["doors"]) == 1 else f"{one['name']}, {number + 1}"
                 for what, label in (("open", "Open"), ("close", "Close"), ("through", "Walk through")):
                     self.things.addItem(f"{label} the door · {named}", ("use", ("door", what, (one["name"], door["part"]))))
-        wears = self._wears()
+        wears = [one for one in self._wears() if "no" not in one]
         for one in wears:
             self.things.addItem(f"Take off {one['label']}", ("use", ("wear", "off", one["name"])))
             self.things.addItem(f"Put {one['label']} down", ("use", ("wear", "down", one["name"])))

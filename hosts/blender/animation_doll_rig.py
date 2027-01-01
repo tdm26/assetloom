@@ -311,6 +311,8 @@ class Performance:
         for event in events:                    # its hat or glasses
             if event["kind"] == "gesture" and "wear" in event:
                 event["gesture"] = f"wear {event['wear']['do']}"
+                if event["wear"]["do"] in ("off", "on") and self.wears.is_jacket(event["wear"]["piece"]):
+                    event["gesture"] = "wear jacket"
                 if "place" in event["wear"]:
                     event["low"] = event["wear"]["place"][2] - event["seat"][2] < 0.25 * self.preview.height
         for event in list(events):              # a place it is sent to by another one

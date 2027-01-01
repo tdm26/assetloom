@@ -5,6 +5,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 import animation_doll as doll
+from animation_coat import FLAT, LONG
 from animation_wear import BACK, DOWN, OFF, ON
 
 
@@ -124,6 +125,9 @@ class Wears:
             begun, do, cue = plan[now]
             t, side = time - begun, self.side(plan, now)
             pose, state = self.of.body(time)
+            if piece.kind == "jacket":
+                found.update(self._coat_hands(piece, plan, time, pose, state))
+                continue
             way, weight = [], 1.0               # [(from when on, over how long, the place)]
             head = self._at_head(piece, side, pose, state)
             above = head[0] + doll.UP * 0.07 * self.of.preview.height + head[2] * 0.05 * self.of.preview.height, head[1], head[2]
@@ -178,8 +182,106 @@ class Wears:
                 yield when + BACK["takes"]
                 yield when + BACK["lets"]
 
-    def learn(self, piece, plan, pose):
+    # ------------------------------------------------------------ a jacket
+    LIFT = 2.0                                  # seconds until a jacket that lay somewhere is held in front
+
+    def is_jacket(self, name):
+        wardrobe = getattr(self.of.preview, "wardrobe", None)
+        piece = wardrobe.pieces.get((self.of.preview.rig.name, name)) if wardrobe is not None else None
+        return piece is not None and piece.kind == "jacket"
+
+    def _tau(self, plan, time):
+        """(what it does, its cue, how long already, how far the jacket is off in seconds, the hand that holds it)"""
+        now = max((number for number, one in enumerate(plan) if one[0] <= time), default=None)
+        if now is None:
+            return None, None, 0.0, 0.0, "r"
+        begun, do, cue = plan[now]
+        t = time - begun
+        tau = {"off": t, "on": LONG - t, "back": LONG - max(0.0, t - self.LIFT)}.get(do, LONG)
+        if do == "down" or do == "back" and t < self.LIFT:
+            cue = cue if do == "down" else next(one[2] for one in reversed(plan[:now]) if one[1] == "down")
+        return do, cue, t, min(LONG, max(0.0, tau)), self.side(plan, now)
+
+    def off(self, piece, plan, time):
+        return self._tau(plan, time)[3] > 0.0
+
+    def _coat_hands(self, piece, plan, time, pose, state):
+        do, cue, t, tau, side = self._tau(plan, time)
+        H = self.of.preview.height
+        ahead, right = self._around(state)
+        hips, chest = pose.joints[doll.INDEX["pelvis"]], pose.joints[doll.INDEX["chest"]]
+        found = {}
+        for one in "lr":
+            out = right if one == "r" else -right
+            shoulder = pose.joints[doll.INDEX[f"upper_arm_{one}"]]
+            lapel = shoulder * 0.45 + chest * 0.55 + ahead * 0.10 * H - doll.UP * 0.01 * H, doll.unit(doll.UP * 0.6 - out * 0.7), ahead
+            opened = lapel[0] + out * 0.09 * H, lapel[1], lapel[2]
+            back = hips - ahead * 0.13 * H + out * 0.12 * H + doll.UP * 0.01 * H, doll.unit(-doll.UP * 0.9 - ahead * 0.4), out
+            held = hips + ahead * 0.16 * H + out * 0.17 * H + doll.UP * 0.13 * H, doll.unit(ahead * 0.8 - out * 0.3 + doll.UP * 0.2), doll.unit(out * 0.6 + doll.UP * 0.6)
+            beside = hips + out * 0.24 * H + doll.UP * 0.02 * H, doll.unit(ahead * 0.4 - doll.UP * 0.8), out
+            way = [(0.0, 0.1, lapel), (0.60, 0.6, opened), (1.15, 0.75, back)]
+            weight = doll.ease(tau / 0.55)
+            if one == side:
+                way += [(2.5, 0.6, beside), (3.0, 0.9, held)]
+            else:
+                weight *= doll.ease((3.1 - tau) / 0.6)
+            goal = way[0][2]
+            for begins, over, then in way[1:]:
+                share = doll.ease((tau - begins) / over)
+                goal = tuple(a * (1.0 - share) + b * share for a, b in zip(goal, then))
+            if one == side and (do == "down" or do == "back" and t < self.LIFT) and piece.bound is not None:
+                lies = piece.lies(cue.live["wear"]["place"], cue.live["face"])
+                collar = (lies["back_l"] @ np.append(piece.bound["collar"], 1.0))[:3]
+                collar[2] = cue.live["wear"]["place"][2] + (collar[2] - cue.live["wear"]["place"][2]) * FLAT + 0.03 * H
+                there = collar, doll.unit(ahead * 0.6 - doll.UP * 0.8), doll.unit(doll.UP * 0.7 + ahead * 0.5)
+                share = doll.ease((t - 0.05) / 0.95) if do == "down" else 1.0 - doll.ease((t - BACK["takes"]) / 0.9)
+                goal = tuple(a * (1.0 - share) + b * share for a, b in zip(goal, there))
+                weight *= doll.ease((DOWN["lets"] + 0.65 - t) / 0.55) if do == "down" else doll.ease(t / 0.85)
+            if weight <= 0.0:
+                continue
+            place = goal[0]
+            far, reach = float(np.linalg.norm(place - shoulder)), 0.42 * H
+            if far > reach:
+                place = shoulder + (place - shoulder) * reach / far
+            found[one] = place, doll.unit(goal[1]), doll.unit(goal[2]), out - doll.UP * 0.4 - ahead * 0.5, weight
+        return found
+
+    def coat(self, piece, plan, time):
+        """(where its bones are, how far it is off, (how flat, above which height), its state, a place on it) with the rig in the pose of this moment."""
+        do, cue, t, tau, side = self._tau(plan, time)
+        if do is None or tau <= 0.0 or piece.bound is None:
+            return None, 0.0, (1.0, 0.0), {"state": "worn"}, self.of.preview.roles["chest"].head
+        bone = self.of.preview.roles[f"hand_{side}"]
+        hand = np.array(self.of.preview.rig.matrix_world @ bone.tail)
+        face = float(self.of.body(time)[1].heading)
+        made, off = piece.coming_off(tau, hand, face, side)
+        state, flat = {"state": "hand", "hand": side}, (1.0, 0.0)
+        if do == "down" or do == "back" and t < self.LIFT:
+            lies = piece.lies(cue.live["wear"]["place"], cue.live["face"])
+            share = float(doll.ease((t - 0.55) / 0.75)) if do == "down" else 1.0 - float(doll.ease((t - BACK["takes"]) / 0.9))
+            flat = 1.0 - (1.0 - FLAT) * share, cue.live["wear"]["place"][2]
+            made = {name: piece.between(one, lies[name], share) for name, one in made.items()}
+            if do == "down" and t >= DOWN["lets"] or do == "back" and t < BACK["takes"]:
+                state = {"state": "lies"}
+        at = (made["back_l"] @ np.append(piece.bound["collar"], 1.0))[:3]
+        at[2] = flat[1] + (at[2] - flat[1]) * flat[0]
+        return made, off, flat, state, at
+
+    def _bind(self, piece, plan, time, pose):
+        """The jacket is bound in the pose in which it begins to come off."""
+        when = max((one[0] for one in plan if one[1] == "off" and one[0] <= time), default=None)
+        if when is None or piece.key == (key := self._key(when)):
+            return False
+        pose(self.of, min(when, self.of.duration))
+        heading = float(self.of.body(when)[1].heading)
+        piece.bind((math.cos(heading), math.sin(heading)))
+        piece.key = key
+        return True
+
+    def learn(self, piece, plan, pose, time=0.0):
         """How the hand holds it, read from the rig at the moments it takes it. Returns whether the rig was moved."""
+        if piece.kind == "jacket":
+            return self._bind(piece, plan, time, pose)
         moved = False
         for now, when in enumerate(self._times(plan)):
             key = piece.name, self._key(when)

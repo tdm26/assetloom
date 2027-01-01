@@ -177,7 +177,7 @@ def tables(things, moved):
     return found
 
 
-def lay_on(table, chairs, person, height):
+def lay_on(table, chairs, person, height, deep=None):
     """(where a hat or glasses go on a table, where the character stands for it, the angle it looks to): the nearest place
     at its edge where no chair stands. None when there is no such place."""
     if table.get("high") is None:
@@ -189,10 +189,10 @@ def lay_on(table, chairs, person, height):
         across, along = side % 2, 1 - side % 2              # out over the long or the short edge
         sign = 1.0 if side < 2 else -1.0
         half, wide = table["wide"][across], table["wide"][along]
-        inside = min(0.13 * height / 1.7 + 0.06, half)
+        inside = min(deep or 0.13 * height / 1.7 + 0.06, half)         # how far its middle is from the edge
         for k in range(-4, 5):
             at = [0.0, 0.0]
-            at[along], at[across] = k / 4 * max(0.0, wide - 0.2), sign * (half + 0.13 * height)
+            at[along], at[across] = k / 4 * max(0.0, wide - (0.4 if deep else 0.2)), sign * (half + 0.13 * height)
             stand = world(*at)
             if any(math.dist(stand, chair["at"]) < 0.12 * height + 0.5 * max(chair["size"]) for chair in chairs):
                 continue

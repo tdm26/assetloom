@@ -991,3 +991,21 @@ def test_a_sip_lifts_the_held_thing_for_a_moment_and_more_sips_need_no_new_searc
     offered = [page.things.itemText(i) for i in range(page.things.count())]
     page._do_thing(offered.index("No more sips from Cup"))
     assert "sips" not in page.take.holds["Cup"] and "sip" not in page.take.holds["Cup"]
+
+
+def test_a_jacket_needs_both_hands_and_says_why_it_stays_on(page):
+    with_hat(page)
+    page.metadata["wears"] = [{"rig": "Actor", "name": "Jacket", "label": "Jacket", "kind": "jacket"}]
+    assert page._scene_reader("takes off the coat")("takes off the coat") == ("wear", "off", "jacket")
+    cue, _ = page._wear_cue("off", "jacket")
+    assert cue.live["wear"]["do"] == "off" and cue.duration > 4
+    page.take.holds = {"Box": {"hand": "l"}}
+    assert page._wear_cue("off", "jacket")[0] is None
+    page.take.holds = {}
+    page._here["wears"] = {"Jacket": {"state": "hand", "hand": "r"}}
+    assert page._wear_cue("on", "jacket")[0].live["wear"]["do"] == "on"
+    page.metadata["wears"][0]["no"] = "is closed in front"
+    page._fill_things()
+    assert not any("Jacket" in page.things.itemText(number) for number in range(page.things.count()))
+    cue, said = page._wear_cue("off", "jacket")
+    assert cue is None and "closed in front" in said
