@@ -1,4 +1,4 @@
-# AssetLoom 0.13.90
+# AssetLoom 0.13.91
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,11 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.91
+
+- **A character lifts the ball it was given.** After one character gave a ball or a box to another, write "holds it over the head" for the one who got it: both arms take it up. "Lowers it" brings it back down. Before, the tab only knew things a character had picked up itself, so this was not understood. A small thing that was given can't be lifted yet, and the tab says so.
+- **A raise or lower after the end of a character's own animation** now makes its animation go on, like other steps do. It was lost before when another character's animation was longer.
 
 ## New in 0.13.90
 

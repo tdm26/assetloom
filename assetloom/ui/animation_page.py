@@ -1106,6 +1106,41 @@ class AnimationPage(SceneUse, QWidget):
                 now.append(cue.live["thing"])
         return now
 
+    def _given_now(self):
+        """What somebody gave this character and it still has at this moment: (the thing, who gave it), the last
+        one first. It can let go of it like of anything else."""
+        at, found = self.position, []
+        for meet in sorted((cue for cue in self.take.cues if cue.enabled and cue.kind == "meet" and cue.live.get("act") == "give"
+                            and cue.live.get("part") == "other" and cue.start <= at), key=lambda cue: -cue.start):
+            giver = next((other for other in self.take.others if other.rig == meet.live.get("with")), None)
+            had = sorted((cue for cue in (giver.cues if giver is not None else ())
+                          if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")
+                          and cue.start < meet.start), key=lambda cue: cue.start)
+            gone = any(one.enabled and one.kind == "gesture" and one.live.get("gesture") in self._RELEASES
+                       and meet.start < one.start <= at for one in self.take.cues)
+            if had and not gone and all(had[-1].live["thing"] != name for name, _ in found):
+                found.append((had[-1].live["thing"], giver.rig))
+        return found
+
+    def _for_both_hands(self, name):
+        """Whether a thing of the scene is one that both hands carry whatever way it is turned: a ball, a box."""
+        thing = next((one for one in self.metadata.get("things", ()) if one["name"] == name), None)
+        tall = float(getattr(self.viewport, "character_height", 0.0) or 1.7)
+        return thing is not None and min(*thing["size"], 2.0 * float(thing.get("radius") or 0.0)) > 0.18 * tall / 1.7
+
+    def _lift_given(self, name, giver, up):
+        """"Holds it over the head" for a thing that was given: both arms take a ball or a box up."""
+        if up != ("up", False) or not self._for_both_hands(name):
+            self._status(f"{self.take.rig} got {name} from {giver}. Of what was given, only a thing that both hands hold "
+                         f"can be lifted so far, and only over the head.")
+        elif self._raised_now(name):
+            self._status(f"{name} is over the head at this moment already.")
+        else:
+            self._room_for(2.0)             # also after the end of its own animation, while others go on
+            self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Raise · {name}", live={"gesture": "raise it", "thing": name}))
+            self._status(f'From here {self.take.rig} holds {name} over the head with both hands. Write "lowers it" at a later moment to bring it down again.')
+        self._refresh_frame()
+
     def _picked_hand(self, name, at=None):
         """The hand that a cue picks this thing up with, or the one that has it at a moment: "switches hands" changes it."""
         side = next(("l" if cue.live.get("side") == "l" else "r" for cue in self.take.cues
@@ -1218,6 +1253,7 @@ class AnimationPage(SceneUse, QWidget):
             if self._raised_now(name):
                 self._status(f"{name} is over the head at this moment already.")
             else:                               # both arms take it up: a step in the list
+                self._room_for(2.0)             # also after the end of its own animation, while others go on
                 self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Raise · {name}", live={"gesture": "raise it", "thing": name}))
                 self._status(f'From here {self.take.rig} holds {name} over the head with both hands. Write "lowers it" at a later moment to bring it down again.')
             self._refresh_frame()
@@ -1281,6 +1317,7 @@ class AnimationPage(SceneUse, QWidget):
     def _lower_thing(self, name):
         hold = self.take.holds.get(name) if self.take is not None else None
         if self.take is not None and self._raised_now(name):
+            self._room_for(2.0)             # also after the end of its own animation, while others go on
             self.cue_editor.add(motion.Cue("gesture", self.position, 1.0, f"Lower · {name}", live={"gesture": "lower it", "thing": name}))
             self._status(f"{self.take.rig} lowers {name} from here.")
             self._refresh_frame()
@@ -1354,12 +1391,18 @@ class AnimationPage(SceneUse, QWidget):
 
     def _say_lift(self, text):
         """Words for a thing that is in a hand: "holds the phone to the ear", "drinks", "lowers it"."""
-        held = list(dict.fromkeys([*self.take.holds, *self._picked_up()]))
+        given = dict(self._given_now())
+        held = list(dict.fromkeys([*self.take.holds, *self._picked_up(), *given]))
         if not held:
             return False
         said = re.sub(r"[^a-z]+", " ", text.casefold()).strip()
         said = re.sub(r"^(?:he|she|it|they) ", "", said)
         named = [name for name in held if _called(name, said.split())]
+        theirs = (named or self._in_hand_now() or list(given))[0] if given else None
+        if theirs in given and theirs not in self.take.holds and theirs not in self._picked_up() and self._lift_kind(said):
+            self._lift_given(theirs, given[theirs], self._lift_kind(said))
+            self.words.clear()
+            return True
         one = (named or self._in_hand_now() or [name for name in held if "other" not in self.take.holds.get(name, {})] or held)[0]
         up = self._lift_kind(said)
         if not up and named and re.match(r"(?:looks at|reads|checks|holds up|shows) ", said):
