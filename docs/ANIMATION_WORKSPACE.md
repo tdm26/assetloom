@@ -245,6 +245,12 @@ the thing from where `Things` has it into `hand.matrix @ grip`; `carried_keyed` 
 `Things.keyed`. A lift or sip of such a thing is a hold with `carried: True` (not followed, not marked as held) whose
 `sip` can have `where: "ear"` and whose span can last until it is lowered (`_LASTS`).
 
+**One sentence (0.13.54).** `_act_out` takes "…picks up X, then <lift words>" apart (`_lift_kind`), runs the first half as
+a script with `then`, and at its end `_lift_after_pick` asks Blender for the lift from one second after the start,
+half a second later each time Blender answers that the thing is not in the hand yet (at most 40 times).
+`_lower_before_release`, called from `_changed`, ends a lasting span at the start of the first cue after it that lets
+the thing go (gesture "put it down", "drop it", "throw", or a "give" meeting).
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.
