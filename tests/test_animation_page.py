@@ -1384,3 +1384,38 @@ def test_words_for_holding_a_thing_over_the_head():
         assert kind(said) == ("up", False), said
     assert kind("holds up the phone") == ("eyes", False) and kind("looks at it") == ("eyes", False)
     assert kind("holds it to the ear") == ("ear", False) and kind("picks it up") is None and kind("gets up") is None
+
+
+def test_a_thing_that_changed_hands_is_lifted_again_by_the_hand_that_has_it_now(page):
+    select(page)
+    page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder", "l_hand", "l_upperarm", "l_forearm", "l_shoulder"]
+    page.metadata["things"] = [{"name": "Phone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 20.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
+    page.take.cues.append(motion.Cue("gesture", 9.0, 1.3, "Switch hands · Phone", live={"gesture": "switch hands", "thing": "Phone"}))
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    other = [1.0, 0, 0, -0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
+    left = {"l_forearm": still["r_forearm"]}
+    page.take.holds["Phone"] = {"hand": "r", "kind": "", "grip": grip, "carried": True,
+                                "sip": {"dials": {"arms.elbow.r": 0.9}, "arm": still, "where": "ear"}, "sips": [[5.0, 9.0]]}
+    page._fill_things()
+    answer(page)
+    page.position = 12.0
+    page._displayed_time = 12.0
+    page._lift_thing("Phone", "ear")                                    # the same place, but the arm of the first hand knows the way
+    for _ in range(3):
+        if page.asked[-1][0] != "lift":
+            answer_once(page, duration=20.0)
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["to"] == "ear", [one[0] for one in page.asked[-4:]]
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "arm": left,
+                    "aim": [0.0, 0.0, 0.07], "grip": other, "hand": "l", "dials": {"arms.elbow.l": 0.5}})
+    hold = page.take.holds["Phone"]
+    assert hold["hand"] == "r" and hold["grip"] == grip                 # the first hand's way is kept as it was
+    assert hold["sip"]["hand"] == "l" and hold["sip"]["grip"] == other and hold["sips"] == [[12.0, page._LASTS]]
+    assert [(one["sip"]["hand"], one["sips"]) for one in hold["also"]] == [("r", [[5.0, 9.0]])]
+    assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    now = page.take.dials_at(14.0)
+    assert abs(now["arms.elbow.l"] - 0.5) < 1e-6 and "arms.elbow.r" not in now

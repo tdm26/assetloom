@@ -608,7 +608,7 @@ def from_dict(data: dict) -> Take:
         if hold.get("sips") and isinstance(hold.get("sip"), dict):     # sips: when, and what the arm does for one
             take.holds[str(name)].update(_sips(hold))
         also = [one for one in hold.get("also") or () if isinstance(one, dict) and one.get("sips") and isinstance(one.get("sip"), dict)]
-        if len(also) > 2:
+        if len(also) > 4:
             raise ValueError("Invalid held thing.")
         if also:                                # the other places it goes to
             take.holds[str(name)]["also"] = [_sips(one) for one in also]
@@ -666,6 +666,8 @@ def _sips(hold: dict) -> dict:
         found["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
     if sip.get("where") in ("ear", "eyes", "up"):     # the same for a phone that goes to the ear for a while
         found["sip"]["where"] = sip["where"]
+    if sip.get("hand") in ("l", "r") and len(sip.get("grip") or ()) == 16:     # lifted by the hand it went into later
+        found["sip"].update(hand=sip["hand"], grip=[_number(v, -1e6, 1e6) for v in sip["grip"]])
     return found
 
 
