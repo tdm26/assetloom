@@ -1,4 +1,4 @@
-# AssetLoom 0.13.63
+# AssetLoom 0.13.64
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,12 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.64
+
+- **A thing at the ear or the mouth stays there in any motion.** The hand now goes with the head itself. In a run the chest leans far while the head stays up, and a phone at the ear used to drift up to half a metre away. Now it stays at the ear. Elbow, shoulder and wrist stay inside what the joints allow.
+- **A picked-up phone sits in the fingers.** A flat thing that a character picks up lay on the open palm and went through it when the hand hung down. Now the fingers close around its edges.
+- **The same pose every time.** Arm sliders that turn one joint in two ways were put on in an order that changed from one start of AssetLoom to the next, so a saved arm pose could look different the next day, and a lifted thing could miss the ear. The order is fixed now. An arm you set with several sliders can look slightly different than before.
 
 ## New in 0.13.63
 

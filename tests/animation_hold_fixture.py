@@ -88,11 +88,13 @@ def thing(name, radius, length):
 for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
     rig = build(kind, lowered)
     bpy.ops.object.mode_set(mode="EDIT")            # a head: ears and the corners of the mouth
+    skull = rig.data.edit_bones.new("head")
+    skull.head, skull.tail, skull.parent = (0.0, 0.0, 1.6), (0.0, 0.0, 1.78), rig.data.edit_bones["hip"]
     for side, x in (("l", 1.0), ("r", -1.0)):
         for name, head in ((("{s}_ear", "{s}Ear")[kind == "g8"], (x * 0.075, 0.0, 1.72)),
                            (("{s}_lipcorner", "{s}LipCorner")[kind == "g8"], (x * 0.025, -0.09, 1.66))):
             made = rig.data.edit_bones.new(name.format(s=side))
-            made.head, made.tail, made.parent = head, (head[0], head[1] - 0.01, head[2]), rig.data.edit_bones["hip"]
+            made.head, made.tail, made.parent = head, (head[0], head[1] - 0.01, head[2]), skull
     bpy.ops.object.mode_set(mode="OBJECT")
     preview = Preview(rig)
     root = thing("Water Bottle", 0.02, 0.2)
@@ -178,7 +180,7 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
 
             def off():
                 ear, mouth, _, _ = animation_hold._head(preview, controls, side)
-                at = rig.matrix_world @ controls.bone("hand", side).matrix @ grip_ @ Vector(top)
+                at = rig.matrix_world @ controls.bone("hand", side).matrix @ grip_ @ Vector(top[:3])
                 return (at - (mouth if where == "mouth" else ear)).length
             before = off()
             preview._remember_pose = lambda bone: None
@@ -189,6 +191,39 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             controls.apply({**dials, **lifted}, lambda bone: None)
             bpy.context.view_layer.update()
             assert not animation_hold.aim(preview, [(*found.aims[0][:4], 0.0)])          # no sip now: nothing turns
+            # with joints that have limits, as Genesis has them, the hand goes with the head itself: the head leans and
+            # turns over a chest that stays, and the thing's end is at the ear or the mouth all the same
+            assert len(top) == 19 and found.aims[0][5] is not None, top
+            limits = []
+            for joint, low, high in (("upperarm", -3.1, 3.1), ("forearm", -3.1, 3.1), ("hand", -3.1, 3.1)):
+                limit = controls.bone(joint, side).constraints.new("LIMIT_ROTATION")
+                limit.owner_space = "LOCAL"
+                limit.use_limit_x = limit.use_limit_y = limit.use_limit_z = True
+                limit.min_x = limit.min_y = limit.min_z = low
+                limit.max_x = limit.max_y = limit.max_z = high
+                limits.append((controls.bone(joint, side), limit))
+            head = rig.pose.bones["head"]
+            head.rotation_mode = "XYZ"
+            for lean, turn, moved in ((0.0, 0.0, (0.0, 0.0, 0.0)), (0.45, 0.3, (0.04, 0.05, -0.06)), (-0.3, -0.4, (-0.03, 0.02, 0.05))):
+                for bone in rig.pose.bones:
+                    bone.matrix_basis.identity()
+                controls.apply({**dials, **lifted}, lambda bone: None)
+                head.rotation_euler, head.location = (lean, turn, 0.0), moved
+                bpy.context.view_layer.update()
+                before = off()
+                assert lean or before < 0.02, (kind, side, where, lean, before)
+                assert animation_hold.aim(preview, found.aims) and off() < 0.03, (kind, side, where, lean, before, off())
+            half = [(*found.aims[0][:4], 0.5, found.aims[0][5])]       # half of a sip: half of the way
+            for bone in rig.pose.bones:
+                bone.matrix_basis.identity()
+            controls.apply({**dials, **lifted}, lambda bone: None)
+            head.rotation_euler, head.location = (0.45, 0.3, 0.0), (0.04, 0.05, -0.06)
+            bpy.context.view_layer.update()
+            before = off()
+            assert animation_hold.aim(preview, half) and 0.25 * before < off() < 0.75 * before, (kind, side, where, before, off())
+            for bone, limit in limits:
+                bone.constraints.remove(limit)
+            head.rotation_euler, head.location = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             for bone in rig.pose.bones:
                 bone.matrix_basis.identity()
             bpy.context.view_layer.update()
@@ -219,4 +254,20 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
         raise AssertionError("no hand, no lift")
     except ValueError:
         pass
+# two dials that turn one bone: the pose is the same whatever order they come in (a set's order changes from one start
+# of AssetLoom to the next, and an arm that was set by a search must come out as it was found)
+several = {"arms.elbow.r": 0.6, "arms.forearm.r": 0.8, "arms.forward.r": 0.4, "arms.twist.r": -0.5, "arms.raise.r": 0.3}
+found = []
+for order in (list(several), list(reversed(several))):
+    for bone in rig.pose.bones:
+        bone.matrix_basis.identity()
+    controls.apply({dial: several[dial] for dial in order}, lambda bone: None)
+    found.append({bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones})
+assert any(max(abs(v) for row in found[0][name] for v in row) > 0.1 for name in found[0])
+assert all(max(abs(v) for row in found[0][name] - found[1][name] for v in row) < 1e-6 for name in found[0]), "the order of the dials"
+# a joint's limit: inside it nothing changes, outside the nearer end counts, the short way round
+free = Matrix.Rotation(0.5, 4, "X")
+assert max(abs(v) for row in animation_hold._within(free, ("XYZ", [(-1.0, 1.0), None, None])) - free for v in row) < 1e-6
+assert abs(animation_hold._within(Matrix.Rotation(1.4, 4, "X"), ("XYZ", [(-1.0, 1.0), None, None])).to_euler("XYZ").x - 1.0) < 1e-5
+assert abs(animation_hold._within(Matrix.Rotation(-2.9, 4, "X"), ("XYZ", [(-0.7, 1.9), None, None])).to_euler("XYZ").x - 1.9) < 1e-5
 print("HOLD OK")

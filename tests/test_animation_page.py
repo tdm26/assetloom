@@ -871,11 +871,12 @@ def test_a_held_thing_is_lifted_to_the_ear_and_lowered_again(page):
     assert payload["dials"]["arms.elbow.r"] == 0.5
     still = {"r_forearm": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
     page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "arm": still,
-                    "aim": [0.0, 0.0, 0.07],
+                    "aim": [0.0, 0.0, 0.07, *still["r_forearm"]],
                     "dials": {"arms.elbow.r": 0.9, "arms.forward.r": 1.0, "arms.twist.r": 0.4}})
     hold = page.take.holds["Phone"]
     assert hold["arm"] == still                                         # the arm no longer swings with the animation
-    assert hold["aim"] == [0.0, 0.0, 0.07]                               # the thing's upper end: it goes after the head
+    # the thing's upper end, and the hand as the head saw it: the hand goes with the head
+    assert hold["aim"] == [0.0, 0.0, 0.07, *still["r_forearm"]]
     assert hold["at"] == "ear" and hold["carry"] == {"arms.elbow.r": 0.5, "arms.forward.r": 0.3}
     base = page.take.pose["base"]
     assert base["arms.elbow.r"] == 0.9 and base["arms.forward.r"] == 1.0 and base["hands.index.r"] == 0.4

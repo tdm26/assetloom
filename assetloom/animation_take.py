@@ -601,7 +601,7 @@ def from_dict(data: dict) -> Take:
             arm = hold.get("arm") or {}         # what the arm does before its dials: it no longer swings with the animation
             if arm:
                 take.holds[str(name)]["arm"] = _arm(arm)
-            if len(hold.get("aim") or ()) == 3:     # the thing's upper end, in its own frame: it goes after the head
+            if len(hold.get("aim") or ()) in (3, 19):   # the thing's upper end in its own frame, and the hand as the head saw it
                 take.holds[str(name)]["aim"] = [_number(v, -1e3, 1e3) for v in hold["aim"]]
         if hold.get("sips") and isinstance(hold.get("sip"), dict):     # sips: when, and what the arm does for one
             take.holds[str(name)].update(_sips(hold))
@@ -660,7 +660,7 @@ def _sips(hold: dict) -> dict:
     found = {"sips": sorted([_number(span[0], 0.0, 1e6), _number(span[1], 0.0, 1e6)] for span in sips),
              "sip": {"dials": {str(dial)[:40]: _number(value, -2.0, 2.0) for dial, value in sip["dials"].items()},
                      "arm": _arm(sip.get("arm") or {})}}
-    if len(sip.get("aim") or ()) == 3:
+    if len(sip.get("aim") or ()) in (3, 19):
         found["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
     if sip.get("where") in ("ear", "eyes"):     # the same for a phone that goes to the ear for a while
         found["sip"]["where"] = sip["where"]

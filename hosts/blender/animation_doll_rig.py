@@ -559,6 +559,11 @@ class Performance:
             if name not in self.grips or self.grips[name] is not None and self.grips[name][2] != side:
                 try:                            # the arm is where the cue has it: only the grip and the fingers
                     hold, fingers = animation_hold.take_hold(self.preview, name, side, None, {f"arms.elbow.{side}": 1e-3})
+                    if hold["kind"] == "panel":     # flat on the open palm it would fall from a hand that hangs:
+                        try:                        # the fingers go around its edges
+                            hold, fingers = animation_hold.take_hold(self.preview, name, side, "handle", {f"arms.elbow.{side}": 1e-3})
+                        except ValueError:
+                            pass
                     self.grips[name] = (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]),
                                         {dial: value for dial, value in fingers.items() if dial.startswith("hands.")}, side)
                 except ValueError:              # too big for a hand, or not there: it goes along as before

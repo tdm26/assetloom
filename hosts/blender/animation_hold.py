@@ -9,7 +9,7 @@ import math
 
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 import animation_rig_controls
@@ -593,6 +593,8 @@ def lift(preview, name, hold, where, before):
     try:
         _, values = min((search(start_) for start_ in starts), key=lambda tried: tried[0])
         cost(values)
+        head = controls.bone("head", side)      # the hand as the head sees it: it goes with the head from now on
+        seen = head.matrix.inverted() @ hand.matrix if head is not None and where != "eyes" else None
     finally:
         for modifier in skins:
             modifier.show_viewport = True
@@ -604,7 +606,8 @@ def lift(preview, name, hold, where, before):
     if away > 0.09 or inside > 0.02:
         raise ValueError("The arm can't bring it " + ("in front of the face" if where == "eyes" else f"to the {where}") + " from here.")
     arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
-    return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_, [round(float(v), 5) for v in top]
+    return ({f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_,
+            [round(float(v), 5) for v in top] + ([round(v, 6) for row in seen for v in row] if seen is not None else []))
 
 
 SIP_BLEND = 0.6            # as in assetloom/animation_take.py
@@ -642,13 +645,15 @@ def stays(holds, time=None):
                         else:
                             part_ = part
                         found[str(name)] = (there, part_)
-                if top and len(top) == 3 and len(hold.get("grip", ())) == 16 and hold.get("hand") in ("l", "r"):
-                    found.aims.append((hold["hand"], Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), Vector(top), where, part))
+                if top and len(top) in (3, 19) and len(hold.get("grip", ())) == 16 and hold.get("hand") in ("l", "r"):
+                    seen = Matrix([top[i:i + 4] for i in (3, 7, 11, 15)]) if len(top) == 19 else None
+                    found.aims.append((hold["hand"], Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), Vector(top[:3]), where, part, seen))
     return found
 
 
 class Stays(dict):
-    """bone -> (matrix, part), and `aims`: (hand, grip, the thing's upper end in its own frame, "ear" or "mouth", part)."""
+    """bone -> (matrix, part), and `aims`: (hand, grip, the thing's upper end in its own frame, "ear" or "mouth", part,
+    the hand as the head saw it when the arm was set, or None)."""
 
     def __init__(self):
         super().__init__()
@@ -657,6 +662,167 @@ class Stays(dict):
 
 _NOD = math.radians(32.0)   # the most the head turns to a thing that is held up to look at
 _AIM = math.radians(40.0)   # the most the upper arm turns after the head
+
+
+def _limits(bone):
+    """The turns this joint's limit allows, as DAZ gave them: (euler order, [(low, high) or None for x, y, z])."""
+    for limit in bone.constraints:
+        if limit.type == "LIMIT_ROTATION" and not limit.mute and limit.influence > 0.99:
+            order = limit.euler_order if limit.euler_order != "AUTO" else (
+                bone.rotation_mode if bone.rotation_mode not in ("QUATERNION", "AXIS_ANGLE") else "XYZ")
+            return order, [(low, high) if use else None for use, low, high in (
+                (limit.use_limit_x, limit.min_x, limit.max_x), (limit.use_limit_y, limit.min_y, limit.max_y),
+                (limit.use_limit_z, limit.min_z, limit.max_z))]
+    return None
+
+
+def _within(basis, limits):
+    """This pose of a joint, kept inside its limits as Blender will keep it."""
+    order, ranges = limits
+    place, turn, size = basis.decompose()
+    angles = turn.to_euler(order)
+    for index, span in enumerate(ranges):
+        if span is not None and span[1] - span[0] < 2.0 * math.pi:
+            low, high = (_wrapped(span[0] - angles[index]), _wrapped(span[1] - angles[index]))     # as Blender does it
+            if low <= high:                     # seen from the angle, the range doesn't go over the half turn
+                if low > 0.0:
+                    angles[index] = span[0]
+                elif high < 0.0:
+                    angles[index] = span[1]
+            elif high < 0.0 < low:              # outside: the nearer end, the short way round
+                angles[index] = span[1] if abs(high) < abs(low) else span[0]
+    return Matrix.LocRotScale(place, angles.to_quaternion(), size)
+
+
+def _wrapped(angle):
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _with_head(preview, controls, side, seen, part, held=None):
+    """The hand goes where the head has it: the chest may lean and turn under a head that stays up, as in a run, and
+    an arm that only keeps its own pose would take the thing far from the ear. The elbow bends until the wrist is
+    as far from the shoulder as it must be, the upper arm turns it there, inside what the joints allow, and the hand
+    turns as the head saw it. Returns whether it could."""
+    upper, fore, hand, head = (controls.bone(joint, side) for joint in ("upperarm", "forearm", "hand", "head"))
+    if fore is None or head is None or upper.parent is None or part <= 1e-4:
+        return False
+    chain, bone = [hand], hand
+    while bone.name != upper.name and bone.parent is not None:
+        bone = bone.parent
+        chain.insert(0, bone)
+    shoulder, elbow = _limits(upper), _limits(fore)
+    names = [bone.name for bone in chain]
+    if names[0] != upper.name or fore.name not in names or shoulder is None or elbow is None:
+        return False
+    before = upper.parent.matrix @ upper.parent.bone.matrix_local.inverted() @ upper.bone.matrix_local
+    links = [chain[i - 1].bone.matrix_local.inverted() @ chain[i].bone.matrix_local for i in range(1, len(chain))]
+    poses = [bone.matrix_basis.copy() for bone in chain]
+    at = names.index(fore.name)
+    poses[0], poses[at] = _within(poses[0], shoulder), _within(poses[at], elbow)
+
+    wrist_limits = _limits(hand)
+
+    def placed(poses):
+        found = [before @ poses[0]]
+        for link, pose in zip(links, poses[1:]):
+            found.append(found[-1] @ link @ pose)
+        return found
+
+    placed.hand = wrist_limits
+    now = placed(poses)
+    goal = head.matrix @ seen
+    a, c = now[0].translation.copy(), now[-1].translation.copy()
+    order, ranges = elbow                       # the elbow is a hinge: the axis it may turn the most about
+    hinge = max((0, 2), key=lambda index: ranges[index][1] - ranges[index][0] if ranges[index] else 0.0)
+    if ranges[hinge] is None or ranges[hinge][1] - ranges[hinge][0] < 0.5:
+        return False
+    first = [pose.copy() for pose in poses]
+    wrist = c.lerp(goal.translation, part)
+    end = (now[-1] @ held).lerp(goal @ held, part) if held is not None else None       # where the thing's end is to be
+    for again in range(3):
+        poses = _arm_to(wrist, goal, part, [pose.copy() for pose in first], placed, before, at, a, shoulder, elbow, hinge)
+        if poses is None:
+            return False
+        if held is None:
+            break
+        # A wrist that can't turn all the way leaves the thing's end beside its place: the wrist makes up for it.
+        miss = end - placed(poses)[-1] @ held
+        if miss.length < 0.004:
+            break
+        wrist = wrist + miss
+    for bone, pose in ((upper, poses[0]), (fore, poses[at]), (hand, poses[-1])):
+        preview._remember_pose(bone)
+        bone.matrix_basis = pose
+    preview.layer.update()
+    return True
+
+
+def _arm_to(wrist, goal, part, poses, placed, before, at, a, shoulder, elbow, hinge):
+    """The poses of the arm's bones with the wrist at this place, or None."""
+    far = (wrist - a).length
+    if far < 1e-4:
+        return None
+    order, ranges = elbow
+    place, turn, size = poses[at].decompose()
+    angles = turn.to_euler(order)
+
+    def bent(angle):
+        tried = angles.copy()
+        tried[hinge] = angle
+        return Matrix.LocRotScale(place, tried.to_quaternion(), size)
+
+    def off(angle):                             # of two bends that are as good, the one nearer to what the elbow does
+        return (abs((placed([*poses[:at], bent(angle), *poses[at + 1:]])[-1].translation - a).length - far)
+                + 0.002 * abs(angle - angles[hinge]))
+
+    low, high = ranges[hinge]
+    best = min([angles[hinge], *np.linspace(low, high, 41)], key=off)
+    step = (high - low) / 40.0
+    best = min([best, *np.linspace(max(low, best - step), min(high, best + step), 21)], key=off)
+    poses[at] = bent(float(best))
+    now = placed(poses)
+    reach, want = now[-1].translation - a, wrist - a
+    if reach.length < 1e-4:
+        return None
+    straight = reach.rotation_difference(want)
+    along = want.normalized()
+
+    easy = poses[-1].to_quaternion()            # how the hand sat on the forearm: the wrist was at ease so
+    want_turn = goal.to_quaternion()
+    twist = ranges[1] if hinge != 1 else None   # the forearm may turn about itself too
+    place, turn, size = poses[at].decompose()
+    angles = turn.to_euler(order)
+    twists = [angles[1]] + ([float(v) for v in np.linspace(twist[0], twist[1], 9)] if twist and twist[1] - twist[0] > 0.3 else [])
+
+    def twisted(angle):
+        tried = angles.copy()
+        tried[1] = angle
+        return Matrix.LocRotScale(place, tried.to_quaternion(), size)
+
+    def turned(swivel):                         # the wrist is on the line to its place: what is left is the elbow's side
+        matrix = (Quaternion(along, swivel) @ straight).to_matrix().to_4x4() @ now[0]
+        matrix.translation = a
+        pose = _within(before.inverted() @ matrix, shoulder)
+        best = None
+        for angle in twists:                    # and how far the wrist must bend for the hand to be as the head saw it
+            tried = [pose, *poses[1:at], twisted(angle), *poses[at + 1:]]
+            there = placed(tried)
+            wrist_ = ((there[-1] @ tried[-1].inverted()).to_quaternion().inverted() @ want_turn).rotation_difference(easy).angle
+            wrist_ += 0.1 * abs(_wrapped(angle - angles[1]))       # a forearm that need not turn stays as it is
+            if best is None or wrist_ < best[0]:
+                best = (wrist_, tried, (there[-1].translation - wrist).length)
+        return best[2] + 0.01 * abs(swivel) + 0.03 * part * best[0], best[1]
+
+    around = min(np.linspace(-math.pi, math.pi, 49), key=lambda swivel: turned(float(swivel))[0])
+    poses = min((turned(float(swivel)) for swivel in np.linspace(around - 0.13, around + 0.13, 13)), key=lambda tried: tried[0])[1]
+    now = placed(poses)
+    place, _, size = poses[-1].decompose()
+    there = now[-1].to_quaternion().slerp(goal.to_quaternion(), part)
+    ahead = now[-1] @ poses[-1].inverted()      # the hand before its own turn
+    poses[-1] = Matrix.LocRotScale(place, ahead.to_quaternion().inverted() @ there, size)
+    if getattr(placed, "hand", None):
+        poses[-1] = _within(poses[-1], placed.hand)
+    return poses
 
 
 def aim(preview, aims):
@@ -668,9 +834,12 @@ def aim(preview, aims):
     if preview._dials is None:
         preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
     controls, world, turned = preview._dials, preview.rig.matrix_world, False
-    for side, grip_, top, where, part in aims:
+    for side, grip_, top, where, part, *more in aims:
         upper, hand = controls.bone("upperarm", side), controls.bone("hand", side)
         if upper is None or hand is None:
+            continue
+        if more and more[0] is not None and where != "eyes" and _with_head(preview, controls, side, more[0], part, grip_ @ top):
+            turned = True
             continue
         try:
             target = _head(preview, controls, side, where if where in PLACES else "mouth")
