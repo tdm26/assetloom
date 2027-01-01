@@ -1009,3 +1009,46 @@ def test_a_jacket_needs_both_hands_and_says_why_it_stays_on(page):
     assert not any("Jacket" in page.things.itemText(number) for number in range(page.things.count()))
     cue, said = page._wear_cue("off", "jacket")
     assert cue is None and "closed in front" in said
+
+
+def test_a_thing_that_a_cue_picks_up_goes_to_the_ear_from_a_moment_on_and_comes_down_later(page):
+    select(page)
+    page.metadata["bones"] = ["r_hand", "r_upperarm", "r_forearm", "r_shoulder"]
+    page.metadata["things"] = [{"name": "Phone", "size": [0.15, 0.07], "at": [1, 0], "mid": [0, 0], "turn": 0.0, "loose": True}]
+    page._extent = lambda: 12.0
+    page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
+                                     live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
+    assert page._picked_up() == ["Phone"]
+    page._fill_things()
+    answer(page)
+    assert "From here: Phone to the ear" in [page.things.itemText(i) for i in range(page.things.count())]
+    page.position = 5.0
+    page._displayed_time = 5.0
+    page.words.setText("holds it to the ear")
+    page._act_out()
+    command, payload = page.asked[-1]
+    assert command == "lift" and payload["hold"] == {"hand": "r", "carried": True} and payload["time"] == 5.0
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear",
+                    "error": "it is not in the hand at this moment. Go to a moment after it was picked up."})
+    assert "Phone" not in page.take.holds and "not in the hand" in page.message.text()
+    answer(page)
+    page._lift_thing("Phone", "ear")
+    grip = [1.0, 0, 0, 0.01, 0, 1.0, 0, 0.02, 0, 0, 1.0, 0.03, 0, 0, 0, 1.0]
+    page._received({"kind": "lifted", "serial": page._request, "thing": "Phone", "to": "ear", "away": 0.01, "grip": grip,
+                    "arm": {"r_forearm": grip}, "aim": [0, 0, 0.07], "dials": {"arms.elbow.r": 1.0}})
+    hold = page.take.holds["Phone"]
+    assert hold["carried"] and hold["grip"] == grip and hold["sip"]["where"] == "ear" and hold["sips"] == [[5.0, 100000.0]]
+    assert "arms.elbow.r" not in page.take.dials_at(4.9) and page.take.dials_at(6.0)["arms.elbow.r"] == 1.0
+    assert motion.from_dict(motion.to_dict(page.take)).holds == page.take.holds
+    page.position = 8.0
+    page.words.setText("lowers it")
+    page._act_out()
+    assert hold["sips"] == [[5.0, 8.6]] and page.take.dials_at(8.0)["arms.elbow.r"] == 1.0 and "arms.elbow.r" not in page.take.dials_at(8.7)
+    page.position = 9.5
+    page._lift_thing("Phone", "ear")                                    # once more: Blender is not asked again
+    assert hold["sips"] == [[5.0, 8.6], [9.5, 100000.0]]
+    page._fill_things()
+    offered = [page.things.itemText(i) for i in range(page.things.count())]
+    assert "Hold Phone in the right hand" not in offered
+    page._do_thing(offered.index("Phone no longer goes to the ear or mouth"))
+    assert "Phone" not in page.take.holds

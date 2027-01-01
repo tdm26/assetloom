@@ -603,6 +603,10 @@ def from_dict(data: dict) -> Take:
                                             "arm": _arm(sip.get("arm") or {})}
             if len(sip.get("aim") or ()) == 3:
                 take.holds[str(name)]["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
+            if sip.get("where") == "ear":       # the same for a phone that goes to the ear for a while
+                take.holds[str(name)]["sip"]["where"] = "ear"
+        if hold.get("carried") is True:         # a cue picks it up: it is in the hand only from then on
+            take.holds[str(name)]["carried"] = True
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

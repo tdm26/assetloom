@@ -237,6 +237,14 @@ asks Blender (`"lift"`); later ones only add a span.
 mouth of this moment (41 tries in plain maths), then the upper arm turns it there (at most 40 degrees), both times the
 sip's part. Two more view-layer updates per frame, only while a thing is up.
 
+**Picked up by a cue (0.13.52).** `Performance.in_hand(time)` lists the things a rock cue with `thing` has in the right
+hand, with how much (it comes in 0.22 s after the grasp and goes out at a release or a handing over). The first time
+one is in the hand, `Performance._with_carried` calls `animation_hold.take_hold` for the grip and the finger dials
+(`Performance.grips`), and adds the fingers to the rig controls of every frame. `animation_hold.carried` then blends
+the thing from where `Things` has it into `hand.matrix @ grip`; `carried_keyed` does the same in the saved copy after
+`Things.keyed`. A lift or sip of such a thing is a hold with `carried: True` (not followed, not marked as held) whose
+`sip` can have `where: "ear"` and whose span can last until it is lowered (`_LASTS`).
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.

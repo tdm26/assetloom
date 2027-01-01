@@ -7,7 +7,7 @@ from pathlib import Path
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1] / "hosts" / "blender"))
@@ -175,6 +175,25 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             for bone in rig.pose.bones:
                 bone.matrix_basis.identity()
             bpy.context.view_layer.update()
+    # picked up by a cue: it comes into the hand by the same grip, as much as it is in the hand
+    class Live:
+        doll = True
+        grips = {root.name: (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]), {})}
+
+        def __init__(self, part):
+            self.part = part
+
+        def in_hand(self, time):
+            return [(root.name, self.part)] if self.part else []
+    preview.meshes = ()
+    there = rig.matrix_world @ controls.bone("hand", hold["hand"]).matrix @ Live.grips[root.name][0]
+    root.matrix_world = Matrix.Translation((3.0, 0.0, 0.0))
+    assert animation_hold.carried(preview, Live(0.0), 1.0) == [] and root.matrix_world.translation.x == 3.0
+    assert animation_hold.carried(preview, Live(0.5), 1.0) == [root]
+    assert abs((root.matrix_world.translation - there.translation.lerp(Vector((3.0, 0.0, 0.0)), 0.5)).length) < 1e-4
+    assert animation_hold.carried(preview, Live(1.0), 1.0) == [root] and (root.matrix_world.translation - there.translation).length < 1e-5
+    assert not animation_hold.follow(preview, {root.name: {**hold, "carried": True}})      # not held for good
+    assert animation_hold.carried(preview, None, 1.0) == []
     try:
         animation_hold.lift(preview, root.name, {**hold, "hand": "x"}, "ear", {})
         raise AssertionError("no hand, no lift")

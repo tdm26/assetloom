@@ -615,7 +615,7 @@ def stays(holds, time=None):
             continue
         sip = hold.get("sip") or {}
         for arm_, part, where, top in ((hold.get("arm"), 1.0 if hold.get("at") in PLACES else 0.0, hold.get("at"), hold.get("aim")),
-                                       (sip.get("arm"), sip_part(hold, time), "mouth", sip.get("aim"))):
+                                       (sip.get("arm"), sip_part(hold, time), sip.get("where", "mouth"), sip.get("aim"))):
             if part > 0.0 and isinstance(arm_, dict):
                 for name, basis in arm_.items():
                     if len(basis) == 16:
@@ -698,7 +698,7 @@ def follow(preview, holds, things=None):
     for name, hold in holds.items():
         root = preview.scene.objects.get(name)
         bone = preview._dials.bone("hand", hold.get("hand", ""))
-        if root is None or bone is None or root.hide_viewport:
+        if root is None or bone is None or root.hide_viewport or hold.get("carried"):  # that one: see carried()
             continue
         grip_ = hold["grip"]
         root.matrix_world = preview.rig.matrix_world @ bone.matrix @ Matrix([grip_[i:i + 4] for i in (0, 4, 8, 12)])
@@ -717,14 +717,66 @@ def follow(preview, holds, things=None):
     return moved
 
 
+def carried(preview, performance, time, things=None):
+    """A thing of the scene that a cue made this character pick up lies in its hand by its shape, like a held thing,
+    for as long as it is in the hand (Performance.in_hand). Before and after it is where Things has it. Returns the
+    things that were moved."""
+    moved = []
+    if performance is None or getattr(performance, "doll", None) is None:
+        return moved
+    for name, part in performance.in_hand(time):
+        found = performance.grips.get(name)
+        root = preview.scene.objects.get(name)
+        if not found or root is None or root.hide_viewport:
+            continue
+        if preview._dials is None:
+            preview._dials = animation_rig_controls.Controls(preview.rig, preview.forward)
+        bone = preview._dials.bone("hand", "r")
+        if bone is None:
+            continue
+        there = preview.rig.matrix_world @ bone.matrix @ found[0]
+        root.matrix_world = there if part >= 1.0 else root.matrix_world.lerp(there, part)
+        if things is not None:
+            things._shown.pop(name, None)       # Things puts it anew next time: this is on top of that
+        for mesh in preview.meshes:
+            if mesh.obj is root or mesh.obj in root.children_recursive:
+                mesh.dirty = True
+        moved.append(root)
+    if moved:
+        preview.layer.update()
+    return moved
+
+
+def carried_keyed(scene, actors, first, last, fps):
+    """For the saved copy, with the baked actions and the things' own keys playing: a thing that is picked up gets
+    keys that put it into the hand. `actors`: (preview, performance). Things.keyed undoes them with its own."""
+    names = {cue.live["thing"] for _, live in actors if live is not None and getattr(live, "doll", None) is not None
+             for cue in live.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")}
+    roots = [scene.objects[name] for name in sorted(names) if name in scene.objects]
+    if not roots:
+        return
+    now = scene.frame_current
+    scene.frame_set(first)
+    for root in roots:                          # it turns in the hand: every frame says how it is turned
+        for frame in range(first, last + 1):
+            root.keyframe_insert("rotation_euler", frame=frame)
+    for frame in range(first, last + 1):
+        scene.frame_set(frame)
+        for preview, live in actors:
+            for root in carried(preview, live, (frame - first) / fps):
+                root.keyframe_insert("location", frame=frame)
+                root.keyframe_insert("rotation_euler", frame=frame)
+    scene.frame_set(now)
+
+
 def keyed(scene, actors, first, last):
     """For the saved copy, with the baked actions playing: every held thing gets keys. `actors`: (preview, holds).
     Returns what undoes that."""
     roots = {}
     for preview, holds in actors:
-        for name in holds or ():
+        for name, hold in (holds or {}).items():
             root = scene.objects.get(name)
-            if root is not None:
+            if root is not None and not hold.get("carried"):
                 roots[name] = (root, root.matrix_world.copy())
     if not roots:
         return lambda: None

@@ -215,6 +215,7 @@ class Performance:
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = {}                         # what left a hand, see _let_go
+        self.grips = {}                         # thing -> (its matrix in the right hand's frame, finger dials) or None
         self.stops = {}                         # thing -> (when, where) it hit somebody, see animation_together
         self.caught = {}                        # thing -> who caught what this one threw
         self.faces = {}                         # thing -> where it stands and turns to, to catch it
@@ -489,6 +490,51 @@ class Performance:
         if time < self.duration:
             pose = self.posed(time)
         return (self._in_hand(pose, size) - place) * doll.ease((time - begun - GRASP) / 0.22)
+
+    def in_hand(self, time):
+        """The things of the scene that this character has picked up and has in its right hand at this moment:
+        (name, how much, 0 to 1). It comes in as the hand closes and goes out when the thing is put down, dropped,
+        thrown or given away."""
+        time = min(time, self.duration)
+        found = []
+        for cue in self.take.cues:
+            if not (cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")):
+                continue
+            state = self.body(time)[1]
+            begun = dict(state.acts).get(f"{cue.id}{PICKS}")
+            if begun is None or time < begun + GRASP:
+                continue
+            part = doll.ease((time - begun - GRASP) / 0.22)
+            gone = self._let_go(cue, begun + GRASP + 0.3, state)
+            ends = [gone[0]] if gone is not None else []
+            ends += [meeting.begin + together.HAND_OVER - 0.10 for meeting in self.meetings.values()
+                     if meeting.act == "give" and not meeting.gets and meeting.begin > begun + GRASP]
+            if ends and time > min(ends):
+                part *= 1.0 - doll.ease((time - min(ends)) / 0.15)
+            if part > 0.0:
+                found.append((cue.live["thing"], part))
+        return found
+
+    def _with_carried(self, time, dials):
+        """The rig controls of this moment, with the fingers around a thing that was picked up. How the hand holds it
+        is worked out once, when it is first in the hand (animation_hold.take_hold)."""
+        carried = self.in_hand(time)
+        if not carried:
+            return dials
+        import animation_hold
+        dials = dict(dials)
+        for name, part in carried:
+            if name not in self.grips:
+                try:                            # the arm is where the cue has it: only the grip and the fingers
+                    hold, fingers = animation_hold.take_hold(self.preview, name, "r", None, {"arms.elbow.r": 1e-3})
+                    self.grips[name] = (Matrix([hold["grip"][i:i + 4] for i in (0, 4, 8, 12)]),
+                                        {dial: value for dial, value in fingers.items() if dial.startswith("hands.")})
+                except ValueError:              # too big for a hand, or not there: it goes along as before
+                    self.grips[name] = None
+            if self.grips[name] is not None:
+                for dial, value in self.grips[name][1].items():
+                    dials[dial] = max(dials.get(dial, 0.0), value * part)
+        return dials
 
     def posed(self, time):
         """The pose with the hands where they reach for something or somebody: where a thing in the hand is."""
@@ -1011,7 +1057,7 @@ class Performance:
             self._close(meeting.fingers(time))
         self._close({side: (0.55, hand[-1]) for side, hand in pieces.items() if side not in opens})
         self._close({side: (0.75, hand[-1]) for side, hand in opens.items()})
-        preview.dials(self.take.dials_at(time) if dials is None else dials)     # last: nothing above may undo them
+        preview.dials(self._with_carried(time, self.take.dials_at(time) if dials is None else dials))   # last: nothing above may undo them
         return inside, state
 
     def _put(self, pose, angle, move, source, reaching=None):

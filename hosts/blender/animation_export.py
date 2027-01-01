@@ -349,6 +349,8 @@ def export_take(preview, take, source, request, publish):
             things = getattr(preview, "things", None)
             if things is not None:
                 all_bound.callback(things.keyed(list(acting.values()), first, last, take.fps))
+                import animation_hold as _carry
+                _carry.carried_keyed(scene, [(actor, live) for actor, _, live, _ in cast], first, last, take.fps)
             if doors is not None:
                 all_bound.callback(doors.keyed(first, last, take.fps))
             import animation_hold
