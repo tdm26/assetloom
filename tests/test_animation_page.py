@@ -1034,16 +1034,16 @@ def test_a_jacket_needs_both_hands_and_says_why_it_stays_on(page):
 def test_clothes_come_off_one_by_one_and_only_when_named(page):
     with_hat(page)
     page.metadata["wears"] = [{"rig": "Actor", "name": name, "label": name, "kind": kind} for name, kind in (
-        ("Jacket", "jacket"), ("Jeans", "pants"), ("Shirt", "shirt"), ("Sneakers", "shoes"))]
+        ("Jacket", "jacket"), ("Jeans", "pants"), ("Shirt", "shirt"), ("Sneakers", "shoes"), ("Crew Socks", "socks"), ("Mittens", "gloves"))]
     for text, wanted in (("takes off the jeans", ("wear", "off", "pants")), ("pulls the t-shirt off", ("wear", "off", "shirt")), ("removes her boots", ("wear", "off", "shoes")),
-                         ("takes off her top", ("wear", "off", "shirt")), ("takes off the clothes", ("wear", "off", "clothes")), ("puts the shoes back on", ("wear", "on", "shoes")),
+                         ("takes off her top", ("wear", "off", "shirt")), ("pulls the socks off", ("wear", "off", "socks")), ("takes off his gloves", ("wear", "off", "gloves")), ("takes off the clothes", ("wear", "off", "clothes")), ("puts the shoes back on", ("wear", "on", "shoes")),
                          ("steps on top of the box", None)):
         assert page._scene_reader(text)(text) == wanted, text
     both = "takes off the jacket and then the shoes, puts them on the floor"
     assert page._scene_reader(both)("puts them on the floor") == ("wear", "down", "shoes", "floor"), "what was named last"
     cue, said = page._wear_cue("off", "clothes")
     assert cue is None and "Jeans, Shirt" in said
-    for kind, first in (("pants", "Sneakers"), ("shirt", "Jacket")):
+    for kind, first in (("pants", "Sneakers"), ("shirt", "Jacket"), ("socks", "Sneakers")):
         cue, said = page._wear_cue("off", kind)
         assert cue is None and first in said, "what is over it comes off first"
     page._here["wears"] = {"Sneakers": {"state": "lies", "at": [0.5, 0.0, 0.0]}}

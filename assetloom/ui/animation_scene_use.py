@@ -13,14 +13,14 @@ from .. import animation_take as motion
 from .. import animation_words
 
 WEAR_TIME = {"off": 2.4, "on": 2.2, "down": 2.4, "back": 3.8}
-CLOTH_LONG = {"jacket": 4.2, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0}   # as in hosts/blender/animation_doll.py
-CLOTH_ROOM = {"shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40}             # how long it lies there, for a height of 1
-OVER = {"shirt": ("jacket", "hat", "glasses"), "dress": ("jacket", "hat", "glasses"), "pants": ("shoes",)}      # what has to come off before
+CLOTH_LONG = {"jacket": 4.2, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2}   # as in hosts/blender/animation_doll.py
+CLOTH_ROOM = {"shirt": 0.40, "dress": 0.60, "pants": 0.58, "skirt": 0.40, "suit": 0.85}             # how long it lies there, for a height of 1
+OVER = {"shirt": ("jacket", "hat", "glasses"), "dress": ("jacket", "hat", "glasses"), "pants": ("shoes",), "socks": ("shoes",), "suit": ("jacket", "shoes")}      # what has to come off before
 _KINDS = {"glasses": r"glasses|sunglasses|shades|goggles|spectacles", "jacket": r"jacket|coat|blazer|cardigan|parka",
           "hat": r"hat|cap|beanie|fedora|beret|helmet|headphones", "dress": r"dress(?! (?:shirt|shoe|pant|jacket))|gown|tunic", "skirt": r"skirt|kilt",
           "pants": r"pants|jeans|trousers|shorts|leggings|slacks|joggers",
           "shirt": r"shirt|t-?shirt|tee|tank top|top(?= off)|(?<=her )top|(?<=his )top|(?<=their )top|blouse|sweater|sweatshirt|hoodie|pullover|jumper|turtleneck",
-          "shoes": r"shoes?|sneakers?|boots?|sandals?|heels|pumps|loafers|slippers|trainers", "clothes": r"clothes|clothing|outfit"}
+          "shoes": r"shoes?|sneakers?|boots?|sandals?|heels|pumps|loafers|slippers|trainers", "socks": r"socks?", "gloves": r"gloves?|mittens", "suit": r"jumpsuit|bodysuit|catsuit|onesie|romper|overalls?|dungarees|suit(?! ?(?:jacket|case))", "clothes": r"clothes|clothing|outfit"}
 _WORN = "(?:" + "|".join(_KINDS.values()) + ")"
 DOOR_TIME, THROUGH_TIME = 2.6, 1.6         # seconds at the door; it walks on while the leaf still swings a little
 _STYLE = """

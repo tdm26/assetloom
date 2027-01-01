@@ -17,6 +17,8 @@ from animation_doll import WEAR_LONG
 RINGS, LEG = 7, 8
 LAYER = "assetloom_under_layer"
 WORDS = {
+    "socks": r"(?:socks?|anklets)",
+    "gloves": r"(?:gloves?|mittens?|gauntlets?)",
     "shoes": r"\w*(?:shoes?|sneakers?|boots?|sandals?|pumps|loafers?|slippers?|trainers|heels|flats|oxfords?|stilettos?|flip ?flops?)",
     "dress": r"\w*(?:dress|gown|tunic|nightie|sundress)",
     "skirt": r"(?:\w*skirt|kilt|sarong)",
@@ -53,7 +55,7 @@ def legs(rig):
     return None if None in found.values() else found
 
 
-COVERS = {"top": {"shirt", "dress"}, "bottom": {"pants", "skirt", "dress"}, "feet": {"shoes"}}
+COVERS = {"top": {"shirt", "dress", "suit"}, "bottom": {"pants", "skirt", "dress", "suit"}, "feet": {"shoes", "socks"}}
 
 
 def sort_of(obj, rig, bones):
@@ -74,17 +76,23 @@ def sort_of(obj, rig, bones):
         return None, ""
     share = {part: value / whole for part, value in share.items()}
     named, tall = kind_of(obj.name), max(obj.dimensions)
+    if tall < 0.20 and named not in ("shoes", "socks", "gloves"):       # a belt, a jewel, a button
+        return None, ""
     if share["head"] > 0.3 or re.search(r"\b(?:hair\w*|eye\w*|lash\w*|brows?|beard)\b", words(obj.name)):
         return None, ""
     if named == "stays":
         return "underwear", "is underwear, which AssetLoom leaves on"
     if named == "whole":
-        return "suit", "is one piece from top to legs, which AssetLoom can't take off yet"
+        return ("suit", "") if share["trunk"] > 0.1 and share["feet"] < 0.2 else ("suit", "covers the whole body, which AssetLoom can't take off yet")
+    if named == "socks":
+        return ("socks", "") if share["feet"] > 0.1 and share["legs"] + share["feet"] > 0.97 else (None, "")
+    if named == "gloves":
+        return ("gloves", "") if share["arms"] > 0.97 else (None, "")
     if share["feet"] > 0.35:
         return ("shoes", "") if share["feet"] + share["legs"] > 0.97 else (None, "")
     if named == "shoes":                        # boots: most of it can be on the shins
         return ("shoes", "") if share["feet"] > 0.1 and share["legs"] + share["feet"] > 0.97 else (None, "")
-    if share["arms"] > 0.97 or tall < 0.20:     # gloves, belts, jewels
+    if share["arms"] > 0.97:     # bracelets
         return None, ""
     upper, lower = share["arms"] + share["trunk"], share["legs"]
     if named in ("shirt", "dress") and share["feet"] < 0.05:
@@ -103,6 +111,9 @@ class Garment(Coat):
         self.kind, self.long = kind, WEAR_LONG[kind]
         foot = rig.matrix_world @ rig.data.bones[bones["foot_l"]].head_local
         self.ankle = foot.z - rig.matrix_world.translation.z
+        self.objects, self.rig, self.bones = objects, rig, bones
+        below = self._shares([self._below("thigh_l") | self._below("thigh_r")]).ravel()
+        self.legged = kind == "pants" or kind == "suit" and float(np.mean(below > 0.5)) > 0.12
         super().__init__(rig, name, objects, bones)
 
     def _names(self):
@@ -161,11 +172,14 @@ class Garment(Coat):
         spine = spine if len(spine) else cloth
         return spine[np.argmax(spine[:, 2])]
 
+    def _bound_more(self):
+        self.ground = self._floor()
+
     def _floor(self):
         """What it can't hang lower than."""
         return min(self._joint(f"foot_{side}")[2] for side in "lr") - self.ankle
 
-    def _hanging(self, hand, face):
+    def _hanging(self, hand, face, floor=None):
         bound = self.bound
         turn = face - math.atan2(bound["ahead"][1], bound["ahead"][0])
         made, top = {}, self.levels[-1]
@@ -177,11 +191,13 @@ class Garment(Coat):
             move[:3, 3] = -np.array((*bound["collar"][:2], level))
             put = np.eye(4)
             put[:3, 3] = np.asarray(hand, float) + UP * (top - bound["collar"][2] - drop)
+            if floor is not None:               # a long one gathers on the ground
+                put[2, 3] = max(put[2, 3], floor + 0.02 + 0.01 * k)
             made[f"ring{k}"] = put @ _about(np.zeros(3), turn) @ squeeze @ move
-        self._hang_limbs(made, turn)
+        self._hang_limbs(made, turn, floor)
         return made
 
-    def _hang_limbs(self, made, turn):
+    def _hang_limbs(self, made, turn, floor=None):
         bound = self.bound
         for side, _ in SIDES:
             top = _put(made[self.anchor], bound["joints"][side][None])[0]
@@ -229,10 +245,10 @@ class Garment(Coat):
     def _to_hand(self, made, tau, hand, face, share, when):
         self.near = float(ease(tau / 0.5)) * (1.0 - share)
         if share > 0.0:
-            held = self._hanging(hand, face)
+            held = self._hanging(hand, face, self.ground)
             around = np.eye(4)                  # in front of the body, not through it
             around[:3, 3] = np.array((math.cos(face), math.sin(face), 0.0)) * 0.20 * math.sin(math.pi * share)
-            made = {name: around @ _mix(one, held[name], share) for name, one in made.items()}
+            made = {name: around @ _mix(one, held[name], share, self.bound["collar"]) for name, one in made.items()}
         grip = float(ease((tau - when) / 0.5))
         if grip > 0.0:
             move = np.eye(4)
@@ -261,7 +277,7 @@ class Pants(Garment):
     """Also a skirt: then without legs."""
 
     def _names(self):
-        return [f"ring{k}" for k in range(RINGS)] + ([f"leg{k}_{side}" for side, _ in SIDES for k in range(LEG)] if self.kind == "pants" else [])
+        return [f"ring{k}" for k in range(RINGS)] + ([f"leg{k}_{side}" for side, _ in SIDES for k in range(LEG)] if self.legged else [])
 
     def _leg(self, side):
         joints = [self._joint(f"{role}_{side}") for role in ("thigh", "shin", "foot")]
@@ -270,15 +286,17 @@ class Pants(Garment):
     def _weights(self, cloth, middle, ahead, left, joints, lines):
         self.bound_ahead = ahead
         crotch = (self._joint("thigh_l") + self._joint("thigh_r")) / 2
-        if self.kind != "pants":
+        if not self.legged:
             found = self._rings(cloth, cloth[:, 2].min(), cloth[:, 2].max())
             return found / np.maximum(1e-9, found.sum(1))[:, None]
         low = crotch[2] - 0.10
         shares, parts, self.stops = self._shares([self._below(f"thigh_{side}") for side, _ in SIDES]), [], {}
-        down = ease((crotch[2] - 0.03 - cloth[:, 2]) / 0.10)
         across = (cloth - crotch) @ left
-        for n, (side, sign) in enumerate(SIDES):
-            share = down * np.where(shares[:, 0] + shares[:, 1] > 0.02, sign * across > 0.0, 0.0)
+        nearer = np.where(np.abs(shares[:, 0] - shares[:, 1]) > 0.02, shares[:, 0] - shares[:, 1], across)
+        for n, (side, sign) in enumerate(SIDES):        # by its weights, not by where it is: the legs can cross
+            line = self._leg(side)
+            far = line.at[::2][np.argmin(((cloth[:, None, :] - line.points[None, ::2, :]) ** 2).sum(2), 1)]
+            share = ease((far - 0.03) / 0.10) * ((shares.sum(1) > 0.02) & (sign * nearer > 0.0))
             part, self.stops[side] = self._along(cloth, share, self._leg(side), LEG, 0.06)
             parts.append(part)
         trunk = np.clip(1.0 - sum(part.sum(1) for part in parts), 0.0, 1.0)
@@ -292,14 +310,14 @@ class Pants(Garment):
         return front[np.argmax(front[:, 2])] if len(front) else near[np.argmax(near[:, 2])]
 
     def _bound_more(self):
-        if self.kind == "pants":
+        if self.legged:
             self.leg = {side: [self._leg(side).frame(along).copy() for along in self.stops[side]] for side, _ in SIDES}
         self.hips = np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones["pelvis"]].matrix)
         self.stand = {side: self._joint(f"foot_{side}") for side in "lr"}
         self.ground = self._floor()
 
-    def _hang_limbs(self, made, turn):
-        if self.kind != "pants":
+    def _hang_limbs(self, made, turn, floor=None):
+        if not self.legged:
             return
         roll = _about(np.zeros(3), turn)[:3, :3] @ self.bound["ahead"]
         for side, _ in SIDES:
@@ -307,17 +325,25 @@ class Pants(Garment):
             first = self.stops[side][0]
             top = top + UP * first
             line = Line([top, top - UP * 0.4, top - UP * 0.8, top - UP * 0.9], roll)
+            room = 9.0 if floor is None else top[2] - floor - 0.06
+            if room < self.stops[side][-1]:     # the legs fold where they reach the ground
+                room = max(0.12, room)
+                line = Line([top, top - UP * room, top - UP * room + roll * 0.05, top + roll * 0.05 + UP * 0.3], roll)
             for k in range(LEG):
                 made[f"leg{k}_{side}"] = line.frame(self.stops[side][k]) @ np.linalg.inv(self.leg[side][k])
 
     def coming_off(self, tau, hand, face, side="r"):
+        made, down = self._down(tau)
+        return self._to_hand(made, tau, hand, face, float(ease((tau - 3.75) / 1.1)), 3.7), down
+
+    def _down(self, tau):
         """Down over the legs to the ground, where it steps out of it, and then up to the front."""
         bound, down = self.bound, float(ease((tau - 0.6) / 1.2))
         worn = np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones["pelvis"]].matrix) @ np.linalg.inv(self.hips)
         between = (self.stand["l"] + self.stand["r"]) / 2
         gap, made = 0.011, {}
-        under = LEG * gap if self.kind == "pants" else 0.0
-        legs_, was, now = self.kind == "pants", np.zeros(3), np.zeros(3)
+        under = LEG * gap if self.legged else 0.0
+        legs_, was, now = self.legged, np.zeros(3), np.zeros(3)
         for one, _ in SIDES if legs_ else ():
             line = self._leg(one)
             end, top = line.hand - 0.01, self.stops[one][0]
@@ -330,7 +356,7 @@ class Pants(Garment):
                 turn[:3, 3] = np.array((*self.stand[one][:2], self.ground + 0.02 + (LEG - 1 - k) * gap))
                 wide = 0.16 * float(ease(tau / 0.6))
                 there = there @ self.leg[one][k] @ np.diag((1.0 + wide,) * 3 + (1.0,)) @ inverse
-                made[f"leg{k}_{one}"] = _mix(there, turn @ inverse, float(ease((down - 0.72) / 0.28)))
+                made[f"leg{k}_{one}"] = _mix(there, turn @ inverse, float(ease((down - 0.72) / 0.28)), self.bound["collar"])
         for k, level in enumerate(self.levels):
             middle = np.array((*bound["middle"][:2], level))
             lowest = self.ground + 0.03 + under + k * gap
@@ -344,14 +370,13 @@ class Pants(Garment):
                 goal = goal + (path[2] - goal) * float(ease((down - 0.72) / 0.28))
             else:
                 goal = path[0] + (path[1] - path[0]) * min(1.0, down * 2.0) if down < 0.5 else path[1] + (path[2] - path[1]) * (down * 2.0 - 1.0)
-            level_ = _mix(follow, np.eye(4), down)
+            level_ = _mix(follow, np.eye(4), down, self.bound["collar"])
             level_[:3, 3] = goal - level_[:3, :3] @ middle
             wide = np.eye(4)
             wide[:3, :3] *= 1.0 + 0.10 * down + 0.04 * float(ease(tau / 0.6)) * (1.0 - down)
             wide[:3, 3] = middle - wide[:3, :3] @ middle
             made[f"ring{k}"] = level_ @ wide
-        share = float(ease((tau - 3.75) / 1.1))
-        return self._to_hand(made, tau, hand, face, share, 3.7), down
+        return made, down
 
     def hands(self, tau, side, joints, ahead, right, H):
         hips = joints["pelvis"]
@@ -369,6 +394,74 @@ class Pants(Garment):
         return found, 4.4
 
 
+class Suit(Pants):
+    """In one piece: first the arms come out of it, then it goes down like pants."""
+    FIRST = 1.6                                 # seconds for the arms, as in animation_doll
+
+    def _names(self):
+        return super()._names() + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)]
+
+    _grip_point = Garment._grip_point
+
+    def _weights(self, cloth, middle, ahead, left, joints, lines):
+        arms = self._shares([self._below(f"upper_arm_{side}") for side, _ in SIDES])
+        sleeves, parts = {}, []
+        for n, (side, _) in enumerate(SIDES):
+            part, sleeves[side] = self._along(cloth, arms[:, n], lines[side], SLEEVE)
+            parts.append(part)
+        found = super()._weights(np.where(cloth[:, 2:] > middle[2] + 0.02, (*middle[:2], middle[2] + 0.02), cloth), middle, ahead, left, joints, lines)
+        self.cuffs, self.sleeves_at, self.stops = self.stops if self.legged else {}, sleeves, sleeves
+        found = np.concatenate([found * np.clip(1.0 - arms.sum(1), 0.0, 1.0)[:, None], *parts], 1)
+        return found / np.maximum(1e-9, found.sum(1))[:, None]
+
+    def _bound_more(self):
+        self.stops = self.cuffs                 # those of the legs, from here on
+        super()._bound_more()
+        self.arm = {side: [self.bound["lines"][side].frame(along).copy() for along in self.sleeves_at[side]] for side, _ in SIDES}
+
+    def _hang_sleeves(self, made, roll, floor=None):
+        """Empty sleeves, from the sides of the top."""
+        for side, _ in SIDES:
+            top = _put(made[self.anchor], self.bound["joints"][side][None])[0]
+            room = 0.9 if floor is None else min(0.9, max(0.08, top[2] - floor - 0.03))
+            line = Line([top, top - UP * room * 0.4, top - UP * room * 0.8, top - UP * room], roll)
+            for k, along in enumerate(self.sleeves_at[side]):
+                yield f"sleeve{k}_{side}", line.frame(along) @ np.linalg.inv(self.arm[side][k])
+
+    def _hang_limbs(self, made, turn, floor=None):
+        super()._hang_limbs(made, turn, floor)
+        made.update(dict(self._hang_sleeves(made, _about(np.zeros(3), turn)[:3, :3] @ self.bound["ahead"], floor)))
+
+    def coming_off(self, tau, hand, face, side="r"):
+        later = max(0.0, tau - self.FIRST)
+        made, down = self._down(later)
+        loose, slid = 0.10 * float(ease(tau / 0.6)), float(ease((tau - 0.5) / 1.2))
+        chest = self._chest() @ np.linalg.inv(self.bound["chest"])
+        for k in range(RINGS):                  # until it goes down the top goes with the chest
+            made[f"ring{k}"] = _mix(chest if k > RINGS // 2 else made[f"ring{k}"], made[f"ring{k}"], float(ease(later / 0.5)), self.bound["collar"])
+        hang = dict(self._hang_sleeves(made, self.bound["ahead"], self.ground))
+        drop = float(ease((tau - 1.2) / 0.7))
+        for one, _ in SIDES:
+            line = self._line(one)
+            far = slid * (line.hand + 0.06)
+            for k, along in enumerate(self.sleeves_at[one]):
+                on = line.frame(along + far) @ np.diag((1.0 + loose,) * 3 + (1.0,)) @ np.linalg.inv(self.arm[one][k])
+                made[f"sleeve{k}_{one}"] = _mix(on, hang[f"sleeve{k}_{one}"], drop, self.bound["collar"])
+        made = self._to_hand(made, later, hand, face, float(ease((later - 3.75) / 1.1)), 3.7)
+        self.near = float(ease(tau / 0.5)) * (1.0 - float(ease((later - 3.75) / 1.1)))
+        return made, max(down, slid)
+
+    def hands(self, tau, side, joints, ahead, right, H):
+        found, free = super().hands(tau, side, joints, ahead, right, H)
+        chest, hips = joints["chest"], joints["pelvis"]
+        for one, way in found.items():
+            out = right if one == "r" else -right
+            collar = chest + out * 0.10 * H + ahead * 0.09 * H + UP * 0.05 * H, UP * 0.6 - out * 0.6, ahead
+            beside = hips + out * 0.17 * H + ahead * 0.02 * H + UP * 0.02 * H, ahead * 0.3 - UP * 0.9, out
+            found[one] = [(0.0, 0.1, collar), (0.5, 0.7, beside)] + [(when + self.FIRST, over, goal) for when, over, goal in way[1:]]
+        return found, free + self.FIRST
+
+
 class Shoes(Garment):
     anchor = "shoe_r"
     flat = 1.0
@@ -376,6 +469,10 @@ class Shoes(Garment):
 
     def _names(self):
         return ["shoe_l", "shoe_r"]
+
+    def _pinch(self, side):
+        """Empty socks and gloves fall together."""
+        return np.eye(4)
 
     def _weights(self, cloth, middle, ahead, left, joints, lines):
         shares = self._shares([self._below(f"shin_{side}") for side, _ in SIDES])
@@ -389,6 +486,9 @@ class Shoes(Garment):
             back = one[(one @ ahead) < np.percentile(one @ ahead, 25)]
             self.heels[side] = np.array((*back.mean(0)[:2], back[:, 2].max()))      # the top of the heel
         return self.heels["r"]
+
+    def _held_at(self, name):
+        return self.heels[name[-1]]
 
     def _bound_more(self):
         self.foot = {side: self._foot(side) for side in "lr"}
@@ -407,7 +507,7 @@ class Shoes(Garment):
             put, back = np.eye(4), np.eye(4)
             back[:3, 3] = -heel
             put[:3, 3] = np.asarray(hand, float) + _about(np.zeros(3), turn)[:3, :3] @ bound["left"] * sign * 0.035 - UP * 0.02
-            made[f"shoe_{side}"] = put @ _about(np.zeros(3), turn) @ nose @ back
+            made[f"shoe_{side}"] = put @ _about(np.zeros(3), turn) @ nose @ self._pinch(side) @ back
         return made
 
     def _flat(self):
@@ -438,8 +538,8 @@ class Shoes(Garment):
             there = np.eye(4)
             there[:3, :3] = held[f"shoe_{one}"][:3, :3]
             there[:3, 3] = palms[taker] - there[:3, :3] @ self.heels[one]
-            now = _mix(now, there, float(ease((tau - begins - 0.45) / 0.5)))
-            made[f"shoe_{one}"] = _mix(now, held[f"shoe_{one}"], float(ease((tau - 4.5) / 0.8)))
+            now = _mix(now, there, float(ease((tau - begins - 0.45) / 0.5)), self.heels[one])
+            made[f"shoe_{one}"] = _mix(now, held[f"shoe_{one}"], float(ease((tau - 4.5) / 0.8)), self.heels[one])
             offs.append(off)
         return made, max(offs)
 
@@ -462,7 +562,104 @@ class Shoes(Garment):
         return found, 5.3
 
 
-MAKES = {"shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes}
+class Socks(Shoes):
+    flat = 0.3
+
+    def _pinch(self, side):
+        left = self.bound["left"]
+        made = np.eye(4)
+        made[:3, :3] -= 0.55 * np.outer(left, left)
+        return made
+
+
+class Gloves(Shoes):
+    """The one hand pulls the glove off the other at its fingertips. The heels are the fingertips here."""
+    anchor = "shoe_r"
+    flat = 0.45
+    TIMES = {"l": (0.2, 0.95), "r": (1.9, 2.65)}
+
+    def _weights(self, cloth, middle, ahead, left, joints, lines):
+        shares = self._shares([self._below(f"upper_arm_{side}") for side, _ in SIDES])
+        mine = shares[:, 0] >= shares[:, 1]
+        return np.stack([mine, ~mine], 1).astype(float)
+
+    def _along_hand(self, side):
+        way = self._joint(f"hand_{side}", True) - self._joint(f"forearm_{side}")
+        return way / np.linalg.norm(way)
+
+    def _grip_point(self, cloth, middle, ahead, left, weights):
+        self.heels, self.ways = {}, {}
+        for n, (side, _) in enumerate(SIDES):
+            one, way = cloth[weights[:, n] > 0.5], self._along_hand(side)
+            tips = one[(one @ way) > np.percentile(one @ way, 97)]
+            self.heels[side], self.ways[side] = tips.mean(0), way
+        return self.heels["r"]
+
+    def _foot(self, side):
+        return np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones[f"hand_{side}"]].matrix)
+
+    def _turned(self, side, to):
+        """Its length from the cuff to the tips goes that way then."""
+        made = np.eye(4)
+        made[:3, :3] = np.array(Vector(self.ways[side]).rotation_difference(Vector(to)).to_matrix())
+        back = np.eye(4)
+        back[:3, 3] = -self.heels[side]
+        return made @ back
+
+    def _hanging(self, hand, face):
+        across, made = np.array((-math.sin(face), math.cos(face), 0.0)), {}
+        for side, sign in SIDES:
+            put = np.eye(4)
+            put[:3, 3] = np.asarray(hand, float) + across * sign * 0.012 - UP * 0.01
+            made[f"shoe_{side}"] = put @ self._turned(side, UP)           # held at the fingers, the cuffs hang down
+        return made
+
+    def _flat(self):
+        made, cloth = {}, self.bound["points"]
+        for n, (side, sign) in enumerate(SIDES):
+            turn = self._turned(side, (-1.0, 0.0, 0.0))
+            lies = _put(turn, cloth[self.copy_side == n])
+            put = np.eye(4)
+            put[:3, 3] = -(lies.max(0) + lies.min(0)) / 2 + np.array((0.0, sign * 0.07, 0.0))
+            put[2, 3] = -lies[:, 2].min()
+            made[f"shoe_{side}"] = put @ turn
+        return made
+
+    def coming_off(self, tau, hand, face, side="r"):
+        made, held, offs = {}, self._hanging(hand, face), []
+        other = "l" if side == "r" else "r"
+        palms = {side: np.asarray(hand, float), other: np.array(self._joint(f"hand_{other}", True))}
+        for one, taker, (_, begins) in ((other, side, self.TIMES["l"]), (side, other, self.TIMES["r"])):
+            on = self._foot(one) @ np.linalg.inv(self.foot[one])
+            off = float(ease((tau - begins) / 0.6))
+            pulled = np.eye(4)
+            pulled[:3, 3] = on[:3, :3] @ self.ways[one] * 0.20 * off
+            now = pulled @ on
+            there = np.eye(4)
+            there[:3, :3] = held[f"shoe_{one}"][:3, :3]
+            there[:3, 3] = palms[taker] - there[:3, :3] @ self.heels[one]
+            now = _mix(now, there, float(ease((tau - begins - 0.5) / 0.45)), self.heels[one])
+            made[f"shoe_{one}"] = _mix(now, held[f"shoe_{one}"], float(ease((tau - 3.5) / 0.6)), self.heels[one])
+            offs.append(off)
+        return made, max(offs)
+
+    def hands(self, tau, side, joints, ahead, right, H):
+        hips, chest, found = joints["pelvis"], joints["chest"], {}
+        front = hips * 0.45 + chest * 0.55 + ahead * 0.20 * H
+        for one in "lr":
+            out = right if one == "r" else -right
+            held = hips + ahead * 0.17 * H + out * 0.14 * H + UP * 0.10 * H, ahead * 0.8 - out * 0.3 + UP * 0.2, out * 0.6 + UP * 0.6
+            shown = front + out * 0.07 * H, ahead * 0.35 - out * 0.9, ahead * 0.8 + UP * 0.5           # its fingers look to the other hand
+            takes = front - out * 0.035 * H, -out * 0.9 + ahead * 0.3, ahead * 0.6 + UP * 0.7
+            pulls = front + out * 0.15 * H, -out * 0.9 + ahead * 0.3, ahead * 0.6 + UP * 0.7
+            if one == side:                     # takes the glove of the other one, then gives its own
+                found[one] = [(0.0, 0.1, takes), (0.95, 0.6, pulls), (1.75, 0.5, shown), (3.3, 0.7, held)]
+            else:
+                found[one] = [(0.0, 0.1, shown), (1.75, 0.6, takes), (2.65, 0.6, pulls), (3.3, 0.6, (held[0] - out * 0.22 * H, held[1], held[2]))]
+        return found, 4.1
+
+
+MAKES = {"shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": Suit}
 
 
 # ------------------------------------------------------------ what is there under it
@@ -485,7 +682,7 @@ class Layer:
         for one in masks:
             obj.modifiers.remove(one)
         self.empty = not keep.any()
-        self.sunk = None
+        self.sunk = self.folds = None
         if part != "feet" and not self.empty:
             self._sink(body, keep)
         self._cut(obj, keep, self.edges)
@@ -499,10 +696,14 @@ class Layer:
             smooth.factor, smooth.iterations = 0.5, 8
             out = obj.modifiers.new("AssetLoom over the skin", "DISPLACE")
             out.strength, out.mid_level, out.direction = -0.0005, 0.0, "NORMAL"
-            subs = [k for k, m in enumerate(obj.modifiers) if m.type == "SUBSURF"]
-            for one in (smooth, out):           # before the surface is smoothed
-                if subs:
-                    obj.modifiers.move(list(obj.modifiers).index(one), min(k for k, m in enumerate(obj.modifiers) if m.type == "SUBSURF"))
+            obj.modifiers.move(len(obj.modifiers) - 2, 0)       # evened out as it stands: after the bending it would be pulled into the body
+            first = next((k for k, m in enumerate(obj.modifiers) if m.type == "SUBSURF"), None)
+            if first is not None:
+                obj.modifiers.move(len(obj.modifiers) - 1, first)
+            for again in (False, True) if part == "bottom" else (False,):      # in a deep bend the skin would come through; folds need it twice
+                around = obj.modifiers.new("AssetLoom around the body", "SHRINKWRAP")
+                around.target, around.wrap_method = body, "NEAREST_SURFACEPOINT"
+                around.wrap_mode, around.offset = ("OUTSIDE", 0.002) if part == "bottom" else ("OUTSIDE_SURFACE", 0.0007)
 
     @staticmethod
     def _plain():
@@ -557,6 +758,24 @@ class Layer:
         if first is not None:
             body.modifiers.move(len(body.modifiers) - 1, first)
         self.body = body
+        if self.part == "bottom":
+            self._fold(body, inside)
+
+    def _fold(self, body, inside):
+        """Where skin lies against skin no cloth gets between it: that skin isn't drawn while the cloth is there."""
+        from mathutils.bvhtree import BVHTree
+        points, unit = [v.co.copy() for v in body.data.vertices], 1.0 / max(body.matrix_world.to_scale()[0], 1e-9)
+        tree, found = BVHTree.FromPolygons(points, [tuple(face.vertices) for face in body.data.polygons]), []
+        for at in np.flatnonzero(inside > 0.99).tolist():
+            way = body.data.vertices[at].normal
+            if tree.ray_cast(points[at] + way * 2e-4 * unit, way, 0.03 * unit)[0] is not None:
+                found.append(at)
+        if found:
+            name = "AssetLoom folds"
+            (body.vertex_groups.get(name) or body.vertex_groups.new(name=name)).add(found, 1.0, "REPLACE")
+            self.folds = body.modifiers.new(name, "MASK")
+            self.folds.vertex_group, self.folds.invert_vertex_group = name, True
+            self.folds.show_viewport = self.folds.show_render = False
 
     def key(self, frame, used):
         """For the saved copy."""
@@ -566,6 +785,10 @@ class Layer:
         if self.sunk is not None:
             self.sunk.strength = self.DEEP if used else 0.0
             self.sunk.keyframe_insert("strength", frame=frame)
+        if self.folds is not None:
+            for path in ("show_viewport", "show_render"):
+                setattr(self.folds, path, used)
+                self.folds.keyframe_insert(path, frame=frame)
 
     def _feet(self, obj, bones):
         names = {m.vertex_group for m in obj.modifiers if m.type == "MASK"}
@@ -598,11 +821,15 @@ class Layer:
         self.obj.hide_viewport = self.obj.hide_render = not used
         if self.sunk is not None:
             self.sunk.strength = self.DEEP if used else 0.0
+        if self.folds is not None:
+            self.folds.show_viewport = self.folds.show_render = used
         return True
 
     def remove(self):
         if self.sunk is not None:
             self.body.modifiers.remove(self.sunk)
+        if self.folds is not None:
+            self.body.modifiers.remove(self.folds)
         mesh = self.obj.data
         bpy.data.objects.remove(self.obj)
         bpy.data.meshes.remove(mesh)
