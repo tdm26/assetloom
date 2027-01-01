@@ -519,6 +519,7 @@ class ScenePreview:
         if not values:
             if getattr(self, "stays", None):
                 self.layer.update()
+                self._aim()
             return
         import animation_rig_controls
         if self._dials is None:
@@ -527,6 +528,14 @@ class ScenePreview:
         self.undialled = {name: self.rig.pose.bones[name].matrix_basis.copy() for name in self._dials.bones(values)}
         if self._dials.apply(values, self._remember_pose) or getattr(self, "stays", None):
             self.layer.update()
+        self._aim()
+
+    def _aim(self):
+        """A thing at the ear or the mouth goes after the head (animation_hold.aim)."""
+        aims = getattr(getattr(self, "stays", None), "aims", None)
+        if aims:
+            import animation_hold
+            animation_hold.aim(self, aims)
 
     def dial_bones(self, values):
         import animation_rig_controls

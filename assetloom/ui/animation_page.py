@@ -1028,6 +1028,8 @@ class AnimationPage(SceneUse, QWidget):
             can = animation_rig.available(self.metadata.get("bones", []))
             hold["sip"] = {"dials": {dial: value for dial, value in (result.get("dials") or {}).items() if dial in can},
                            "arm": result.get("arm") or {}}
+            if result.get("aim"):
+                hold["sip"]["aim"] = result["aim"]
             self._sip(name)
             return
         self.cue_editor._remember()
@@ -1040,6 +1042,8 @@ class AnimationPage(SceneUse, QWidget):
         hold["at"] = where
         if isinstance(result.get("arm"), dict):
             hold["arm"] = result["arm"]
+        if result.get("aim"):
+            hold["aim"] = result["aim"]
         can = animation_rig.available(self.metadata.get("bones", []))
         self._set_dials({dial: value for dial, value in (result.get("dials") or {}).items() if dial in can}, True)
         self._fill_things()
@@ -1054,6 +1058,7 @@ class AnimationPage(SceneUse, QWidget):
         side, carry = hold["hand"], hold.pop("carry", {})
         hold.pop("at", None)
         hold.pop("arm", None)
+        hold.pop("aim", None)
         self._set_dials({f"{dial}.{side}": carry.get(f"{dial}.{side}", 0.0) for dial in self._LIFTED}, True)
         self._fill_things()
         self._status(f"{self.take.rig} lowers {name}. It is held as before.")

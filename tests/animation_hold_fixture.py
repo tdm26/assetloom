@@ -133,7 +133,7 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             controls.apply(dials, lambda bone: None)
             bpy.context.view_layer.update()
             posed = {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones}
-            lifted, away, stay = animation_hold.lift(preview, root.name, hold, where, dials)
+            lifted, away, stay, top = animation_hold.lift(preview, root.name, hold, where, dials)
             assert animation_hold.stays({"x": {**hold, "at": where, "arm": stay}}).keys() == stay.keys() and stay, stay
             sips = {"x": {**hold, "sips": [[1.0, 3.2]], "sip": {"dials": lifted, "arm": stay}}}
             assert not animation_hold.stays(sips, 0.9) and not animation_hold.stays(sips) and not animation_hold.stays(sips, 3.3)
@@ -151,6 +151,27 @@ for kind, lowered in (("g9", 0.0), ("g8", math.radians(45))):
             ends = [root.matrix_world @ Vector((0, 0, z)) for z in (-0.1, 0.1)]
             assert min((end - (mouth if where == "mouth" else ear)).length for end in ends) < 0.12, (kind, side, where)
             assert min((end - middle).length for end in ends) > radius - 0.025, (kind, side, where, "not in the head")
+            # the head moves: the upper arm turns after it, by how much of a sip it is
+            found = animation_hold.stays({root.name: {**hold, "at": where, "arm": stay, "aim": top}})
+            assert len(found.aims) == 1 and found.aims[0][3] == where
+            for name in [bone.name for bone in rig.pose.bones if "ear" in bone.name.lower() or "lip" in bone.name.lower()]:
+                rig.pose.bones[name].location = rig.pose.bones[name].bone.matrix_local.to_3x3().inverted() @ Vector((0.03, -0.04, 0.06))
+            bpy.context.view_layer.update()
+            grip_ = found.aims[0][1]
+
+            def off():
+                ear, mouth, _, _ = animation_hold._head(preview, controls, side)
+                at = rig.matrix_world @ controls.bone("hand", side).matrix @ grip_ @ Vector(top)
+                return (at - (mouth if where == "mouth" else ear)).length
+            before = off()
+            preview._remember_pose = lambda bone: None
+            assert animation_hold.aim(preview, found.aims) and off() < before - 0.03, (kind, side, where, before, off())
+            assert off() < 0.02, (kind, side, where, off())
+            for bone in rig.pose.bones:
+                bone.matrix_basis.identity()
+            controls.apply({**dials, **lifted}, lambda bone: None)
+            bpy.context.view_layer.update()
+            assert not animation_hold.aim(preview, [(*found.aims[0][:4], 0.0)])          # no sip now: nothing turns
             for bone in rig.pose.bones:
                 bone.matrix_basis.identity()
             bpy.context.view_layer.update()

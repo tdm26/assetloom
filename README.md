@@ -1,4 +1,4 @@
-# AssetLoom 0.13.50
+# AssetLoom 0.13.51
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,12 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.51
+
+- **A thing at the ear or the mouth goes after the head.** When the head turns, nods or leans while a phone is at the ear, or during a sip, the elbow and the upper arm follow, so the thing stays where it belongs. Before, it stayed where the ear or the mouth had been when you set it.
+- Measured in a saved Blender copy of an animation that moves the head a lot: a phone stayed within 1 cm of its place at the ear for the whole take (before: up to 4 cm off), a bottle within 1 cm of the mouth during a sip (before: up to 7 cm off).
+- For a thing you lifted before this version, lower it and lift it again to get this.
 
 ## New in 0.13.50
 

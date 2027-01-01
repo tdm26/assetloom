@@ -592,6 +592,8 @@ def from_dict(data: dict) -> Take:
             arm = hold.get("arm") or {}         # what the arm does before its dials: it no longer swings with the animation
             if arm:
                 take.holds[str(name)]["arm"] = _arm(arm)
+            if len(hold.get("aim") or ()) == 3:     # the thing's upper end, in its own frame: it goes after the head
+                take.holds[str(name)]["aim"] = [_number(v, -1e3, 1e3) for v in hold["aim"]]
         if hold.get("sips") and isinstance(hold.get("sip"), dict):     # sips: when, and what the arm does for one
             sips, sip = hold["sips"], hold["sip"]
             if len(sips) > 32 or len(sip.get("dials") or {}) > 16 or any(len(span) != 2 for span in sips):
@@ -599,6 +601,8 @@ def from_dict(data: dict) -> Take:
             take.holds[str(name)]["sips"] = sorted([_number(span[0], 0.0, 1e6), _number(span[1], 0.0, 1e6)] for span in sips)
             take.holds[str(name)]["sip"] = {"dials": {str(dial)[:40]: _number(value, -2.0, 2.0) for dial, value in sip["dials"].items()},
                                             "arm": _arm(sip.get("arm") or {})}
+            if len(sip.get("aim") or ()) == 3:
+                take.holds[str(name)]["sip"]["aim"] = [_number(v, -1e3, 1e3) for v in sip["aim"]]
     if place := data.get("place"):
         take.place = {"from": [_number(axis, -1e6, 1e6) for axis in place["from"][:2]],
                       "to": [_number(axis, -1e6, 1e6) for axis in place["to"][:2]], "turn": _number(place["turn"], -100, 100)}

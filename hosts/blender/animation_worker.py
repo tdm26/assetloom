@@ -217,9 +217,10 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
             elif command == "lift":
                 import animation_hold
                 try:
-                    dials, away, arm = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
-                                                           request.get("to"), _dials(request) or {})
-                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away, "arm": arm},
+                    dials, away, arm, top = animation_hold.lift(preview, str(request["thing"]), request.get("hold") or {},
+                                                                request.get("to"), _dials(request) or {})
+                    publish("lifted", {"thing": request["thing"], "to": request.get("to"), "dials": dials, "away": away, "arm": arm,
+                                       "aim": top},
                             serial=serial)
                 except ValueError as exc:       # the arm can't: nothing changes
                     publish("lifted", {"thing": request["thing"], "to": request.get("to"), "error": str(exc)}, serial=serial)

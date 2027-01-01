@@ -231,6 +231,12 @@ before the dials at that moment. It is kept in the hold, and `ScenePreview.dials
 gives each arm bone with that weight, which `ScenePreview.dials` blends with what the animation does. The first sip
 asks Blender (`"lift"`); later ones only add a span.
 
+**After the head (0.13.51).** `lift` also returns the thing's upper end in its own frame; the hold keeps it as `aim`
+(`sip.aim` for sips). `stays()` returns a `Stays` dict whose `aims` list these, and `ScenePreview.dials` ends with
+`animation_hold.aim`: the forearm turns about the elbow until that point is as far from the shoulder as the ear or
+mouth of this moment (41 tries in plain maths), then the upper arm turns it there (at most 40 degrees), both times the
+sip's part. Two more view-layer updates per frame, only while a thing is up.
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.
