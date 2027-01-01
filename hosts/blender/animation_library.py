@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -124,6 +125,10 @@ def _fit(daz, rig, done=None):
             sys.path.insert(0, str(Path(__file__).resolve().parent))
         import animation_fit
         told.append(animation_fit.said(animation_fit.repair(daz.main_mesh(rig), animation_fit.worn(rig))))
+        # last: a skirt keeps the shape it has now when the character moves
+        skirts = daz._beside("dazskirt").hang(rig, daz.main_mesh(rig), animation_fit.worn(rig))
+        if skirts:
+            told.append("Keeps its folds in motion: " + ", ".join(re.sub(r" Mesh(?=\.|$)", "", name) for name in skirts))
     except Exception:                   # the clothes are on: a check that fails must not take them off again
         traceback.print_exc()
     return ". ".join(filter(None, told))

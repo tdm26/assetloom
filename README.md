@@ -1,4 +1,4 @@
-# AssetLoom 0.13.38
+# AssetLoom 0.13.39
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,13 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.39
+
+- **Skirts keep their folds when the character moves.** The layers of a pleated skirt used to go through each other in a walk, and more when the character sat down. They now move in one piece, stay outside of the body, and slide along the lap. It works in the view and in the saved Blender copy.
+- **Checked by itself for every skirt and dress.** When you put one on in the Animation tab, AssetLoom tries it in a few steps and sitting. It changes the skirt only where that is better. Trousers and shorts stay as they are. The line at the bottom says which skirts it changed.
+- **Skirts are no longer squeezed when they are put on.** Fitting one over a shirt or a wider hip moves all of its layers together, so the pleats stay as their maker made them. This also goes for clothes you send to a character in Blender.
+- Measured with the skirt of Back to school Ultimate Bundel 9: places where it goes through itself went from about 500 to about 37 in a walk, as many as its maker's own file has, and from about 940 to 90 when sitting. Three other skirts got better too. With the legs bent up very far (90 degrees or more), a skirt can still fold into itself.
 
 ## New in 0.13.38
 
