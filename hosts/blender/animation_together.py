@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from animation_doll import INDEX, UP, ease, flat
+from animation_doll import INDEX, UP, WALK, ease, flat
 
 APART = {"shake hands": 0.345, "hug": 0.19, "high five": 0.42, "push": 0.40, "give": 0.37}      # between their hips, of a character's height
 ASIDE = {"hug": 0.044, "shake hands": 0.055, "high five": 0.055, "give": 0.055}  # so that heads, or right hands, are across from each other
@@ -159,7 +159,7 @@ class Meeting:
 
 
 def path(doll):
-    """Where somebody's hips are at a time, for those who go around them."""
+    """Where somebody is at a time, for those who go around them: on the ground below the hips, and how high that is."""
     if hasattr(doll, "where"):
         return doll.where
     spots = {}
@@ -170,11 +170,60 @@ def path(doll):
         found = []
         for i in (first, first + 1):
             if i not in spots:
-                spots[i] = flat(doll.pose(min(i / 10.0, doll.duration))[1].joints[INDEX["pelvis"]])
+                _, pose, _, state = doll.pose(min(i / 10.0, doll.duration))
+                spots[i] = flat(pose.joints[INDEX["pelvis"]]) + UP * state.level
             found.append(spots[i])
         return found[0] + (found[1] - found[0]) * (time * 10.0 - first)
     doll.where = at
     return at
+
+
+def _climbs(there, height):
+    """When somebody is on stairs: from, to, and how much higher it is then."""
+    times = np.arange(0.0, there.duration + 0.05, 0.1)
+    levels = np.array([there.state(min(t, there.duration)).level for t in times])
+    found = []
+    steps = np.diff(levels)
+    for i in np.flatnonzero(np.abs(steps) > 0.003 * height):
+        if found and i - found[-1][1] < 15 and steps[i] * (levels[found[-1][1]] - levels[found[-1][0]]) > 0.0:     # a landing is no end
+            found[-1][1] = i + 1
+        else:
+            found.append([i, i + 1])
+    return [(times[a], times[b], levels[b] - levels[a]) for a, b in found if abs(levels[b] - levels[a]) > 0.25 * height]
+
+
+def _waits(mine, theirs, way, other, height):
+    """Two come towards each other on stairs, where nobody can step aside: who gets there later waits before them until
+    the other one is off. `mine` is who waits. Gives (from, until, where it stands or
+    None for where it is then), or None when they don't meet there."""
+    for a, b, up in _climbs(mine, height):
+        for c, d, down in _climbs(theirs, height):
+            times = np.arange(max(a, c), min(b, d), 0.1)
+            if up * down > 0.0 or a < c or not len(times) or min(np.linalg.norm(way(t) - other(t)) for t in times) > 0.45 * height:
+                continue
+            begin, till = way(a), d
+            while till < d + 3.0 and np.linalg.norm(other(till) - begin) < 0.45 * height:
+                till += 0.1                             # and out of the way
+            line = [other(t) for t in np.arange(c, d + 3.0, 0.2)]
+            walks = []                                  # on its way to the stairs, not yet on them
+            for t in np.arange(a, -0.05, -0.1):
+                if mine.state(max(0.0, t)).mode != WALK or abs(way(t)[2] - begin[2]) > 0.05 * height or np.linalg.norm(way(t) - begin) > 2.0 * height:
+                    break
+                walks.insert(0, t)
+            if not walks:
+                continue
+            free = [t for t in walks if min(np.linalg.norm(way(t) - spot) for spot in line) > 0.42 * height]
+            if free:
+                return float(free[-1]), float(till), None
+            state = mine.state(walks[0])                # it stands where the other one comes along: it makes room
+            for far in (0.5, 0.7, 0.9):
+                for k in range(12):
+                    place = flat(way(walks[0])) + far * height * np.array((math.cos(k * math.pi / 6), math.sin(k * math.pi / 6), 0.0))
+                    if min(np.linalg.norm(place - flat(spot)) for spot in line) > 0.42 * height and mine._room(place, state):
+                        return float(walks[0]), float(till), tuple(place)
+            back = [t for t in walks if np.linalg.norm(way(t) - begin) > 0.6 * height]
+            return float((back or walks[:1])[-1]), float(till), None
+    return None
 
 
 def _give_way(performances):
@@ -185,22 +234,33 @@ def _give_way(performances):
     partners = {rig: {cue.live["with"] for cue in one.take.cues if cue.kind == "meet" and cue.enabled}
                 for rig, one in performances.items()}
     ways = {rig: path(one.plain) for rig, one in performances.items()}
+    holds = {rig: [] for rig in performances}
+    first = {}                                  # who waits -> for whom
     for rig, one in performances.items():
+        for other, there in performances.items():
+            if other != rig and other not in first.get(rig, ()) and rig not in first.get(other, ()):
+                wait = _waits(one.plain, there.plain, ways[rig], ways[other], one.preview.height)
+                if wait is not None:
+                    holds[rig].append(wait)
+                    first.setdefault(rig, []).append(other)
+    for rig, one in sorted(performances.items(), key=lambda item: item[0] not in first):       # who waits is worked out first
         near = []
         for other, there in performances.items():
             if other == rig or other in partners[rig] or rig in partners[other]:
                 continue
-            last = max(one.plain.duration, there.plain.duration)
+            does = there.doll if rig in first.get(other, ()) else there.plain       # it is known where that one waits
+            goes = path(does)
+            last = max(one.plain.duration, does.duration)
             reach = 1.6 * max(one.preview.height, there.preview.height)
             times = np.arange(0.0, last + 0.05, 0.2)
-            apart = [float(np.linalg.norm(ways[rig](t) - ways[other](t))) for t in times]
+            apart = [float(np.linalg.norm(ways[rig](t) - goes(t))) for t in times]
             if min(apart) < reach:
                 nearest = float(times[int(np.argmin(apart))])
-                ahead = ways[rig](nearest + 0.4) - ways[rig](nearest - 0.4)
-                to = ways[other](nearest) - ways[rig](nearest)
+                ahead = flat(ways[rig](nearest + 0.4) - ways[rig](nearest - 0.4))
+                to = goes(nearest) - ways[rig](nearest)
                 beside = float(ahead[0] * to[1] - ahead[1] * to[0]) / max(1e-6, float(np.linalg.norm(ahead)))
-                near.append((there.plain, ways[other], 0.16 * there.preview.height, 1 if beside < -0.10 else -1))
-        one.avoid(near)
+                near.append((does, goes, 0.16 * there.preview.height, 1 if beside < -0.10 else -1))
+        one.avoid(near, holds[rig])
 
 
 HIT = tuple((role, 0.105) for role in ("head", "chest", "spine_low", "pelvis"))
