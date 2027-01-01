@@ -497,6 +497,54 @@ class Performance:
                            out - doll.UP * 0.3 * (1.0 - over), weight)
         return found
 
+    def _given(self):
+        """(the meeting, the cue of the giver) for each thing that this one is given."""
+        found = []
+        for meeting in self.meetings.values():
+            if meeting.act != "give" or not meeting.gets:
+                continue
+            giver = meeting.partner
+            theirs = dict(giver.body(giver.duration)[1].acts)
+            found += [(meeting, cue) for cue in giver.take.cues
+                      if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
+                      and theirs.get(f"{cue.id}{PICKS}", math.inf) < meeting.begin]
+        return found
+
+    def takes_big(self, meeting, cue):
+        """Whether what is given at this meeting goes from both hands into both hands: a ball or a box."""
+        return meeting.partner._both(cue) and self._both(cue)
+
+    def _taking(self, time):
+        """Both hands take a big thing that is given: under it while the giver still has it, then at its sides in front
+        of the body, until it is let go. `hands` for the doll."""
+        found = {}
+        for meeting, cue in self._given():
+            if not self.takes_big(meeting, cue):
+                continue
+            over = meeting.begin + together.HAND_OVER
+            pose, state = self.body(min(time, self.duration))
+            gone = self._lets_go_at(cue, over, state, "r")
+            weight = doll.ease((time - meeting.begin - 0.20) / 0.40) * (1.0 if gone is None else 1.0 - doll.ease((time - gone) / 0.25))
+            if weight <= 0.0:
+                continue
+            size, tall = float(cue.live["size"]), self.preview.height
+            front = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
+            shoulders = 0.5 * (pose.joints[doll.INDEX["upper_arm_r"]] + pose.joints[doll.INDEX["upper_arm_l"]])
+            carried = shoulders + front * (0.13 * tall + 0.5 * size) - doll.UP * 0.17 * tall
+            giver = meeting.partner
+            theirs = giver._held_between(giver.posed(min(time, over, giver.duration)), size)
+            mine = doll.ease((time - over) / 0.5)
+            middle, right = theirs * (1.0 - mine) + carried * mine, np.array((front[1], -front[0], 0.0))
+            under = (1.0 - mine) * 0.35 * size          # the giver's hands are at its sides: these come from below
+            for side, out in (("r", right), ("l", -right)):
+                place = middle + out * (0.5 * size + 0.022 * tall - under) - doll.UP * under - front * under
+                shoulder = pose.joints[doll.INDEX[f"upper_arm_{side}"]]
+                far = float(np.linalg.norm(place - shoulder))
+                if far > 0.42 * tall:
+                    place = shoulder + (place - shoulder) * 0.42 * tall / far
+                found[side] = place, front * 0.8 - doll.UP * 0.3 * mine + doll.UP * 0.3 * (1.0 - mine), out, out - doll.UP * 0.3, weight
+        return found
+
     def _held_between(self, pose, size):
         """Where a thing is that both hands have between them."""
         points = []
@@ -608,7 +656,9 @@ class Performance:
                     return partner._flies(theirs, time, size) - place
                 mine = 0.0 if share >= 1.0 else (self._held_between(self.posed(time), size) if self._both(cue)
                                                  else self._in_hand(self.posed(time), size, side))
-                return mine * (1.0 - share) + self._in_hand(given.partner.posed(time), size) * share - place
+                theirs = (partner._held_between(partner.posed(time), size) if self._both(cue) and partner._both(cue)
+                          else self._in_hand(partner.posed(time), size))
+                return mine * (1.0 - share) + theirs * share - place
         if gone is not None and time > gone[0]:
             return self._flies(gone, time, size) - place
         if time < self.duration:
@@ -795,7 +845,7 @@ class Performance:
 
     def posed(self, time):
         """The pose with the hands where they reach for something or somebody: where a thing in the hand is."""
-        catching = self._catching(time)
+        catching = {**self._catching(time), **self._taking(time)}
         time = min(time, self.duration)
         hands = {}
         for meeting in self.meetings.values():
@@ -1306,6 +1356,7 @@ class Performance:
         opens = self._at_door(min(time, self.duration))
         hands.update(opens)
         hands.update(self._catching(time))
+        hands.update(self._taking(time))
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
         inside, pose, angle, state = (actor or self.doll).pose(time if actor else min(time, self.duration), self.pulls(time, draft), pins, acts, look, hands)

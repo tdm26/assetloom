@@ -347,6 +347,25 @@ for side, y in (("r", -0.15), ("l", 0.15)):
     held.joints[figure.INDEX[f"hand_{side}"]] = (0.3, y, 1.1)
     held.tips[figure.TIPS.index(f"hand_{side}")] = (0.4, y, 1.1)
 assert np.allclose(rigged._held_between(me, held, 0.22), (0.35, 0.0, 1.1))
+# a big thing that is given: the other one takes it with both hands, under it first, then in front of its own body
+giver = SimpleNamespace(duration=20.0, posed=lambda time: held, _held_between=lambda pose, size: rigged._held_between(None, pose, size),
+                        _both=lambda cue: True)
+meeting = SimpleNamespace(begin=5.0, partner=giver)
+taker = SimpleNamespace(preview=SimpleNamespace(height=1.7), duration=20.0, _given=lambda: [(meeting, ball)], _both=lambda cue: True,
+                        body=lambda time: (stands, SimpleNamespace(heading=math.pi)), _lets_go_at=lambda *asked: None)
+taker.takes_big = lambda meeting, cue: rigged.takes_big(taker, meeting, cue)
+assert rigged._taking(taker, 5.1) == {}                                         # they only just came together
+reach, carry = (rigged._taking(taker, when) for when in (5.0 + animation_doll_rig.together.HAND_OVER, 8.0))
+for hands in (reach, carry):
+    assert set(hands) == {"r", "l"} and all(hands[side][4] == 1.0 for side in "rl")
+assert all(np.linalg.norm(reach[side][0] - (0.35, 0.0, 1.1)) < 0.25 and reach[side][0][2] < 1.1 for side in "rl"), reach   # under it
+assert abs(carry["r"][0][1] + carry["l"][0][1]) < 1e-6 and carry["r"][0][1] > 0.0 > carry["l"][0][1]   # it looks the other way
+assert carry["r"][0][0] < -0.2 and abs(carry["r"][0][2] - (1.4 - 0.17 * 1.7)) < 1e-6                   # in front of its own chest
+giver._both = lambda cue: False
+assert rigged._taking(taker, 8.0) == {}                                         # a small thing goes from hand to hand as before
+taker._lets_go_at = lambda *asked: 7.0
+giver._both = lambda cue: True
+assert rigged._taking(taker, 8.0) == {}                                         # thrown or put down: the hands are free
 # the saved copy: a thing that rolls keeps its own keys for how it is turned
 roller = bpy.data.objects.new("Roller", None)
 bpy.context.scene.collection.objects.link(roller)
