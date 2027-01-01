@@ -656,7 +656,7 @@ class Performance:
             share = doll.ease((time - given.begin - together.HAND_OVER + 0.10) / 0.20)
             if share > 0.0:                     # somebody else has it now, and can let go of it like anybody
                 partner = given.partner
-                theirs = partner._let_go(cue, given.begin + together.HAND_OVER, partner.body(time)[1])
+                theirs = partner._released(cue, given.begin + together.HAND_OVER, partner.body(time)[1], "r")
                 if theirs is not None and time > theirs[0]:
                     return partner._flies(theirs, time, size) - place
                 mine = 0.0 if share >= 1.0 else (self._held_between(self.posed(time), size) if self._both(cue)
@@ -691,18 +691,19 @@ class Performance:
                       if one.enabled and one.kind == "gesture" and one.live.get("gesture") == "switch hands"
                       and cue.live.get("thing") in (one.live.get("thing"), one.live.get("swap")) and one.id in begun)
 
-    def side_at(self, cue, time, state=None):
-        """The hand that has what this cue picked up at a moment."""
+    def side_at(self, cue, time, state=None, first=None):
+        """The hand that has what this cue picked up at a moment. `first`: the hand that had it first, when that is not
+        the hand of the cue: what somebody else picked up and gave to this one."""
         state = self.body(min(time, self.duration))[1] if state is None else state
-        side = self._side(cue)
+        side = first or self._side(cue)
         for change in self._switched(cue, state):
             if change <= time:
                 side = "l" if side == "r" else "r"
         return side
 
-    def _released(self, cue, since, state):
-        """`_let_go` for what this cue picked up, by the hand that has it by then."""
-        side = self._side(cue)
+    def _released(self, cue, since, state, first=None):
+        """`_let_go` for what this cue picked up, by the hand that has it by then. `first`: as for `side_at`."""
+        side = first or self._side(cue)
         for change in (*self._switched(cue, state), math.inf):
             found = self._lets_go(since, state, side)
             if found is not None and found[0] <= change:
@@ -744,11 +745,9 @@ class Performance:
     def handing(self, name, time):
         """While a picked-up thing goes from one hand into the other: (the hand it leaves, the hand that takes it, how
         far it is over, 0 to 1). None at any other moment."""
-        cue = next((cue for cue in self.take.cues if cue.enabled and cue.kind == "rock"
-                    and cue.live.get("carry") and cue.live.get("thing") == name), None)
+        cue, side = self._carry(name)
         if cue is None:
             return None
-        side = self._side(cue)
         for change in self._switched(cue, self.body(min(time, self.duration))[1]):
             other = "l" if side == "r" else "r"
             if abs(time - change) < self.HANDING:
@@ -760,9 +759,17 @@ class Performance:
 
     def hand_of(self, name, time=None):
         """The hand in which this character carries a thing of the scene that it picked up: at a moment, or at first."""
+        cue, first = self._carry(name)
+        return first if cue is None or time is None else self.side_at(cue, time, first=first)
+
+    def _carry(self, name):
+        """(the cue that picked this thing up, the hand that had it first here): a cue of this character and its hand,
+        or the cue of who gave it to this one and the right hand, which takes what is given. (None, "r"): neither."""
         cue = next((cue for cue in self.take.cues if cue.enabled and cue.kind == "rock"
                     and cue.live.get("carry") and cue.live.get("thing") == name), None)
-        return "r" if cue is None else self._side(cue) if time is None else self.side_at(cue, time)
+        if cue is not None:
+            return cue, self._side(cue)
+        return next((cue for _, cue in self._given() if cue.live.get("thing") == name), None), "r"
 
     def catches_with(self, when):
         """The hand a caught thing ends in: the right one, unless that hand carries something at that moment and the
@@ -800,9 +807,9 @@ class Performance:
         for meeting, cue in self._given():      # and what somebody gave it, until it lets go of that
             over = meeting.begin + together.HAND_OVER
             part = doll.ease((time - over + 0.10) / 0.20) if cue.live.get("thing") else 0.0
-            gone = self._lets_go_at(cue, over, self.body(time)[1], "r") if part > 0.0 else None
-            if gone is not None and time > gone:
-                part *= 1.0 - doll.ease((time - gone) / 0.15)
+            gone = self._released(cue, over, self.body(time)[1], "r") if part > 0.0 else None
+            if gone is not None and time > gone[0]:
+                part *= 1.0 - doll.ease((time - gone[0]) / 0.15)
             if part > 0.0 and all(name != cue.live["thing"] for name, _ in found):
                 found.append((cue.live["thing"], part))
         return found
@@ -946,7 +953,7 @@ class Performance:
             for cue in giver.take.cues:
                 pick = theirs.get(f"{cue.id}{PICKS}")
                 if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and pick is not None and pick < meeting.begin:
-                    gone = self._let_go(cue, meeting.begin + together.HAND_OVER, state)
+                    gone = self._released(cue, meeting.begin + together.HAND_OVER, state, "r")
                     if gone is not None and gone[1] == "throw":
                         found.append((cue, gone))
         for when, _, _, _, cue in self.catches.values():       # and what it caught
