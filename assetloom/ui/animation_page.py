@@ -1081,6 +1081,12 @@ class AnimationPage(SceneUse, QWidget):
         """The same for a thing that a cue picked up: from this moment on, or for a sip. Blender says whether it is in
         the hand now."""
         hold = self.take.holds.get(name)
+        if (hold and hold.get("carried") and any(way.get("sips") for way in motion.ways(hold))
+                and hold.get("hand", "r") != self._picked_hand(name, self.position)):
+            self._then_lift = None              # one hand lifts a thing in a take: the arm of the other one is not worked out
+            self._status(f"{name} was lifted with the other hand earlier in this animation. After it changed hands it can be "
+                         "dropped, thrown, swung or given, but not lifted again yet.")
+            return
         for way in motion.ways(hold) if hold else ():
             if motion.sip_part(way, self.position) <= 0.0:
                 continue
@@ -3377,7 +3383,7 @@ class AnimationPage(SceneUse, QWidget):
                     cue.live = {**cue.live, "side": "l"}
         for name in [name for name, hold in self.take.holds.items() if isinstance(hold, dict) and hold.get("carried") and name not in picked]:
             del self.take.holds[name]           # it is not picked up any more: nothing to lift
-        for hold in self.take.holds.values():
+        for thing, hold in self.take.holds.items():
             if not (isinstance(hold, dict) and hold.get("carried")):
                 continue
             for span in [span for way in motion.ways(hold) for span in way.get("sips", [])]:
@@ -3387,6 +3393,7 @@ class AnimationPage(SceneUse, QWidget):
                         if cue.enabled and cue.start > span[0] and (
                             (cue.kind == "gesture" and cue.live.get("gesture") in self._RELEASES
                              and (cue.live.get("side") or "r") == hold.get("hand", "r"))
+                            or (cue.kind == "gesture" and cue.live.get("gesture") == "switch hands" and cue.live.get("thing") == thing)
                             or (cue.kind == "meet" and cue.live.get("act") == "give" and cue.live.get("part") != "other"))]
                 if ends:
                     span[1] = round(max(min(ends), span[0] + 2.0 * motion.SIP_BLEND), 3)
