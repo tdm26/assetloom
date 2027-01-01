@@ -41,6 +41,10 @@ assert hammer["kind"] == "handle" and hammer["origin"][0] < -0.03 and hammer["up
 sword = animation_hold.grip(np.concatenate([tube(.015, .14, 2, at=(0, 0, -.45)), box((-.02, -.003, -.38), (.02, .003, .5)),
                                             box((-.08, -.01, -.39), (.08, .01, -.37))]), "handle")
 assert sword["origin"][2] < -0.4 and sword["up"][2] > 0.99, sword                               # the hilt, blade at the thumb
+hook = np.concatenate([box((-.08, -.012, .243), (.065, .012, .262), 500), box((-.05, -.012, .26), (-.03, .012, .345), 500),
+                       box((.015, -.012, .26), (.035, .012, .345), 500), box((-.05, -.012, .325), (.035, .012, .345), 400)])
+umbrella = animation_hold.grip(np.concatenate([tube(.034, .24, 2, at=(0, 0, .12)), hook]), "handle")
+assert umbrella["radius"] < 0.04 and 0.1 < umbrella["origin"][2] < 0.22 and umbrella["up"][2] > 0.99, umbrella  # the body, hook up
 wine = animation_hold.grip(np.concatenate([tube(.036, .18, 2, at=(0, 0, -.05)), tube(.013, .10, 2, at=(0, 0, .09))]), "handle")
 assert wine["kind"] == "handle" and wine["radius"] > 0.03 and -0.09 < wine["origin"][2] < -0.01 and wine["up"][2] > 0.99, wine  # body, neck up
 cup = animation_hold.grip(np.concatenate([tube(.045, .07, 2, at=(0, 0, .04)), box((-.08, -.08, 0), (.08, .08, .005))]), "handle")

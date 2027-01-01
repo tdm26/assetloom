@@ -1,4 +1,4 @@
-# AssetLoom 0.13.43
+# AssetLoom 0.13.44
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,14 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.44
+
+- **Hips and knees keep their size when they bend.** A body that is moved by its bones alone swells at the hip when it sits: a Genesis 8 Female of 62.5 litres gained one and a half. AssetLoom now measures each character once, when it is loaded, and gives it a shape that follows the bend and takes that back. Sitting, she is 62.5 litres again. Standing, nothing changes, and no bone moves differently.
+- **It is measured, not made for one figure,** so it works for any Genesis body, and it never takes away more than the bend added. A body that gets no bigger when it bends gets nothing: a Genesis 9 with DAZ's own joint corrections, plain or a character of your own, is left as it is. Elbows and shoulders were measured too and keep their size.
+- **Clothes follow it.** Jeans put on in the tab stay as far off the skin as before, sitting and in Slippery spot. Characters are loaded once more for this, so the first animation on each takes longer.
+- **A folded umbrella is held around its body,** with the hook above the hand. Before, the hand stayed open beside the hook. The same goes for any thing whose handle is a hook, a loop or a strap.
+- Tried with clothes on Genesis 8 Female and Male, Genesis 3 Female and Male, a plain Genesis 9, 3DU Lyra and April. Sitting, each Genesis 3 and 8 body is within 0.1 litre of its standing size (before: 1.5 to 1.7 litres more). Not tried: a body with a shape of its own far from the base figure.
 
 ## New in 0.13.43
 
@@ -65,7 +73,7 @@ The stage shows solid materials and evaluates the saved scene in a private Blend
 ## New in 0.13.38
 
 - **Smart holding, tried with real props.** A bottle is now taken around its body with the neck up, not by the neck. A cup on its saucer, a bowl or a plate lies upright on the open hand, and the forearm turns so the palm looks up. A phone lies on the palm in front of the chest, not at the face. Fingers that already lay against the thing close with the others.
-- Tried on a dressed Genesis 9 with a claw hammer, a smartphone, a bottle, a coffee cup, a flashlight and a folded umbrella from a DAZ library. The umbrella is the one that is not right yet: the hand stays open beside its shaft.
+- Tried on a dressed Genesis 9 with a claw hammer, a smartphone, a bottle, a coffee cup, a flashlight and a folded umbrella from a DAZ library. (The umbrella was not right then; it is since 0.13.44.)
 
 ## New in 0.13.37
 

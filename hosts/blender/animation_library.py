@@ -315,6 +315,11 @@ def _load(daz, job):
     sys.path.insert(0, str(Path(__file__).parent))
     import animation_thigh
     animation_thigh.install(rig, daz.main_mesh(rig))
+    try:                                                    # after the thigh: it measures what is still too much
+        import animation_joints
+        animation_joints.install(rig, daz.main_mesh(rig))
+    except Exception:                                       # the character still loads, only as it bent before
+        traceback.print_exc()
     if "design_dials" in job and (Path(__file__).parent / "animation_design.py").is_file():
         import animation_design
         animation_design.bind(Path(sys.argv[sys.argv.index("--") + 1]))
