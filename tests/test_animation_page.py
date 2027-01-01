@@ -1102,6 +1102,8 @@ def test_the_rest_of_picks_up_then_holds_it_to_the_ear_waits_until_the_thing_is_
     page._extent = lambda: 12.0
     assert page._lift_kind("holds it to her ear") == ("ear", False) and page._lift_kind("takes a sip") == ("mouth", True)
     assert page._lift_kind("lifts it to the mouth") == ("mouth", False) and page._lift_kind("looks around") is None
+    assert page._lift_kind("looks at the phone") == ("eyes", False) and page._lift_kind("reads it") == ("eyes", False)
+    assert page._lift_kind("looks at the door") is None and page._at("eyes") == "in front of the face" and page._at("ear") == "at the ear"
     page.take.cues.append(motion.Cue("rock", 0.0, 1.5, "Picks up Phone",
                                      live={"place": [1.0, 0.0, 0.0], "size": 0.05, "carry": True, "thing": "Phone"}))
     answer(page, duration=12.0)

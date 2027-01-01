@@ -484,13 +484,14 @@ def take_hold(preview, name, side, kind, before, both=False):
     return hold, dials
 
 
-PLACES = ("ear", "mouth")
+PLACES = ("ear", "mouth", "eyes")       # "eyes": in front of the face, to look at it
 _LIFT_DIALS = (("arms.forward", -1.0, 1.0), ("arms.raise", -1.0, 1.0), ("arms.elbow", 0.0, 1.0), ("arms.twist", -1.0, 1.0),
                ("arms.forearm", -1.0, 1.0), ("arms.wrist", -1.0, 1.0), ("arms.wrist_side", -1.0, 1.0))
 
 
-def _head(preview, controls, side):
-    """Where this character's ear and mouth are now, and the ball its head fills: (ear, mouth, middle, radius)."""
+def _head(preview, controls, side, where=None):
+    """Where this character's ear and mouth are now, and the ball its head fills: (ear, mouth, middle, radius).
+    With `where`: only the place a thing goes to, "eyes" being a forearm's width in front of the chin."""
     world = preview.rig.matrix_world
     ears = [controls.bone("ear", s) for s in ("l", "r")]
     lips = [controls.bone("lip_corner", s) for s in ("l", "r")]
@@ -505,6 +506,9 @@ def _head(preview, controls, side):
     above = across.cross(ahead) * (1.0 if across.cross(ahead).z > 0 else -1.0)
     wide = (left - right).length
     ear = (left if side == "l" else right) + across * (0.25 * wide if side == "l" else -0.25 * wide)
+    if where is not None:
+        return {"ear": ear, "mouth": mouth + ahead * 0.2 * wide,
+                "eyes": between + ahead * 2.1 * wide - above * 1.1 * wide + across * (0.35 * wide if side == "l" else -0.35 * wide)}[where]
     return ear, mouth + ahead * 0.2 * wide, between + above * 0.25 * wide + ahead * 0.1 * wide, 0.72 * wide
 
 
@@ -528,7 +532,7 @@ def lift(preview, name, hold, where, before):
     held = np.array(world @ hand.matrix @ grip_)           # the thing as it is held now: which end of it is up
     height = (points @ held[:3, :3].T)[:, 2]
     top = points[height >= np.percentile(height, 92)].mean(0) if where == "mouth" else (
-        points[height >= np.percentile(height, 70)].mean(0))
+        points[height >= np.percentile(height, 70)].mean(0) if where == "ear" else points.mean(0))
     upright = Vector(np.linalg.inv(held[:3, :3]) @ np.array((0.0, 0.0, 1.0))).normalized()     # the thing's own "up"
     was = {bone.name: bone.matrix_basis.copy() for bone in preview.rig.pose.bones}
     undialled = {**(getattr(preview, "undialled", None) or {}),
@@ -541,7 +545,7 @@ def lift(preview, name, hold, where, before):
              and controls.bones({dial: value}) & set(start)}        # other dials of this arm stay as they are
     values = {dial: float(before.get(f"{dial}.{side}", 0.0)) for dial, _, _ in _LIFT_DIALS}
     ear, mouth, middle, radius = _head(preview, controls, side)
-    target = ear if where == "ear" else mouth
+    target = _head(preview, controls, side, where)
     found = {}
 
     def cost(trial):
@@ -556,7 +560,7 @@ def lift(preview, name, hold, where, before):
         inside = max(0.0, radius - float(spread.min()), radius + 0.02 - float((world @ hand.head - middle).length))
         lean = (matrix.to_3x3() @ upright).normalized().angle(Vector((0, 0, 1)))
         found["away"], found["inside"] = away, inside
-        return away + 3.0 * inside + (0.04 if where == "mouth" else 0.015) * lean
+        return away + 3.0 * inside + (0.015 if where == "ear" else 0.04) * lean
 
     def search(values):
         best = cost(values)
@@ -588,7 +592,7 @@ def lift(preview, name, hold, where, before):
             bone.matrix_basis = was[bone.name]
     preview.layer.update()
     if away > 0.09 or inside > 0.02:
-        raise ValueError(f"The arm can't bring it to the {where} from here.")
+        raise ValueError("The arm can't bring it " + ("in front of the face" if where == "eyes" else f"to the {where}") + " from here.")
     arm_ = {name: [round(v, 6) for row in basis for v in row] for name, basis in start.items()}
     return {f"{dial}.{side}": round(value, 3) for dial, value in values.items()}, away, arm_, [round(float(v), 5) for v in top]
 
@@ -633,6 +637,7 @@ class Stays(dict):
         self.aims = []
 
 
+_NOD = math.radians(32.0)   # the most the head turns to a thing that is held up to look at
 _AIM = math.radians(40.0)   # the most the upper arm turns after the head
 
 
@@ -650,11 +655,10 @@ def aim(preview, aims):
         if upper is None or hand is None:
             continue
         try:
-            ear, mouth, _, _ = _head(preview, controls, side)
+            target = _head(preview, controls, side, where if where in PLACES else "mouth")
         except ValueError:
             continue
         shoulder = world @ upper.head
-        target = ear if where == "ear" else mouth
         fore = controls.bone("forearm", side)
         if fore is not None:                    # first how far from the shoulder it is: the elbow bends or opens
             elbow, at = world @ fore.head, world @ hand.matrix @ grip_ @ top
@@ -683,6 +687,19 @@ def aim(preview, aims):
         preview._remember_pose(upper)
         upper.matrix = matrix
         turned = True
+        head = controls.bone("head", side) if where == "eyes" else None
+        if head is not None:                    # and the head turns to what is held up to look at
+            preview.layer.update()
+            ear, mouth, middle, _ = _head(preview, controls, side)
+            faces, wanted = mouth - middle, world @ hand.matrix @ grip_ @ top - middle
+            if faces.length > 1e-4 and wanted.length > 1e-4:
+                turn = faces.rotation_difference(wanted)
+                nod = min(turn.angle * 0.8, _NOD) * part
+                if nod > 1e-4:
+                    matrix = Matrix.Rotation(nod, 4, (world.to_3x3().inverted() @ Vector(turn.axis)).normalized()) @ head.matrix
+                    matrix.translation = head.head
+                    preview._remember_pose(head)
+                    head.matrix = matrix
     if turned:
         preview.layer.update()
     return turned

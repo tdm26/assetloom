@@ -251,6 +251,10 @@ half a second later each time Blender answers that the thing is not in the hand 
 `_lower_before_release`, called from `_changed`, ends a lasting span at the start of the first cue after it that lets
 the thing go (gesture "put it down", "drop it", "throw", or a "give" meeting).
 
+**To look at (0.13.55).** A third place, `"eyes"` (`animation_hold.PLACES`): `_head(..., where)` puts it two head widths
+in front of the face and one below the ears, and the thing's middle goes there. `aim` then also turns the head bone
+to the thing, by at most `_NOD`. `Performance._company` lets the doll look at the place of a thing while it picks it up.
+
 ## Doors, tables and what is near
 
 `hosts/blender/animation_doors.py` finds doors when a scene is selected, before the preview lists its meshes. Names choose the meshes (`NAMED`, `NOT`), the shape decides: a piece of a leaf's size, in the innermost frame, with the small pieces that lie on it (handle, glass, hinges). A leaf that is one mesh with its frame is cut out into an object of its own in the open scene (`assetloom_leaf`). Props with bones turn the bone; `LIMIT_ROTATION` limits it. The hinge is across from the handle, or at the bone. `_opens` drops a door with a wall behind it, `_room` says how far it can go. `Things.about` carries them as `doors`.
