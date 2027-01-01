@@ -951,9 +951,10 @@ def carried(preview, performance, time, things=None):
     return moved
 
 
-def carried_keyed(scene, actors, first, last, fps):
+def carried_keyed(scene, actors, first, last, fps, turning=()):
     """For the saved copy, with the baked actions and the things' own keys playing: a thing that is picked up gets
-    keys that put it into the hand. `actors`: (preview, performance). Things.keyed undoes them with its own."""
+    keys that put it into the hand. `actors`: (preview, performance). Things.keyed undoes them with its own.
+    `turning`: the things that already have a key for how they are turned at every frame (they roll)."""
     names = {cue.live["thing"] for _, live in actors if live is not None and getattr(live, "doll", None) is not None
              for cue in live.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing")}
     roots = [scene.objects[name] for name in sorted(names) if name in scene.objects]
@@ -962,6 +963,8 @@ def carried_keyed(scene, actors, first, last, fps):
     now = scene.frame_current
     scene.frame_set(first)
     for root in roots:                          # it turns in the hand: every frame says how it is turned
+        if root.name in turning:                # it has that: as it stands now would take its rolling away, and with
+            continue                            # that put it somewhere else, because it rolls around its middle
         for frame in range(first, last + 1):
             root.keyframe_insert("rotation_euler", frame=frame)
     for frame in range(first, last + 1):
