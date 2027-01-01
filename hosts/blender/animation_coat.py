@@ -34,6 +34,12 @@ def is_jacket(*names):
     return bool(NAMES.search(words)) and not NOT.search(words)
 
 
+def _presses(key, name):
+    """Whether this shape key of animation_fit presses cloth under that piece. A second look at the fit makes a ".001"."""
+    name = ("AssetLoom under " + name)[:60]
+    return key == name or bool(re.fullmatch(re.escape(name) + r"\.\d{3}", key))
+
+
 def _about(point, angle, axis=UP):
     """A turn around a line through a point, as 4x4."""
     made = np.eye(4)
@@ -165,7 +171,7 @@ class Coat:
             self.copies.append(copy)
         self.rest = {bone: rig.matrix_world.to_3x3() @ rig.data.bones[bone].matrix_local.to_3x3() for bone in bones.values()}
         self.under = [key for obj in rig.children_recursive if obj.type == "MESH" and obj.data.shape_keys and obj not in objects
-                      for key in obj.data.shape_keys.key_blocks if key.name.startswith("AssetLoom under ") and key.name[16:] in {one.name for one in objects}]
+                      for key in obj.data.shape_keys.key_blocks if any(_presses(key.name, one.name) for one in objects)]
         self.pressed = [key.value for key in self.under]
         self.points = np.zeros((1, 3))
 

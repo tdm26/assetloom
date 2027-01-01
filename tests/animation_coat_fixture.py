@@ -13,6 +13,9 @@ import animation_coat as coat  # noqa: E402
 assert [coat.is_jacket(name) for name in ("FB DC Jacket Mesh", "G8FS_Jacket", "MG Knit Cardigan", "RainCoat", "dForce Petticoat", "Jacket Button", "Shirt")] == \
     [True, True, True, True, False, False, False]
 
+assert coat._presses("AssetLoom under Jacket", "Jacket") and coat._presses("AssetLoom under Jacket.001", "Jacket")
+assert not coat._presses("AssetLoom under Jacket Two", "Jacket") and coat._presses(("AssetLoom under " + "J" * 60)[:60], "J" * 60)
+
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene, layer = bpy.context.scene, bpy.context.view_layer
 rig = bpy.data.objects.new("April", bpy.data.armatures.new("April"))
@@ -77,6 +80,10 @@ assert "covers" in why(jacket, []), "never from a body that nothing else covers"
 assert "closed" in why(closed, [shirt])
 bpy.data.objects.remove(closed)
 
+shirt.shape_key_add(name="Basis")
+for _ in range(2):
+    shirt.shape_key_add(name="AssetLoom under Jacket").value = 1.0
+pressed = shirt.data.shape_keys.key_blocks[1:]
 one = coat.Coat(rig, "Jacket", [jacket], bones)
 one.show(False, True)
 one.bind((0.0, -1.0))
@@ -101,6 +108,7 @@ for step in range(int(coat.LONG * 50) + 1):     # nothing jumps on the way
 collar = np.argmin(((home - one.bound["collar"]) ** 2).sum(1))
 assert np.linalg.norm(before[collar] - hand) < 0.02, "the hand has it at the collar"
 assert np.ptp(before[:, 2]) < 0.9 and before[:, 2].max() < hand[2] + 0.1, "and it hangs"
+assert [key.value for key in pressed] == [0.0, 0.0], "the shirt has its own shape again"
 made = one.lies((1.0, 2.0, 0.75), 0.0)
 flat = cloth(made, 1.0, coat.FLAT, 0.75)
 assert abs(flat[:, 2].min() - 0.75) < 0.01 and flat[:, 2].max() < 0.95 and np.abs(flat[:, :2].mean(0) - (1, 2)).max() < 0.12, (flat.min(0), flat.max(0))
@@ -118,5 +126,6 @@ assert jacket.hide_render and not one.copies[0].hide_render
 film.undo()
 one.show(False, True)
 assert not jacket.hide_viewport and not (jacket.animation_data and jacket.animation_data.action)
+assert [key.value for key in pressed] == [1.0, 1.0]
 one.remove()
 print("COAT OK")

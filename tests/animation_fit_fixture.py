@@ -59,3 +59,31 @@ assert animation_fit.repair(body, [shirt, vest]) == []                  # a seco
 # a coat over the vest is in order as it is
 coat = tube("Coat", lambda z, a: 0.13, 0.9, 1.5)
 assert animation_fit.repair(body, [coat, vest]) == []
+
+# a wide shirt stands through a jacket down to the hem, where nothing covers it; a hood lies on the outside of the same jacket
+def wide(z, angle):
+    return 0.10 + 0.07 * math.exp(-((angle - 3.0) / 0.5) ** 2) * min(1.0, max(0.0, (1.3 - z) / 0.15))
+
+
+loose = tube("Loose Shirt", lambda z, a: 0.006 + wide(z, a), 0.9, 1.5)
+jacket = tube("Jacket", lambda z, a: 0.125, 1.0, 1.4)
+done = animation_fit.repair(body, [loose, jacket])
+assert [(one["inner"], one["outer"]) for one in done] == [("Loose Shirt", "Jacket")], done
+now = np.array([tuple(v.co) for v in loose.data.shape_keys.key_blocks["AssetLoom under Jacket"].data])
+was = np.array([tuple(v.co) for v in loose.data.shape_keys.reference_key.data])
+far = np.hypot(now[:, 0], now[:, 1])
+inside = (was[:, 2] > 1.03) & (was[:, 2] < 1.39)
+assert np.hypot(was[inside, 0], was[inside, 1]).max() > 0.16 and far[inside].max() < 0.125 and far.min() > 0.1, (far[inside].max(), far.min())
+below = was[:, 2] < 0.95
+assert np.linalg.norm(now[below] - was[below], axis=1).max() < np.linalg.norm(now - was, axis=1).max() * 0.6     # it still hangs out below
+hooded = tube("Hoodie", lambda z, a: 0.106, 0.9, 1.5)
+rows = [v.index for v in hooded.data.vertices if v.co.z > 1.28]          # folded over the top edge, and down the outside
+top = 1.44
+for index in rows:
+    v = hooded.data.vertices[index].co
+    share = (v.z - 1.28) / 0.22
+    angle = math.atan2(v.y, v.x)
+    z, r = (1.28 + (top - 1.28) * share / 0.5, 0.106) if share <= 0.5 else (top - 0.18 * (share - 0.5) / 0.5, 0.135)
+    v.x, v.y, v.z = r * math.cos(angle), r * math.sin(angle), z
+bpy.context.view_layer.update()
+assert animation_fit.repair(body, [hooded, jacket]) == [], "a hood on the back of a jacket stays there"

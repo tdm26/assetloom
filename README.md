@@ -1,4 +1,4 @@
-# AssetLoom 0.13.49
+# AssetLoom 0.13.50
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,12 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.50
+
+- **A shirt no longer comes through the back of a jacket.** AssetLoom tucks it under the jacket when the jacket is put on, also where the shirt is wide and hangs out at the hem. Hoods and collars stay outside. When the jacket comes off, the shirt gets its own shape back.
+- Tried with five jackets on Genesis 9 and Genesis 8 Female. While the arms bend far back, a little of the shirt can still show at the elbows.
+- A scene that was saved before keeps its old fit until something is put on again.
 
 ## New in 0.13.49
 
