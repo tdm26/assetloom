@@ -136,7 +136,7 @@ GESTURES = {
 }
 # the whole body while it takes off clothes, by how far that is; putting them on is the same backwards. "step": for each foot
 # how far it goes ahead, out and up, "shift": the hips over the foot that stands (to the left is more than 0), all of its height
-WEAR_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2, "shirt-zip": 5.7, "closed-zip": 5.7, "shirt-open": 4.2, "closed-open": 4.2, "dress-untie": 9.4, "shirt-untie": 9.4, "dress-tie": 10.6, "shirt-tie": 10.6, "suit-zip": 9.7, "suit-backzip": 10.2, "skirt-zip": 8.6, "dress-unzip": 9.0, "shirt-unzip": 9.0, "dress-zipup": 10.2, "shirt-zipup": 10.2}
+WEAR_LONG = {"jacket": 4.2, "closed": 5.0, "shirt": 5.0, "dress": 5.0, "pants": 6.6, "skirt": 6.6, "shoes": 6.0, "socks": 6.0, "gloves": 4.6, "suit": 8.2, "dress-down": 7.0, "shirt-down": 7.0, "dress-up": 8.2, "shirt-up": 8.2, "shirt-zip": 5.7, "closed-zip": 5.7, "shirt-open": 4.2, "closed-open": 4.2, "dress-untie": 9.4, "shirt-untie": 9.4, "dress-tie": 10.6, "shirt-tie": 10.6, "suit-zip": 9.7, "suit-backzip": 10.2, "skirt-zip": 8.6, "stockings": 6.6, "cuffs": 5.0, "belt": 3.6, "necklace": 4.0, "accessory": 3.2, "piece": 3.2, "dress-unzip": 9.0, "shirt-unzip": 9.0, "dress-zipup": 10.2, "shirt-zipup": 10.2}
 
 
 def _up_and_back(tau, begins, ends, go=0.5):
@@ -178,7 +178,11 @@ def _undress(kind, tau):
             found[side] = (-0.17 * (out - back), 0.0, 0.12 * high + 0.03 * low)
             shift -= sign * 0.045 * max(high, 0.6 * low)
         return {"bow": 1.0 * deep, "drop": 0.17 * deep, "nod": 0.10 * deep, "step": found, "shift": shift}
-    if kind == "gloves":
+    if kind == "stockings":
+        return _undress("pants", tau)
+    if kind in ("belt", "necklace", "accessory", "piece"):
+        return {"nod": {"belt": 0.35, "necklace": 0.25}.get(kind, 0.0) * _up_and_back(tau, 0.1, 1.9)}
+    if kind in ("gloves", "cuffs"):
         return {"nod": 0.22 * _up_and_back(tau, 0.2, 3.6)}
     first, second = _up_and_back(tau, 0.1, 2.3, 0.75), _up_and_back(tau, 2.4, 4.6, 0.75)        # shoes: one foot, then the other
     return {"bow": 0.80 * max(first, second), "drop": 0.04 * max(first, second), "nod": 0.15 * max(first, second), "shift": 0.045 * (second - first),

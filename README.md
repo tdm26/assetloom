@@ -1,4 +1,4 @@
-# AssetLoom 0.13.94
+# AssetLoom 0.13.95
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,16 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.95
+
+- **Any clothing can come off and go on again, also what you add later.** AssetLoom now looks at a piece itself: its shape, where it sits on the body and the type its maker gave it. The name doesn't have to say what it is. Underwear and swimwear stay on.
+- **New ways off** for belts, scarves, collars and necklaces, stockings, arm cuffs, leg holsters, backpacks, earrings and masks.
+- **Each piece is tried when it is put on.** If one way would tear it, AssetLoom takes another one that works.
+- **Say it by its own name.** In **Act it out** you can write the name of a piece, like "takes off the Rocker Necklace".
+- **Some clothes that could not be put on can be again**, such as onesies, jumpsuits and hats with fur or hair.
+- **A shirt under a backpack stays whole.** It no longer moves with the pack, and it springs back when the pack comes off.
+- The first time you open a character after this update it is loaded again, which takes a little longer.
 
 ## New in 0.13.94
 

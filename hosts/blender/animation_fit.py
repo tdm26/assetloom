@@ -248,6 +248,28 @@ def repair(body, garments):
     return done
 
 
+def loosen(pressed):
+    """What the bridge pressed under other clothes (daztransfer.PRESSED) becomes a shape key like those of repair(), so
+    that it can spring back when the piece on top is taken off. It looks the same as before."""
+    import bpy
+    for (inner, outer), by in pressed.items():
+        ob = bpy.data.objects.get(inner)
+        by = {index: shift for index, shift in by.items() if shift.length > 1e-6}
+        if ob is None or not by or max(by) >= len(ob.data.vertices):
+            continue
+        if ob.data.shape_keys is None:
+            ob.shape_key_add(name="Basis", from_mix=False)
+        for data in [ob.data.vertices] + [key.data for key in ob.data.shape_keys.key_blocks]:
+            for index, shift in by.items():
+                data[index].co -= shift
+        key = ob.shape_key_add(name=(KEY + outer)[:60], from_mix=False)
+        for index, shift in by.items():
+            key.data[index].co += shift
+        key.value = 1.0
+        ob.data.update()
+    pressed.clear()
+
+
 def worn(rig):
     """The pieces this character wears: meshes that follow its bones and are not its body."""
     import bpy

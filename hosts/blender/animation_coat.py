@@ -75,10 +75,14 @@ def _places(obj, graph):
     return _put(np.array(seen.matrix_world), flat.reshape(-1, 3))
 
 
+POINT = "assetloom_point"
+CHANGES = ("MASK", "NODES", "SOLIDIFY", "WELD", "DECIMATE", "TRIANGULATE", "REMESH", "MIRROR", "ARRAY")     # which points there are
+
+
 @contextmanager
-def _unsmoothed(objects):
-    """With the points that the cloth itself has: smoothing is done after the bones."""
-    off = [m for obj in objects for m in obj.modifiers if m.type == "SUBSURF" and m.show_viewport]
+def _unsmoothed(objects, whole=True):
+    """With the points that the cloth itself has: smoothing is done after the bones. Without `whole`, as what hides or adds some of them leaves it."""
+    off = [m for obj in objects for m in obj.modifiers if m.show_viewport and (m.type == "SUBSURF" or whole and m.type in CHANGES)]
     for one in off:
         one.show_viewport = False
     bpy.context.view_layer.update()
@@ -269,8 +273,11 @@ class Coat:
         layer.objects.active = before
         self.copies, self.filmed, self.keeps, self.near, self.film = [], False, [], 0.0, None
         for obj in objects:
-            with _unsmoothed([obj]) as graph:
+            known = obj.data.attributes.new(POINT, "INT", "POINT")
+            known.data.foreach_set("value", np.arange(len(obj.data.vertices)))
+            with _unsmoothed([obj], False) as graph:
                 mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), preserve_all_data_layers=True, depsgraph=graph)
+            obj.data.attributes.remove(obj.data.attributes[POINT])
             self._cut(obj, mesh)
             copy = bpy.data.objects.new(f"{obj.name} in the hand", mesh)
             for key in obj.keys():
@@ -298,8 +305,13 @@ class Coat:
 
     def _cut(self, obj, mesh):
         """Opens the cloth of the copy where it can be opened. Keeps which point each of its points was, and its side of the cut."""
-        cut = self._opens(obj)
-        self.cuts.append(parted(mesh, *cut) if cut is not None else (np.arange(len(mesh.vertices)), np.zeros(len(mesh.vertices), int)))
+        cut, was = self._opens(obj), np.arange(len(mesh.vertices))
+        if POINT in mesh.attributes:            # which point of the cloth each one is: something can hide or double some
+            mesh.attributes[POINT].data.foreach_get("value", was)
+            mesh.attributes.remove(mesh.attributes[POINT])
+        was = np.clip(was, 0, len(obj.data.vertices) - 1)
+        origin, sides = parted(mesh, *(one[was] for one in cut)) if cut is not None else (np.arange(len(was)), np.zeros(len(was), int))
+        self.cuts.append((was[origin], sides))
 
     def _opens(self, obj):
         """(the points as they were made, how far beside the cut, which of them lie near it), or None."""

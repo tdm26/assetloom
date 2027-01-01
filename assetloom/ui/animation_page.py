@@ -2972,7 +2972,8 @@ class AnimationPage(SceneUse, QWidget):
         now = self._wearing()
         for one in self._wears():
             if "no" not in one:
-                (scene.worn if now.get(one["name"], {}).get("state", "worn") == "worn" else scene.off).append(one["kind"])
+                (scene.worn if now.get(one["name"], {}).get("state", "worn") == "worn" else scene.off).append(
+                    one["kind"] if one["kind"] not in ("accessory", "piece") else re.sub(r"[,;!\n.]+", " ", one["label"]))
         scene.has |= {"dress"} & set(scene.worn)
         return scene
 

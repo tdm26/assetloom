@@ -16,6 +16,7 @@ from animation_doll import WEAR_LONG
 
 RINGS, LEG, TIE = 7, 8, 8
 LAYER = "assetloom_under_layer"
+STIFF = r"armou?r\w*|plates?|metal|steel|\w*holsters?|guards?|pads?|greaves?|bracers?|vambraces?|rings?|brace|cast|chain"      # does not fall together
 WORDS = {
     "socks": r"(?:socks?|anklets)",
     "gloves": r"(?:gloves?|mittens?|gauntlets?)",
@@ -25,8 +26,11 @@ WORDS = {
     "pants": r"\w*(?:pants?|jeans?|trousers|shorts|leggings?|slacks|joggers|chinos|capris?|bottoms?)",
     "shirt": r"\w*(?:shirt|tee|top|blouse|sweater|hoodie|pullover|tank|polo|jumper|turtleneck|camisole|vest|jersey)",
 }
-STAYS = r"\w*(?:underwear|underpants|panty|panties|thong|bra|bralette|lingerie|briefs|boxers?|bikini|swimsuit|petticoat|corset)"
+STAYS = r"\w*(?:underwear|underpants|panty|panties|thong|bra|bralette|brassi?ere?s?|lingerie|briefs|boxers?|bikini|swimsuit|petticoat|corset)"
 WHOLE = r"\w*(?:bodysuit|jumpsuit|overalls?|onesie|catsuit|romper|dungarees|unitard|suit)"
+
+
+OTHER = r"(?:belts?|sash|necklaces?|scarf|scarves|chokers?|collars?|bracelets?|stockings?|holsters?|harness)"       # see animation_worn
 
 
 def words(name):
@@ -35,8 +39,12 @@ def words(name):
 
 def kind_of(name):
     """One of WORDS, "stays" (underwear), "whole" (one piece), or None. The last word that says something counts."""
+    return None if (kind := _said(name)) == "other" else kind
+
+
+def _said(name):
     name, found = words(name), []
-    for kind, known in (*WORDS.items(), ("stays", STAYS), ("whole", WHOLE)):
+    for kind, known in (*WORDS.items(), ("stays", STAYS), ("whole", WHOLE), ("other", OTHER)):
         found += [(hit.end(), hit.end() - hit.start(), kind) for hit in re.finditer(rf"\b(?:{known})\b", name)]
     if any(kind == "stays" for *_, kind in found):
         return "stays"
@@ -55,7 +63,7 @@ def legs(rig):
     return None if None in found.values() else found
 
 
-COVERS = {"top": {"shirt", "dress", "suit", "closed"}, "bottom": {"pants", "skirt", "dress", "suit"}, "feet": {"shoes", "socks"}}
+COVERS = {"top": {"shirt", "dress", "suit", "closed", "piece"}, "bottom": {"pants", "skirt", "dress", "suit", "belt", "piece"}, "feet": {"shoes", "socks"}}
 
 
 def sort_of(obj, rig, bones):
@@ -83,7 +91,7 @@ def sort_of(obj, rig, bones):
     if named == "stays":
         return "underwear", "is underwear, which AssetLoom leaves on"
     if named == "whole":
-        return ("suit", "") if share["trunk"] > 0.1 and share["feet"] < 0.2 else ("suit", "covers the whole body, which AssetLoom can't take off yet")
+        return ("suit", "") if share["trunk"] > 0.1 else (None, "")
     if named == "socks":
         return ("socks", "") if share["feet"] > 0.1 and share["legs"] + share["feet"] > 0.97 else (None, "")
     if named == "gloves":
@@ -95,23 +103,37 @@ def sort_of(obj, rig, bones):
     if share["arms"] > 0.97:     # bracelets
         return None, ""
     upper, lower = share["arms"] + share["trunk"], share["legs"]
-    if named in ("shirt", "dress") and share["feet"] < 0.05:
-        return named, ""
+    if _said(obj.name) == "other" or named is None and _said(str(obj.get("assetloom_worn", ""))) == "other":
+        return None, ""
+    if named in ("shirt", "dress") and share["feet"] < 0.3:
+        return "suit" if named == "shirt" and between_legs(rig, obj, bones) else named, ""
     if named in ("pants", "skirt") and (lower > 0.1 or named == "skirt") and share["arms"] < 0.02:
         return named, ""
-    return (_by_shape(obj, rig, bones, share), "") if named is None and share["feet"] < 0.05 else (None, "")
+    kind = _by_shape(obj, rig, bones, share) if named is None and share["feet"] < 0.05 else None
+    return "suit" if kind == "shirt" and between_legs(rig, obj, bones) else kind, ""
 
 
 def called(obj):
     """What its name says it is, or else the name of the item it came with ("Coco Mini Mesh" of the Coco Mini Dress)."""
-    return kind_of(obj.name) or kind_of(str(obj.get("assetloom_worn", "")))
+    said = _said(obj.name) or _said(str(obj.get("assetloom_worn", "")))
+    return None if said == "other" else said
 
 
 def below_hips(rig, obj, bones):
-    """Whether something for the trunk also covers the hips."""
+    """Whether something for the trunk also covers some of the hips."""
     place, cloth = np.array(rig.matrix_world), _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices]))
     hips, knees = (np.mean([_put(place, np.array(rig.data.bones[bones[f"{role}_{side}"]].head_local)[None])[0] for side in "lr"], 0) for role in ("thigh", "shin"))
-    return float(np.percentile(cloth[:, 2], 2)) < hips[2] - 0.12 * (hips[2] - knees[2])
+    return float(np.percentile(cloth[:, 2], 2)) < hips[2] + 0.06 * (hips[2] - knees[2])
+
+
+def between_legs(rig, obj, bones):
+    """Whether it is closed between the legs, as a leotard: it can't go over the head then."""
+    place = np.array(rig.matrix_world)
+    joint = lambda role: _put(place, np.array(rig.data.bones[bones[role]].head_local)[None])[0]      # noqa: E731
+    hips, (_, left, ahead) = (joint("thigh_l") + joint("thigh_r")) / 2, frame_of(rig, bones)
+    near = made_at(obj) - hips
+    room = 0.10 * float(np.linalg.norm(joint("thigh_l") - joint("foot_l")))
+    return bool(((np.abs(near @ left) < 0.02) & (near[:, 2] < -0.1 * room) & (near[:, 2] > -2.0 * room) & (np.abs(near @ ahead) < 0.5 * room)).any())
 
 
 def _by_shape(obj, rig, bones, share):
@@ -143,6 +165,9 @@ class Garment(Coat):
 
     def __init__(self, rig, name, objects, bones, kind):
         self.kind, self.way = kind, type(self).way
+        self.stiff = bool(re.search(rf"\b(?:{STIFF})\b", words(f"{objects[0].name} {objects[0].get('assetloom_worn', '')}")))
+        if self.stiff:
+            self.flat = max(self.flat, 0.7)
         self.long = WEAR_LONG.get(f"{kind}-{self.way}", WEAR_LONG[kind])
         foot = rig.matrix_world @ rig.data.bones[bones["foot_l"]].head_local
         self.ankle = foot.z - rig.matrix_world.translation.z
@@ -408,7 +433,7 @@ class Pants(Garment):
         bound, down = self.bound, self._gone_down(tau)
         worn = np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones["pelvis"]].matrix) @ np.linalg.inv(self.hips)
         between = (self.stand["l"] + self.stand["r"]) / 2
-        gap, made = 0.011, {}
+        gap, made = 0.011 if self.legged or not self.stiff else 0.45 * float(self.levels[1] - self.levels[0]), {}
         under = LEG * gap if self.legged else 0.0
         legs_, was, now = self.legged, np.zeros(3), np.zeros(3)
         for one, _ in SIDES if legs_ else ():
@@ -554,6 +579,7 @@ class Shoes(Garment):
         self.heels = {}
         for n, (side, _) in enumerate(SIDES):
             one = cloth[weights[:, n] > 0.5]
+            one = one if len(one) else cloth    # only one of them is there
             back = one[(one @ ahead) < np.percentile(one @ ahead, 25)]
             self.heels[side] = np.array((*back.mean(0)[:2], back[:, 2].max()))      # the top of the heel
         return self.heels["r"]
@@ -587,6 +613,7 @@ class Shoes(Garment):
         turn = -math.atan2(bound["ahead"][1], bound["ahead"][0])
         for side, sign in SIDES:
             mine = bound["points"][self.copy_side == (0 if side == "l" else 1)]
+            mine = mine if len(mine) else bound["points"]
             middle = np.array((*((mine.max(0) + mine.min(0)) / 2)[:2], mine[:, 2].min()))
             put, back = np.eye(4), np.eye(4)
             back[:3, 3] = -middle
@@ -662,6 +689,7 @@ class Gloves(Shoes):
         self.heels, self.ways = {}, {}
         for n, (side, _) in enumerate(SIDES):
             one, way = cloth[weights[:, n] > 0.5], self._along_hand(side)
+            one = one if len(one) else cloth
             tips = one[(one @ way) > np.percentile(one @ way, 97)]
             self.heels[side], self.ways[side] = tips.mean(0), way
         return self.heels["r"]
@@ -689,7 +717,7 @@ class Gloves(Shoes):
         made, cloth = {}, self.bound["points"]
         for n, (side, sign) in enumerate(SIDES):
             turn = self._turned(side, (-1.0, 0.0, 0.0))
-            lies = _put(turn, cloth[self.copy_side == n])
+            lies = _put(turn, cloth[self.copy_side == n] if (self.copy_side == n).any() else cloth)
             put = np.eye(4)
             put[:3, 3] = -(lies.max(0) + lies.min(0)) / 2 + np.array((0.0, sign * 0.07, 0.0))
             put[2, 3] = -lies[:, 2].min()

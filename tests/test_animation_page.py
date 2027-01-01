@@ -1060,6 +1060,21 @@ def test_clothes_come_off_one_by_one_and_only_when_named(page):
     assert abs(down["face"]) > 0.5, "not on top of the shoes"
 
 
+def test_any_piece_comes_off_by_its_own_name(page):
+    with_hat(page)
+    page.metadata["wears"] = [{"rig": "Actor", "name": name, "label": label, "kind": kind} for name, label, kind in (
+        ("Upscale G9 Mesh", "Upscale G9", "dress"), ("Q7", "Nightmare Wedding Earrings", "accessory"), ("Rz", "Rz 01 ArmCuffs", "cuffs"), ("Sash", "WW - Sash", "belt"), ("Jeans", "Angie Jeans", "pants"))]
+    for text, wanted in (("takes off the upscale", ("wear", "off", "Upscale G9 Mesh")), ("takes off her Nightmare Wedding Earrings", ("wear", "off", "Q7")), ("removes the belt", ("wear", "off", "belt")),
+                         ("takes off the Rz ArmCuffs", ("wear", "off", "Rz")), ("takes off the angie jeans", ("wear", "off", "Jeans")), ("takes off the stockings", ("wear", "off", "stockings"))):
+        assert page._scene_reader(text)(text) == wanted, text
+    both = "takes off the upscale and puts it on the floor"
+    assert page._scene_reader(both)("puts it on the floor") == ("wear", "down", "Upscale G9 Mesh", "floor")
+    assert page._wear_cue("off", "Q7")[0].live["wear"]["piece"] == "Q7"
+    assert page._wear_cue("off", "stockings")[0] is None, "nothing else comes off in its place"
+    cue, said = page._wear_cue("off", "pants")
+    assert cue is None and "Sash" in said, "a belt is opened first"
+
+
 def test_a_dress_drops_from_the_shoulders_or_goes_over_the_head(page):
     with_hat(page)
     dress = {"rig": "Actor", "name": "Gown", "label": "Gown", "kind": "dress", "way": "down"}
