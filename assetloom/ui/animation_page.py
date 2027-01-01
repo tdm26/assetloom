@@ -3200,7 +3200,7 @@ class AnimationPage(SceneUse, QWidget):
             if named is None:                   # "drops it": what it picked up last
                 had = [cue for cue in self.take.cues if cue.enabled and cue.kind == "rock" and cue.live.get("carry")
                        and cue.live.get("thing") and cue.start <= at]
-                named = max(had, key=lambda cue: cue.start).live["thing"] if had else None
+                named = max(had, key=lambda cue: cue.start).live["thing"] if had else next((name for name, _ in self._given_now()), None)
             if live.get("gesture") == "switch hands":
                 if named is not None:
                     live["thing"] = named

@@ -1584,3 +1584,5 @@ def test_a_ball_that_was_given_goes_over_the_head_of_who_got_it(page):
     page._selected, page._job = True, None
     assert page._say_lift("holds it to the ear")                                        # a phone: Blender lifts it, like one it picked up
     assert page._want_lift == ("Phone", "ear", False) and not [cue for cue in page.take.cues if cue.kind == "gesture"]
+    page.take.cues.append(motion.Cue("gesture", 10.0, 1.3, "Switch hands · Phone", live={"gesture": "switch hands", "thing": "Phone"}))
+    assert page._picked_hand("Phone", 10.0) == "r" and page._picked_hand("Phone", 11.0) == "l"     # given into the right hand, then changed
