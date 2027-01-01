@@ -20,7 +20,7 @@ WORDS = {
     "socks": r"(?:socks?|anklets)",
     "gloves": r"(?:gloves?|mittens?|gauntlets?)",
     "shoes": r"\w*(?:shoes?|sneakers?|boots?|sandals?|pumps|loafers?|slippers?|trainers|heels|flats|oxfords?|stilettos?|flip ?flops?)",
-    "dress": r"\w*(?:dress|gown|tunic|nightie|sundress)",
+    "dress": r"\w*(?:dress|gown|tunic|nightie|robe|kimono|yukata|negligee|chemise)",
     "skirt": r"(?:\w*skirt|kilt|sarong)",
     "pants": r"\w*(?:pants?|jeans?|trousers|shorts|leggings?|slacks|joggers|chinos|capris?|bottoms?)",
     "shirt": r"\w*(?:shirt|tee|top|blouse|sweater|hoodie|pullover|tank|polo|jumper|turtleneck|camisole|vest|jersey)",
@@ -55,7 +55,7 @@ def legs(rig):
     return None if None in found.values() else found
 
 
-COVERS = {"top": {"shirt", "dress", "suit"}, "bottom": {"pants", "skirt", "dress", "suit"}, "feet": {"shoes", "socks"}}
+COVERS = {"top": {"shirt", "dress", "suit", "closed"}, "bottom": {"pants", "skirt", "dress", "suit"}, "feet": {"shoes", "socks"}}
 
 
 def sort_of(obj, rig, bones):
@@ -75,7 +75,7 @@ def sort_of(obj, rig, bones):
     if not whole:
         return None, ""
     share = {part: value / whole for part, value in share.items()}
-    named, tall = kind_of(obj.name), max(obj.dimensions)
+    named, tall = called(obj), max(obj.dimensions)
     if tall < 0.20 and named not in ("shoes", "socks", "gloves"):       # a belt, a jewel, a button
         return None, ""
     if share["head"] > 0.3 or re.search(r"\b(?:hair\w*|eye\w*|lash\w*|brows?|beard)\b", words(obj.name)):
@@ -99,7 +99,40 @@ def sort_of(obj, rig, bones):
         return named, ""
     if named in ("pants", "skirt") and (lower > 0.1 or named == "skirt") and share["arms"] < 0.02:
         return named, ""
-    return None, ""
+    return (_by_shape(obj, rig, bones, share), "") if named is None and share["feet"] < 0.05 else (None, "")
+
+
+def called(obj):
+    """What its name says it is, or else the name of the item it came with ("Coco Mini Mesh" of the Coco Mini Dress)."""
+    return kind_of(obj.name) or kind_of(str(obj.get("assetloom_worn", "")))
+
+
+def below_hips(rig, obj, bones):
+    """Whether something for the trunk also covers the hips."""
+    place, cloth = np.array(rig.matrix_world), _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices]))
+    hips, knees = (np.mean([_put(place, np.array(rig.data.bones[bones[f"{role}_{side}"]].head_local)[None])[0] for side in "lr"], 0) for role in ("thigh", "shin"))
+    return float(np.percentile(cloth[:, 2], 2)) < hips[2] - 0.12 * (hips[2] - knees[2])
+
+
+def _by_shape(obj, rig, bones, share):
+    """What something is that no name tells about: it has to go all around the body, and to be as long as clothes are."""
+    place, cloth = np.array(rig.matrix_world), _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices]))
+    joint = lambda role: _put(place, np.array(rig.data.bones[bones[role]].head_local)[None])[0]      # noqa: E731
+    left, right, hips, knees = joint("upper_arm_l"), joint("upper_arm_r"), (joint("thigh_l") + joint("thigh_r")) / 2, (joint("shin_l") + joint("shin_r")) / 2
+    across, H = (left - right) / np.linalg.norm(left - right), left[2] - min(joint("foot_l")[2], joint("foot_r")[2])
+    low, high = np.percentile(cloth[:, 2], (1, 99))
+    if high - low < 0.22 * H:
+        return None
+    upper = high > hips[2] + 0.6 * (left[2] - hips[2])
+    for level in (np.linspace(low, high, 7)[1:-1] if not upper else np.linspace(max(low, hips[2]), hips[2] + 0.55 * (left[2] - hips[2]), 4)):
+        near = cloth[(np.abs(cloth[:, 2] - level) < 0.03) & (np.abs((cloth - hips) @ across) < 0.25)]
+        if len({int(one) for one in (np.arctan2(near[:, 1] - hips[1], near[:, 0] - hips[0]) + math.pi) / (math.tau / 12)}) < 10:
+            return None
+    thigh = cloth[np.abs(cloth[:, 2] - (hips[2] * 0.6 + knees[2] * 0.4)) < 0.03]
+    parted = len(thigh) > 20 and float(np.mean(np.abs((thigh - hips) @ across) < 0.02)) < 0.01      # one tube for each leg
+    if upper:
+        return "suit" if parted else "dress" if low < hips[2] - 0.10 * H else "shirt"
+    return "pants" if parted else "skirt" if low < hips[2] - 0.05 * H else None
 
 
 class Garment(Coat):
@@ -108,13 +141,18 @@ class Garment(Coat):
     flat = 0.22
 
     def __init__(self, rig, name, objects, bones, kind):
-        self.kind, self.long = kind, WEAR_LONG[kind]
+        self.kind, self.long, self.way = kind, WEAR_LONG[kind], "over"
         foot = rig.matrix_world @ rig.data.bones[bones["foot_l"]].head_local
         self.ankle = foot.z - rig.matrix_world.translation.z
         self.objects, self.rig, self.bones = objects, rig, bones
         below = self._shares([self._below("thigh_l") | self._below("thigh_r")]).ravel()
         self.legged = kind == "pants" or kind == "suit" and float(np.mean(below > 0.5)) > 0.12
         super().__init__(rig, name, objects, bones)
+
+    def comes(self, way):
+        """ "over" the head, or "down" off the shoulders, or "up" from the ground. All have the same bones, each binds the cloth to them in its own way."""
+        if self.kind in ("dress", "shirt") and way in WAYS and way != self.way:
+            self.way, self.bound, self.__class__ = way, None, WAYS[way]
 
     def _names(self):
         return [f"ring{k}" for k in range(RINGS)] + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)]
@@ -242,13 +280,20 @@ class Garment(Coat):
         share = float(ease((tau - 3.0) / 1.1))
         return self._to_hand(made, tau, hand, face, share, 2.9), slid
 
+    def _middle_of(self, name):
+        """What goes in a line while this part turns: for a piece of a leg or a sleeve its own middle, or it would swing around the collar."""
+        for start, limbs in (("leg", getattr(self, "leg", None)), ("sleeve", getattr(self, "arm", None))):
+            if name.startswith(start) and limbs:
+                return limbs[name[-1]][int(name[len(start):-2])][:3, 3]
+        return self.bound["collar"]
+
     def _to_hand(self, made, tau, hand, face, share, when):
         self.near = float(ease(tau / 0.5)) * (1.0 - share)
         if share > 0.0:
             held = self._hanging(hand, face, self.ground)
             around = np.eye(4)                  # in front of the body, not through it
             around[:3, 3] = np.array((math.cos(face), math.sin(face), 0.0)) * 0.20 * math.sin(math.pi * share)
-            made = {name: around @ _mix(one, held[name], share, self.bound["collar"]) for name, one in made.items()}
+            made = {name: around @ _mix(one, held[name], share, self._middle_of(name)) for name, one in made.items()}
         grip = float(ease((tau - when) / 0.5))
         if grip > 0.0:
             move = np.eye(4)
@@ -336,9 +381,12 @@ class Pants(Garment):
         made, down = self._down(tau)
         return self._to_hand(made, tau, hand, face, float(ease((tau - 3.75) / 1.1)), 3.7), down
 
+    def _gone_down(self, tau):
+        return float(ease((tau - 0.6) / 1.2))
+
     def _down(self, tau):
         """Down over the legs to the ground, where it steps out of it, and then up to the front."""
-        bound, down = self.bound, float(ease((tau - 0.6) / 1.2))
+        bound, down = self.bound, self._gone_down(tau)
         worn = np.array(self.rig.matrix_world @ self.rig.pose.bones[self.bones["pelvis"]].matrix) @ np.linalg.inv(self.hips)
         between = (self.stand["l"] + self.stand["r"]) / 2
         gap, made = 0.011, {}
@@ -356,7 +404,7 @@ class Pants(Garment):
                 turn[:3, 3] = np.array((*self.stand[one][:2], self.ground + 0.02 + (LEG - 1 - k) * gap))
                 wide = 0.16 * float(ease(tau / 0.6))
                 there = there @ self.leg[one][k] @ np.diag((1.0 + wide,) * 3 + (1.0,)) @ inverse
-                made[f"leg{k}_{one}"] = _mix(there, turn @ inverse, float(ease((down - 0.72) / 0.28)), self.bound["collar"])
+                made[f"leg{k}_{one}"] = _mix(there, turn @ inverse, float(ease((down - 0.72) / 0.28)), self._middle_of(f"leg{k}_{one}"))
         for k, level in enumerate(self.levels):
             middle = np.array((*bound["middle"][:2], level))
             lowest = self.ground + 0.03 + under + k * gap
@@ -397,6 +445,7 @@ class Pants(Garment):
 class Suit(Pants):
     """In one piece: first the arms come out of it, then it goes down like pants."""
     FIRST = 1.6                                 # seconds for the arms, as in animation_doll
+    SLIDES, LETS = (0.5, 1.2), (1.2, 0.7)       # when a sleeve begins to go down the arm, and hangs from the cloth, and how long that takes
 
     def _names(self):
         return super()._names() + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)]
@@ -435,18 +484,18 @@ class Suit(Pants):
     def coming_off(self, tau, hand, face, side="r"):
         later = max(0.0, tau - self.FIRST)
         made, down = self._down(later)
-        loose, slid = 0.10 * float(ease(tau / 0.6)), float(ease((tau - 0.5) / 1.2))
+        loose, slid = 0.10 * float(ease(tau / 0.6)), float(ease((tau - self.SLIDES[0]) / self.SLIDES[1]))
         chest = self._chest() @ np.linalg.inv(self.bound["chest"])
         for k in range(RINGS):                  # until it goes down the top goes with the chest
             made[f"ring{k}"] = _mix(chest if k > RINGS // 2 else made[f"ring{k}"], made[f"ring{k}"], float(ease(later / 0.5)), self.bound["collar"])
         hang = dict(self._hang_sleeves(made, self.bound["ahead"], self.ground))
-        drop = float(ease((tau - 1.2) / 0.7))
+        drop = float(ease((tau - self.LETS[0]) / self.LETS[1]))
         for one, _ in SIDES:
             line = self._line(one)
             far = slid * (line.hand + 0.06)
             for k, along in enumerate(self.sleeves_at[one]):
                 on = line.frame(along + far) @ np.diag((1.0 + loose,) * 3 + (1.0,)) @ np.linalg.inv(self.arm[one][k])
-                made[f"sleeve{k}_{one}"] = _mix(on, hang[f"sleeve{k}_{one}"], drop, self.bound["collar"])
+                made[f"sleeve{k}_{one}"] = _mix(on, hang[f"sleeve{k}_{one}"], drop, self._middle_of(f"sleeve{k}_{one}"))
         made = self._to_hand(made, later, hand, face, float(ease((later - 3.75) / 1.1)), 3.7)
         self.near = float(ease(tau / 0.5)) * (1.0 - float(ease((later - 3.75) / 1.1)))
         return made, max(down, slid)
@@ -659,7 +708,64 @@ class Gloves(Shoes):
         return found, 4.1
 
 
-MAKES = {"shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": Suit}
+class Falling(Suit):
+    """A dress or a top off the shoulders: it drops to the ground by itself, and the body steps out of it."""
+    FIRST = 0.4
+    SLIDES, LETS = (0.55, 0.75), (1.1, 0.45)
+
+    def _gone_down(self, tau):
+        x = min(1.0, max(0.0, (tau - 0.95) / 0.75))
+        return x * x * (1.6 - 0.6 * x)          # faster and faster
+
+    def hands(self, tau, side, joints, ahead, right, H):
+        found, free = super().hands(tau, side, joints, ahead, right, H)
+        for one, way in found.items():
+            out = right if one == "r" else -right
+            shoulder = joints[f"upper_arm_{one}"]
+            on = shoulder - out * 0.02 * H + ahead * 0.07 * H + UP * 0.02 * H, UP * 0.7 - out * 0.5, ahead
+            off = shoulder + out * 0.07 * H + ahead * 0.06 * H - UP * 0.10 * H, UP * 0.3 + out * 0.3 + ahead * 0.4, out
+            beside = joints["pelvis"] + out * 0.20 * H + ahead * 0.03 * H + UP * 0.01 * H, ahead * 0.3 - UP * 0.9, out
+            feet = (joints["foot_l"] + joints["foot_r"]) / 2
+            if self.bound is not None:
+                feet = (self.stand["l"] + self.stand["r"]) / 2
+            low = feet + out * 0.10 * H + ahead * 0.05 * H + UP * 0.10 * H, ahead * 0.3 - UP * 0.9, out
+            found[one] = [(0.0, 0.1, on), (0.5, 0.45, off), (0.95, 0.5, beside), (self.FIRST + 2.9, 0.8, low)] + way[4:]
+        return found, free
+
+    @staticmethod
+    def suits(rig, obj, bones, kind):
+        """Whether this one comes off that way by itself: nothing holds it at the neck or around the shoulders."""
+        if re.search(r"\b(?:\w*robe|kimono|yukata)\b", words(f"{obj.name} {obj.get('assetloom_worn', '')}")):
+            return True
+        found = straps(rig, obj, bones)
+        return found["strap"] == 0.0 or found["strap"] < 0.06 and found["neck"] > 0.6
+
+
+def straps(rig, obj, bones):
+    """Of something worn on the trunk, as it was made: how wide it is over a shoulder in meters, and how wide its neck is open,
+    as a share of the way between the shoulders."""
+    bone, place = rig.data.bones, np.array(rig.matrix_world)
+    joint = lambda role: _put(place, np.array(bone[bones[role]].head_local)[None])[0]      # noqa: E731
+    left, right = joint("upper_arm_l"), joint("upper_arm_r")
+    wide = float(np.linalg.norm(left - right))
+    across = (left - right) / max(1e-9, wide)
+    ahead = np.cross(across, UP)
+    cloth = _put(np.array(obj.matrix_world), np.array([v.co for v in obj.data.vertices])) - (left + right) / 2
+    edges = np.array([edge.vertices[:] for edge in obj.data.edges])
+    cloth = np.concatenate([cloth, (cloth[edges[:, 0]] + cloth[edges[:, 1]]) / 2])      # a thin strap has few points
+    at, over = cloth @ across, (cloth[:, 2] > 0.005) & (np.abs(cloth @ ahead) < 0.045)     # on top of the shoulder, not the neckline at the back
+    widths, inner = [], []
+    for sign in (1, -1):
+        mine = at[over & (at * sign > 0) & (at * sign < wide / 2 + 0.02)] * sign
+        if len(mine) < 3:
+            return {"strap": 0.0, "neck": 1.0}
+        widths.append(float(mine.max() - mine.min()))
+        inner.append(float(mine.min()))
+    return {"strap": min(widths), "neck": 2 * min(inner) / wide}
+
+
+WAYS = {"over": Garment, "down": Falling, "up": Suit}       # a dress or a top, see `Garment.comes`
+MAKES = {"closed": Garment, "shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": Suit}
 
 
 # ------------------------------------------------------------ what is there under it

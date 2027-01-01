@@ -1,4 +1,4 @@
-# AssetLoom 0.13.86
+# AssetLoom 0.13.87
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,15 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.87
+
+- **Dresses can drop from the shoulders.** In the Animation tab a dress or top that nothing holds at the neck (strapless, thin straps, a bathrobe) slips off the shoulders and falls to the ground. The character steps out of it and picks it up, and steps into it again to put it on. Other dresses still go over the head. You can also say which: "lets the dress drop to the ground", "takes the dress off over her head".
+- **More of your clothes go on.** Retro Mini Dress, CO 2 Onesie and Nirvana Long Sleeve Jumpsuit stopped with an error before. A hidden extra skeleton, or a zipper without bones, no longer stops a whole garment.
+- **Clothes are recognised by what they are**, also when their name doesn't say it: by the item they came with, or by their shape. Bathrobes, puffer jackets made of several parts and closed jackets come off too.
+- **Tight clothes look cleaner on their way.** The undershirt no longer shows through a tight dress at the waist, and trouser legs no longer flick out when they are picked up.
+- **Long shirts leave the hips covered.** Under a sleepshirt the plain shorts are there too.
+- **Fixed: clothes that come off twice** in one animation were out of place the first time in the saved Blender copy.
 
 ## New in 0.13.86
 

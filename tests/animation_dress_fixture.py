@@ -76,7 +76,9 @@ body = worn("Genesis 8 Female Mesh", trunk(.9, 1.45, 0), *limbs(.03, "ShldrBend"
 made = {"Shirt": worn("Shirt", trunk(.9, 1.45, .01), *limbs(.045, "ShldrBend")), "Dress": worn("Dress", trunk(.6, 1.45, .02)),
         "Jeans": worn("Jeans", trunk(.88, 1.05, .008, "hip"), *limbs(.075, "ThighBend", "Shin")), "Skirt": worn("Skirt", trunk(.55, 1.05, .03, "hip")),
         "Boots": worn("Boots", *feet(.055, .14)), "Socks": worn("Socks", *feet(.046, .16)), "Gloves": worn("Gloves", *limbs(.04, "Hand")),
-        "Jumpsuit": worn("Jumpsuit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), "Panties": worn("Panties", trunk(.9, 1.0, .005, "hip"))}
+        "Jumpsuit": worn("Jumpsuit", trunk(.9, 1.45, .015), *limbs(.05, "ShldrBend"), *limbs(.08, "ThighBend", "Shin")), "Panties": worn("Panties", trunk(.9, 1.0, .005, "hip")),
+        "Strapless Gown": worn("Strapless Gown", trunk(.6, 1.3, .03)), "ZQ7 Mesh": worn("ZQ7 Mesh", trunk(.6, 1.45, .035)), "ZQ8 Mesh": worn("ZQ8 Mesh", trunk(.6, 1.3, .04))}
+made["ZQ7 Mesh"]["assetloom_worn"] = "Comfy Sleepshirt"      # a mesh name that says nothing: the item it came with does, or else its shape
 mask = body.vertex_groups.new(name="Hidden under Boots")
 mask.add([v.index for v in body.data.vertices if v.co.z < .1 and abs(v.co.x) > .03], 1.0, "REPLACE")
 hide = body.modifiers.new("Hidden under Boots", "MASK")
@@ -85,7 +87,16 @@ layer.update()
 
 wardrobe = Wardrobe(scene, layer)
 assert {name: piece.kind for (_, name), piece in wardrobe.pieces.items()} == {
-    "Shirt": "shirt", "Dress": "dress", "Jeans": "pants", "Skirt": "skirt", "Boots": "shoes", "Socks": "socks", "Gloves": "gloves", "Jumpsuit": "suit"}, wardrobe.about()
+    "Shirt": "shirt", "Dress": "dress", "Jeans": "pants", "Skirt": "skirt", "Boots": "shoes", "Socks": "socks", "Gloves": "gloves", "Jumpsuit": "suit", "Strapless Gown": "dress",
+    "ZQ7 Mesh": "shirt", "ZQ8 Mesh": "dress"}, wardrobe.about()
+about = {one["name"]: one for one in wardrobe.about()}
+assert {"Strapless Gown", "ZQ8 Mesh"} <= {name for name, one in about.items() if one.get("way") == "down"}, "what nothing holds at the shoulders drops"
+roles = {**coat.roles(rig), **dress.legs(rig)}
+for wide, at, drops in ((.07, .1, False), (.012, .03, False), (.012, .14, True)):        # a shirt, a halter neck, thin straps
+    top = worn("Top", trunk(.9, 1.4, .01), *[((x, 0, 1.38), (x, 0, 1.52), wide, .03, "chestUpper") for x in (at, -at)])
+    assert dress.Falling.suits(rig, top, roles, "shirt") == drops, (wide, at, dress.straps(rig, top, roles))
+    bpy.data.objects.remove(top)
+assert about["ZQ7 Mesh"]["label"] == "Comfy Sleepshirt" and wardrobe.pieces["April", "ZQ7 Mesh"].long_one and not wardrobe.pieces["April", "Shirt"].long_one
 assert [one["name"] for one in wardrobe.about() if "no" in one] == ["Panties"], "underwear stays on"
 assert {part for _, part in wardrobe.layers} == {"top", "bottom", "feet"}
 wardrobe.choose()
@@ -96,11 +107,14 @@ for (_, part), one in wardrobe.layers.items():
     assert z and low < min(z) and max(z) < high, (part, min(z), max(z))
 
 face = -math.pi / 2
-for (_, name), piece, stands in [(*one, stands) for stands in ((0.0, 0.0, 0.0), (7.0, -5.0, 0.0)) for one in wardrobe.pieces.items()]:
+for (_, name), piece, stands, way in [(*one, stands, way) for stands in ((0.0, 0.0, 0.0), (7.0, -5.0, 0.0)) for one in wardrobe.pieces.items() if "ZQ" not in one[0][1]
+                                      for way in (("over", "down", "up") if one[0][1] == "Dress" else ("down",) if one[0][1] == "Strapless Gown" else ("over",))]:
     rig.location = stands                       # far from the middle of the scene it has to look the same
     layer.update()
     hand = np.array((-.3, -.3, 1.1)) + stands
     assert piece.long == doll.WEAR_LONG[piece.kind]
+    piece.comes(way)
+    long = doll.WEAR_LONG.get(f"{piece.kind}-{way}", piece.long)
     piece.bind((0.0, -1.0))
     piece.show(True)
 
@@ -108,20 +122,20 @@ for (_, name), piece, stands in [(*one, stands) for stands in ((0.0, 0.0, 0.0), 
         piece.set(made, 1.0, *flat)
         layer.update()
         return coat._places(piece.copies[0], bpy.context.evaluated_depsgraph_get())
-    for copy in piece.copies if name == "Jumpsuit" else ():
+    for copy in piece.copies if name == "Jumpsuit" or way != "over" else ():
         for one in [m for m in copy.modifiers if m.type == "SHRINKWRAP"]:
             one.show_viewport = False           # the flat ends of these tubes throw it about; no Genesis body does
     home, before = piece.bound["points"], None
     start = np.abs(cloth(piece.coming_off(0.0, hand, face)[0]) - home).max(1)
     assert np.percentile(start, 85) < 2e-3 and start.max() < 0.08, (name, "begins as it was worn")
-    for step in range(int(piece.long * 30) + 1):
+    for step in range(int(long * 30) + 1):
         now = cloth(piece.coming_off(step / 30, hand, face)[0])
         gone = np.zeros(1) if before is None else np.abs(now - before).max(1)
         assert np.isfinite(now).all() and np.percentile(gone, 95) < 0.2 and (gone > 0.3).mean() < 0.03, (name, step / 30, np.percentile(gone, 95), gone.max())
         before = now
     held = np.argmin(((home - piece.bound["collar"]) ** 2).sum(1))
     assert np.linalg.norm(before[held] - hand) < 0.06, (name, before[held], "the hand has it")
-    held = piece.coming_off(piece.long, hand, face)[0]
+    held = piece.coming_off(long, hand, face)[0]
     there = np.array((*(hand + (.5, .3, 0))[:2], 0.0))
     ends, half = [cloth(made) for made in (held, piece.lies(there, 1.0))], cloth(piece.between(held, piece.lies(there, 1.0), 0.5))
     assert np.abs(half.mean(0) - (ends[0].mean(0) + ends[1].mean(0)) / 2).max() < 0.6, (name, stands, "it goes straight to the floor")
@@ -135,6 +149,17 @@ assert not under.obj.hide_viewport and under.sunk.strength < 0.0, "the skin is a
 folded = wardrobe.layers["April", "bottom"]
 folded.show(True)
 assert folded.folds is None or folded.folds.show_viewport, "skin in a fold isn't drawn under the cloth"
+# a shape stored for a part without bones must not stop the whole garment (daztransfer._boneless)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hosts/blender"))
+from assetloom_bridge import daztransfer        # noqa: E402
+import types        # noqa: E402
+addon, formula = types.ModuleType("fake_daz"), types.ModuleType("fake_daz.formula")
+formula.Formula = type("Formula", (), {"evalStage": lambda self, one, expr, rig, mesh: rig.pose.bones if rig else None})
+sys.modules["fake_daz.formula"] = formula
+own = formula.Formula.evalStage
+with daztransfer._boneless(addon):
+    assert formula.Formula().evalStage(0, 0, made["Jeans"], None) is None and formula.Formula().evalStage(0, 0, rig, None) is not None
+assert formula.Formula.evalStage is own, "the add-on is left as it was"
 wardrobe.leave()
 assert folded.folds is None or not folded.folds.show_viewport
 assert under.obj.hide_viewport and under.sunk.strength == 0.0

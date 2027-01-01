@@ -148,17 +148,29 @@ class Wardrobe:
         worn = [obj for obj in rig.children_recursive if obj.type == "MESH" and obj.parent == rig and obj.visible_get(view_layer=self.layer)
                 and any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers) and COPY not in obj.keys()]
         jackets = [obj for obj in worn if animation_coat.is_jacket(obj.name)]
+        same = {}                               # a jacket can be made of several meshes, a lining or false buttons
+        for obj in sorted(jackets, key=lambda obj: -len(obj.data.vertices)):
+            same.setdefault(obj.get("assetloom_worn", obj.name), []).append(obj)
+        for obj in worn:
+            if obj not in jackets and obj.get("assetloom_worn") in same:
+                same[obj["assetloom_worn"]].append(obj)
+        meshes, jackets = [obj for some in same.values() for obj in some], [some[0] for some in same.values()]
         if not bones or not jackets:
             return
-        ahead = [obj for obj in worn if obj not in jackets]
+        ahead = [obj for obj in worn if obj not in meshes]
         body = max((obj for obj in ahead if re.match(r"(?i)genesis ?\d.*", obj.name)), key=lambda obj: len(obj.data.vertices), default=None) or max(
             ahead, key=lambda obj: len(obj.data.vertices), default=None)
         for obj in jackets:
             graph = bpy.context.evaluated_depsgraph_get()
-            parts = [obj, *(one for one in obj.children_recursive if one.type == "MESH" and one.visible_get(view_layer=self.layer))]
-            others = [one for one in worn if one not in (obj, body) and not (one in jackets)]
+            mine = same[obj.get("assetloom_worn", obj.name)]
+            parts = [*mine, *(one for top in mine for one in top.children_recursive if one.type == "MESH" and one.visible_get(view_layer=self.layer))]
+            others = [one for one in worn if one not in (obj, body) and one not in meshes]
             why = animation_coat.why_not(rig, parts, bones, body, others, graph) if len(jackets) == 1 else "is worn with another jacket"
-            if why:
+            legs = animation_dress.legs(rig)
+            if why and "closed" in why and legs and body is not None:       # like a sweater then: over the head
+                made = self.pieces[rig.name, obj.name] = animation_dress.MAKES["closed"](rig, obj.name, parts, {**bones, **legs}, "closed")
+                made.keep_out(body)
+            elif why:
                 self.refused.append({"rig": rig.name, "name": obj.name, "label": _label(obj.name), "kind": "jacket", "no": why})
             else:
                 self.pieces[rig.name, obj.name] = animation_coat.Coat(rig, obj.name, parts, bones)
@@ -174,6 +186,7 @@ class Wardrobe:
         body = max((obj for obj in worn if re.match(r"(?i)genesis ?\d.*", obj.name)), key=lambda obj: len(obj.data.vertices), default=None) or max(
             worn, key=lambda obj: len(obj.data.vertices), default=None)
         known = {name for one, name in self.pieces if one == rig.name}
+        known |= {obj.name for (one, _), piece in self.pieces.items() if one == rig.name and piece.soft for obj in piece.objects}
         for obj in worn:
             if obj == body or obj.name in known or not 20 < len(obj.data.vertices) < 200_000:
                 continue
@@ -187,11 +200,14 @@ class Wardrobe:
                 parts += [one for one in worn if one not in parts and one != body and max(one.dimensions) < 0.2 and (
                     one.get("assetloom_worn", 0) == obj.get("assetloom_worn", 1) or animation_dress.words(one.name).split()[:2] == first)]
                 made = self.pieces[rig.name, obj.name] = animation_dress.MAKES[kind](rig, obj.name, parts, bones, kind)
+                if kind in ("dress", "shirt") and animation_dress.Falling.suits(rig, obj, bones, kind):
+                    made.comes_by_itself = "down"
                 if kind not in ("shoes", "socks", "gloves"):
                     made.keep_out(body)
+                made.long_one = kind == "shirt" and animation_dress.below_hips(rig, obj, bones)
         kinds = {piece.kind for (one, _), piece in self.pieces.items() if one == rig.name}
         for part, covered in animation_dress.COVERS.items():
-            if kinds & covered and (part != "feet" or any(m.type == "MASK" and m.show_viewport for m in body.modifiers)):
+            if (kinds & covered or part == "bottom" and self._long_ones(rig.name)) and (part != "feet" or any(m.type == "MASK" and m.show_viewport for m in body.modifiers)):
                 made = animation_dress.Layer(rig, body, part, bones)
                 if made.empty:
                     made.remove()
@@ -204,9 +220,22 @@ class Wardrobe:
         for (rig, part), layer in self.layers.items():
             wears = by_rig[rig].wears if rig in by_rig else None
             off = wears is not None and any(piece.shown for (one, _), piece in self.pieces.items()
-                                            if one == rig and piece.soft and piece.kind in animation_dress.COVERS[part])
+                                            if one == rig and piece.soft and piece.kind in animation_dress.COVERS[part]
+                                            and (piece.kind != "closed" or not self._under_it(rig, part)))
+            if part == "bottom" and wears is not None:
+                off = off or any(piece.shown for piece in self._long_ones(rig))
             changed |= layer.show(off)
         return changed
+
+    def _long_ones(self, rig):
+        """Shirts that are all that covers the hips, such as a sleepshirt."""
+        if any(one == rig and piece.soft and piece.kind in animation_dress.COVERS["bottom"] for (one, _), piece in self.pieces.items()):
+            return []
+        return [piece for (one, _), piece in self.pieces.items() if one == rig and getattr(piece, "long_one", False)]
+
+    def _under_it(self, rig, part):
+        """Whether something is worn under a closed jacket: then no undershirt is needed."""
+        return any(one == rig and piece.soft and not piece.shown and piece.kind in animation_dress.COVERS[part] - {"closed"} for (one, _), piece in self.pieces.items())
 
     def choose(self):
         """After the meshes were listed: only the pieces themselves are seen."""
@@ -218,7 +247,14 @@ class Wardrobe:
             self.layer.update()
 
     def about(self):
-        return [{"rig": rig, "name": name, "label": _label(name), "kind": piece.kind} for (rig, name), piece in self.pieces.items()] + self.refused
+        return [{"rig": rig, "name": name, "label": self._called(piece), "kind": piece.kind,
+                 **({"way": "down"} if getattr(piece, "comes_by_itself", "") == "down" else {})} for (rig, name), piece in self.pieces.items()] + self.refused
+
+    @staticmethod
+    def _called(piece):
+        """A mesh name that says nothing ("ComfySleepgG8") is shown as the item it came with."""
+        item = str(piece.objects[0].get("assetloom_worn", "")).lstrip("!")
+        return item if piece.soft and item and animation_dress.kind_of(piece.name) is None and not animation_coat.is_jacket(piece.name) else _label(piece.name)
 
     def show(self, players, time, pose):
         """Puts every piece where it is at this moment, when everybody has the pose of it. `players`: the performances;

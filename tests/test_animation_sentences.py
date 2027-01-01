@@ -18,7 +18,7 @@ from assetloom.animation_sentences import Scene, ideas, suggest     # noqa: E402
 from tests.test_animation_page import page, select        # noqa: E402,F401
 
 FULL = Scene(things={"Volleyball 2": "", "Bottle": "", "Smartphone": "", "Claw Hammer": ""}, others=["Anna"], seats=["Oak Chair"],
-             worn=["jacket", "shoes"], off=["hat"], has={"table", "door", "stairs", *animation_rig.idents()})
+             worn=["jacket", "shoes", "dress"], off=["hat"], has={"dress", "table", "door", "stairs", *animation_rig.idents()})
 
 
 def texts(typed, scene=None, many=8):

@@ -336,7 +336,8 @@ class Performance:
                 if cloth == "jacket" and event["wear"]["do"] in ("off", "on"):
                     event["gesture"] = "wear jacket"
                 elif cloth not in (None, "jacket") and event["wear"]["do"] != "down":
-                    event["gesture"] = f"wear {cloth} {event['wear']['do']}"
+                    way = f"{cloth}-{event['wear'].get('way', 'over')}"
+                    event["gesture"] = f"wear {way if way in doll.WEAR_LONG else cloth} {event['wear']['do']}"
                 if "place" in event["wear"]:
                     event["low"] = event["wear"]["place"][2] - event["seat"][2] < 0.25 * self.preview.height
         for event in list(events):              # a place it is sent to by another one

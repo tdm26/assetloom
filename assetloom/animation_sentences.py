@@ -276,6 +276,9 @@ takes off the {worn}, then puts {it} on the ground | | remove undress floor lay 
 takes off the {worn} and puts {it} on the table | table | remove undress lay clothes
 takes off the {worn}, then puts {it} back on | | remove undress dress wear clothes
 takes off the {worn}, puts {it} on the ground, then puts {it} back on | | remove undress floor wear clothes
+lets the dress drop to the ground | dress | slip slide fall shoulders floor undress off
+slips the dress off her shoulders, puts it on the ground, then puts it back on | dress | drop fall undress floor wear
+takes the dress off over her head | dress | remove undress pull
 puts the {off} back on | | wear dress clothes again
 puts the {off} on the ground | | lay floor down clothes
 picks up the {off} and puts {it} on | | wear dress clothes again
