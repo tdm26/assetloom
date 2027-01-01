@@ -135,8 +135,10 @@ class Ground:
     def __init__(self, preview):
         points, faces = [], []
         depsgraph = bpy.context.evaluated_depsgraph_get()
+        doors = getattr(preview, "doors", None)
+        open_ = doors.out_of_the_way() if doors is not None else ()
         for obj in preview.layer.objects:
-            if not preview.is_prop(obj):
+            if not preview.is_prop(obj) or obj.name in open_:
                 continue
             evaluated = obj.evaluated_get(depsgraph)
             mesh, world = evaluated.data, evaluated.matrix_world
@@ -158,6 +160,10 @@ class Ground:
             place, _, _, _ = self.tree.ray_cast(Vector((key[0] * self.tile, key[1] * self.tile, key[2] * self.tile * 4)), Vector((0, 0, -1)))
             self.known[key] = place.z if place else None
         return self.known[key]
+
+    def near(self, x, y, z, far):
+        """Whether something is closer than `far` to this point."""
+        return self.tree is not None and self.tree.find_nearest(Vector((x, y, z)), far)[0] is not None
 
     def wall(self, start, way, far):
         """How far it is to the next thing in this direction, at most `far`."""
@@ -199,10 +205,11 @@ class Performance:
         self.preview = preview
         self.track = self.doll = self.take = None
         self._read = self._happened = self._hand = self._ground = None
-        self._moved = 0
+        self._moved = (0, 0)
         self.missing = missing(preview)
         self.meetings, self.pauses, self.shoves = {}, {}, {}        # what it does with somebody else, see animation_together
         self._poses = {}
+        self._let = {}                          # when the hand lets go of a door, see _leaves
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
         self._gone = {}                         # what left a hand, see _let_go
@@ -302,18 +309,23 @@ class Performance:
                 for number, place in enumerate(event["via"]):
                     events.insert(events.index(event), {
                         "id": f"{event['id']}:via{number}", "kind": "go", "start": event["start"], "amount": 1.0, "pause": 0.0,
-                        "place": place, **({"after": f"{event['id']}:via{number - 1}"} if number else {})})
+                        "passing": True, "place": place, **({"after": f"{event['id']}:via{number - 1}"} if number else {})})
                 event["after"] = f"{event['id']}:via{len(event['via']) - 1}"
         for event in list(events):              # a seat it was sent to: it walks there and turns its back to it, then sits
             if event["kind"] == "gesture" and "seat" in event:
                 goes = f"{event['id']}{GOES}"
                 if "via" in event:
                     events.append({"id": f"{goes}:via", "kind": "go", "start": event["start"], "amount": 1.0, "pause": 0.0,
-                                   "place": event["via"]})
+                                   "passing": True, "place": event["via"]})
                 events.append({"id": goes, "kind": "meet", "start": event["start"], "amount": 1.0, "pause": event["pause"] + 0.2,
                                "place": event["seat"], "face": event["face"], "clear": 0.0,
                                **({"after": f"{goes}:via"} if "via" in event else {})})
                 event["after"] = goes
+            if event["kind"] == "gesture" and event.get("door", {}).get("through"):      # open now: it goes on to the other side
+                for number, place in enumerate(event["door"]["through"]):
+                    events.append({"id": f"{event['id']}:through{number}", "kind": "go", "start": event["start"], "amount": 1.0,
+                                   "pause": 0.0, "place": place, "passing": number < len(event["door"]["through"]) - 1,
+                                   "after": f"{event['id']}:through{number - 1}" if number else event["id"]})
         for event in events:
             if event["kind"] == "meet" and "act" in event:
                 front = self.girth()[0] if event["act"] == "hug" else None
@@ -327,7 +339,7 @@ class Performance:
         if getattr(take, "physics", False):
             events.append({"id": "physics", "kind": "physics"})
         real = any(cue.enabled and cue.kind == "ground" for cue in take.cues)
-        moved = getattr(getattr(self.preview, "things", None), "serial", 0)
+        moved = (getattr(getattr(self.preview, "things", None), "serial", 0), getattr(getattr(self.preview, "doors", None), "serial", 0))
         if moved != self._moved:                # a thing of the scene stands elsewhere now
             self._moved, self._ground, self._happened = moved, None, None
         if real and self._ground is None:
@@ -369,6 +381,51 @@ class Performance:
                     top = shoulder + (top - shoulder) * 0.42 * self.preview.height / np.linalg.norm(top - shoulder)
                 found["r"] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
         return found
+
+    def _at_door(self, time):
+        """The hand takes the handle of a door and goes with it, as far as the arm reaches: `hands` for the doll."""
+        found, doors = {}, getattr(self.preview, "doors", None)
+        for cue in self.take.cues if doors is not None else ():
+            door = cue.live.get("door") if cue.enabled and cue.kind == "gesture" else None
+            key = (door["thing"], door["part"]) if door else None
+            if key not in doors.found:
+                continue
+            pose, state = self.body(time)
+            begun = dict(state.acts).get(cue.id)
+            if begun is None or not 0.0 < time - begun < cue.duration:
+                continue
+            pelvis, H = self.body(begun)[0].joints[doll.INDEX["pelvis"]], self.preview.height
+            handle, out, _ = (np.array(part) for part in doors.place(key, doors.angle(key, begun), 1))
+            side = 1 if float(out @ (pelvis - handle)) >= 0.0 else -1
+            handle, out, free = (np.array(part) for part in doors.place(key, doors.angle(key, time), side))
+            arm = door.get("hand", "r")
+            shoulder = pose.joints[doll.INDEX[f"upper_arm_{arm}"]]
+            far = float(np.linalg.norm(handle - shoulder))
+            weight = doll.ease((time - begun - 0.05) / 0.60) * doll.ease((cue.duration - time + begun) / 0.40)
+            weight *= doll.ease((self._leaves(cue, key, begun, side, arm) + 0.40 - time) / 0.40)
+            if weight <= 0.0:
+                continue
+            reach = 0.42 * H
+            place = handle if far <= reach else shoulder + (handle - shoulder) * reach / far
+            ahead = np.array((math.cos(state.heading), math.sin(state.heading), 0.0))
+            outside = np.array((ahead[1], -ahead[0], 0.0)) * (1.0 if arm == "r" else -1.0)
+            found[arm] = place, doll.unit(-out + doll.UP * 0.15), doll.unit(doll.UP + out * 0.25), outside * 0.6 - doll.UP, weight
+        return found
+
+    def _leaves(self, cue, key, begun, side, arm):
+        """When the hand lets go of a handle: where the arm ends, or at the end of it."""
+        doors = self.preview.doors
+        mark = cue.id, repr(cue.live), cue.duration, self.doll.serial, repr(doors.turns(key))
+        if mark not in self._let:
+            self._let.clear() if len(self._let) > 16 else None
+            when = begun
+            while when < begun + cue.duration:
+                shoulder = self.body(when)[0].joints[doll.INDEX[f"upper_arm_{arm}"]]
+                if when > begun + 0.6 and np.linalg.norm(np.array(doors.place(key, doors.angle(key, when), side)[0]) - shoulder) > 0.44 * self.preview.height:
+                    break
+                when += 1.0 / 30.0
+            self._let[mark] = when
+        return self._let[mark]
 
     def _catching(self, time):
         """Both hands go to where a thing comes in that was thrown to this one: `hands` for the doll. Also after what it
@@ -424,6 +481,7 @@ class Performance:
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
         hands.update(self._reaches(time))
+        hands.update(self._at_door(time))
         hands.update(catching)
         if not hands:
             return self.body(time)[0]
@@ -721,7 +779,7 @@ class Performance:
             names.add(preview.root.name)
         for side in "LR":
             names.update(name for part in ("elbow", "knee") if (name := f"{part}.pt.ik.{side}") in preview.rig.pose.bones)
-        if self.meetings:
+        if self.meetings or any(cue.enabled and cue.live.get("door") for cue in self.take.cues):
             names.update(bone.name for bones in self._fingers().values() for bone, _, _ in bones)
         return names
 
@@ -821,6 +879,8 @@ class Performance:
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
         hands.update(self._reaches(min(time, self.duration)))
+        opens = self._at_door(min(time, self.duration))
+        hands.update(opens)
         hands.update(self._catching(time))
         if draft and draft["kind"] == "pin":
             pins[draft["role"]] = np.asarray(draft["place"], float), 1.0
@@ -853,6 +913,7 @@ class Performance:
         self._soften(inside)
         for meeting in self.meetings.values():
             self._close(meeting.fingers(time))
+        self._close({side: (0.75, hand[-1]) for side, hand in opens.items()})
         preview.dials(self.take.dials_at(time) if dials is None else dials)     # last: nothing above may undo them
         return inside, state
 

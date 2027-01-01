@@ -424,17 +424,26 @@ def _live(kind, raw, version):
             raise ValueError("Unknown mood.")
         return {"mood": raw["mood"]}
     if kind == "gesture":
-        if raw["gesture"] not in ACTS or raw.get("side", "r") not in ("l", "r"):
+        if raw["gesture"] not in (*ACTS, "door") or ("door" in raw) != (raw["gesture"] == "door") or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
         at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
         if at and raw.get("catch") is True:     # that one catches it
             at["catch"] = True
-        if raw["gesture"] == "sit" and "seat" in raw:      # it walks to this place first, and turns its back to the seat
+        if raw["gesture"] in ("sit", "door") and "seat" in raw:      # it walks to this place first, and turns its back to the seat
             if len(raw["seat"]) != 3 or ("via" in raw and len(raw["via"]) != 3):
                 raise ValueError("Invalid live reaction.")
             at = {"seat": [_number(axis, -1e9, 1e9) for axis in raw["seat"]], "face": _number(raw["face"], -100, 100)}
             if "via" in raw:                    # around the thing: it comes from behind it
                 at["via"] = [_number(axis, -1e9, 1e9) for axis in raw["via"]]
+        if raw["gesture"] == "door":            # which one, how far it turns it, with which hand, and where it goes then
+            door = raw["door"]
+            if not all(isinstance(door.get(key), str) and door[key] for key in ("thing", "part")) or door.get("hand", "r") not in ("l", "r") or "seat" not in raw:
+                raise ValueError("Invalid live reaction.")
+            at["door"] = {"thing": door["thing"], "part": door["part"], "to": _number(door["to"], -4, 4), "hand": door.get("hand", "r")}
+            if door.get("through"):
+                if len(door["through"]) > 4 or any(len(point) != 3 for point in door["through"]):
+                    raise ValueError("Invalid live reaction.")
+                at["door"]["through"] = [[_number(axis, -1e9, 1e9) for axis in point] for point in door["through"]]
         return {"gesture": raw["gesture"], **({"side": "l"} if raw.get("side") == "l" else {}), **at}     # at: thrown at this one
     if vector is None:
         return {}
@@ -563,6 +572,9 @@ def from_dict(data: dict) -> Take:
                 kept["turn"] = _number(thing["turn"], -1000, 1000)
             if thing.get("gone") is True:
                 kept["gone"] = True
+            parts = thing.get("parts")
+            if isinstance(parts, dict) and parts:       # a chair of a room that was moved back from its table
+                kept["parts"] = {str(part): [_number(way[0], -100, 100), _number(way[1], -100, 100)] for part, way in list(parts.items())[:200]}
             if kept:
                 take.things[name] = kept
     take.cuts = [{"from": float(cut["from"]), "to": float(cut["to"]), "on": cut.get("on", True) is not False}

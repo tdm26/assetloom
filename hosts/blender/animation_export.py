@@ -319,6 +319,8 @@ def export_take(preview, take, source, request, publish):
     done, cast = [], []
     try:
         preview.configure_preview(False)
+        if getattr(preview, "doors", None) is not None:
+            preview.doors.tell([take, *take.others])
         for part in (take, *take.others):       # everybody starts at the first frame of the one in front
             name = f"{destination.stem} | AssetLoom Performance"
             actor = preview
@@ -331,6 +333,9 @@ def export_take(preview, take, source, request, publish):
             cast.append((actor, part, _ready(actor, part, cancelled, say, company), name))
         acting = {part.rig: live for _, part, live, _ in cast if live}
         together.settle(acting)
+        doors = getattr(preview, "doors", None)
+        if doors is not None:
+            doors.players = list(acting.values())
         for live in acting.values():
             live.finish()
         for actor, part, live, name in cast:
@@ -344,6 +349,8 @@ def export_take(preview, take, source, request, publish):
             things = getattr(preview, "things", None)
             if things is not None:
                 all_bound.callback(things.keyed(list(acting.values()), first, last, take.fps))
+            if doors is not None:
+                all_bound.callback(doors.keyed(first, last, take.fps))
             import animation_hold
             all_bound.callback(animation_hold.keyed(scene, [(actor, part.holds) for actor, part, _, _ in cast], first, last))
             _write_new(destination, cancelled)

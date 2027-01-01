@@ -12,8 +12,10 @@ import traceback
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import animation_repeats
 from animation_doll_rig import Performance, RockPreview, missing
 from animation_cast import Cast
+from animation_doors import Doors
 from animation_scene import ScenePreview, stage_point
 from animation_things import Things
 
@@ -89,6 +91,7 @@ def _performance(preview, request, model, publish_progress):
         cancel = Path(request["cancel"]) if request.get("cancel") else None
         cancelled = lambda: bool(cancel and cancel.exists())
         preview.things.use(request["take"].get("things"))
+        preview.doors.tell([(whole := model.from_dict(request["take"])), *whole.others])
         live.use(model.from_dict({**request["take"], "others": []}), model, publish_progress, cancelled)
         preview.cast.use(request["take"].get("others", ()), model, live, publish_progress, cancelled)
     return live
@@ -111,8 +114,15 @@ def _serve(source, take_module, shared, overflow=None, refreshed=None):
                     preview.restore()
                     preview.stand(None)
                     preview.configure_preview(False)
+                    preview.doors.close()
+                scene = bpy.data.scenes.get(request.get("scene", "")) or bpy.context.scene     # both before its meshes are listed
+                if bpy.context.window.scene != scene:
+                    bpy.context.window.scene = scene
+                animation_repeats.real(scene, bpy.context.view_layer)
+                doors = Doors(scene)
                 preview = ScenePreview(request.get("scene", ""), request.get("rig", ""), request.get("mesh", True),
                                        request.get("responsive", True))
+                preview.doors = doors
                 rocks = RockPreview(preview.height)
                 preview.cast = Cast(preview)
                 preview.things = Things(preview, stage_point)
