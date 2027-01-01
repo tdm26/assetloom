@@ -225,6 +225,12 @@ A gesture cue `"door"` holds `seat` and `face` (where it stands, as for "sit"), 
 
 `hosts/blender/animation_route.py` finds the way of a character that walks (`Doll._led`): A* over the ground, asked only where needed, then straight lines from corner to corner. A cue event with `passing` is gone by without a stop. `hosts/blender/animation_repeats.py` makes real objects of the collection instances in a thing; they share the mesh.
 
+### Hats and glasses
+
+`hosts/blender/animation_wear.py` finds them when a scene is selected (`Wardrobe`, before the meshes are listed): named like one (`KINDS`, `NOT`), all of it moves with the head, no part further away than `MOST`. Each gets a stiff copy in the open scene only. A take that uses a piece shows the copy instead, and export keys it (`keyed`). A gesture cue `"wear"` holds `wear` = `piece`, `do` (`off`, `on`, `down`, `back`), `hand`, and for the last two `place`, `seat` and `face`. `Wears.plan` in `animation_wear_hands.py` leaves out what can't be done then (taking off what is off). The hand goes to the piece (`hands`), the grip is read from the rig at the moment it takes it (`learn`), and `where` gives the piece's place at any time. A frame tells the page where each one is (`wears`), and how the character stands (`facing`, `stands`).
+
+Nothing comes off by itself: the bar of what is near never offers it. `animation_places.lay_on` chooses the edge of a table where no chair stands. Clothes that bend with the body can't be done this way.
+
 ### Soles and seats
 
 The joints of a foot lie above its sole, and how far differs between figures and shoes. `Performance._soles` reads the lowest point of everything that moves with the foot bones in three frames where the feet are low, and `Track` takes it as `floor` (`ankle` grows by the same). `Performance._seated` bends the legs as on a chair and measures how far the body goes down below the hips (`Track.sits`, a share of the height, less `GIVES`). Without a mesh both are worked out from the bones as before. Look at new movements on a dressed Genesis figure: a figure of simple shapes doesn't show such faults.

@@ -830,3 +830,59 @@ def test_a_sentence_uses_the_door_and_then_the_table(page):
         page._over = {}
     names = [cue.name for cue in page.take.cues if cue.kind in ("gesture", "go")]
     assert names[:4] == ["Opens · Room", "Goes through · Room", "Sit · chair", "Wave"], names
+
+
+# ------------------------------------------------------------ hats and glasses
+def with_hat(page, **here):
+    select(page)
+    page.metadata["wears"] = [{"rig": "Actor", "name": "Hat", "label": "Hat", "kind": "hat"}, {"rig": "Someone", "name": "Cap", "label": "Cap", "kind": "hat"}]
+    page._fill_things()
+    answer(page, 20.0)
+    page._here = {"facing": 0.0, "stands": 0.0, **here}
+
+
+def test_a_hat_comes_off_only_when_it_is_picked(page):
+    with_hat(page)
+    page._offer_nearby()
+    assert page.nearby.offers == [] and page.take.cues == []
+    texts = [page.things.itemText(number) for number in range(page.things.count())]
+    assert "Take off Hat" in texts and not any("Cap" in text for text in texts) and not page.things.isHidden()
+    page._use_scene(("wear", "on", "Hat"))
+    assert page.take.cues == [] and "on already" in page.message.text()
+    page._use_scene(("wear", "down", "Hat"))
+    assert page.take.cues == [] and "Take it off first" in page.message.text()
+    page._do_thing(texts.index("Take off Hat"))
+    cue = next(cue for cue in page.take.cues if cue.kind == "gesture")
+    assert cue.live == {"gesture": "wear", "wear": {"piece": "Hat", "do": "off", "hand": "r"}}
+    assert motion.from_dict(motion.to_dict(page.take)).cues[-1].live == cue.live
+
+
+def test_the_hat_goes_on_the_table_or_the_floor_and_back(page):
+    with_hat(page, wears={"Hat": {"state": "hand", "hand": "r"}})
+    assert page._free_hands() == ("l",)
+    cue, said = page._wear_cue("down")
+    assert cue.live["wear"]["place"][2] == 0.0 and cue.live["wear"]["place"][0] > 0.3 and "floor" in said
+    assert page._wear_cue("down", "hat", "table")[0] is None
+    page.metadata["things"] = [deepcopy(ROOM)]
+    page.metadata["things"][0]["tables"][0].update(mid=[1.5, 0.0], high=0.75)
+    cue, said = page._wear_cue("down")
+    assert cue.live["wear"]["place"][2] == 0.75 and "table" in said
+    page.take.cues.append(cue)
+    page._here["wears"] = {"Hat": {"state": "lies"}}
+    back, _ = page._wear_cue("on")
+    assert back.live["wear"] == {**cue.live["wear"], "do": "back", "hand": "r"} and back.live["seat"] == cue.live["seat"]
+
+
+@pytest.mark.parametrize("text, wanted", [
+    ("takes off the hat", ("wear", "off", "hat")), ("she takes her hat off", ("wear", "off", "hat")), ("removes his sunglasses", ("wear", "off", "glasses")),
+    ("puts it on the table", ("wear", "down", None, "table")), ("lays the hat on the floor", ("wear", "down", "hat", "floor")),
+    ("puts it down", ("wear", "down", None, None)), ("puts it back on", ("wear", "on", None)), ("puts on the hat", ("wear", "on", "hat")),
+    ("picks it up", ("wear", "on", None)), ("waves", None), ("takes off running", None)])
+def test_words_for_a_hat(page, text, wanted):
+    with_hat(page)
+    assert page._scene_reader("takes off the hat, " + text)(text) == wanted
+
+
+def test_it_is_only_the_hat_when_a_hat_was_named(page):
+    with_hat(page)
+    assert page._scene_reader("picks up the box, puts it down")("puts it down") is None

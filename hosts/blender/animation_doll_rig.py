@@ -14,6 +14,7 @@ import numpy as np
 
 import animation_doll as doll
 import animation_together as together
+from animation_wear_hands import Wears
 
 
 _MHX_LIMBS = ("upper_arm", "forearm", "hand", "thigh", "shin", "foot", "toe")
@@ -209,6 +210,7 @@ class Performance:
         self.missing = missing(preview)
         self.meetings, self.pauses, self.shoves = {}, {}, {}        # what it does with somebody else, see animation_together
         self._poses = {}
+        self.wears = Wears(self)                # its hat and glasses, see animation_wear
         self._let = {}                          # when the hand lets go of a door, see _leaves
         self._digits = self._girth = None
         self.plain, self._seen = None, ()       # what it does when nobody is in its way, and those it goes around
@@ -306,6 +308,11 @@ class Performance:
                             "place": self._beside(cue)},
                            {"id": f"{cue.id}{PICKS}", "kind": "gesture", "gesture": "pick something up", "start": cue.start,
                             "amount": 1.0, "pause": 2.6, "after": f"{cue.id}{GOES}"}]
+        for event in events:                    # its hat or glasses
+            if event["kind"] == "gesture" and "wear" in event:
+                event["gesture"] = f"wear {event['wear']['do']}"
+                if "place" in event["wear"]:
+                    event["low"] = event["wear"]["place"][2] - event["seat"][2] < 0.25 * self.preview.height
         for event in list(events):              # a place it is sent to by another one
             if event["kind"] == "go" and "via" in event:        # before it in the list: the last one that is open counts
                 for number, place in enumerate(event["via"]):
@@ -383,6 +390,11 @@ class Performance:
                     top = shoulder + (top - shoulder) * 0.42 * self.preview.height / np.linalg.norm(top - shoulder)
                 found["r"] = top, ahead * 0.5 - doll.UP, doll.UP + ahead * 0.3, right - doll.UP * 0.2, weight
         return found
+
+    def _with_piece(self, time):
+        """The hand at its hat or glasses: `hands` for the doll."""
+        wardrobe = getattr(self.preview, "wardrobe", None)
+        return self.wears.hands(time, wardrobe.pieces) if wardrobe is not None and wardrobe.pieces else {}
 
     def _at_door(self, time):
         """The hand takes the handle of a door and goes with it, as far as the arm reaches: `hands` for the doll."""
@@ -483,6 +495,7 @@ class Performance:
         hands = {}
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
+        hands.update(self._with_piece(time))
         hands.update(self._reaches(time))
         hands.update(self._at_door(time))
         hands.update(catching)
@@ -957,6 +970,8 @@ class Performance:
         (acts, look), hands = self._company(time), {}
         for meeting in self.meetings.values():
             hands.update(meeting.hands(self, time))
+        pieces = self._with_piece(min(time, self.duration))
+        hands.update(pieces)
         hands.update(self._reaches(min(time, self.duration)))
         opens = self._at_door(min(time, self.duration))
         hands.update(opens)
@@ -992,6 +1007,7 @@ class Performance:
         self._soften(inside)
         for meeting in self.meetings.values():
             self._close(meeting.fingers(time))
+        self._close({side: (0.55, hand[-1]) for side, hand in pieces.items() if side not in opens})
         self._close({side: (0.75, hand[-1]) for side, hand in opens.items()})
         preview.dials(self.take.dials_at(time) if dials is None else dials)     # last: nothing above may undo them
         return inside, state

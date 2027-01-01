@@ -105,6 +105,7 @@ class AnimationPage(SceneUse, QWidget):
         self._want_rock = self._slick = False
         self._want_meet = None      # {"act", "with", "name", "duration"}, until Blender says where
         self._want_scene = None     # a step of a script that uses the scene, until the character is shown where it begins
+        self._here = {}             # where its hat and glasses are, and how it stands, as Blender said it last
         self._over = {}             # when each cue is over, as Blender said it last
         self._want_hold = None      # (thing, hand), until Blender says how the hand holds it
         self._hold_next = None      # the things that were there before one was dropped onto the character
@@ -820,6 +821,11 @@ class AnimationPage(SceneUse, QWidget):
                 named = one["name"] if len(one["doors"]) == 1 else f"{one['name']}, {number + 1}"
                 for what, label in (("open", "Open"), ("close", "Close"), ("through", "Walk through")):
                     self.things.addItem(f"{label} the door · {named}", ("use", ("door", what, (one["name"], door["part"]))))
+        wears = self._wears()
+        for one in wears:
+            self.things.addItem(f"Take off {one['label']}", ("use", ("wear", "off", one["name"])))
+            self.things.addItem(f"Put {one['label']} down", ("use", ("wear", "down", one["name"])))
+            self.things.addItem(f"Put {one['label']} on again", ("use", ("wear", "on", one["name"])))
         for one in self.metadata.get("things", ()):
             if one["name"] in here and one.get("loose"):
                 self.things.addItem(f"Pick up {one['name']}", ("pick", one["name"]))
@@ -843,7 +849,7 @@ class AnimationPage(SceneUse, QWidget):
             self.things.addItem(f"Take {name} out", ("gone", name))
         for name in gone:
             self.things.addItem(f"Bring {name} back", ("back", name))
-        self.things.setVisible(bool(here or gone))
+        self.things.setVisible(bool(here or gone or wears))
 
     def _do_thing(self, index):
         chosen = self.things.itemData(index)
@@ -1383,6 +1389,7 @@ class AnimationPage(SceneUse, QWidget):
             self._shown_place = self._sent_place
             self._show_carried()
             self._over = result.get("over") or {}
+            self._here = {key: result[key] for key in ("wears", "facing", "stands") if key in result}
             self._performed(result)
             if self._want_scene and self._displayed_time == self.position and not self._take_news:
                 self._scene_step()
@@ -2356,7 +2363,7 @@ class AnimationPage(SceneUse, QWidget):
                 return
             self._kick(ball, partner)
             return
-        steps, unknown = animation_words.read(text, self._scene_words if self.metadata.get("things") else None)
+        steps, unknown = animation_words.read(text, self._scene_reader(text))
         if len(steps) == 1 and steps[0].kind == "scene" and not unknown:
             self._use_scene(steps[0].live["use"])
             return

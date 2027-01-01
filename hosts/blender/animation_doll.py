@@ -107,10 +107,15 @@ GESTURES = {
     # on what is behind it, see `_seat`; "rise": the trunk leans that far on the way down and up,
     # "settle": the hips tip back with the trunk, because thighs can't fold up further than hips allow
     "door": lambda t: {"bow": 0.05, "nod": 0.10},           # the hand on its handle is set by animation_doll_rig
+    # with its hat or glasses, see animation_wear: the hands are set there
+    "wear off": lambda t: {"nod": 0.16 * ease(t / 0.6) * ease((1.5 - t) / 0.5)},
+    "wear on": lambda t: {"nod": 0.16 * ease((t - 0.6) / 0.5) * ease((1.9 - t) / 0.5)},
+    "wear down": lambda t: {"bow": 0.22 * ease(t / 0.9) * ease((2.0 - t) / 0.7), "nod": 0.15},
+    "wear back": lambda t: {"bow": 0.22 * ease(t / 0.8) * ease((1.9 - t) / 0.7), "nod": 0.15},
     "sit": lambda t: {"bow": 0.10, "rise": 0.60, "aim": _both((0.55, 0.12, -0.85), (0.90, -0.10, -0.12))},
     "sit on the ground": lambda t: {"bow": -0.38, "nod": 0.15, "rise": 1.1, "settle": 1.0, "aim": _both((-0.80, 0.42, -0.66), (-0.62, 0.20, -0.80))},
 }
-STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door")       # it stops for these
+STANDING = ("bow", "crouch", "pick something up", "put it down", "sit", "sit on the ground", "door", "wear down", "wear back")       # it stops for these
 RELEASE = {"put it down": 1.0, "drop it": 0.35, "throw": 0.50}     # seconds into these, what it carries leaves the hand
 COME = {"sit": 0.9, "sit on the ground": 1.2}           # seconds to get into it, and out again
 NEEDED = ("pelvis", "chest", "head", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r")
@@ -1982,6 +1987,9 @@ class Doll:
                 if one["gesture"] in STANDING:
                     weight *= s.stand
                 act = GESTURES[name](t)
+                if one.get("low"):              # the thing lies on the ground, not on a table
+                    deep = ease(t / 0.9) * ease((2.1 - t) / 0.8)
+                    act.update(drop=0.31 * deep, bow=0.95 * deep)
                 if name.startswith("sit"):
                     act.update(self._seat(s, name == "sit"))
                     act["bow"] += act["rise"] * 6.75 * (1.0 - weight) ** 2     # most at a third of the way

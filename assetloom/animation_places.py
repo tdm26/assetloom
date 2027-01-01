@@ -172,8 +172,35 @@ def tables(things, moved):
         parts = list(thing.get("tables", ()))
         for one in parts:
             found.append({"name": one["name"], "at": in_world(thing, own, one["mid"]), "turn": turn,
-                          "wide": [half / 2 for half in one["size"]]})
+                          "wide": [half / 2 for half in one["size"]], "floor": thing.get("ground", 0.0),
+                          "high": thing.get("ground", 0.0) + one["high"] if one.get("high") is not None else None})
     return found
+
+
+def lay_on(table, chairs, person, height):
+    """(where a hat or glasses go on a table, where the character stands for it, the angle it looks to): the nearest place
+    at its edge where no chair stands. None when there is no such place."""
+    if table.get("high") is None:
+        return None
+    c, s = math.cos(table["turn"]), math.sin(table["turn"])
+    world = lambda x, y: (table["at"][0] + x * c - y * s, table["at"][1] + x * s + y * c)    # noqa: E731
+    best = None
+    for side in range(4):
+        across, along = side % 2, 1 - side % 2              # out over the long or the short edge
+        sign = 1.0 if side < 2 else -1.0
+        half, wide = table["wide"][across], table["wide"][along]
+        inside = min(0.13 * height / 1.7 + 0.06, half)
+        for k in range(-4, 5):
+            at = [0.0, 0.0]
+            at[along], at[across] = k / 4 * max(0.0, wide - 0.2), sign * (half + 0.13 * height)
+            stand = world(*at)
+            if any(math.dist(stand, chair["at"]) < 0.12 * height + 0.5 * max(chair["size"]) for chair in chairs):
+                continue
+            at[across] = sign * (half - inside)
+            spot, far = world(*at), math.dist(stand, person)
+            if best is None or far < best[0]:
+                best = far, [*spot, table["high"]], [*stand, table["floor"]], math.atan2(spot[1] - stand[1], spot[0] - stand[0])
+    return best[1:] if best else None
 
 
 def at_table(seat, table):

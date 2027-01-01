@@ -162,7 +162,7 @@ def test_the_moods_of_the_take_are_the_ones_blender_knows():
     import animation_doll
     from assetloom import animation_take
     assert set(animation_take.MOODS) == set(animation_doll.MOODS)
-    assert set(animation_take.ACTS) == set(animation_doll.GESTURES) - {"door"}     # needs a door, see animation_places
+    assert set(animation_take.ACTS) == set(animation_doll.GESTURES) - {"door", "wear off", "wear on", "wear down", "wear back"}    # need a door or a hat
 
 
 def test_a_push_is_done_by_one_and_happens_to_the_other():

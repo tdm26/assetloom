@@ -78,3 +78,12 @@ def test_the_chair_at_the_table_that_is_free():
     assert places.free_chair([room], {}, [me, other], "A", (-2, -1))[0]["part"] == 1
     assert places.free_chair([{**room, "seats": room["seats"][2:]}], {}, [me], "A", (0, 0))[0] is None     # one looks away, one is far off
     assert "no table" in places.free_chair([{**room, "tables": []}], {}, [me], "A", (0, 0))[1]
+
+
+def test_a_hat_goes_to_the_edge_of_the_table_where_no_chair_stands():
+    table = {"name": "table", "at": (0.0, 0.0), "turn": 0.0, "wide": [0.7, 0.4], "floor": 0.0, "high": 0.75}
+    chair = {"at": (0.0, -0.6), "size": (0.5, 0.5)}
+    place, stand, face = places.lay_on(table, [chair], (0.0, -2.0), 1.7)
+    assert abs(place[0]) < 0.7 and abs(place[1]) < 0.4 and place[2] == 0.75 and math.dist(stand[:2], chair["at"]) > 0.4
+    assert math.dist(place[:2], stand[:2]) < 0.45 and math.cos(face - math.atan2(place[1] - stand[1], place[0] - stand[0])) > 0.99
+    assert places.lay_on({**table, "high": None}, [], (0, -2), 1.7) is None
