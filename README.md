@@ -1,4 +1,4 @@
-# AssetLoom 0.13.37
+# AssetLoom 0.13.38
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,11 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.38
+
+- **Smart holding, tried with real props.** A bottle is now taken around its body with the neck up, not by the neck. A cup on its saucer, a bowl or a plate lies upright on the open hand, and the forearm turns so the palm looks up. A phone lies on the palm in front of the chest, not at the face. Fingers that already lay against the thing close with the others.
+- Tried on a dressed Genesis 9 with a claw hammer, a smartphone, a bottle, a coffee cup, a flashlight and a folded umbrella from a DAZ library. The umbrella is the one that is not right yet: the hand stays open beside its shaft.
 
 ## New in 0.13.37
 
