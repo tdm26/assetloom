@@ -68,12 +68,31 @@ def _dress(daz, job):
             for ob in [o for o in bpy.data.objects if o not in before]:
                 bpy.data.objects.remove(ob)
             continue
-        for ob in [o for o in bpy.data.objects if o not in before]:
+        new = [o for o in bpy.data.objects if o not in before]
+        _zippers(daz, new)
+        for ob in new:
             ob["assetloom_worn"] = name
         for one in ((done.get("detail") or {}).get("dialled") or []):
             dialled.append(one)
     job["note"] = _fit(daz, daz.find_rig(bpy.context), {"detail": {"dialled": dialled}})
     return left
+
+
+def _zippers(daz, objects):
+    """Says which points of the clothes are a zipper: surfaces that look the same are made one on the way in, and then its
+    name is gone, or the whole dress is called "ZipPull". In a group of points, see `zipper` in animation_coat."""
+    for obj in objects:
+        if obj.type != "MESH":
+            continue
+        try:
+            shapes = (daz._read_url(daz._daz_file(obj)) or {}).get("geometry_library") or ()
+            shape = next((one for one in shapes if one["vertices"]["count"] == len(obj.data.vertices)), None)
+            names = {number for number, name in enumerate(shape["polygon_material_groups"]["values"]) if re.search("zip", name, re.I)} if shape else ()
+            points = {point for face in shape["polylist"]["values"] if face[1] in names for point in face[2:]} if names else ()
+            if points:
+                obj.vertex_groups.new(name="AssetLoom zipper").add(sorted(points), 1.0, "REPLACE")
+        except (OSError, EOFError, ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
+            print(f"AssetLoom: the zipper of {obj.name} can't be read: {exc!r}")
 
 
 def _go_on(job):
@@ -171,6 +190,7 @@ def _wear(job):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import animation_colours
     animation_colours.paint(new)
+    _zippers(daz, new)
     for obj in new:
         obj["assetloom_worn"] = job["name"]
     job["note"] = _fit(daz, rig, done)

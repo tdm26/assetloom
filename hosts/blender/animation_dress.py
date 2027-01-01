@@ -11,7 +11,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from animation_coat import SIDES, SLEEVE, UP, Coat, Line, _about, _mix, _places, _put, _unsmoothed, ease, frame_of, made_at, zipper
+from animation_coat import SIDES, SLEEVE, UP, Coat, Line, _about, _mix, _places, _put, _unsmoothed, ease, faces, frame_of, made_at, zipper
 from animation_doll import WEAR_LONG
 
 RINGS, LEG, TIE = 7, 8, 8
@@ -150,7 +150,7 @@ class Garment(Coat):
         below = self._shares([self._below("thigh_l") | self._below("thigh_r")]).ravel()
         self.tied = ties(rig, objects[0], bones) if kind in ("dress", "shirt") else None
         self.legged = kind == "pants" or kind == "suit" and float(np.mean(below > 0.5)) > 0.12
-        super().__init__(rig, name, objects, bones, zipper(rig, objects, bones) if isinstance(self, Zipped) else None)
+        super().__init__(rig, name, objects, bones, None if self.tied else opening(rig, objects, bones, kind))
 
     def comes(self, way):
         """ "over" the head, or "down" off the shoulders, or "up" from the ground. All have the same bones, each binds the cloth to them in its own way."""
@@ -159,7 +159,10 @@ class Garment(Coat):
 
     def _names(self):
         return [f"ring{k}" for k in range(RINGS)] + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)] + (
-            [f"tie{k}_{side}" for side, _ in SIDES for k in range(TIE)] if self.tied else [])
+            [f"tie{k}_{side}" for side, _ in SIDES for k in range(TIE)] if self.tied else []) + self._part_names()
+
+    def _part_names(self):
+        return [f"part{k}_{side}" for side, _ in SIDES for k in range(RINGS)] if self.zipped else []
 
     def _opens(self, obj):
         """Where its neck can be untied: behind the neck, in the middle."""
@@ -336,7 +339,7 @@ class Pants(Garment):
     """Also a skirt: then without legs."""
 
     def _names(self):
-        return [f"ring{k}" for k in range(RINGS)] + ([f"leg{k}_{side}" for side, _ in SIDES for k in range(LEG)] if self.legged else [])
+        return [f"ring{k}" for k in range(RINGS)] + ([f"leg{k}_{side}" for side, _ in SIDES for k in range(LEG)] if self.legged else []) + self._part_names()
 
     def _leg(self, side):
         joints = [self._joint(f"{role}_{side}") for role in ("thigh", "shin", "foot")]
@@ -395,6 +398,8 @@ class Pants(Garment):
         made, down = self._down(tau)
         return self._to_hand(made, tau, hand, face, float(ease((tau - 3.75) / 1.1)), 3.7), down
 
+    ROOM = 0.0                                  # how much it is pulled away in front, to get over the chest
+
     def _gone_down(self, tau):
         return float(ease((tau - 0.6) / 1.2))
 
@@ -436,6 +441,7 @@ class Pants(Garment):
             level_[:3, 3] = goal - level_[:3, :3] @ middle
             wide = np.eye(4)
             wide[:3, :3] *= 1.0 + 0.10 * down + 0.04 * float(ease(tau / 0.6)) * (1.0 - down)
+            wide[:3, :3] += np.outer(bound["ahead"], bound["ahead"]) * self.ROOM * float(ease((tau - 0.3) / 0.35)) * (1.0 - float(ease(down / 0.6)))
             wide[:3, 3] = middle - wide[:3, :3] @ middle
             made[f"ring{k}"] = level_ @ wide
         return made, down
@@ -459,10 +465,12 @@ class Pants(Garment):
 class Suit(Pants):
     """In one piece: first the arms come out of it, then it goes down like pants."""
     FIRST = 1.6                                 # seconds for the arms, as in animation_doll
+    ROOM = 0.35
     SLIDES, LETS = (0.5, 1.2), (1.2, 0.7)       # when a sleeve begins to go down the arm, and hangs from the cloth, and how long that takes
 
     def _names(self):
-        return super()._names() + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)]
+        parts = self._part_names()              # in the order of `_weights`, which knows nothing of these
+        return [name for name in super()._names() if name not in parts] + [f"sleeve{k}_{side}" for side, _ in SIDES for k in range(SLEEVE)] + parts
 
     _grip_point = Garment._grip_point
 
@@ -902,18 +910,19 @@ class Tied(Halter, Suit):
     pass
 
 
-class Zipped(Suit):
-    """A zipper runs down its front, not to the end: with that open, the arms come out of it."""
-    way, later, WIDE = "zip", 0.4, 0.075        # how far each side goes away at the top, in meters
-
-    def _names(self):
-        return super()._names() + [f"part{k}_{side}" for side, _ in SIDES for k in range(RINGS)]
+class Opened:
+    """A zipper runs down it, in front or in the back, but not to the end: that is opened first. For the ways in which it goes on
+    from there."""
+    way, later, ZIP = "zip", 0.4, 2.0           # seconds for the zipper, as in animation_doll
+    WIDE = 0.075                                # how far each side goes away at the top, in meters
+    CLOSE = 0.55                                # of the room between skin and cloth, while the hands are at the zipper
 
     def _weights(self, cloth, middle, ahead, left, joints, lines):
         found = super()._weights(cloth, middle, ahead, left, joints, lines)
         found = np.pad(found, ((0, 0), (0, len(self.names) - found.shape[1])))
-        across, high = (cloth - middle) @ left, (cloth - middle)[:, 2]
-        near = ease((0.15 - np.abs(across)) / 0.13) * ease((cloth - middle) @ ahead / 0.04) * (high > self.zipped["low"] - 0.02)
+        was, across, front = frame_of(self.rig, self.bones)         # as it was made: the body can stand bent now
+        rest = made_at(self.objects[0]) - was
+        near = ease((0.15 - np.abs(rest @ across)) / 0.13) * ease(faces(rest, across, front, self.zipped["face"], rest) / 0.04) * (rest[:, 2] > self.zipped["low"] - 0.02)
         for side, sign in SIDES:
             mine = near * (self.beside == sign)
             for k in range(RINGS):
@@ -922,7 +931,7 @@ class Zipped(Suit):
         return found
 
     def _parts(self, made, share):
-        low = self.bound["middle"][2] + self.zipped["low"]
+        low = self.bound["zip"][1][2]
         for side, sign in SIDES:
             for k, level in enumerate(self.levels):
                 away = np.eye(4)
@@ -936,29 +945,67 @@ class Zipped(Suit):
     def coming_off(self, tau, hand, face, side="r"):
         begun = max(0.0, tau - self.ZIP)
         made, off = super().coming_off(begun, hand, face, side)
-        held = float(ease((begun - self.FIRST - 3.75) / 1.1))
-        self.near = float(ease((tau - self.later) / 0.5)) * (1.0 - held)
-        return self._parts(made, float(ease((tau - 0.5) / 1.0)) * (1.0 - 0.6 * held)), off
+        held = float(ease((begun - getattr(self, "FIRST", 0.0) - 3.75) / 1.1))
+        # close to the body until it goes: with all the room at once a skirt would show the legs under it
+        self.near = float(self.CLOSE * ease((tau - self.later) / 0.1 + 0.8) + (1.0 - self.CLOSE) * ease((begun - 0.1) / 0.6)) * (1.0 - held)
+        return self._parts(made, float(ease((tau - 0.5) / (self.ZIP - 0.5))) * (1.0 - 0.6 * held)), off
 
     def hands(self, tau, side, joints, ahead, right, H):
         found, free = super().hands(max(0.0, tau - self.ZIP), side, joints, ahead, right, H)
         if self.bound is not None:
-            first = self.unzips(side, joints["chest"], ahead, right, H)
+            first = (self.unzips if self.zipped["face"] > 0 else self.unzips_behind)(side, joints["chest"], ahead, right, H)
             found = {one: first[one] + [(when + self.ZIP - 0.1 * (not number), over if number else 0.35, goal)
                                         for number, (when, over, goal) in enumerate(way)] for one, way in found.items()}
         return found, free + self.ZIP
 
 
+class Zipped(Opened, Suit):
+    """The arms come out of it."""
+    ZIP = 1.5
+
+
+class ZippedBehind(Opened, Suit):
+    way = "backzip"
+
+
+class ZippedSkirt(Opened, Pants):
+    WIDE, CLOSE = 0.045, 0.75                   # what is tucked into it must not come through
+
+
+class Unzipped(Opened, Falling):
+    """A dress or a top that drops when it is open."""
+
+
+class ZippedUp(Opened, Suit):
+    """And how it goes on again."""
+
+
+def opening(rig, objects, bones, kind):
+    """The zipper that lets this piece out, see `zipper`, or None: it has to begin where the cloth ends, and to be long enough."""
+    at, cloth = frame_of(rig, bones)[0][2], made_at(objects[0])
+    for face in (1, -1) if kind in ("suit", "dress", "shirt") else (-1,) if kind == "skirt" else ():
+        found = zipper(rig, objects, bones, face)
+        if found is None:
+            continue
+        end = min(cloth[:, 2].max() - at, 0.06) if face > 0 else found["neck"]
+        long = found["low"] < -0.20 if kind != "skirt" else found["top"] - found["low"] > 0.10
+        if long and found["top"] > end - 0.10:
+            return found
+    return None
+
+
 def suit(rig, name, objects, bones, kind):
     """With a zipper from the neck to below the chest, it is opened first."""
-    found = zipper(rig, objects, bones)
-    at = frame_of(rig, bones)[0][2]
-    fits = found and found["low"] < -0.20 and found["top"] > min(made_at(objects[0])[:, 2].max() - at, 0.06) - 0.10
-    return (Zipped if fits else Suit)(rig, name, objects, bones, kind)
+    found = opening(rig, objects, bones, kind)
+    return (Suit if found is None else Zipped if found["face"] > 0 else ZippedBehind)(rig, name, objects, bones, kind)
 
 
-WAYS = {"over": Garment, "down": Falling, "up": Suit, "untie": Untied, "tie": Tied}       # a dress or a top, see `Garment.comes`
-MAKES = {"closed": Garment, "shirt": Garment, "dress": Garment, "pants": Pants, "skirt": Pants, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": suit}
+def skirt(rig, name, objects, bones, kind):
+    return (ZippedSkirt if opening(rig, objects, bones, kind) else Pants)(rig, name, objects, bones, kind)
+
+
+WAYS = {"over": Garment, "down": Falling, "up": Suit, "untie": Untied, "tie": Tied, "unzip": Unzipped, "zipup": ZippedUp}       # a dress or a top, see `Garment.comes`
+MAKES = {"closed": Garment, "shirt": Garment, "dress": Garment, "pants": Pants, "skirt": skirt, "shoes": Shoes, "socks": Socks, "gloves": Gloves, "suit": suit}
 
 
 # ------------------------------------------------------------ what is there under it
