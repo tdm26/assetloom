@@ -546,6 +546,18 @@ def test_it_walks_to_a_seat_turns_its_back_to_it_and_sits_down():
     assert later.joints[doll.INDEX["pelvis"]][2] > 0.85     # and it got up again
 
 
+def test_it_goes_behind_a_thing_it_has_passed_and_faces_it():
+    place = [0.6, -3.0, 0.0]
+    one = doll.Doll(runner(8.0, speed=1.3), [
+        {"id": "k:to", "kind": "meet", "start": 2.8, "amount": 1.0, "pause": 0.8, "place": place, "face": -math.pi / 2, "clear": 0.0},
+        {"id": "k", "kind": "gesture", "gesture": "line up", "start": 2.8, "amount": 1.0, "pause": 0.6, "after": "k:to"}])
+    over = one.over("k", "gesture", 2.8, 0.6)
+    assert dict(one.states[-1].done)["k:to"] < over     # not over before it is there
+    _, pose, _, state = one.pose(over)
+    assert abs(math.remainder(state.heading + math.pi / 2, math.tau)) < 0.3
+    assert np.linalg.norm(pose.joints[doll.INDEX["pelvis"]][:2] - place[:2]) < 0.75
+
+
 def _lift(high, latch=False):
     return {"id": "g", "kind": "grab", "role": "pelvis", "start": 1.0, "latch": latch,
             "points": [(0.0, (0, 0, 0)), (0.4, (0, 0, high)), (1.0, (0, 0, high))]}

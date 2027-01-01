@@ -309,6 +309,8 @@ class SceneUse:
         self._told_to(*self._scene_cue(what))
 
     def _scene_cue(self, what):
+        if what[0] in ("kick", "walk to", "run up"):
+            return self._ball_cue(what)
         if what[0] == "door":
             return self._door_cue(what[1], what[2] if len(what) > 2 else None)
         if what[0] == "wear":

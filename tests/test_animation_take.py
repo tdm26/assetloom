@@ -162,7 +162,7 @@ def test_the_moods_of_the_take_are_the_ones_blender_knows():
     import animation_doll
     from assetloom import animation_take
     assert set(animation_take.MOODS) == set(animation_doll.MOODS)
-    assert set(animation_take.ACTS) == set(animation_doll.GESTURES) - {"door"} - {one for one in animation_doll.GESTURES if one.startswith("wear ")}    # need a door or clothes
+    assert set(animation_take.ACTS) == set(animation_doll.GESTURES) - {"door", "line up"} - {one for one in animation_doll.GESTURES if one.startswith("wear ")}    # need a door or clothes
 
 
 def test_a_push_is_done_by_one_and_happens_to_the_other():
@@ -255,6 +255,9 @@ def test_a_seat_it_walks_to_is_saved_with_the_gesture():
     assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
     take.cues[0] = motion.Cue("gesture", 0.3, 2.0, "Wave", live={"gesture": "wave", "seat": [1.0, -2.4, 0.0], "face": 0.0})
     assert "seat" not in motion.from_dict(motion.to_dict(take)).cues[0].live       # only sitting has a seat
+    live = {"gesture": "line up", "seat": [1.0, -2.4, 0.0], "face": -1.57}          # and standing before a thing to kick it
+    take.cues[0] = motion.Cue("gesture", 0.3, 0.6, "Goes behind Ball", live=dict(live))
+    assert motion.from_dict(motion.to_dict(take)).cues[0].live == live
 
 
 def test_places_it_goes_by_are_saved_with_where_it_is_sent():

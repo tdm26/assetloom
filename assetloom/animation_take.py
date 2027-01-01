@@ -448,12 +448,12 @@ def _live(kind, raw, version):
             raise ValueError("Unknown mood.")
         return {"mood": raw["mood"]}
     if kind == "gesture":
-        if raw["gesture"] not in (*ACTS, "door", "wear") or any((one in raw) != (raw["gesture"] == one) for one in ("door", "wear")) or raw.get("side", "r") not in ("l", "r"):
+        if raw["gesture"] not in (*ACTS, "door", "wear", "line up") or any((one in raw) != (raw["gesture"] == one) for one in ("door", "wear")) or raw.get("side", "r") not in ("l", "r"):
             raise ValueError("Unknown gesture.")
         at = {"at": raw["at"]} if raw["gesture"] == "throw" and isinstance(raw.get("at"), str) and raw["at"] else {}
         if at and raw.get("catch") is True:     # that one catches it
             at["catch"] = True
-        if raw["gesture"] in ("sit", "door", "wear") and "seat" in raw:      # it walks to this place first, and turns its back to the seat
+        if raw["gesture"] in ("sit", "door", "wear", "line up") and "seat" in raw:      # it walks to this place first, and turns its back to the seat
             if len(raw["seat"]) != 3 or ("via" in raw and len(raw["via"]) != 3):
                 raise ValueError("Invalid live reaction.")
             at = {"seat": [_number(axis, -1e9, 1e9) for axis in raw["seat"]], "face": _number(raw["face"], -100, 100)}

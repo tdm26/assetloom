@@ -1343,6 +1343,28 @@ class AnimationPage(SceneUse, QWidget):
         another character; it goes behind the thing first, and kicks it their way."""
         if not any(one["name"] == name for one in self.metadata.get("things", ())):
             return
+        cue, said = self._kick_cue(name, towards)
+        if cue is None:
+            self._status(said)
+            return
+        self._walk_there((cue.live.get("via") or [cue.live["place"]])[0])
+        self._tell(cue.kind, cue.duration, cue.name, **cue.live)
+        self._status(said)
+
+    def _cant_kick(self, name):
+        """Why this thing can't be kicked at this moment, or "". One that was carried lies where the hand left it: it doesn't roll."""
+        if name in self._in_hand_now():
+            return f"{name} is in the hand, so it can't be kicked. Kick it before it is picked up."
+        if any(cue.enabled and cue.kind == "rock" and cue.live.get("carry") and cue.live.get("thing") == name
+               and cue.start <= self.position for cue in self.take.cues):
+            return f"{name} was picked up before, and it can't be kicked after that yet. Kick it first, then pick it up."
+        return ""
+
+    def _kick_cue(self, name, towards=None):
+        """(cue, what to say) for a kick from where the character is now."""
+        no = self._cant_kick(name)
+        if no:
+            return None, no
         place = self._thing_to_carry(name)["place"]
         on = 0.7 * self.viewport.character_height
         hips = self.viewport.handles.get("pelvis")      # shown as x, up, -y
@@ -1367,13 +1389,69 @@ class AnimationPage(SceneUse, QWidget):
                                         place[1] + ahead[0] * side * 1.3 * on - ahead[1] * 0.4 * on, place[2]], behind]}
         if not self.take.physics:               # without it the thing would not move
             self.physics.setChecked(True)
-        self._walk_there(via["via"][0] if via else to)
         if aim is not None:
-            self._tell("go", 0.001, f"Kicks {name} to {towards}", place=to, kick={"thing": name, "at": towards}, **via)
-            self._status(f"It goes behind {name} and kicks it to {towards}. Physics is on, so that the ball flies and rolls.")
-            return
-        self._tell("go", 0.001, f"Kicks {name}", place=to)
-        self._status(f"It goes to {name} and kicks it away. Physics is on, so that the ball flies and rolls.")
+            return motion.Cue("go", self._cue_time(), 0.001, f"Kicks {name} to {towards}", live={
+                "place": to, "kick": {"thing": name, "at": towards}, **via}), (
+                f"It goes behind {name} and kicks it to {towards}. Physics is on, so that the ball flies and rolls.")
+        return motion.Cue("go", self._cue_time(), 0.001, f"Kicks {name}", live={"place": to}), (
+            f"It goes to {name} and kicks it away. Physics is on, so that the ball flies and rolls.")
+
+    def _passes_by(self, name):
+        """Whether the character is so close beside this thing, or past it, that it can't get a foot to it from its motion.
+        Not if a sentence has sent it there and it still stands before it."""
+        stood = self._script.get("before", {}).get(name) if self._script else None
+        if stood is not None and self.position <= self._over.get(stood, -1.0) + 0.3:
+            return False
+        hips, front = self.viewport.handles.get("pelvis"), self._here.get("facing")
+        if hips is None or front is None:
+            return False
+        place = self._thing_to_carry(name)["place"]
+        way = (place[0] - float(hips[0]), place[1] + float(hips[2]))
+        far = math.hypot(*way)
+        return far < 1.1 * self.viewport.character_height or way[0] * math.cos(front) + way[1] * math.sin(front) < 0.7 * far
+
+    def _run_up_cue(self, name):
+        """(cue, what to say): it goes behind this thing and turns to it, so that it can kick it from there."""
+        place, front = self._thing_to_carry(name)["place"], self._here.get("facing", 0.0)
+        back = 0.6 * self.viewport.character_height
+        return motion.Cue("gesture", self._cue_time(), 0.6, f"Goes behind {name}", live={
+            "gesture": "line up", "face": front, "seat": [place[0] - back * math.cos(front), place[1] - back * math.sin(front), place[2]]}), (
+            f"It goes behind {name}.")
+
+    def _walk_to_cue(self, name):
+        """(cue, what to say): it walks up to this thing and stops short of it."""
+        place, hips = self._thing_to_carry(name)["place"], self.viewport.handles.get("pelvis")
+        way = (float(hips[0]) - place[0], -float(hips[2]) - place[1]) if hips is not None else (0.0, 0.0)
+        far = math.hypot(*way)
+        part = min(1.0, 0.3 * self.viewport.character_height / far) if far > 1e-6 else 0.0
+        return motion.Cue("go", self._cue_time(), 1.5, f"Goes to {name}", live={
+            "place": [place[0] + way[0] * part, place[1] + way[1] * part, place[2]]}), f"It goes to {name}."
+
+    _KICKS = re.compile(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:(?:the\s+|a\s+|that\s+)?ball|it)(?:\s+away|\s+(?:to|at|towards)\s+(.+?))?\W*", re.I)
+    _GOES_TO = re.compile(r"\W*(?:(?:he|she|it|they)\s+)?(?:walks?|goes|go|runs?|steps?|comes?)\s+(?:up\s+|over\s+|back\s+)?to\s+(?:the\s+|a\s+|that\s+)ball\W*", re.I)
+
+    def _ball_reader(self, ball, scene):
+        """What `animation_words.read` asks about every part, where the sentence speaks of a thing of the scene (it is written
+        as "ball" there): a kick, and a walk to it."""
+        def reader(part):
+            kicks = self._KICKS.fullmatch(part)
+            if kicks:
+                return "kick", ball, kicks[1]
+            if self._GOES_TO.fullmatch(part):
+                return "walk to", ball
+            return scene(part) if scene is not None else None
+        return reader
+
+    def _ball_cue(self, what):
+        """(cue, what to say) for what the reader above found, at the moment when it happens."""
+        name = what[1]
+        if what[0] == "run up":
+            return self._run_up_cue(name)
+        if what[0] == "walk to":
+            return self._walk_to_cue(name)
+        if what[2] and not self.take.others:
+            return None, "There is nobody else in the scene to kick it to. Add a character… first."
+        return self._kick_cue(name, self._partner(what[2]) if what[2] else None)
 
     def _sit_on(self, name, near=None):
         """The character that is directed walks to this thing, turns its back to it, and sits down on it. Of a world
@@ -2822,9 +2900,8 @@ class AnimationPage(SceneUse, QWidget):
                 spoken = spoken or next(iter(re.findall(rf"\b{re.escape(part)}\b", text, flags=re.I)), None)
                 text = re.sub(rf"\b{re.escape(part)}\b", "ball", text, flags=re.I)
             text = re.sub(r"\bball(?: ball)+\b", "ball", text, flags=re.I)
-        kicks = re.fullmatch(r"\W*(?:(?:he|she|it|they)\s+)?kicks?\s+(?:the\s+|a\s+|that\s+)?ball(?:\s+away|\s+(?:to|at|towards)\s+(.+?))?\W*",
-                             text, flags=re.I) if ball else None
-        if kicks:                               # the one that is in the scene
+        kicks = self._KICKS.fullmatch(text) if ball else None
+        if kicks and (kicks[1] or not self._passes_by(ball)):   # the one that is in the scene
             partner = self._partner(kicks[1]) if kicks[1] else None
             if kicks[1] and not partner:
                 self._status("There is nobody else in the scene to kick it to. Add a character… first.")
@@ -2832,12 +2909,22 @@ class AnimationPage(SceneUse, QWidget):
             self._remember_said(written)
             self._kick(ball, partner)
             return
-        steps, unknown = animation_words.read(text, self._scene_reader(text))
+        steps, unknown = animation_words.read(text, self._ball_reader(ball, self._scene_reader(text)) if ball else self._scene_reader(text))
         if self._ask_back(written, unknown):
             return
+        # to the ball, then picks it up: what comes next goes there by itself
+        steps = [step for step, after in zip(steps, [*steps[1:], None]) if not (
+            step.kind == "scene" and step.live["use"][0] == "walk to" and not step.after and after is not None and (
+                after.kind == "rock" and after.live.get("carry") or after.kind == "scene" and after.live["use"][0] == "kick"))]
+        for place, step in enumerate(steps):    # what it does at the thing, it does while it stands there
+            if step.kind == "scene" and step.live["use"][0] == "walk to":
+                for after in steps[place + 1:]:
+                    if after.kind not in ("gesture", "look") or after.live.get("gesture") in ("sit", "sit on the ground", "throw"):
+                        break
+                    step.live["stays"] = step.live.get("stays", 0.3) + after.after + after.duration
         if steps and not unknown:
             self._remember_said(written)
-        if len(steps) == 1 and steps[0].kind == "scene" and not unknown:
+        if len(steps) == 1 and steps[0].kind == "scene" and steps[0].live["use"][0] != "kick" and not unknown and not steps[0].after:
             self._use_scene(steps[0].live["use"])
             return
         if len(steps) == 1 and steps[0].kind == "gesture" and steps[0].live.get("gesture") == "sit":
@@ -2871,6 +2958,8 @@ class AnimationPage(SceneUse, QWidget):
                 self.suggest.look(written, first=True)
             return
         self.pause()
+        if not self.take.physics and any(step.kind == "scene" and step.live["use"][0] == "kick" for step in steps):
+            self.physics.setChecked(True)       # without it the thing would not move
         self._script = {"steps": steps, "at": self._cue_time(), "last": [], "begin": self._cue_time(), "back": self._cue_time(), "thing": ball,
                         "said": not_known, "missed": [], "sequence": uuid4().hex, "beat": 0, "moves": recordings,
                         "then": self._lift_kind(after[2]) if after and any(step.kind == "rock" for step in steps) else None}
@@ -2885,7 +2974,7 @@ class AnimationPage(SceneUse, QWidget):
                 if end is None:
                     script["missed"].append(name)
                     end = script["begin"] + 1.0
-                script["at"] = max(script["at"], end)
+                script["at"] = max(script["at"], end - script.pop("stays", 0.0))
             script["last"] = []
         if not script["steps"]:
             self._script = None
@@ -2987,12 +3076,18 @@ class AnimationPage(SceneUse, QWidget):
         step, self._want_scene, script = self._want_scene, None, self._script
         if script is None:
             return
+        use = step.live["use"]
+        if (use[0] == "kick" and not use[2] and not step.live.get("ready") and not self._cant_kick(use[1])
+                and self._passes_by(use[1])):   # it stops and walks up to it first
+            step.live["ready"], step.after = True, 0.0
+            script["steps"].insert(0, step)
+            step = animation_words.Step("scene", step.name, live={"use": ("run up", use[1])})
         cue, said = self._scene_cue(step.live["use"])
         if cue is None:
             script["said"] = " ".join(filter(None, [script["said"], said]))
             self._next_step()
             return
-        cues = [] if any(one.kind == "ground" for one in self.take.cues) else [motion.Cue("ground", 0.0, 1.0, "Uses the scene's ground")]
+        cues = [] if step.live["use"][0] in ("kick", "walk to", "run up") or any(one.kind == "ground" for one in self.take.cues) else [motion.Cue("ground", 0.0, 1.0, "Uses the scene's ground")]
         cue.sequence, cue.beat = script["sequence"], script["beat"]
         need = 16.0 + (self._stairs_time if on_stairs(cue) else 0.0) - ((self._length if self._length is not None else self._extent()) - self.position)      # a walk, and what it does there
         room = next((one for one in self.take.cues if one.kind == "extend" and one.enabled), None)
@@ -3003,6 +3098,11 @@ class AnimationPage(SceneUse, QWidget):
         self._take_news = True
         again, script["begun"] = script.get("begun", False), True
         script["last"].append((cue.id, cue.name))
+        if step.live["use"][0] == "walk to":
+            script.setdefault("before", {})[step.live["use"][1]] = cue.id
+        if step.live.get("stays"):
+            cue.duration = max(cue.duration, step.live["stays"])
+            script["stays"] = cue.duration - 0.2
         self.cue_editor.add_many([*cues, cue], again=again)
 
     def _change_pace(self, step):

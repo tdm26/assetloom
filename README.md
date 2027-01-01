@@ -1,4 +1,4 @@
-# AssetLoom 0.13.77
+# AssetLoom 0.13.78
 
 AssetLoom is a local 3D asset library for **Blender** and **DAZ Studio**. Point it at the folders where your downloads pile up. It finds the materials, models, HDRIs and DAZ content inside them and lets you search, preview, organize, create and share them. Any asset goes into Blender or DAZ Studio with one click.
 
@@ -26,6 +26,13 @@ Save a Blender scene containing the character and motion you want to work with. 
 - **Keep the final adjustment** lets a gesture maintain its offset into later motion. **Save take** saves an editable `.altake` file. Use its menu to save an alternate take under a new name. **Export Blender copy** creates a new `.blend` with the performed character on a new Action. Open that copy in Blender to continue working in AI Motion Studio. The original file remains on disk with its original Actions and NLA.
 
 The stage shows solid materials and evaluates the saved scene in a private Blender process. **Responsive mesh** reduces viewport subdivision during rehearsal and prioritizes the actor. If clothes or scenery are missing, switch to **Full mesh** to include all visible meshes at the saved viewport detail. Dense meshes require more memory and may play more slowly. Contact cues use proximity to the prop surface. Export retimes the selected character's pose and animated rig channels. Animation on other objects and independent time-driven shape keys keeps its scene timing in the exported copy.
+
+## New in 0.13.78
+
+- **A kick goes on with "then".** "kicks the ball, then cheers" and "jumps, then kicks the ball, then jumps" now work in **Act it out**, and so does "kicks the ball to" somebody "then waves". Before, a kick had to be the whole sentence.
+- **Behind the ball first.** When the character is beside the ball or already past it, it goes behind the ball, turns to it, and kicks it from there. This takes a few seconds.
+- **Walks up to a ball.** "walks to the ball, then looks around" stops right before it. The list under the text box shows the new sentences.
+- A ball that was picked up before can't be kicked after that yet. AssetLoom says so.
 
 ## New in 0.13.77
 

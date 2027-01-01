@@ -166,6 +166,8 @@ After a seam of a cut, `Performance._soften()` turns every pose bone from how it
 A `go` cue can have `"via"`, up to four places it goes by first: `Performance.build()` puts a `go` event for each before the cue's own event (before it in the list, since `Doll._told` takes the last open one) and chains them with `"after"`. The page's `_kick(name, towards)` uses this to come at a ball from the side that is away from the one it is kicked to.
 
 A `go` cue with `"kick": {"thing", "at"}` aims the kick: `Things.paths()` gives `animation_loose.path()` the hips of that character as `aim`, and a kick then sends the ball there, as hard as the foot swings. `Things.BODY` are the joints a ball bounces off, legs and feet included.
+
+In a sentence a kick is a step `("kick", name, towards)` that `_scene_step` turns into a cue when it happens. When the thing is within 1.1 body heights or not ahead (`_passes_by`), the step "run up" comes first: the gesture "line up" with a `"seat"` 0.6 body heights behind the thing and a `"face"`, so that `Doll` walks there, turns and stands. It is left out when the sentence has just sent the character to the thing and it still stands before it (`script["before"]`). A thing that was carried doesn't roll, so `_cant_kick` refuses it.
 ## Joint bending in new Animation scenes
 
 Revision 8 adds two relative shape keys on compatible Genesis 9 bodies. The Animation importer measures the front thigh profile in the rest mesh and feathers a reduction of at most 12% of the measured front radius across the upper thigh. Each side follows its own DAZ 90-degree hip flexion driver. The correction belongs to the imported body mesh. It does not propagate to separate clothing. Older scenes keep their original geometry. To compare in Blender, mute the two AssetLoom Thigh Flex keys.
@@ -312,4 +314,4 @@ The joints of a foot lie above its sole, and how far differs between figures and
 
 `assetloom/animation_sentences.py` holds every sentence that the list under the text box offers (`_BOOK`: sentence, what it needs, more words to find it by) and the search: `suggest(text, scene)`, `ideas(group, scene)`, `spelled(text)`. It knows nothing of Qt. `ui/animation_suggest.py` is the list itself, and the page's `_sentence_scene` says what is in the scene.
 
-Whoever teaches **Act it out** something new adds its sentences to `_BOOK`. A `*` marks one that works as the whole text only, like "kicks the ball". `tests/test_animation_sentences.py` writes every sentence into the page and fails when one isn't understood, so the list can't offer what doesn't work. It checks the words, not the motion.
+Whoever teaches **Act it out** something new adds its sentences to `_BOOK`. A `*` marks one that works as the whole text only, like "drinks". `tests/test_animation_sentences.py` writes every sentence into the page and fails when one isn't understood, so the list can't offer what doesn't work. It checks the words, not the motion.
