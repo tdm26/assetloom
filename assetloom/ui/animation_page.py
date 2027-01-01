@@ -850,8 +850,9 @@ class AnimationPage(SceneUse, QWidget):
             elif name in self.take.holds:
                 if self.take.holds[name].get("at"):
                     self.things.addItem(f"Lower {name}", ("lower", name))
-                elif "other" not in self.take.holds[name]:
-                    self.things.addItem(f"Hold {name} to the ear", ("lift", (name, "ear")))
+                else:
+                    if "other" not in self.take.holds[name]:
+                        self.things.addItem(f"Hold {name} to the ear", ("lift", (name, "ear")))
                     self.things.addItem(f"Lift {name} to the mouth", ("lift", (name, "mouth")))
                     self.things.addItem(f"Hold {name} up to look at it", ("lift", (name, "eyes")))
                     self.things.addItem(f"Take a sip from {name} here", ("lift", (name, "mouth", True)))
@@ -1053,8 +1054,8 @@ class AnimationPage(SceneUse, QWidget):
             return
         if not hold:
             return
-        if "other" in hold:
-            self._status(f"{name} is held with both hands. One hand is needed to lift it there.")
+        if "other" in hold and where == "ear":
+            self._status(f"{name} is held with both hands. One hand is needed to hold it to the ear.")
             return
         if sip and hold.get("at"):
             self._status(f"{name} is {self._at(hold['at'])} already. Lower it first.")
